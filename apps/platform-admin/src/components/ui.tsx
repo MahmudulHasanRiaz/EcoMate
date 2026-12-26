@@ -230,18 +230,48 @@ export function useDialogFocus(open: boolean) {
   return ref;
 }
 
-/** Collapsed-by-default card for always-open create/filter forms. */
-export function CollapsibleCard({ title, description, defaultOpen = false, children }: {
-  title: string; description?: string; defaultOpen?: boolean; children: ReactNode;
+/**
+ * Collapsed-by-default card for always-open create/filter forms.
+ * Header layout: [title toggle][InfoTip inline beside title]
+ * [summary chips, collapsed only] … [chevron toggle]. The InfoTip is
+ * a sibling of both toggle buttons, never nested inside one (nested
+ * button-in-button is invalid HTML and broke its own click), and it
+ * sits beside the title instead of being pushed to the centre by
+ * space-between. `summary` keeps a collapsed card glanceable.
+ */
+export function CollapsibleCard({ title, description, summary, defaultOpen = false, children }: {
+  title: string; description?: string; summary?: ReactNode;
+  defaultOpen?: boolean; children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const toggle = () => setOpen(!open);
   return (
     <section className="card collapsible-card">
-      <button type="button" className="collapsible-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span><span className="collapsible-title">{title}</span></span>
-        {description ? <InfoTip text={description} /> : null}
-        <ChevronDown size={18} className={open ? 'collapsible-chevron is-open' : 'collapsible-chevron'} aria-hidden="true" />
-      </button>
+      <div className="collapsible-head">
+        <span className="collapsible-head-main">
+          <button
+            type="button"
+            className="collapsible-toggle"
+            aria-expanded={open}
+            onClick={toggle}
+          >
+            <span className="collapsible-title">{title}</span>
+          </button>
+          {description ? <InfoTip text={description} /> : null}
+          {!open && summary ? (
+            <span className="collapsible-summary">{summary}</span>
+          ) : null}
+        </span>
+        <button
+          type="button"
+          className="collapsible-chevron-btn"
+          aria-expanded={open}
+          aria-label="Toggle section"
+          onClick={toggle}
+        >
+          <ChevronDown size={18} className={open ? 'collapsible-chevron is-open' : 'collapsible-chevron'} aria-hidden="true" />
+        </button>
+      </div>
       {open ? <div className="collapsible-body">{children}</div> : null}
     </section>
   );

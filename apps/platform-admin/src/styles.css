@@ -505,8 +505,9 @@ kbd,
 
 /* StackMate Neon image-78, EcoMate blue accent. ONE button in the topbar
    (avatar + name + chevron) opens a square dark menu: header (avatar,
-   name, email, role), "Manage" (Profile, Change password, Settings,
-   Theme submenu), a live API Status row, then Sign out. */
+   name, email, role), "Manage" (Profile, Change password,
+   Theme/Language submenus), a live API Status row, then Sign out.
+   No Settings item here — platform settings is sidebar-only. */
 .menu-wrap {
   position: relative;
 }
@@ -578,8 +579,12 @@ kbd,
   top: calc(100% + 4px);
   width: min(320px, calc(100vw - 16px));
   max-height: calc(100dvh - var(--em-topbar-height) - 16px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  /* MUST stay visible: overflow-y:auto makes overflow-x compute to auto
+     too, turning .menu into a scroll box that CLIPS the left fly-out
+     .menu-sub (right: calc(100% + 4px)) — the Theme submenu was cut off
+     at the menu's left edge and unclickable. Short viewports scroll via
+     the max-height media query below, where the submenu is inline. */
+  overflow: visible;
   background: var(--em-dialog-bg);
   border: 1px solid var(--em-border);
   border-radius: var(--em-radius-lg);
@@ -678,8 +683,13 @@ kbd,
   position: relative;
 }
 
-/* The submenu flies out LEFT — the account menu sits at the right edge,
-   so a right fly-out would leave the viewport. */
+/* The submenu flies out LEFT (inward) — the account menu sits at the
+   right edge, so a right fly-out would leave the viewport. It is only
+   visible/clickable because .menu above is overflow:visible. */
+.menu-sub-chevron {
+  flex: none;
+  transition: transform var(--em-transition);
+}
 .menu-sub {
   position: absolute;
   right: calc(100% + 4px);
@@ -694,6 +704,25 @@ kbd,
   box-shadow: var(--em-shadow-md);
   padding: 8px;
   z-index: var(--em-z-dropdown);
+}
+
+/* Short viewport: the menu itself must scroll, and a scrolling .menu
+   would clip a fly-out (see above) — expand the submenu inline instead,
+   exactly like the narrow-width rule. */
+@media (max-height: 520px) {
+  .menu {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .menu-sub {
+    position: static;
+    min-width: 0;
+    box-shadow: none;
+    margin-top: 4px;
+  }
+  .menu-sub-chevron {
+    transform: rotate(-90deg);
+  }
 }
 
 .menu-status-row {
@@ -1750,11 +1779,11 @@ kbd,
    own rules own the layout (without the exclusion the 32px inline-flex
    treatment crushes the thumbnail card into a one-line strip — and the
    picker dialog renders INSIDE a .card section, so it is hit too). */
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head),
-.detail-panel button:not(.button):not(.sx-toggle):not(.sx-copy-btn),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.collapsible-toggle):not(.collapsible-chevron-btn):not(.info-tip-btn):not(.tf-switch),
+.detail-panel button:not(.button):not(.sx-toggle):not(.sx-copy-btn):not(.info-tip-btn),
 .pagination button:not(.button),
 .form-actions button:not(.button),
-.notice button:not(.button):not(.sx-toggle):not(.sx-copy-btn) {
+.notice button:not(.button):not(.sx-toggle):not(.sx-copy-btn):not(.info-tip-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1770,7 +1799,7 @@ kbd,
   white-space: nowrap;
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):hover:not(:disabled),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.collapsible-toggle):not(.collapsible-chevron-btn):not(.info-tip-btn):not(.tf-switch):hover:not(:disabled),
 .detail-panel button:not(.button):hover:not(:disabled),
 .pagination button:not(.button):hover:not(:disabled),
 .form-actions button:not(.button):hover:not(:disabled),
@@ -1778,7 +1807,7 @@ kbd,
   background: var(--em-surface-muted);
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):disabled,
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.collapsible-toggle):not(.collapsible-chevron-btn):not(.info-tip-btn):not(.tf-switch):disabled,
 .detail-panel button:not(.button):disabled,
 .pagination button:not(.button):disabled,
 .form-actions button:not(.button):disabled,
@@ -3233,6 +3262,9 @@ button.table-link {
     min-width: 0;
     box-shadow: none;
     margin-top: 4px;
+  }
+  .menu-sub-chevron {
+    transform: rotate(-90deg);
   }
 
   .toolbar {
@@ -4859,8 +4891,15 @@ th{background:var(--em-surface-raised)}
 .empty-state{padding:32px 16px 24px}
 .badge--warn{background:var(--em-warning-bg);color:var(--em-warning-text)}
 
-/* Structural round: collapsible cards + searchable select */
-.collapsible-head{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font:inherit}
+/* Structural round: collapsible cards + searchable select.
+   Head is a plain flex row (not a button): title toggle + InfoTip
+   inline beside it + collapsed summary chips, chevron toggle right. */
+.collapsible-head{display:flex;align-items:center;gap:8px;width:100%;color:inherit;text-align:left}
+.collapsible-head-main{display:flex;align-items:center;gap:4px;flex:1;min-width:0;flex-wrap:wrap}
+.collapsible-toggle{display:inline-flex;align-items:center;background:none;border:0;padding:2px 0;color:inherit;text-align:left;cursor:pointer;font:inherit;border-radius:4px}
+.collapsible-summary{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:8px;min-width:0}
+.collapsible-chevron-btn{display:inline-grid;place-items:center;flex:none;width:32px;height:32px;padding:0;background:none;border:0;border-radius:4px;color:var(--em-text-muted);cursor:pointer}
+.collapsible-chevron-btn:hover{background:var(--em-surface-muted);color:var(--em-text)}
 .collapsible-title{display:block;font-size:15px;font-weight:650}
 .collapsible-desc{display:block;margin-top:2px;font-size:13px;color:var(--em-text-muted)}
 .collapsible-chevron{flex:none;transition:transform .15s ease}
@@ -5010,18 +5049,22 @@ button:disabled{cursor:not-allowed}
 input:disabled,select:disabled{opacity:.55;background:var(--em-surface-muted);color:var(--em-text-muted);cursor:not-allowed}
 input[type='checkbox']:disabled{opacity:.45;cursor:not-allowed}
 
-/* Operations accordion regression: .collapsible-head is a <button>
-   inside .card, so the generic card-button rule (32px height,
-   inline-flex, centered, nowrap) crushed/clipped it. Restore a
-   full-width left-aligned head; body content left, never clipped. */
+/* Operations accordion regression: the head used to be one <button>
+   wrapping the InfoTip button (invalid nesting), and space-between
+   pushed the InfoTip to the centre where the generic .card button
+   rule (32px, bordered, nowrap) turned it into a wide empty box.
+   Head is now a div; its toggles + .info-tip-btn are excluded from
+   that generic rule above and reset here. */
 .card .collapsible-head{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  width:100%;height:auto;min-height:0;padding:2px 0;
-  background:none;border:0;border-radius:4px;color:inherit;
-  text-align:left;white-space:normal;cursor:pointer;font:inherit;
+  display:flex;align-items:center;gap:8px;width:100%;
+  height:auto;min-height:0;padding:2px 0;background:none;border:0;
+  border-radius:4px;color:inherit;text-align:left;white-space:normal;
 }
-.card .collapsible-head:hover:not(:disabled){background:none}
-.collapsible-head>span:first-child{min-width:0;text-align:left}
+.card .collapsible-toggle,.card .collapsible-chevron-btn{
+  height:auto;min-height:0;white-space:normal;font:inherit;
+}
+.card .collapsible-toggle:hover:not(:disabled){background:none}
+.collapsible-head-main{min-width:0;text-align:left}
 .collapsible-title,.collapsible-desc{overflow-wrap:anywhere}
 .collapsible-body{text-align:left;min-width:0;overflow:visible}
 .collapsible-body .action-grid{width:100%;text-align:left}
@@ -5091,9 +5134,16 @@ input[type='checkbox']:disabled{opacity:.45;cursor:not-allowed}
 
 /* Deep-audit console round: info popovers instead of subtitles,
    disabled states for tabs/link-buttons/searchable options. */
-.info-tip{position:relative;display:inline-flex;vertical-align:middle;margin-left:6px}
+.info-tip{position:relative;display:inline-flex;vertical-align:middle;margin-left:6px;flex:none}
 .info-tip-btn{display:inline-grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:none;color:var(--em-text-muted);cursor:pointer}
-.info-tip-btn:hover{color:var(--em-text);background:var(--em-surface-muted)}
+/* Stronger reset: even where a generic button rule still matches
+   (detail panel, notice), the info button stays a bare 22px icon. */
+.card .info-tip-btn,.detail-panel .info-tip-btn,.notice .info-tip-btn{
+  display:inline-grid;place-items:center;width:22px;height:22px;
+  min-height:0;padding:0;border:0;border-radius:4px;background:none;
+  color:var(--em-text-muted);font-size:inherit;font-weight:400;white-space:normal;
+}
+.info-tip-btn:hover,.card .info-tip-btn:hover:not(:disabled){color:var(--em-text);background:var(--em-surface-muted)}
 .info-tip-pop{position:absolute;z-index:70;top:calc(100% + 6px);left:0;width:min(320px,80vw);padding:10px 12px;border:1px solid var(--em-border);border-radius:4px;background:var(--em-surface-raised);color:var(--em-text);font-size:13px;font-weight:400;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.35);white-space:normal;text-align:left}
 .tab:disabled,.link-button:disabled,.searchable-options button:disabled,.tabs-scroll-btn:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
 .notice--error{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -5125,3 +5175,30 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent)}
 .tf-switch[data-on='true'] .tf-switch-thumb{transform:translateX(2px);background:var(--em-accent)}
 .tf-switch:disabled{opacity:.55;cursor:not-allowed}
+
+/* Tenant-detail glanceability round (2026-12-26): KPI strips inside
+   cards, filter toolbars, fact tiles, compact activity timeline.
+   Radius 4px throughout (pills/dots excepted), cooling washes via
+   the existing --em-stat-* tokens on .td-kpi--1..4. */
+.card .td-kpis{margin:0 0 12px}
+.td-kpi small{overflow-wrap:anywhere}
+.td-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+.td-toolbar .td-search{flex:1 1 220px;max-width:360px}
+.td-toolbar select{height:36px;border:1px solid var(--em-border-strong);border-radius:4px;background:var(--em-surface);color:var(--em-text);font:inherit;padding:0 8px}
+.td-toolbar-count{margin-left:auto;font-size:13px;color:var(--em-text-muted);font-variant-numeric:tabular-nums}
+.td-load-more{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.td-load-more .td-sem{font-size:13px}
+/* Overview Workspace/Subscription facts as compact tiles, not a
+   text-heavy definition list. */
+.facts--tiles{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.facts--tiles>div{display:block;padding:9px 11px;border:1px solid var(--em-border);border-radius:4px;min-width:0}
+.facts--tiles>div:last-child{padding-bottom:9px;border-bottom:1px solid var(--em-border)}
+.facts--tiles dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--em-text-muted)}
+.facts--tiles dd{margin:3px 0 0;font-weight:600;overflow-wrap:anywhere}
+/* Activity: badge-led compact rows (actor · entity, time right). */
+.td-timeline li{padding:7px 0;align-items:center}
+.td-timeline-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.td-timeline-main .badge{flex:none}
+.td-timeline-meta{color:var(--em-text-muted);font-size:12.5px;overflow-wrap:anywhere}
+.td-timeline time{white-space:nowrap;font-variant-numeric:tabular-nums}
+@media(max-width:640px){.td-timeline time{white-space:normal}}

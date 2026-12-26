@@ -107,7 +107,7 @@ async fn apply_open_credit(
     }
     let notes: Vec<(String, String, String)> = sqlx::query_as(
         r#"SELECT id, amount::text, currency FROM "CreditNote"
-           WHERE "tenantId" = $1 AND "appliedInvoiceId" IS NULL
+           WHERE "tenantId"::text = $1::text AND "appliedInvoiceId" IS NULL
            ORDER BY "createdAt" ASC, id ASC"#,
     )
     .bind(tenant_id.to_string())

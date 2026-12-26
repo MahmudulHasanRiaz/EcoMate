@@ -11,10 +11,9 @@ import { useNavigate } from '@tanstack/react-router';
 import {
   Check,
   ChevronDown,
-  ChevronRight,
+  ChevronLeft,
   KeyRound,
   LogOut,
-  Settings as SettingsIcon,
   SunMoon,
   Languages,
   User,
@@ -196,8 +195,8 @@ export function MenuItem({
 /* ------------------------------------------------------------------ */
 /* MenuSub — a submenu row inside a Menu (account menu "Theme"). The   */
 /* fly-out opens to the LEFT of the menu (the account menu sits at the */
-/* right edge). Hover opens it; click/Enter toggles; ArrowRight opens, */
-/* ArrowLeft closes. A 150ms close delay bridges the 4px gap between   */
+/* right edge). Hover opens it; click/Enter opens; ArrowLeft opens,    */
+/* ArrowRight closes. A 150ms close delay bridges the 4px gap between   */
 /* the trigger row and the panel so the pointer can travel across it   */
 /* without the submenu vanishing.                                      */
 /* ------------------------------------------------------------------ */
@@ -254,10 +253,10 @@ export function MenuSub({
         className="menu-item"
         onClick={openSub} /* hover already opens; click must not toggle-close (Boss bug) */
         onKeyDown={(e) => {
-          if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+          if (e.key === 'ArrowLeft' || e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             openSub();
-          } else if (e.key === 'ArrowLeft') {
+          } else if (e.key === 'ArrowRight') {
             e.preventDefault();
             setOpen(false);
           }
@@ -265,7 +264,12 @@ export function MenuSub({
       >
         {Icon ? <Icon size={16} strokeWidth={2} /> : null}
         <span className="menu-item-label">{label}</span>
-        <ChevronRight size={16} strokeWidth={2} aria-hidden="true" />
+        <ChevronLeft
+          size={16}
+          strokeWidth={2}
+          aria-hidden="true"
+          className="menu-sub-chevron"
+        />
       </button>
       {open ? (
         <div
@@ -273,7 +277,7 @@ export function MenuSub({
           role="menu"
           aria-label={label}
           onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') {
+            if (e.key === 'ArrowRight') {
               e.preventDefault();
               setOpen(false);
               triggerRef.current?.focus();
@@ -291,15 +295,16 @@ export function MenuSub({
 /* Account menu — StackMate Neon, landing-indigo accent. ONE button    */
 /* (avatar + name + chevron) in the topbar opens a ~320px dark menu:   */
 /* header (avatar, name, email, role), "Manage" (Profile, Change      */
-/* password, Settings, Theme submenu), a live API Status row, then     */
+/* password, Theme/Language submenus), a live API Status row, then     */
 /* Sign out. The theme choice lives ONLY here — there is no           */
 /* standalone theme toggle anywhere else in the console.               */
 /*                                                                     */
 /* Profile and Change password open CENTRED MODAL DIALOGS (live        */
 /* StackMate) — they do not navigate. MFA setup + recovery codes live  */
-/* on /account, reached from the Profile dialog's 2FA row. Settings    */
-/* goes to /settings; Theme switches the console theme; Status reads   */
-/* GET /api/health once per session.                                   */
+/* on /account, reached from the Profile dialog's 2FA row. There is    */
+/* deliberately NO Settings item here: platform /settings belongs to   */
+/* the sidebar only, and this widget is profile-only. Theme switches   */
+/* the console theme; Status reads GET /api/health once per session.   */
 /* ------------------------------------------------------------------ */
 
 const THEME_CHOICES: { key: ThemeChoice; label: string }[] = [
@@ -390,12 +395,6 @@ export function AccountMenu() {
       </MenuItem>
       <MenuItem icon={KeyRound} onClick={() => setPasswordOpen(true)}>
         Change password
-      </MenuItem>
-      <MenuItem
-        icon={SettingsIcon}
-        onClick={() => void navigate({ to: '/settings' })}
-      >
-        Settings
       </MenuItem>
       <MenuSub icon={SunMoon} label={t('Theme')}>
         {THEME_CHOICES.map((choice) => (

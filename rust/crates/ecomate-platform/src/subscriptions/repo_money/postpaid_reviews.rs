@@ -20,7 +20,7 @@ pub async fn grant_postpaid(
     let prior = fetch_row(
         conn,
         "SELECT id,(\"revokedAt\" IS NULL) AS active FROM \"PostpaidGrant\" \
-         WHERE \"tenantId\" = $1 AND metric = $2 LIMIT 1 FOR UPDATE",
+         WHERE \"tenantId\"::text = $1::text AND metric = $2 LIMIT 1 FOR UPDATE",
         &vec![s(tenant_id), s(metric)],
     )
     .await?;
@@ -94,7 +94,7 @@ pub async fn revoke_postpaid(
     let grant = fetch_row(
         conn,
         "SELECT id,(\"revokedAt\" IS NULL) AS active FROM \"PostpaidGrant\" \
-         WHERE \"tenantId\" = $1 AND metric = $2 LIMIT 1 FOR UPDATE",
+         WHERE \"tenantId\"::text = $1::text AND metric = $2 LIMIT 1 FOR UPDATE",
         &vec![s(tenant_id), s(metric)],
     )
     .await?;

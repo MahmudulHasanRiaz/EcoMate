@@ -1,5 +1,7 @@
-//! Audit SQL over "AuditLog". tenantId is a TEXT column: binds
-//! cast $n::text, output ::text. actorType enum emitted ::text.
+//! Audit SQL over "AuditLog". Platform id/FK columns are TEXT
+//! (gate-a DDL): tenantId compares ::text = $n::text, output
+//! ::text. actorType enum emitted ::text.
+//! List omits before/after jsonb (detail/export keep them).
 
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -14,6 +16,14 @@ const AUDIT_JSON: &str = r#"jsonb_build_object(
     'action', a.action, 'entity', a.entity, 'entityId', a."entityId",
     'before', a.before, 'after', a.after, 'ip', a.ip,
     'userAgent', a."userAgent",
+    'createdAt', to_char(a."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
+
+/// List shape: no before/after (heavy jsonb; detail has them).
+const AUDIT_JSON_LIST: &str = r#"jsonb_build_object(
+    'id', a.id, 'actorType', a."actorType"::text,
+    'actorId', a."actorId", 'tenantId', a."tenantId"::text,
+    'action', a.action, 'entity', a.entity, 'entityId', a."entityId",
+    'ip', a.ip, 'userAgent', a."userAgent",
     'createdAt', to_char(a."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 
 fn some(s: &str) -> Option<String> {
@@ -48,7 +58,7 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
         add("a.\"actorType\" = ${n}::\"AuditActorType\"".into(), some(v));
     }
     if let Some(v) = q.tenant_uuid()? {
-        add("a.\"tenantId\" = ${n}::text".into(), Some(v));
+        add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
     }
     let (from, to) = q.range()?;
     if let Some(v) = from {
@@ -74,7 +84,7 @@ pub async fn list_audit(
     let limit = q.limit();
     let offset = (q.page() - 1) * limit;
     let sql = format!(
-        r#"SELECT ({AUDIT_JSON} || jsonb_build_object(
+        r#"SELECT ({AUDIT_JSON_LIST} || jsonb_build_object(
                '_total', count(*) OVER ())) AS j
            FROM "AuditLog" a {} ORDER BY a."createdAt" DESC, a.id DESC
            LIMIT {limit} OFFSET {offset}"#,

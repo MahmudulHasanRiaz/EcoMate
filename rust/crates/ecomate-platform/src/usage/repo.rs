@@ -247,7 +247,7 @@ const TENANT_SELECT: &str = "SELECT jsonb_build_object(\
   FROM \"Tenant\" t \
   LEFT JOIN \"PlanVersion\" pv ON pv.id = t.\"planVersionId\" \
   LEFT JOIN \"Plan\" pp ON pp.id = pv.\"planId\" \
-  LEFT JOIN \"Subscription\" s ON s.\"tenantId\" = t.id \
+  LEFT JOIN \"Subscription\" s ON s.\"tenantId\"::text = t.id::text \
   LEFT JOIN \"PlanVersion\" spv ON spv.id = s.\"planVersionId\" \
   LEFT JOIN \"Plan\" spp ON spp.id = spv.\"planId\"";
 
@@ -259,7 +259,7 @@ async fn overrides_for(
         return Ok(Vec::new());
     }
     let placeholders = (1..=tenant_ids.len())
-        .map(|i| format!("${i}"))
+        .map(|i| format!("${i}::text"))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
@@ -267,7 +267,7 @@ async fn overrides_for(
            'value', value, 'note', note, \
            'updatedAt', to_char(\"updatedAt\" AT TIME ZONE 'UTC', \
              'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"TenantLimitOverride\" WHERE \"tenantId\" IN ({placeholders}) \
+         FROM \"TenantLimitOverride\" WHERE \"tenantId\"::text IN ({placeholders}) \
          ORDER BY \"tenantId\" ASC, key ASC"
     );
     let binds: Vec<Option<String>> = tenant_ids.iter().map(|id| some(id)).collect();
@@ -298,7 +298,7 @@ pub(crate) async fn tenant_usage(
     tenant_id: &str,
     days: i64,
 ) -> Result<Value, ApiError> {
-    let sql = format!("{TENANT_SELECT} WHERE t.id = $1 LIMIT 1");
+    let sql = format!("{TENANT_SELECT} WHERE t.id::text = $1::text LIMIT 1");
     let row = fetch_json_one(conn, &sql, &[some(tenant_id)])
         .await?
         .ok_or_else(|| ApiError::not_found("Tenant"))?;
@@ -311,7 +311,7 @@ pub(crate) async fn tenant_usage(
            'date', date::text, \
            'updatedAt', to_char(\"updatedAt\" AT TIME ZONE 'UTC', \
              'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"UsageDaily\" WHERE \"tenantId\" = $1 AND date >= $2::date \
+         FROM \"UsageDaily\" WHERE \"tenantId\"::text = $1::text AND date >= $2::date \
          ORDER BY date ASC, metric ASC",
         &[some(tenant_id), some(&start)],
     )
@@ -392,7 +392,7 @@ pub(crate) async fn overview(conn: &mut PgConnection, days: i64) -> Result<Value
             .iter()
             .map(|id| {
                 binds.push(some(id));
-                format!("${}", binds.len())
+                format!("${}::text", binds.len())
             })
             .collect();
         binds.push(some(&window_start_date(days, now)));
@@ -412,7 +412,7 @@ pub(crate) async fn overview(conn: &mut PgConnection, days: i64) -> Result<Value
                  MAX(u.\"updatedAt\") OVER (PARTITION BY u.\"tenantId\") \
                    AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
              FROM \"UsageDaily\" u \
-             WHERE u.\"tenantId\" IN ({}) AND u.date >= {start_ph}::date \
+             WHERE u.\"tenantId\"::text IN ({}) AND u.date >= {start_ph}::date \
                AND u.metric IN ({}) \
              ORDER BY u.\"tenantId\", u.metric, u.date DESC",
             tenant_ph.join(", "),
@@ -545,7 +545,7 @@ pub(crate) async fn overview(conn: &mut PgConnection, days: i64) -> Result<Value
 async fn tenant_exists(conn: &mut PgConnection, tenant_id: &str) -> Result<bool, ApiError> {
     Ok(fetch_json_one(
         conn,
-        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id = $1 LIMIT 1",
+        "SELECT to_jsonb(id) FROM \"Tenant\" WHERE id::text = $1::text LIMIT 1",
         &[some(tenant_id)],
     )
     .await?
@@ -576,7 +576,7 @@ pub(crate) async fn put_override(
         conn,
         "INSERT INTO \"TenantLimitOverride\" (\"id\", \"tenantId\", \"key\", \"value\", \
            \"note\", \"createdAt\", \"updatedAt\") VALUES \
-           ($1, $2, $3, $4::bigint, $5, $6::timestamp, $6::timestamp) \
+           ($1::uuid, $2::uuid, $3, $4::bigint, $5, $6::timestamp, $6::timestamp) \
          ON CONFLICT (\"tenantId\", \"key\") DO UPDATE SET \
            value = EXCLUDED.value, note = EXCLUDED.note, \
            \"updatedAt\" = EXCLUDED.\"updatedAt\" \
@@ -612,7 +612,7 @@ pub(crate) async fn delete_override(
     let deleted = fetch_json_one(
         conn,
         "DELETE FROM \"TenantLimitOverride\" \
-         WHERE \"tenantId\" = $1 AND key = $2 RETURNING to_jsonb(key)",
+         WHERE \"tenantId\"::text = $1::text AND key = $2 RETURNING to_jsonb(key)",
         &[some(tenant_id), some(key)],
     )
     .await?;
@@ -675,7 +675,7 @@ async fn upsert_snapshot(
         binds.push(wall_ms(now));
         let base = binds.len() - 6;
         tuples.push(format!(
-            "(${}, ${}, ${}::date, ${}, ${}::numeric, ${}::timestamp)",
+            "(${}::uuid, ${}::uuid, ${}::date, ${}, ${}::numeric, ${}::timestamp)",
             base + 1,
             base + 2,
             base + 3,
@@ -709,7 +709,7 @@ pub(crate) async fn refresh_tenant(
     let slug = read_with(state, identity, "usage.read", |conn| {
         Box::pin(async move {
             let row: Option<(String,)> =
-                sqlx::query_as(r#"SELECT slug FROM "Tenant" WHERE id = $1 LIMIT 1"#)
+                sqlx::query_as(r#"SELECT slug FROM "Tenant" WHERE id::text = $1::text LIMIT 1"#)
                     .bind(&id_owned)
                     .fetch_optional(&mut *conn)
                     .await
@@ -777,7 +777,7 @@ pub(crate) async fn refresh_all(
     let tenant_ids: Vec<String> = read_with(state, identity, "usage.read", |conn| {
         Box::pin(async move {
             let rows: Vec<(String,)> = sqlx::query_as(
-                r#"SELECT id FROM "Tenant"
+                r#"SELECT id::text FROM "Tenant"
                    WHERE status <> 'DELETED'::"TenantStatus"
                      AND "isSystem" = false
                    ORDER BY "createdAt" ASC, id ASC"#,

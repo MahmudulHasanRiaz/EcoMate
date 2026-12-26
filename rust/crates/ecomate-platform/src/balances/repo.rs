@@ -12,7 +12,7 @@ use sqlx::{PgConnection, Row};
 
 use super::dto::{apply_adjust, validate_adjust};
 use crate::error::ApiError;
-use crate::rowjson::{db_err, fetch_json, fetch_json_one, new_id, wall_now};
+use crate::rowjson::{db_err, fetch_count, fetch_json, fetch_json_one, new_id, wall_now};
 use ecomate_core::error::HttpError;
 
 /// Which balance system (table/column names are constants).
@@ -573,12 +573,34 @@ pub async fn overview(conn: &mut PgConnection, kind: Kind) -> Result<Value, ApiE
     }))
 }
 
+/// Card-expected paged wrapper (Node `{data, meta}`): the console
+/// balance cards read `.data` / `.meta` directly — a bare array
+/// crashed the Usage tab (`history.length` / `ledger.data.length`
+/// on undefined).
+fn paged(data: Vec<Value>, page: i64, limit: i64, total: i64) -> Value {
+    json!({
+        "data": data,
+        "meta": {
+            "page": page,
+            "limit": limit,
+            "total": total,
+            "totalPages": if limit > 0 { (total + limit - 1) / limit } else { 0 },
+        },
+    })
+}
+
 /// GET /api/tenants/{id}/{email,sms}-balance — tenant view + lots
-/// + recent ledger.
+/// + paged ledger, in the console card shape (EmailBalance /
+///   SmsBalance in platform-admin types.ts): flat tenant fields,
+///   lots carry emailsTotal/emailsRemaining (smsTotal/smsRemaining),
+///   ledger is `{data, meta}`, plus freeGrantClaimed and topUps.
+///   `tenant` / `kind` / `topUp` extras are kept for existing readers.
 pub async fn tenant_balance(
     conn: &mut PgConnection,
     kind: Kind,
     tenant_id: &str,
+    ledger_page: i64,
+    ledger_limit: i64,
 ) -> Result<Value, ApiError> {
     let Some(tenant) = tenant_row(conn, tenant_id).await? else {
         return Err(ApiError::not_found("Tenant"));
@@ -589,6 +611,7 @@ pub async fn tenant_balance(
     let horizon = wall_after_days(settings.expiry_warn_days);
     let lots_sql = format!(
         "SELECT jsonb_build_object('id', id, 'source', source::text, \
+           '{total}', \"{total}\", '{rem}', \"{rem}\", \
            'total', \"{total}\", 'remaining', \"{rem}\", \
            'expiresAt', to_char(\"expiresAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
            'topUpId', \"topUpId\", \
@@ -615,25 +638,70 @@ pub async fn tenant_balance(
         &[some(tenant_id), some(&now), some(&horizon)],
     )
     .await?;
+    let ledger_total = fetch_count(
+        conn,
+        &format!(
+            "SELECT count(*)::text FROM \"{}\" WHERE \"tenantId\"::text = $1::text",
+            kind.ledger_table()
+        ),
+        &[some(tenant_id)],
+    )
+    .await?;
     let ledger_sql = format!(
         "SELECT jsonb_build_object('id', id, 'lotId', \"lotId\", \
            'kind', kind::text, 'delta', delta, 'balanceAfter', \"balanceAfter\", \
            'reference', reference, 'note', note, \
            'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
          FROM \"{}\" WHERE \"tenantId\"::text = $1::text \
-         ORDER BY \"createdAt\" DESC, id DESC LIMIT 50",
+         ORDER BY \"createdAt\" DESC, id DESC \
+         LIMIT $2::bigint OFFSET $3::bigint",
         kind.ledger_table()
     );
-    let ledger = fetch_json(conn, &ledger_sql, &[some(tenant_id)]).await?;
+    let ledger = fetch_json(
+        conn,
+        &ledger_sql,
+        &[
+            some(tenant_id),
+            some(&ledger_limit.to_string()),
+            some(&((ledger_page - 1) * ledger_limit).to_string()),
+        ],
+    )
+    .await?;
+    let account_sql = format!(
+        "SELECT jsonb_build_object('freeGrantClaimed', \"freeGrantClaimed\") \
+         FROM \"{}\" WHERE \"tenantId\"::text = $1::text LIMIT 1",
+        kind.account_table()
+    );
+    let free_grant_claimed = fetch_json_one(conn, &account_sql, &[some(tenant_id)])
+        .await?
+        .and_then(|row| row["freeGrantClaimed"].as_bool())
+        .unwrap_or(false);
+    let topups_sql = format!(
+        "SELECT jsonb_build_object('id', id, 'invoiceId', \"invoiceId\", \
+           '{granted}', \"{granted}\", 'status', status::text, \
+           'createdAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
+           'paidAt', to_char(\"paidAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+         FROM \"{top}\" WHERE \"tenantId\"::text = $1::text \
+         ORDER BY \"createdAt\" DESC, id DESC LIMIT 20",
+        granted = kind.granted_col(),
+        top = kind.topup_table(),
+    );
+    let top_ups = fetch_json(conn, &topups_sql, &[some(tenant_id)]).await?;
     Ok(json!({
+        "tenantId": tenant["id"],
+        "tenantName": tenant["name"],
+        "tenantSlug": tenant["slug"],
+        "tenantStatus": tenant["status"],
         "tenant": tenant,
         "kind": kind.label(),
         "balance": balance,
         "lowBalance": balance < settings.low_balance_threshold,
         "threshold": settings.low_balance_threshold,
+        "freeGrantClaimed": free_grant_claimed,
         "expiringSoon": expiring,
         "lots": lots,
-        "ledger": ledger,
+        "ledger": paged(ledger, ledger_page, ledger_limit, ledger_total),
+        "topUps": top_ups,
         "topUp": settings.top_up_view(),
     }))
 }
@@ -795,15 +863,27 @@ pub async fn adjust(
     }))
 }
 
-/// GET top-ups for one tenant (newest first, invoice joined).
+/// GET top-ups for one tenant (newest first, invoice joined) as
+/// `{data, meta}` — the console cards read `.data` / `.meta`.
 pub async fn list_topups(
     conn: &mut PgConnection,
     kind: Kind,
     tenant_id: &str,
+    page: i64,
+    limit: i64,
 ) -> Result<Value, ApiError> {
     if tenant_row(conn, tenant_id).await?.is_none() {
         return Err(ApiError::not_found("Tenant"));
     }
+    let total = fetch_count(
+        conn,
+        &format!(
+            "SELECT count(*)::text FROM \"{}\" WHERE \"tenantId\"::text = $1::text",
+            kind.topup_table()
+        ),
+        &[some(tenant_id)],
+    )
+    .await?;
     let sql = format!(
         "SELECT jsonb_build_object('id', t.id, 'tenantId', t.\"tenantId\"::text, \
            'invoiceId', t.\"invoiceId\", 'amountBDT', t.\"amountBDT\"::text, \
@@ -817,18 +897,28 @@ pub async fn list_topups(
                'currency', i.currency) END) \
          FROM \"{top}\" t LEFT JOIN \"Invoice\" i ON i.id = t.\"invoiceId\" \
          WHERE t.\"tenantId\"::text = $1::text \
-         ORDER BY t.\"createdAt\" DESC, t.id DESC LIMIT 200",
+         ORDER BY t.\"createdAt\" DESC, t.id DESC \
+         LIMIT $2::bigint OFFSET $3::bigint",
         granted = kind.granted_col(),
         top = kind.topup_table(),
     );
-    let mut rows = fetch_json(conn, &sql, &[some(tenant_id)]).await?;
+    let mut rows = fetch_json(
+        conn,
+        &sql,
+        &[
+            some(tenant_id),
+            some(&limit.to_string()),
+            some(&((page - 1) * limit).to_string()),
+        ],
+    )
+    .await?;
     for row in &mut rows {
         let amount = parse_poisha(row["amountBDT"].as_str().unwrap_or("0")).unwrap_or(0);
         if let Some(obj) = row.as_object_mut() {
             obj.insert("amountBDT".into(), poisha_number(amount));
         }
     }
-    Ok(Value::Array(rows))
+    Ok(paged(rows, page, limit, total))
 }
 
 async fn next_invoice_number(conn: &mut PgConnection) -> Result<String, ApiError> {
@@ -1218,4 +1308,24 @@ pub async fn create_topup(
         granted_key: granted,
         "expiresAt": preview_expires.map(|w| format!("{w}Z")),
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod paged_tests {
+    use super::paged;
+    use serde_json::json;
+
+    #[test]
+    fn paged_shape() {
+        let out = paged(vec![json!({"id": "a"})], 2, 5, 12);
+        assert_eq!(out["data"].as_array().unwrap().len(), 1);
+        assert_eq!(out["meta"]["page"], 2);
+        assert_eq!(out["meta"]["limit"], 5);
+        assert_eq!(out["meta"]["total"], 12);
+        assert_eq!(out["meta"]["totalPages"], 3);
+        let empty = paged(vec![], 1, 20, 0);
+        assert_eq!(empty["data"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["meta"]["totalPages"], 0);
+    }
 }

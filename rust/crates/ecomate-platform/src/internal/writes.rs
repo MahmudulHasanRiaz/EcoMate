@@ -213,7 +213,7 @@ pub async fn release_binding(
     let deleted = fetch_row(
         conn,
         "DELETE FROM \"InboxAccountBinding\" WHERE channel = $1 \
-         AND \"externalAccountId\" = $2 AND \"tenantId\" = $3 RETURNING id",
+         AND \"externalAccountId\" = $2 AND \"tenantId\"::text = $3::text RETURNING id",
         &vec![s(channel), s(external_id), s(tenant_id)],
     )
     .await?;

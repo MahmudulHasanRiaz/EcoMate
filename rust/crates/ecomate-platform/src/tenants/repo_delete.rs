@@ -131,7 +131,7 @@ pub async fn latest_provisioning_job(
              'attempts', j.attempts,
              'createdAt', to_char(j."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
              'updatedAt', to_char(j."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j
-           FROM "ProvisioningJob" j WHERE j."tenantId" = $1
+           FROM "ProvisioningJob" j WHERE j."tenantId"::text = $1::text
            ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1"#;
     let row: Option<(Value,)> = sqlx::query_as(sql)
         .bind(id.to_string())
@@ -156,7 +156,7 @@ pub async fn public_host(
         return Ok(None);
     };
     let host: Option<(String,)> = sqlx::query_as(
-        r#"SELECT host FROM "TenantDomain" WHERE "tenantId" = $1
+        r#"SELECT host FROM "TenantDomain" WHERE "tenantId"::text = $1::text
              AND status IN ('VERIFIED', 'ACTIVE')
            ORDER BY "isPrimary" DESC, "createdAt" ASC, id ASC LIMIT 1"#,
     )
@@ -211,7 +211,7 @@ pub async fn delete_binding(
 ) -> Result<bool, ApiError> {
     let row: Option<(String,)> = sqlx::query_as(
         r#"DELETE FROM "TenantExternalStoreBinding"
-           WHERE "tenantId" = $1 AND "storeId" = $2 RETURNING "storeId""#,
+           WHERE "tenantId"::text = $1::text AND "storeId" = $2 RETURNING "storeId""#,
     )
     .bind(tenant_id.to_string())
     .bind(store_id.to_string())
@@ -248,7 +248,7 @@ pub async fn purge_rows(
             .await
             .map_err(db_err)?;
     let bindings: Vec<(String,)> = sqlx::query_as(
-        r#"DELETE FROM "TenantExternalStoreBinding" WHERE "tenantId" = $1
+        r#"DELETE FROM "TenantExternalStoreBinding" WHERE "tenantId"::text = $1::text
            RETURNING "storeId""#,
     )
     .bind(id.to_string())
@@ -283,7 +283,7 @@ pub async fn export_rows(conn: &mut PgConnection, id: Uuid) -> Result<Option<Val
     ) -> Result<Value, ApiError> {
         let sql = format!(
             r#"SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb)
-               FROM "{table}" x WHERE x."tenantId" = $1"#
+               FROM "{table}" x WHERE x."tenantId"::text = $1::text"#
         );
         let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id.to_string())

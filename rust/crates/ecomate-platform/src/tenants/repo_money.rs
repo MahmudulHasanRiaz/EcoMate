@@ -53,7 +53,7 @@ async fn read_subscription(
            FROM "Subscription" s
            JOIN "PlanVersion" pv ON pv.id::text = s."planVersionId"::text
            JOIN "Plan" p ON p.id::text = pv."planId"::text
-           WHERE s."tenantId" = $1 LIMIT 1"#,
+           WHERE s."tenantId"::text = $1::text LIMIT 1"#,
     )
     .bind(tenant_id.to_string())
     .fetch_optional(&mut *conn)
@@ -219,7 +219,7 @@ async fn validate_coupon(
     }
     let already: Option<(String,)> = sqlx::query_as(
         r#"SELECT id FROM "CouponRedemption"
-           WHERE "couponId" = $1 AND "tenantId" = $2 LIMIT 1"#,
+           WHERE "couponId" = $1 AND "tenantId"::text = $2::text LIMIT 1"#,
     )
     .bind(&id)
     .bind(tenant_id.to_string())

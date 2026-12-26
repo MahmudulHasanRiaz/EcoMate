@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { ConfirmDialog, ErrorNote, Pager, Skeleton, StatusBadge } from '../components/ui';
@@ -13,7 +13,7 @@ interface TopUpHistoryRow {
   status: string;
   createdAt: string;
   paidAt: string | null;
-  invoice: { id: string; number: string; status: string };
+  invoice: { id: string; number: string; status: string } | null;
 }
 
 function smsForAmount(
@@ -41,7 +41,50 @@ function smsForAmount(
  * operator-only and shows the payment amounts — the tenant never sees
  * this page.
  */
+
+/**
+ * Local error boundary: a malformed balance payload must degrade
+ * to this card alone, never crash the whole tenant Usage tab.
+ */
+class SmsBalanceCardBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>SMS balance</h2>
+            </div>
+          </div>
+          <ErrorNote
+            message="SMS balance could not be shown."
+            onRetry={() => this.setState({ failed: false })}
+          />
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
+  return (
+    <SmsBalanceCardBoundary>
+      <TenantSmsBalanceCardInner tenantId={tenantId} />
+    </SmsBalanceCardBoundary>
+  );
+}
+
+function TenantSmsBalanceCardInner({ tenantId }: { tenantId: string }) {
   const { api, session } = useAuth();
   const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const canTopUp =
@@ -83,10 +126,27 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
     ])
       .then(([balanceResult, rateResult, historyResult]) => {
         if (cancelled) return;
-        setBalance(balanceResult);
+        setBalance(
+          balanceResult
+            ? {
+                ...balanceResult,
+                lots: balanceResult.lots ?? [],
+                expiringSoon: balanceResult.expiringSoon ?? [],
+                ledger: {
+                  data: balanceResult.ledger?.data ?? [],
+                  meta: balanceResult.ledger?.meta ?? {
+                    page: 1,
+                    limit: 20,
+                    total: 0,
+                    totalPages: 0,
+                  },
+                },
+              }
+            : null,
+        );
         setRate(rateResult);
-        setHistory(historyResult.data);
-        setHistoryMeta(historyResult.meta ?? null);
+        setHistory(historyResult?.data ?? []);
+        setHistoryMeta(historyResult?.meta ?? null);
         setError(null);
       })
       .catch((err) => {
@@ -118,7 +178,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
       );
       setTopUpAmount('');
       setNotice(
-        `Top-up invoice ${created.invoiceNumber} created for ${created.smsGranted.toLocaleString('en-BD')} SMS. The SMS land in the balance once the payment proof is approved.`,
+        `Top-up invoice ${created.invoiceNumber} created for ${(created.smsGranted ?? 0).toLocaleString('en-BD')} SMS. The SMS land in the balance once the payment proof is approved.`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -150,7 +210,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
       setAdjustReason('');
       setConfirmAdjust(false);
       setNotice(
-        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} SMS (now ${result.balance.toLocaleString('en-BD')}).`,
+        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} SMS (now ${(result.balance ?? 0).toLocaleString('en-BD')}).`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -181,7 +241,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
           <span
             className={`badge badge--${balance.lowBalance ? 'warn' : 'accent'}`}
           >
-            {balance.balance.toLocaleString('en-BD')} SMS
+            {(balance.balance ?? 0).toLocaleString('en-BD')} SMS
             {balance.lowBalance ? ' — low' : ''}
           </span>
         ) : null}
@@ -196,19 +256,19 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
         <Skeleton />
       ) : balance ? (
         <>
-          {balance.expiringSoon.length > 0 ? (
+          {(balance.expiringSoon ?? []).length > 0 ? (
             <p className="muted-note">
               Expiring soon:{' '}
-              {balance.expiringSoon
+              {(balance.expiringSoon ?? [])
                 .map(
                   (lot) =>
-                    `${lot.smsRemaining.toLocaleString('en-BD')} on ${formatDate(lot.expiresAt)}`,
+                    `${(lot.smsRemaining ?? 0).toLocaleString('en-BD')} on ${formatDate(lot.expiresAt)}`,
                 )
                 .join(', ')}
               .
             </p>
           ) : null}
-          {balance.lots.length > 0 ? (
+          {(balance.lots ?? []).length > 0 ? (
             <div className="table-wrap">
               <table>
                 <thead>
@@ -221,11 +281,11 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {balance.lots.map((lot) => (
+                  {(balance.lots ?? []).map((lot) => (
                     <tr key={lot.id}>
-                      <td>{lot.source.toLowerCase().replace(/_/g, ' ')}</td>
-                      <td>{lot.smsTotal.toLocaleString('en-BD')}</td>
-                      <td>{lot.smsRemaining.toLocaleString('en-BD')}</td>
+                      <td>{(lot.source ?? '').toLowerCase().replace(/_/g, ' ')}</td>
+                      <td>{(lot.smsTotal ?? 0).toLocaleString('en-BD')}</td>
+                      <td>{(lot.smsRemaining ?? 0).toLocaleString('en-BD')}</td>
                       <td>
                         {lot.expiresAt ? formatDate(lot.expiresAt) : 'Never'}
                       </td>
@@ -346,7 +406,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
             </>
           ) : null}
 
-          {history.length > 0 ? (
+          {(history ?? []).length > 0 ? (
             <>
               <div className="section-divider" aria-hidden="true" />
               <h3 className="subsection-title">Recent top-ups</h3>
@@ -362,7 +422,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {history.map((topUp) => (
+                    {(history ?? []).map((topUp) => (
                       <tr key={topUp.id}>
                         <td>
                           <Link
@@ -370,11 +430,11 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                             search={{ tab: 'invoices' }}
                             className="table-link"
                           >
-                            {topUp.invoice.number}
+                            {topUp.invoice?.number ?? '—'}
                           </Link>
                         </td>
                         <td>
-                          {topUp.smsGranted.toLocaleString('en-BD')}
+                          {(topUp.smsGranted ?? 0).toLocaleString('en-BD')}
                         </td>
                         <td>{formatMoney(topUp.amountBDT, 'BDT')}</td>
                         <td><StatusBadge status={topUp.status} /></td>
@@ -391,7 +451,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
             <Pager page={historyPage} totalPages={historyMeta.totalPages} total={historyMeta.total} limit={historyMeta.limit} onPage={setHistoryPage} onLimit={() => undefined} />
           ) : null}
 
-          {balance.ledger.data.length > 0 ? (
+          {(balance.ledger?.data ?? []).length > 0 ? (
             <>
               <div className="section-divider" aria-hidden="true" />
               <h3 className="subsection-title">Recent ledger</h3>
@@ -407,14 +467,14 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {balance.ledger.data.map((row) => (
+                    {(balance.ledger?.data ?? []).map((row) => (
                       <tr key={row.id}>
                         <td>{row.kind}</td>
                         <td>
                           {row.delta > 0 ? '+' : ''}
-                          {row.delta.toLocaleString('en-BD')}
+                          {(row.delta ?? 0).toLocaleString('en-BD')}
                         </td>
-                        <td>{row.balanceAfter.toLocaleString('en-BD')}</td>
+                        <td>{(row.balanceAfter ?? 0).toLocaleString('en-BD')}</td>
                         <td>{row.note ?? row.reference ?? '—'}</td>
                         <td>{formatDateTime(row.createdAt)}</td>
                       </tr>
@@ -423,10 +483,10 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                 </table>
               </div>
               <Pager
-                page={balance.ledger.meta.page}
-                totalPages={balance.ledger.meta.totalPages}
-                total={balance.ledger.meta.total}
-                limit={balance.ledger.meta.limit}
+                page={balance.ledger?.meta?.page ?? 1}
+                totalPages={balance.ledger?.meta?.totalPages ?? 0}
+                total={balance.ledger?.meta?.total ?? 0}
+                limit={balance.ledger?.meta?.limit ?? 20}
                 onPage={setLedgerPage}
                 onLimit={(limit) => {
                   setLedgerLimit(limit);

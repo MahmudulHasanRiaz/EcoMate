@@ -3,14 +3,32 @@
 //! legs in repo.rs inside the audit-mandatory platform tx.
 
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::repo::{self, Kind};
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
+use crate::tenants::dto::{clamp_limit, clamp_page};
+
+/// Balance-card ledger paging (`?ledgerPage=&ledgerLimit=`).
+#[derive(Debug, Default, Deserialize)]
+pub struct BalanceQuery {
+    #[serde(rename = "ledgerPage")]
+    pub ledger_page: Option<String>,
+    #[serde(rename = "ledgerLimit")]
+    pub ledger_limit: Option<String>,
+}
+
+/// Top-up history paging (`?page=&limit=`).
+#[derive(Debug, Default, Deserialize)]
+pub struct PageQuery {
+    pub page: Option<String>,
+    pub limit: Option<String>,
+}
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError(HttpError::bad_request(message))
@@ -51,11 +69,16 @@ async fn tenant_balance(
     ctx: Option<Extension<OperatorContext>>,
     id: String,
     kind: Kind,
+    q: BalanceQuery,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
+    let ledger_page = clamp_page(q.ledger_page.as_deref());
+    let ledger_limit = clamp_limit(q.ledger_limit.as_deref());
     let out = state
         .read(&op, "balances.tenant", |conn| {
-            Box::pin(async move { repo::tenant_balance(conn, kind, &id).await })
+            Box::pin(async move {
+                repo::tenant_balance(conn, kind, &id, ledger_page, ledger_limit).await
+            })
         })
         .await?;
     Ok(Json(out))
@@ -66,8 +89,9 @@ pub async fn email_balance(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     Path(id): Path<String>,
+    Query(q): Query<BalanceQuery>,
 ) -> HandlerResult {
-    tenant_balance(state, ctx, id, Kind::Email).await
+    tenant_balance(state, ctx, id, Kind::Email, q).await
 }
 
 /// GET /api/tenants/{id}/sms-balance
@@ -75,8 +99,9 @@ pub async fn sms_balance(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     Path(id): Path<String>,
+    Query(q): Query<BalanceQuery>,
 ) -> HandlerResult {
-    tenant_balance(state, ctx, id, Kind::Sms).await
+    tenant_balance(state, ctx, id, Kind::Sms, q).await
 }
 
 async fn adjust(
@@ -148,11 +173,14 @@ async fn list_topups(
     ctx: Option<Extension<OperatorContext>>,
     id: String,
     kind: Kind,
+    q: PageQuery,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
+    let page = clamp_page(q.page.as_deref());
+    let limit = clamp_limit(q.limit.as_deref());
     let out = state
         .read(&op, "balances.topups", |conn| {
-            Box::pin(async move { repo::list_topups(conn, kind, &id).await })
+            Box::pin(async move { repo::list_topups(conn, kind, &id, page, limit).await })
         })
         .await?;
     Ok(Json(out))
@@ -163,8 +191,9 @@ pub async fn email_topups(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     Path(id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> HandlerResult {
-    list_topups(state, ctx, id, Kind::Email).await
+    list_topups(state, ctx, id, Kind::Email, q).await
 }
 
 /// GET /api/tenants/{id}/sms-topups
@@ -172,8 +201,9 @@ pub async fn sms_topups(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
     Path(id): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> HandlerResult {
-    list_topups(state, ctx, id, Kind::Sms).await
+    list_topups(state, ctx, id, Kind::Sms, q).await
 }
 
 async fn create_topup(

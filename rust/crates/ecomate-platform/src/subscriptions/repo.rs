@@ -414,7 +414,7 @@ pub async fn list_proofs(
     let mut wheres = vec!["p.status = $1::\"PaymentProofStatus\"".to_string()];
     if let Some(t) = tenant_id {
         binds.push(some(t));
-        wheres.push(format!("p.\"tenantId\" = ${}::text", binds.len()));
+        wheres.push(format!("p.\"tenantId\"::text = ${}::text", binds.len()));
     }
     if let Some(q) = search {
         binds.push(some(&format!("%{q}%")));
@@ -555,7 +555,7 @@ pub async fn list_invoices(
     }
     if let Some(t) = tenant_id {
         binds.push(some(t));
-        wheres.push(format!("i.\"tenantId\" = ${}::text", binds.len()));
+        wheres.push(format!("i.\"tenantId\"::text = ${}::text", binds.len()));
     }
     if let Some(q) = search {
         // Node SQL leg searches number only (service OR also has
@@ -667,7 +667,7 @@ pub async fn list_payments(
     let mut wheres: Vec<String> = Vec::new();
     if let Some(t) = tenant_id {
         binds.push(some(t));
-        wheres.push(format!("pay.\"tenantId\" = ${}::text", binds.len()));
+        wheres.push(format!("pay.\"tenantId\"::text = ${}::text", binds.len()));
     }
     if let Some(q) = search {
         binds.push(some(&format!("%{q}%")));
@@ -774,7 +774,7 @@ pub async fn list_credit_notes(
     let mut wheres: Vec<String> = Vec::new();
     if let Some(t) = tenant_id {
         binds.push(some(t));
-        wheres.push(format!("cn.\"tenantId\" = ${}::text", binds.len()));
+        wheres.push(format!("cn.\"tenantId\"::text = ${}::text", binds.len()));
     }
     if let Some(q) = search {
         binds.push(some(&format!("%{q}%")));

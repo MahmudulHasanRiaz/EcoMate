@@ -334,7 +334,7 @@ pub async fn update_status(
         .map_err(db_err)?;
     let sub: Option<(String, String)> = sqlx::query_as(
         r#"SELECT id, status::text FROM "Subscription"
-           WHERE "tenantId" = $1 FOR UPDATE"#,
+           WHERE "tenantId"::text = $1::text FOR UPDATE"#,
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -444,7 +444,7 @@ pub async fn extend_trial(
     sqlx::query(
         r#"UPDATE "Subscription" SET "trialEndsAt" = $2::timestamp,
              "currentPeriodEnd" = $2::timestamp,
-             "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE "tenantId" = $1"#,
+             "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE "tenantId"::text = $1::text"#,
     )
     .bind(id.to_string())
     .bind(wall_ms(trial_ends))
@@ -472,7 +472,7 @@ pub async fn cancel(
     }
     let sub: Option<(String, String)> = sqlx::query_as(
         r#"SELECT id, status::text FROM "Subscription"
-           WHERE "tenantId" = $1 FOR UPDATE"#,
+           WHERE "tenantId"::text = $1::text FOR UPDATE"#,
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)

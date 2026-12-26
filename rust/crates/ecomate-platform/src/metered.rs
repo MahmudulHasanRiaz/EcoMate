@@ -1061,7 +1061,7 @@ pub(crate) async fn emails_sent_in_window(
 ) -> Result<i64, ApiError> {
     let row: Option<(String,)> = sqlx::query_as(
         r#"SELECT count(*)::text FROM "EmailBalanceLedger"
-           WHERE "tenantId" = $1 AND kind = 'SEND'::"EmailLedgerKind"
+           WHERE "tenantId"::text = $1::text AND kind = 'SEND'::"EmailLedgerKind"
              AND "createdAt" >= $2::timestamp
              AND "createdAt" < $3::timestamp"#,
     )
@@ -1140,7 +1140,7 @@ pub(crate) async fn resolve_subscription_pricing(
     let override_rows = fetch_json(
         conn,
         "SELECT jsonb_build_object('key', key, 'value', value::text) \
-         FROM \"TenantPricingOverride\" WHERE \"tenantId\" = $1",
+         FROM \"TenantPricingOverride\" WHERE \"tenantId\"::text = $1::text",
         &[Some(tenant_id.clone())],
     )
     .await?;
@@ -1148,7 +1148,7 @@ pub(crate) async fn resolve_subscription_pricing(
         conn,
         "SELECT jsonb_build_object('feeKey', \"feeKey\", 'effect', effect) \
          FROM \"TenantPurchase\" \
-         WHERE \"tenantId\" = $1 AND type = 'RATE_TIER'::\"PurchaseType\" \
+         WHERE \"tenantId\"::text = $1::text AND type = 'RATE_TIER'::\"PurchaseType\" \
            AND status = 'APPLIED'::\"PurchaseStatus\" \
          ORDER BY \"appliedAt\" ASC, id ASC",
         &[Some(tenant_id)],
@@ -1361,7 +1361,7 @@ pub(crate) async fn prepare_change_plan(
                        FROM "Subscription" s
                        LEFT JOIN "PlanVersion" pv ON pv.id = s."planVersionId"
                        LEFT JOIN "Plan" p ON p.id = pv."planId"
-                       WHERE s."tenantId" = $1 LIMIT 1"#,
+                       WHERE s."tenantId"::text = $1::text LIMIT 1"#,
                 )
                 .bind(&tenant_id)
                 .fetch_optional(&mut *conn)

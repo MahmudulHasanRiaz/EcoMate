@@ -18,7 +18,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, Search } from 'lucide-react';
 import { errorMessage, readJson } from '../lib/api';
-import { ErrorNote, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { ErrorNote, InfoTip, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 type ApiFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -163,21 +163,39 @@ export function TenantDetailFeaturesSection({
     return error ? <ErrorNote message={error} /> : <Skeleton />;
   }
 
-  const overrideCount =
-    state.overrides.enabled.length + state.overrides.disabled.length;
   const onCount = state.features.filter((row) => row.effective).length;
+  const offCount = state.features.length - onCount;
 
   return (
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>Features</h2>
-          <p>
-            Every feature for this tenant, whatever the plan says. Turning a
-            feature off hides it in their admin and blocks it on the backend;
-            turning it on grants it beyond the plan. Changes reach the tenant
-            on its next registry refresh.
-          </p>
+          <h2>
+            Features
+            <InfoTip text="Every feature for this tenant, whatever the plan says. Turning a feature off hides it in their admin and blocks it on the backend; turning it on grants it beyond the plan. Changes reach the tenant on its next registry refresh." />
+          </h2>
+        </div>
+      </div>
+      <div className="td-kpis" aria-label="Features">
+        <div className="td-kpi td-kpi--1" data-tone="success">
+          <span className="td-kpi-label">Features on</span>
+          <strong>{onCount}</strong>
+          <small>{state.features.length} total</small>
+        </div>
+        <div className="td-kpi td-kpi--2">
+          <span className="td-kpi-label">Features off</span>
+          <strong>{offCount}</strong>
+          <small>{state.planName ?? '—'}</small>
+        </div>
+        <div className="td-kpi td-kpi--3" data-tone={state.overrides.enabled.length > 0 ? 'warning' : undefined}>
+          <span className="td-kpi-label">Override on</span>
+          <strong>{state.overrides.enabled.length}</strong>
+          <small>granted beyond the plan</small>
+        </div>
+        <div className="td-kpi td-kpi--4" data-tone={state.overrides.disabled.length > 0 ? 'danger' : undefined}>
+          <span className="td-kpi-label">Override off</span>
+          <strong>{state.overrides.disabled.length}</strong>
+          <small>hidden from this tenant</small>
         </div>
       </div>
       {!canWrite ? (
@@ -209,9 +227,6 @@ export function TenantDetailFeaturesSection({
           />
           Only overrides
         </label>
-        <span className="tf-count">
-          {onCount} on · {overrideCount} override{overrideCount === 1 ? '' : 's'}
-        </span>
       </div>
       {groups.length === 0 ? (
         <p className="muted-note">No features match.</p>
@@ -234,15 +249,17 @@ export function TenantDetailFeaturesSection({
                           : 'Override off'}
                       </span>
                     ) : null}
-                    <span className="tf-key mono">{row.key}</span>
-                    {row.description ? (
-                      <span className="tf-desc">{row.description}</span>
-                    ) : null}
-                    {row.dependencies.length > 0 ? (
-                      <span className="tf-deps">
-                        Needs {row.dependencies.join(', ')}
-                      </span>
-                    ) : null}
+                    <InfoTip
+                      text={[
+                        row.key,
+                        row.description,
+                        row.dependencies.length > 0
+                          ? `Needs ${row.dependencies.join(', ')}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' — ')}
+                    />
                   </div>
                   {row.override && canWrite ? (
                     <button

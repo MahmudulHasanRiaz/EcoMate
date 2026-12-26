@@ -209,7 +209,7 @@ async fn purchase_effect(
                 let existing = fetch_row(
                     conn,
                     "SELECT value FROM \"TenantLimitOverride\" \
-                     WHERE \"tenantId\" = $1 AND key = $2 LIMIT 1",
+                     WHERE \"tenantId\"::text = $1::text AND key = $2 LIMIT 1",
                     &vec![s(&tenant_id), s(key)],
                 )
                 .await?;
@@ -369,7 +369,7 @@ pub(crate) async fn apply_paid_deposit(
         conn,
         "UPDATE \"PostpaidGrant\" SET \"depositHeldAmount\" = \
          \"depositHeldAmount\" + $1::numeric, \"updatedAt\" = $2::timestamp \
-         WHERE \"tenantId\" = $3 AND metric = '*' RETURNING id",
+         WHERE \"tenantId\"::text = $3::text AND metric = '*' RETURNING id",
         &vec![s(&fmt_poisha(amount)), s(&wall_now()), s(&tenant_id)],
     )
     .await?;

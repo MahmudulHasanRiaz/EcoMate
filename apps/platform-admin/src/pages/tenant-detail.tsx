@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import {
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   Puzzle,
   Receipt,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -44,6 +45,7 @@ import {
   CollapsibleCard,
   ConfirmDialog,
   ErrorNote,
+  InfoTip,
   SearchableSelect,
   Skeleton,
   StatusBadge,
@@ -89,6 +91,16 @@ function tlsTone(status: string | null | undefined): AttentionTone | 'success' {
   if (/ACTIVE|ISSUED|VALID|READY|ENABLED|OK/.test(value)) return 'success';
   if (/PENDING|PROVISION|ISSUING|REQUESTED|CHECKING/.test(value)) return 'warning';
   return 'danger';
+}
+
+/** Activity action → badge tone: destructive red, granting green,
+ *  mutating amber, everything else neutral. */
+function actionTone(action: string): string {
+  const value = action.toUpperCase();
+  if (/DELETE|SUSPEND|CANCEL|REVOKE|FAIL|REMOVE|UNBIND|DISABLE/.test(value)) return 'danger';
+  if (/CREATE|APPROVE|ACTIVATE|RESTORE|EXTEND|GRANT|ENABLE|CONFIRM|PAID/.test(value)) return 'success';
+  if (/UPDATE|CHANGE|OVERRIDE|RESET|IMPERSONATE|REPAIR|RETRY/.test(value)) return 'warning';
+  return 'neutral';
 }
 
 type ConfirmKind =
@@ -170,6 +182,20 @@ export function TenantDetailPage() {
   const [activityState, setActivityState] = useState<
     'idle' | 'loading' | 'ready' | 'error'
   >('idle');
+  // Reload is a counter, never activityState itself: depending on the
+  // state the effect sets ('loading') self-cancelled the fetch and
+  // left the tab spinning forever.
+  const [activityReload, setActivityReload] = useState(0);
+  const [activityPage, setActivityPage] = useState(1);
+  const [activityTotal, setActivityTotal] = useState(0);
+  const [activityLoadingMore, setActivityLoadingMore] = useState(false);
+  const [activityMoreError, setActivityMoreError] = useState(false);
+  const [activityQuery, setActivityQuery] = useState('');
+  const activityLoadedFor = useRef<string | null>(null);
+  const [usageQuery, setUsageQuery] = useState('');
+  const [usageStatus, setUsageStatus] = useState<
+    'all' | 'over' | 'near' | 'healthy' | 'unlimited' | 'override'
+  >('all');
   const [addOnsLoading, setAddOnsLoading] = useState(true);
 
   useEffect(() => {
@@ -277,14 +303,21 @@ export function TenantDetailPage() {
   }, [api, tenantId, usageReload]);
 
   useEffect(() => {
-    if (tab !== 'activity' || activityState !== 'idle') return;
+    if (tab !== 'activity') return;
+    // First visit loads once per tenant; Refresh/Retry bump the
+    // reload counter. activityState is output only, never a dep.
+    if (activityLoadedFor.current === `${tenantId}:${activityReload}`) return;
     let cancelled = false;
     setActivityState('loading');
+    setActivityMoreError(false);
     api(`/audit?tenantId=${encodeURIComponent(tenantId)}&page=1&limit=30`)
       .then((response) => readJson<Page<AuditLogEntry>>(response))
       .then((result) => {
         if (cancelled) return;
+        activityLoadedFor.current = `${tenantId}:${activityReload}`;
         setActivity(result.data);
+        setActivityPage(result.meta?.page ?? 1);
+        setActivityTotal(result.meta?.total ?? result.data.length);
         setActivityState('ready');
       })
       .catch(() => {
@@ -293,7 +326,30 @@ export function TenantDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [api, tab, tenantId, activityState]);
+  }, [api, tab, tenantId, activityReload]);
+
+  async function loadMoreActivity() {
+    if (activityLoadingMore) return;
+    setActivityLoadingMore(true);
+    setActivityMoreError(false);
+    try {
+      const nextPage = activityPage + 1;
+      const response = await api(
+        `/audit?tenantId=${encodeURIComponent(tenantId)}&page=${nextPage}&limit=30`,
+      );
+      const result = await readJson<Page<AuditLogEntry>>(response);
+      setActivity((current) => {
+        const seen = new Set(current.map((entry) => entry.id));
+        return [...current, ...result.data.filter((entry) => !seen.has(entry.id))];
+      });
+      setActivityPage(result.meta?.page ?? nextPage);
+      setActivityTotal(result.meta?.total ?? activityTotal);
+    } catch {
+      setActivityMoreError(true);
+    } finally {
+      setActivityLoadingMore(false);
+    }
+  }
 
   async function runAction(
     key: string,
@@ -805,6 +861,38 @@ export function TenantDetailPage() {
   const unlimitedMetrics = (usage?.metrics ?? []).filter(
     (metric) => metric.limit === null,
   );
+  const usageFiltering = usageQuery.trim() !== '' || usageStatus !== 'all';
+  const matchesUsage = (metric: UsageMetricRow) => {
+    const query = usageQuery.trim().toLowerCase();
+    if (query && !`${metric.label} ${metric.key}`.toLowerCase().includes(query))
+      return false;
+    switch (usageStatus) {
+      case 'over': return metric.over;
+      case 'near': return metric.warning && !metric.over;
+      case 'healthy': return !metric.over && !metric.warning;
+      case 'unlimited': return metric.limit === null;
+      case 'override': return metric.override !== null;
+      default: return true;
+    }
+  };
+  const visibleCappedMetrics = cappedMetrics.filter(matchesUsage);
+  const visibleUnlimitedMetrics = unlimitedMetrics.filter(matchesUsage);
+
+  const activityNeedle = activityQuery.trim().toLowerCase();
+  const visibleActivity = activityNeedle
+    ? activity.filter((entry) =>
+        `${entry.action} ${formatStatus(entry.action)} ${entry.entity} ${entry.actor?.email ?? ''} ${entry.actorType}`
+          .toLowerCase()
+          .includes(activityNeedle),
+      )
+    : activity;
+
+  const tlsOkCount = (tenant.domains ?? []).filter(
+    (domain) => tlsTone(domain.tlsStatus) === 'success',
+  ).length;
+  const syncErrorCount = (tenant.externalStoreBindings ?? []).filter(
+    (binding) => binding.lastError,
+  ).length;
 
   const tabs = [
     ['overview', 'Overview'],
@@ -1285,12 +1373,16 @@ export function TenantDetailPage() {
           <section className="card td-attention" aria-label="Needs attention">
             <div className="card-head">
               <div>
-                <h2>{attention.length > 0 ? 'Needs attention' : 'Healthy'}</h2>
-                <p>
-                  {attention.length > 0
-                    ? 'The fastest path to what needs a decision.'
-                    : 'No open invoice, limit, sync or lifecycle warning right now.'}
-                </p>
+                <h2>
+                  {attention.length > 0 ? 'Needs attention' : 'Healthy'}
+                  <InfoTip
+                    text={
+                      attention.length > 0
+                        ? 'The fastest path to what needs a decision.'
+                        : 'No open invoice, limit, sync or lifecycle warning right now.'
+                    }
+                  />
+                </h2>
               </div>
             </div>
             {attention.length > 0 ? (
@@ -1314,11 +1406,29 @@ export function TenantDetailPage() {
             ) : (
               <p className="td-healthy">
                 <CheckCircle2 size={16} aria-hidden="true" />
-                All clear — invoices, limits, credits, TLS and sync look good.
+                All clear.
               </p>
             )}
           </section>
-      <CollapsibleCard title="Operations" description="Plan, trial and owner-access actions — audited on the platform">
+      <CollapsibleCard
+        title="Operations"
+        description="Plan, trial and owner-access actions — audited on the platform"
+        summary={
+          <>
+            <StatusBadge status={tenant.status} />
+            {currentPlanName ? (
+              <span className="badge badge--neutral">
+                {currentPlanName} {planLabel(version)}
+              </span>
+            ) : null}
+            {trialLabel ? (
+              <span className={`badge badge--${trialTone === 'danger' ? 'danger' : trialTone === 'warning' ? 'warning' : 'neutral'}`}>
+                {trialLabel}
+              </span>
+            ) : null}
+          </>
+        }
+      >
         <div className="action-grid">
           <div className="action-block">
             <h3>Change plan</h3>
@@ -1477,7 +1587,7 @@ export function TenantDetailPage() {
       <section className="detail-grid">
         <article className="card">
           <h2>Workspace</h2>
-          <dl className="facts">
+          <dl className="facts facts--tiles">
             <div>
               <dt>Status</dt>
               <dd>
@@ -1511,16 +1621,18 @@ export function TenantDetailPage() {
               <dt>Created</dt>
               <dd>{formatDateTime(tenant.createdAt)}</dd>
             </div>
-            <div>
-              <dt>Deleted</dt>
-              <dd>{formatDateTime(tenant.deletedAt)}</dd>
-            </div>
+            {tenant.deletedAt ? (
+              <div>
+                <dt>Deleted</dt>
+                <dd>{formatDateTime(tenant.deletedAt)}</dd>
+              </div>
+            ) : null}
           </dl>
         </article>
 
         <article className="card">
           <h2>Subscription</h2>
-          <dl className="facts">
+          <dl className="facts facts--tiles">
             <div>
               <dt>Plan</dt>
               <dd>{planLabel(version)}</dd>
@@ -1609,24 +1721,40 @@ export function TenantDetailPage() {
       ) : null}
       {tab === 'domains' ? (
         <>
+      <div className="td-kpis" aria-label="Domains and stores">
+        <div className="td-kpi td-kpi--1">
+          <span className="td-kpi-label">Domains</span>
+          <strong>{tenant.domains?.length ?? 0}</strong>
+          <small>{primaryDomain?.host ?? '—'}</small>
+        </div>
+        <div className="td-kpi td-kpi--2" data-tone={badTlsDomains.length > 0 ? 'warning' : 'success'}>
+          <span className="td-kpi-label">TLS healthy</span>
+          <strong>{tlsOkCount}/{tenant.domains?.length ?? 0}</strong>
+          <small>HTTPS serving</small>
+        </div>
+        <div className="td-kpi td-kpi--3" data-tone={badTlsDomains.length > 0 ? 'danger' : 'success'}>
+          <span className="td-kpi-label">TLS issues</span>
+          <strong>{badTlsDomains.length}</strong>
+          <small>{badTlsDomains[0]?.host ?? '—'}</small>
+        </div>
+        <div className="td-kpi td-kpi--4" data-tone={syncErrorCount > 0 ? 'danger' : 'success'}>
+          <span className="td-kpi-label">External stores</span>
+          <strong>{tenant.externalStoreBindings?.length ?? 0}</strong>
+          <small>{syncErrorCount > 0 ? <>{syncErrorCount} sync errors</> : 'No sync errors'}</small>
+        </div>
+      </div>
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>External Stores</h2>
-            <p>
-              Platform bindings for the tenant&apos;s connected WooCommerce,
-              Shopify, and custom-bridge stores. A binding claims the store
-              identity for this tenant — disconnect keeps it, force-unbind
-              releases it. No credentials are ever shown here.
-            </p>
+            <h2>
+              External Stores
+              <InfoTip text="Platform bindings for the tenant's connected WooCommerce, Shopify, and custom-bridge stores. A binding claims the store identity for this tenant — disconnect keeps it, force-unbind releases it. No credentials are ever shown here. Last sync and last error are reported by the tenant runtime on sync completion; they stay empty until the first sync. A pending binding that never completes expires after 10 minutes." />
+            </h2>
           </div>
         </div>
         {!tenant.externalStoreBindings ||
         tenant.externalStoreBindings.length === 0 ? (
-          <p className="muted-note">
-            No external stores bound. Bindings appear when the tenant connects
-            a store from Sales Channels.
-          </p>
+          <p className="muted-note">No external stores bound.</p>
         ) : (
           <div className="table-wrap">
             <table>
@@ -1694,11 +1822,6 @@ export function TenantDetailPage() {
             </table>
           </div>
         )}
-        <p className="muted-note usage-footnote">
-          Last sync and last error are reported by the tenant runtime on sync
-          completion; they stay empty until the first sync. A pending binding
-          that never completes expires after 10 minutes.
-        </p>
       </section>
 
         </>
@@ -1708,11 +1831,10 @@ export function TenantDetailPage() {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>Usage &amp; limits</h2>
-            <p>
-              Counters are collected from the tenant runtime. Overrides apply on
-              top of the plan and reach the tenant through its registry refresh.
-            </p>
+            <h2>
+              Usage &amp; limits
+              <InfoTip text="Counters are collected from the tenant runtime. Overrides apply on top of the plan and reach the tenant through its registry refresh. Every override change is audited. Clearing an override restores the plan value; a missing plan limit means unlimited." />
+            </h2>
           </div>
           <div className="head-actions">
             <span className="muted-note">
@@ -1786,7 +1908,42 @@ export function TenantDetailPage() {
                 </span>
               ) : null}
             </div>
-            {cappedMetrics.length > 0 ? (
+            <div className="td-toolbar">
+              <label className="td-search">
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={usageQuery}
+                  onChange={(event) => setUsageQuery(event.target.value)}
+                  placeholder="Search usage"
+                  aria-label="Search usage"
+                />
+              </label>
+              <select
+                value={usageStatus}
+                onChange={(event) =>
+                  setUsageStatus(event.target.value as typeof usageStatus)
+                }
+                aria-label="Usage status"
+              >
+                <option value="all">All statuses</option>
+                <option value="over">Over limit</option>
+                <option value="near">Near limit</option>
+                <option value="healthy">Healthy</option>
+                <option value="unlimited">Unlimited</option>
+                <option value="override">With override</option>
+              </select>
+              <span className="td-toolbar-count">
+                {visibleCappedMetrics.length + visibleUnlimitedMetrics.length}
+                {' / '}
+                {(usage?.metrics ?? []).length}
+              </span>
+            </div>
+            {visibleCappedMetrics.length === 0 &&
+            visibleUnlimitedMetrics.length === 0 ? (
+              <p className="muted-note">No usage limits match.</p>
+            ) : null}
+            {visibleCappedMetrics.length > 0 ? (
               <div className="table-wrap">
                 <table className="usage-detail-table">
                   <thead>
@@ -1799,19 +1956,23 @@ export function TenantDetailPage() {
                       <th>Consumption</th>
                     </tr>
                   </thead>
-                  <tbody>{cappedMetrics.map(renderUsageRow)}</tbody>
+                  <tbody>{visibleCappedMetrics.map(renderUsageRow)}</tbody>
                 </table>
               </div>
-            ) : (
+            ) : cappedMetrics.length === 0 && !usageFiltering ? (
               <p className="td-healthy">
                 <CheckCircle2 size={16} aria-hidden="true" />
                 Every limit on this plan is unlimited.
               </p>
-            )}
-            {unlimitedMetrics.length > 0 ? (
-              <details className="td-unlimited">
+            ) : null}
+            {visibleUnlimitedMetrics.length > 0 ? (
+              <details
+                className="td-unlimited"
+                key={usageFiltering ? 'filtering' : 'all'}
+                open={usageFiltering}
+              >
                 <summary>
-                  Unlimited limits ({unlimitedMetrics.length}) — set an
+                  Unlimited limits ({visibleUnlimitedMetrics.length}) — set an
                   override to cap one
                 </summary>
                 <div className="table-wrap">
@@ -1826,17 +1987,13 @@ export function TenantDetailPage() {
                         <th>Consumption</th>
                       </tr>
                     </thead>
-                    <tbody>{unlimitedMetrics.map(renderUsageRow)}</tbody>
+                    <tbody>{visibleUnlimitedMetrics.map(renderUsageRow)}</tbody>
                   </table>
                 </div>
               </details>
             ) : null}
           </>
         )}
-        <p className="muted-note usage-footnote">
-          Every override change is audited. Clearing an override restores the
-          plan value; a missing plan limit means unlimited.
-        </p>
       </section>
 
       <Suspense fallback={null}><TenantEmailBalanceCard tenantId={tenantId} /></Suspense>
@@ -1865,8 +2022,10 @@ export function TenantDetailPage() {
       <section className="card">
         <div className="card-head">
           <div>
-            <h2>Domains</h2>
-            <p>Main host, redirect aliases and verified custom hosts.</p>
+            <h2>
+              Domains
+              <InfoTip text="Main host, redirect aliases and verified custom hosts." />
+            </h2>
           </div>
         </div>
         {tenant.domains && tenant.domains.length > 0 ? (
@@ -1922,55 +2081,47 @@ export function TenantDetailPage() {
         <div className="card-head">
           <div>
             <h2>Billing footprint</h2>
-            <p>
-              {openInvoices.length > 0
-                ? `${formatMoney(amountDue, openInvoices[0]?.currency)} due across ${openInvoices.length} open invoice(s).`
-                : 'No open invoice in the tenant payload.'}{' '}
-              <Link to="/billing">Open billing queue</Link>
-            </p>
+          </div>
+          <div className="head-actions">
+            <Link className="button button--ghost" to="/billing">
+              Open billing queue
+            </Link>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => switchTab('addons')}
+            >
+              View add-ons
+            </button>
           </div>
         </div>
-        {/* Add-ons live in their own tab; Billing only summarises and
-            links there instead of repeating the add-on table. */}
-        <div className="td-billing-addons">
-          <span>
-            <Puzzle size={15} aria-hidden="true" />
-            Add-ons:{' '}
-            <strong className="td-sem td-sem--success">
-              {formatMoney(addOnSubtotal, 'BDT')}/month billed
-            </strong>
-            {trialAddOns.length > 0 ? (
-              <>
-                {' '}·{' '}
-                <strong className="td-sem td-sem--warning">
-                  {formatMoney(trialPipeline, 'BDT')}/month trial pipeline
-                  ({trialAddOns.length} unconfirmed)
-                </strong>
-              </>
-            ) : null}
-          </span>
-          <button
-            type="button"
-            className="button button--ghost button--sm"
-            onClick={() => switchTab('addons')}
-          >
-            View add-ons
-          </button>
-        </div>
-        <div className="metric-grid metric-grid--compact">
-          <div className="metric metric--tint-1">
-            <span className="metric-icon" aria-hidden="true">
-              <Receipt size={16} strokeWidth={2} />
-            </span>
-            <span>Invoices</span>
-            <strong>{tenant._count?.invoices ?? 0}</strong>
+        {/* Stat tiles own the numbers; add-ons live in their own tab,
+            Billing only summarises and links there. */}
+        <div className="td-kpis" aria-label="Billing footprint">
+          <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
+            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
+            <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency) : '৳0'}</strong>
+            <small>{nextBill ? `next ${formatDate(nextBill)}` : '—'}</small>
           </div>
-          <div className="metric metric--tint-2">
-            <span className="metric-icon" aria-hidden="true">
-              <Banknote size={16} strokeWidth={2} />
-            </span>
-            <span>Payments</span>
+          <div className="td-kpi td-kpi--3" data-tone={openInvoices.length > 0 ? 'warning' : 'success'}>
+            <span className="td-kpi-label"><Receipt size={14} aria-hidden="true" /> Open invoices</span>
+            <strong>{openInvoices.length}</strong>
+            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+          </div>
+          <div className="td-kpi td-kpi--1">
+            <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Payments</span>
             <strong>{tenant._count?.payments ?? 0}</strong>
+            <small>{tenant._count?.invoices ?? 0} invoices total</small>
+          </div>
+          <div className="td-kpi td-kpi--2">
+            <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Billed add-ons</span>
+            <strong>{addOnsLoading ? '…' : formatMoney(addOnSubtotal, 'BDT')}</strong>
+            <small>/month · {billedAddOns.length} attached</small>
+          </div>
+          <div className="td-kpi td-kpi--3" data-tone={trialAddOns.length > 0 ? 'warning' : 'success'}>
+            <span className="td-kpi-label"><CalendarClock size={14} aria-hidden="true" /> Trial pipeline</span>
+            <strong>{addOnsLoading ? '…' : formatMoney(trialPipeline, 'BDT')}</strong>
+            <small>/month · {trialAddOns.length} unconfirmed</small>
           </div>
         </div>
       </section>
@@ -1980,15 +2131,17 @@ export function TenantDetailPage() {
         <section className="card" aria-label="Tenant activity">
           <div className="card-head">
             <div>
-              <h2>Activity</h2>
-              <p>Audited platform actions for this tenant, newest first.</p>
+              <h2>
+                Activity
+                <InfoTip text="Audited platform actions for this tenant, newest first." />
+              </h2>
             </div>
             <div className="head-actions">
               <button
                 type="button"
                 className="button button--ghost"
                 disabled={activityState === 'loading'}
-                onClick={() => setActivityState('idle')}
+                onClick={() => setActivityReload((value) => value + 1)}
               >
                 <RefreshCw size={14} aria-hidden="true" />
                 Refresh
@@ -2013,7 +2166,7 @@ export function TenantDetailPage() {
               <button
                 type="button"
                 className="button button--ghost button--sm"
-                onClick={() => setActivityState('idle')}
+                onClick={() => setActivityReload((value) => value + 1)}
               >
                 <RefreshCw size={14} aria-hidden="true" />
                 Retry
@@ -2025,27 +2178,74 @@ export function TenantDetailPage() {
               <button
                 type="button"
                 className="button button--ghost button--sm"
-                onClick={() => setActivityState('idle')}
+                onClick={() => setActivityReload((value) => value + 1)}
               >
                 Refresh
               </button>
             </p>
           ) : (
-            <ol className="td-timeline">
-              {activity.map((entry) => (
-                <li key={entry.id}>
-                  <span className="td-timeline-dot" aria-hidden="true" />
-                  <div>
-                    <strong>{formatStatus(entry.action)}</strong>
-                    <span>
-                      {entry.actor?.email ?? entry.actorType}
-                      {entry.entity ? ` · ${formatStatus(entry.entity)}` : ''}
+            <>
+              <div className="td-toolbar">
+                <label className="td-search">
+                  <Search size={15} aria-hidden="true" />
+                  <input
+                    type="search"
+                    value={activityQuery}
+                    onChange={(event) => setActivityQuery(event.target.value)}
+                    placeholder="Search activity"
+                    aria-label="Search activity"
+                  />
+                </label>
+                <span className="td-toolbar-count">
+                  {visibleActivity.length}
+                  {' / '}
+                  {activityTotal}
+                </span>
+              </div>
+              {visibleActivity.length === 0 ? (
+                <p className="muted-note">No activity matches your search.</p>
+              ) : (
+                <ol className="td-timeline">
+                  {visibleActivity.map((entry) => (
+                    <li key={entry.id}>
+                      <span className="td-timeline-dot" aria-hidden="true" />
+                      <div className="td-timeline-main">
+                        <span className={`badge badge--${actionTone(entry.action)}`}>
+                          {formatStatus(entry.action)}
+                        </span>
+                        <span className="td-timeline-meta">
+                          {entry.actor?.email ?? entry.actorType}
+                          {entry.entity ? ` · ${formatStatus(entry.entity)}` : ''}
+                        </span>
+                      </div>
+                      <time>{formatDateTime(entry.createdAt)}</time>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {activity.length < activityTotal ? (
+                <div className="td-load-more">
+                  <button
+                    type="button"
+                    className="button button--ghost"
+                    disabled={activityLoadingMore}
+                    onClick={() => void loadMoreActivity()}
+                  >
+                    {activityLoadingMore ? 'Loading…' : 'Load more'}
+                  </button>
+                  <span className="td-toolbar-count">
+                    {activity.length}
+                    {' / '}
+                    {activityTotal}
+                  </span>
+                  {activityMoreError ? (
+                    <span className="td-sem td-sem--danger" role="alert">
+                      Activity could not be loaded.
                     </span>
-                  </div>
-                  <time>{formatDateTime(entry.createdAt)}</time>
-                </li>
-              ))}
-            </ol>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           )}
         </section>
       ) : null}

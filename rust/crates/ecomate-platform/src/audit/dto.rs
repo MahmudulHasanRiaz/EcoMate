@@ -1,7 +1,7 @@
 //! Audit pure rules (Node audit.controller.ts): export format,
 //! list filters/pagination, CSV shaping. Secret-bearing keys in
-//! before/after payloads are redacted on export only — list/detail
-//! return the stored row to READ_ROLES exactly as Node does.
+//! before/after payloads are redacted on export only — detail
+//! returns the stored row to READ_ROLES; list omits before/after.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -58,7 +58,8 @@ impl AuditQuery {
             .unwrap_or(50)
             .min(200)
     }
-    /// Tenant filter must be a uuid (column is uuid; bind ::uuid).
+    /// Tenant filter must be uuid-shaped (Node validation);
+    /// platform tenantId column is TEXT, bind compares ::text.
     pub fn tenant_uuid(&self) -> Result<Option<String>, ApiError> {
         match self
             .tenant_id

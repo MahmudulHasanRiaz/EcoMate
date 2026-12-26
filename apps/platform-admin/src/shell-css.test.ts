@@ -2,6 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+const accountMenu = readFileSync(
+  new URL('./components/account-menu.tsx', import.meta.url),
+  'utf8',
+);
+const appShell = readFileSync(
+  new URL('./components/app-shell.tsx', import.meta.url),
+  'utf8',
+);
 
 describe('console shell viewport safety', () => {
   it('uses dynamic viewport height, never 100vh, in shell surfaces', () => {
@@ -33,6 +41,22 @@ describe('console shell viewport safety', () => {
       'max-height: calc(100dvh - var(--em-topbar-height) - 16px)',
     );
   });
+  it('account widget is profile-only; platform Settings stays in the sidebar', () => {
+    expect(accountMenu).not.toContain("navigate({ to: '/settings' })");
+    expect(accountMenu).not.toContain('SettingsIcon');
+    expect(accountMenu).toContain('ProfileDialog');
+    expect(accountMenu).toContain('ChangePasswordDialog');
+    expect(appShell).toContain("{ to: '/settings', label: 'Settings'");
+  });
+
+  it('theme submenu flies inward and is not clipped by the menu', () => {
+    // Base .menu must not be a scroll box, or it clips the left fly-out.
+    expect(css).toMatch(/\.menu \{[^}]*overflow: visible;/);
+    expect(css).toContain('right: calc(100% + 4px)');
+    // Short viewports: menu scrolls, submenu expands inline instead.
+    expect(css).toContain('@media (max-height: 520px)');
+  });
+
   it('toggle excluded from generic card button rule, no undefined muted token', () => {
     expect(css).toContain(':not(.sx-toggle)');
     expect(css).not.toContain('var(--em-muted)');
