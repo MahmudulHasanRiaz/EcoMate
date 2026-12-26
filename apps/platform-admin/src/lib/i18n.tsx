@@ -5,7 +5,7 @@ const KEY = 'ecomate.platform.lang';
 // the full page-by-page dictionary (bn-dict.ts, ~4.8k entries) lazy-loads
 // only in Bangla mode and drives the DOM translation layer below.
 const SHELL_BN: Record<string, string> = {
-  Overview: 'ওভারভিউ', Inbox: 'ইনবক্স', Tenants: 'টেন্যান্ট', Leads: 'লিড', Billing: 'বিলিং', Plans: 'প্ল্যান', Features: 'ফিচার',
+  Overview: 'ওভারভিউ', Help: 'হেল্প', 'Help & tutorials': 'হেল্প ও টিউটোরিয়াল', Inbox: 'ইনবক্স', Tenants: 'টেন্যান্ট', Leads: 'লিড', Billing: 'বিলিং', Plans: 'প্ল্যান', Features: 'ফিচার',
   Pricing: 'প্রাইসিং', 'Rate cards': 'রেট কার্ড', Margin: 'মার্জিন', 'What-if': 'হোয়াট-ইফ', Approvals: 'অনুমোদন',
   Platform: 'প্ল্যাটফর্ম', Domains: 'ডোমেইন', Usage: 'ব্যবহার', Metrics: 'মেট্রিকস', 'Add-ons': 'অ্যাড-অন',
   Website: 'ওয়েবসাইট', Landing: 'ল্যান্ডিং', Media: 'মিডিয়া', 'Case studies': 'কেস স্টাডি', Blog: 'ব্লগ',

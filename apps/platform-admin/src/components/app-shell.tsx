@@ -7,6 +7,7 @@ import {
   CreditCard,
   Gauge,
   Globe,
+  HelpCircle,
   Images,
   Layers,
   LayoutDashboard,
@@ -100,6 +101,7 @@ const NAV_GROUPS: {
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
       { to: '/users', label: 'Users', icon: Users },
       { to: '/audit', label: 'Audit', icon: ScrollText },
+      { to: '/help', label: 'Help', icon: HelpCircle },
     ],
   },
 ];
@@ -427,6 +429,15 @@ export function AppShell({
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
             </button>
+            <Link
+              to="/help"
+              className="search-trigger"
+              style={{ width: 36, padding: 0, justifyContent: 'center', textDecoration: 'none' }}
+              aria-label={t('Help & tutorials')}
+              title={t('Help & tutorials')}
+            >
+              <HelpCircle size={16} strokeWidth={2} aria-hidden="true" />
+            </Link>
             <AccountMenu />
           </div>
         </div>

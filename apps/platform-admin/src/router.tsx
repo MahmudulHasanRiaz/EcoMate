@@ -57,6 +57,7 @@ const RateCardsPage = lazyPage(() => import('./pages/rate-cards'), 'RateCardsPag
 const TenantCostPage = lazyPage(() => import('./pages/tenant-cost'), 'TenantCostPage');
 const WhatIfPage = lazyPage(() => import('./pages/what-if'), 'WhatIfPage');
 const FeaturesPage = lazyPage(() => import('./pages/features'), 'FeaturesPage');
+const HelpPage = lazyPage(() => import('./pages/help'), 'HelpPage');
 const SettingsPage = lazyPage(() => import('./pages/settings'), 'SettingsPage');
 // First settings section id (sections.ts DEFAULT_SETTINGS_SECTION = [0],
 // 'branding'). Literal here so the login bundle does not pull every
@@ -480,6 +481,17 @@ const accountRoute = createRoute({
   ),
 });
 
+const helpRoute = createRoute({
+  errorComponent: ShellRouteError,
+  getParentRoute: () => rootRoute,
+  path: '/help',
+  component: () => (
+    <AppShell>
+      <HelpPage />
+    </AppShell>
+  ),
+});
+
 const acceptInviteRoute = createRoute({
   errorComponent: PlainRouteError,
   getParentRoute: () => rootRoute,
@@ -518,6 +530,7 @@ const routeTree = rootRoute.addChildren([
   usersRoute,
   auditRoute,
   accountRoute,
+  helpRoute,
 ]);
 
 export const router = createRouter({ routeTree });
