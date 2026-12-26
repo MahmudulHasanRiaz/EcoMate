@@ -58,41 +58,63 @@ where
     }
 }
 
-/// PUT /api/orders/:id/status {status} — transition gate exact
-/// (domain ORDER_TRANSITIONS); cancel/return releases reservations,
-/// Delivered deducts managed stock. COD-verify/refund-first/WS/queue
-/// legs remain (coverage doc).
+/// PUT /api/orders/:id/status {statusId, note} — admin sends
+/// statusId (legacy {status} name still accepted). Transition
+/// gate on status names (domain ORDER_TRANSITIONS); cancel/return
+/// releases reservations, Delivered deducts managed stock.
 pub async fn update_order_status(
     State(state): State<Arc<OrdersState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let to = body
+    let status_id = body
+        .get("statusId")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string);
+    let status_name = body
         .get("status")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string);
+    let note = body.get("note").and_then(Value::as_str).map(str::to_string);
+    if status_id.is_none() && status_name.is_none() {
+        return err_response_pub(
+            &HttpError::bad_request("statusId is required"),
+            "/api/orders",
+        );
+    }
     run(state.clone(), &ctx, "/api/orders", |tid| async move {
         let id = parse_id(&id, "Order")?;
         with_tenant(&state.db, tid, TxOptions::default(), |conn| {
             Box::pin(async move {
-                let (from, _pay) = rw::order_status(conn, tid, id)
+                let (_from_id, from, _pay) = rw::order_status(conn, tid, id)
                     .await?
                     .ok_or_else(|| HttpError::not_found("Order not found"))?;
+                let (to_id, to) = rw::resolve_order_status(
+                    conn,
+                    tid,
+                    status_id.as_deref(),
+                    status_name.as_deref(),
+                )
+                .await?
+                .ok_or_else(|| HttpError::bad_request("Unknown order status".to_string()))?;
                 if from != to && !can_transition(&from, &to) {
                     return Err(ApiErr(HttpError::bad_request(format!(
                         "Cannot transition order from {from} to {to}"
                     ))));
                 }
-                match to.as_str() {
-                    "Cancelled" | "Returned" | "Damaged" => {
-                        rw::release_reservations(conn, tid, id).await?;
+                if from != to {
+                    match to.as_str() {
+                        "Cancelled" | "Returned" | "Damaged" => {
+                            rw::release_reservations(conn, tid, id).await?;
+                        }
+                        "Delivered" => rw::deduct_stock(conn, tid, id).await?,
+                        _ => {}
                     }
-                    "Delivered" => rw::deduct_stock(conn, tid, id).await?,
-                    _ => {}
                 }
-                rw::apply_order_status(conn, tid, id, &from, &to).await
+                rw::apply_order_status(conn, tid, id, &to_id, &to, note.as_deref()).await
             })
         })
         .await
@@ -609,4 +631,17 @@ pub async fn evaluate_discounts(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COUPON_COLS;
+
+    #[test]
+    fn coupon_cols_persist_min_order_and_active() {
+        let keys: Vec<&str> = COUPON_COLS.iter().map(|c| c.0).collect();
+        assert!(keys.contains(&"minOrderValue"), "{keys:?}");
+        assert!(keys.contains(&"isActive"), "{keys:?}");
+        assert!(!keys.contains(&"description"), "{keys:?}");
+    }
 }

@@ -158,7 +158,7 @@ const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 /// and 64 key/value pairs in one call is 128 arguments — the
 /// query fails at plan time ("cannot pass more than 100
 /// arguments to a function") for every tenant.
-fn list_row_json() -> String {
+pub(super) fn list_row_json() -> String {
     format!(
         r#"(jsonb_build_object(
           'id', o.id, 'displayId', o."displayId",

@@ -1,7 +1,9 @@
 //! POST /api/orders orchestration (Batch 2.5 lane A, native path).
-//! Pre-tx legs mirror OrdersService.create() (autocommit customer
-//! writes survive main-tx rollback — preserved by separate txs);
-//! main tx mirrors orders-create-drizzle.repository.ts legs.
+//! Pre-tx legs are READ-ONLY (validation, blocked checks, existing
+//! customer resolution); every customer write (find-or-create,
+//! ensure profile, secondary phone link) executes inside the main
+//! order transaction, so a failed create rolls the customer back
+//! with the order instead of leaving a partial customer behind.
 //! Remaining legs (auto-discount evaluate, customization resolve,
 //! attribution snapshot, physical allocation, tracking capture,
 //! post-tx events/journal/referral/security) are listed in
@@ -82,6 +84,21 @@ pub(super) struct Prepared {
     pub(super) warnings: Vec<String>,
     pub(super) office_notes: Option<String>,
     pub(super) linked: Option<customer::LinkedUser>,
+    pub(super) customer_writes: CustomerWrites,
+}
+
+/// Customer writes deferred into the main order tx (atomicity).
+#[derive(Default)]
+pub(super) struct CustomerWrites {
+    /// (phone, name, email) find-or-create when no existing
+    /// customer resolved pre-tx; also enriches synthetic email /
+    /// primary phone link for an existing customer.
+    pub(super) find_or_create: Option<(String, String, Option<String>)>,
+    /// (guest_phone, desired_phone, name, email) ensure-profile;
+    /// customer id is dto.customer_id at tx time.
+    pub(super) ensure_profile: Option<(Option<String>, String, String, Option<String>)>,
+    /// Secondary phone to link to dto.customer_id at tx time.
+    pub(super) link_secondary: Option<String>,
 }
 
 /// Create order entry: pre-tx legs then ONE main tx.
@@ -334,21 +351,24 @@ pub async fn create_order(
                 .push("This customer account is suspended; the order was created by staff.".into());
         }
     }
-    // findOrCreateCustomer (own tx: survives main rollback).
+    // Resolve an existing customer read-only; the find-or-create
+    // WRITE is deferred into the main tx (atomic with the order).
+    let mut customer_writes = CustomerWrites::default();
     if let (Some(phone), Some(name)) = (dto.guest_phone.clone(), dto.guest_name.clone())
         && dto.customer_id.is_none()
     {
         let t = tid_s.clone();
-        let email = dto.guest_email.clone();
-        let id = pre(&db, tid, move |conn| {
+        let phone2 = phone.clone();
+        let existing = pre(&db, tid, move |conn| {
             Box::pin(async move {
-                customer::find_or_create_customer(&mut *conn, &t, &phone, &name, email.as_deref())
+                customer::resolve_existing_customer(&mut *conn, &t, &phone2)
                     .await
                     .map_err(ApiErr)
             })
         })
         .await?;
-        dto.customer_id = Some(id);
+        dto.customer_id = existing;
+        customer_writes.find_or_create = Some((phone, name, dto.guest_email.clone()));
     }
     // Linked user + ensure profile + secondary link + sweep.
     let mut linked: Option<customer::LinkedUser> = None;
@@ -387,28 +407,12 @@ pub async fn create_order(
                     })
                     .unwrap_or_else(|| "Customer".into())
             });
-            let t = tid_s.clone();
-            let gp = dto.guest_phone.clone();
             let email = dto
                 .guest_email
                 .clone()
                 .or_else(|| linked.as_ref().and_then(|l| l.email.clone()));
-            pre(&db, tid, move |conn| {
-                Box::pin(async move {
-                    customer::ensure_customer_profile(
-                        conn,
-                        &t,
-                        &cid,
-                        gp.as_deref(),
-                        &desired_phone,
-                        &name,
-                        email.as_deref(),
-                    )
-                    .await
-                    .map_err(ApiErr)
-                })
-            })
-            .await?;
+            customer_writes.ensure_profile =
+                Some((dto.guest_phone.clone(), desired_phone, name, email));
         }
     }
     if let Some(secondary) = dto.secondary_phone.clone() {
@@ -418,23 +422,31 @@ pub async fn create_order(
             .or_else(|| linked.as_ref().and_then(|l| l.phone.clone()));
         if Some(&secondary) == primary.as_ref() {
             dto.secondary_phone = None;
-        } else if let Some(cid) = dto.customer_id.clone() {
+        } else if dto.customer_id.is_some() || customer_writes.find_or_create.is_some() {
+            // Ownership pre-check read-only (guest conflict drops
+            // the secondary phone, staff conflict errors); the link
+            // WRITE itself runs inside the main tx.
             let t = tid_s.clone();
             let sec = secondary.clone();
-            let r = pre(&db, tid, move |conn| {
+            let owner = pre(&db, tid, move |conn| {
                 Box::pin(async move {
-                    customer::link_phone(&mut *conn, &t, &cid, &sec, "secondary")
+                    customer::customer_by_linked_phone(&mut *conn, &t, &sec)
                         .await
                         .map_err(ApiErr)
                 })
             })
-            .await;
-            if let Err(e) = r {
-                if e.status == 409 && !is_staff {
+            .await?;
+            match owner {
+                Some(owner) if Some(&owner) != dto.customer_id.as_ref() => {
+                    if is_staff {
+                        return Err(HttpError::conflict(
+                            "This phone number is already linked to another customer.",
+                        ));
+                    }
                     dto.secondary_phone = None;
-                } else {
-                    return Err(e);
                 }
+                Some(_) => {}
+                None => customer_writes.link_secondary = Some(secondary.clone()),
             }
         } else if dto.guest_phone.is_none() {
             let t = tid_s.clone();
@@ -548,6 +560,7 @@ pub async fn create_order(
         warnings,
         office_notes,
         linked,
+        customer_writes,
     };
     create_tx::create_in_tx(db, tid, tid_s, prepared, actor, client_ip, user_agent).await
 }

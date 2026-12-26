@@ -32,16 +32,23 @@ pub(super) async fn create_in_tx(
     db: Arc<DbPool>,
     tid: Uuid,
     tid_s: String,
-    prep: Prepared,
+    mut prep: Prepared,
     actor: OrderActor,
     client_ip: String,
     user_agent: String,
 ) -> Result<Value, HttpError> {
     let result = with_tenant(&db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            create_tx_body(&mut *conn, &tid_s, &prep, &actor, &client_ip, &user_agent)
-                .await
-                .map_err(ApiErr)
+            create_tx_body(
+                &mut *conn,
+                &tid_s,
+                &mut prep,
+                &actor,
+                &client_ip,
+                &user_agent,
+            )
+            .await
+            .map_err(ApiErr)
         })
     })
     .await;
@@ -51,11 +58,44 @@ pub(super) async fn create_in_tx(
 async fn create_tx_body(
     conn: &mut PgConnection,
     tid: &str,
-    prep: &Prepared,
+    prep: &mut Prepared,
     actor: &OrderActor,
     client_ip: &str,
     user_agent: &str,
 ) -> Result<Value, HttpError> {
+    // Leg 0: deferred customer writes, atomic with the order.
+    // A failure anywhere below rolls these back too — no partial
+    // customer survives a failed create.
+    if let Some((phone, name, email)) = &prep.customer_writes.find_or_create {
+        let id = super::create_customer::find_or_create_customer(
+            &mut *conn,
+            tid,
+            phone,
+            name,
+            email.as_deref(),
+        )
+        .await?;
+        prep.dto.customer_id = Some(id);
+    }
+    if let Some((guest_phone, desired_phone, name, email)) = &prep.customer_writes.ensure_profile
+        && let Some(cid) = prep.dto.customer_id.clone()
+    {
+        super::create_customer::ensure_customer_profile(
+            &mut *conn,
+            tid,
+            &cid,
+            guest_phone.as_deref(),
+            desired_phone,
+            name,
+            email.as_deref(),
+        )
+        .await?;
+    }
+    if let Some(secondary) = &prep.customer_writes.link_secondary
+        && let Some(cid) = prep.dto.customer_id.clone()
+    {
+        super::create_customer::link_phone(&mut *conn, tid, &cid, secondary, "secondary").await?;
+    }
     let dto = &prep.dto;
     // Leg 1: transition-actor GUCs for DB trigger.
     sqlx::query(

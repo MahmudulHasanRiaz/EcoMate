@@ -55,7 +55,7 @@ pub(super) async fn assert_not_destructive_physical(
         return Ok(());
     }
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        r#"SELECT quantity,"reservedQuantity" FROM "PhysicalInventory"
+        r#"SELECT quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
            WHERE tenant_id=$1::uuid AND "productId"=$2
              AND ($3::text IS NULL OR "variantId"=$3) AND "warehouseId"=$4
            ORDER BY id ASC FOR UPDATE"#,
@@ -127,7 +127,7 @@ pub(crate) async fn operate_managed(
         .map_err(repo::db_err)?;
     }
     let product: Option<(String, bool, Option<String>, i64, i64)> = sqlx::query_as(
-        r#"SELECT type,"manageStock","availabilityMode"::text,stock,"reservedStock"
+        r#"SELECT type::text,"manageStock","availabilityMode"::text,stock::bigint,"reservedStock"::bigint
            FROM "Product" WHERE tenant_id=$1::uuid AND id=$2"#,
     )
     .bind(t)
@@ -137,7 +137,7 @@ pub(crate) async fn operate_managed(
     .map_err(repo::db_err)?;
     let variant: Option<(i64, i64)> = match p.variant_id {
         Some(vid) => sqlx::query_as(
-            r#"SELECT stock,"reservedStock" FROM "ProductVariant"
+            r#"SELECT stock::bigint,"reservedStock"::bigint FROM "ProductVariant"
                WHERE tenant_id=$1::uuid AND id=$2"#,
         )
         .bind(t)
@@ -280,7 +280,7 @@ async fn finish_managed(
     // Current stock/reserved after the move (variant row when present).
     let (cur_stock, cur_res): (i64, i64) = match p.variant_id {
         Some(vid) => sqlx::query_as(
-            r#"SELECT stock,"reservedStock" FROM "ProductVariant"
+            r#"SELECT stock::bigint,"reservedStock"::bigint FROM "ProductVariant"
                WHERE tenant_id=$1::uuid AND id=$2"#,
         )
         .bind(t)
@@ -290,7 +290,7 @@ async fn finish_managed(
         .map_err(repo::db_err)?
         .unwrap_or((0, 0)),
         None => sqlx::query_as(
-            r#"SELECT stock,"reservedStock" FROM "Product"
+            r#"SELECT stock::bigint,"reservedStock"::bigint FROM "Product"
                WHERE tenant_id=$1::uuid AND id=$2"#,
         )
         .bind(t)

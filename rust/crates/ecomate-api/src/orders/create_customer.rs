@@ -319,3 +319,50 @@ pub(super) async fn ensure_customer_profile(
     .map_err(map_pg)?;
     Ok(())
 }
+
+/// Read-only mirror of find_or_create_customer's lookup order
+/// (linked phone -> profile phone -> legacy user phone). Lets the
+/// caller resolve an existing customer pre-tx while deferring all
+/// customer WRITES into the order transaction, so a failed order
+/// create never leaves a partially created customer behind.
+pub(super) async fn resolve_existing_customer(
+    conn: &mut PgConnection,
+    tid: &str,
+    phone: &str,
+) -> R<Option<String>> {
+    if let Some(id) = customer_by_linked_phone(&mut *conn, tid, phone).await? {
+        let exists = sqlx::query(
+            "SELECT cp.id FROM \"CustomerProfile\" cp \
+             WHERE cp.tenant_id = $1::uuid AND cp.id = $2 LIMIT 1",
+        )
+        .bind(tid)
+        .bind(&id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(internal)?;
+        if exists.is_some() {
+            return Ok(Some(id));
+        }
+    }
+    let row = sqlx::query(
+        "SELECT cp.id FROM \"CustomerProfile\" cp \
+         WHERE cp.tenant_id = $1::uuid AND cp.phone = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    if let Some(r) = row {
+        return Ok(Some(r.get("id")));
+    }
+    let legacy = sqlx::query(
+        "SELECT u.id FROM \"User\" u WHERE u.tenant_id = $1::uuid AND u.\"phoneNumber\" = $2 LIMIT 1",
+    )
+    .bind(tid)
+    .bind(phone)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(internal)?;
+    Ok(legacy.map(|r| r.get("id")))
+}

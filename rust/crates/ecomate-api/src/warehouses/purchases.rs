@@ -21,6 +21,15 @@ use uuid::Uuid;
 pub fn round2(d: Decimal) -> Decimal {
     d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
+/// Date field: empty/blank string means "not set" — binding ""
+/// into a ::timestamptz cast errors in Postgres (22007) and
+/// surfaced as PO-create 500 (same class as coupon dates).
+fn fdate(d: &Map<String, Value>, k: &str) -> Option<String> {
+    fstr(d, k)
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
 fn body(v: Value) -> Map<String, Value> {
     match v {
         Value::Object(m) => m,
@@ -178,7 +187,7 @@ pub async fn mint_number(
         now.month() as u8,
         now.day()
     );
-    let seq: i64 = sqlx::query_scalar(r#"INSERT INTO "PurchaseCounter" (tenant_id,date,seq) VALUES ($1::uuid,$2,1) ON CONFLICT (tenant_id,date) DO UPDATE SET seq="PurchaseCounter".seq+1 RETURNING seq"#)
+    let seq: i64 = sqlx::query_scalar(r#"INSERT INTO "PurchaseCounter" (tenant_id,date,seq) VALUES ($1::uuid,$2,1) ON CONFLICT (tenant_id,date) DO UPDATE SET seq="PurchaseCounter".seq+1 RETURNING seq::bigint"#)
         .bind(t).bind(&date).fetch_one(&mut *conn).await.map_err(db_err)?;
     Ok(format!("{prefix}-{date}-{seq:04}"))
 }
@@ -188,7 +197,7 @@ pub async fn recompute_status(
     id: &str,
     fallback: &str,
 ) -> Result<String, ApiError> {
-    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(r#"SELECT i.quantity,i."shortClosedQty",COALESCE(SUM(g."receivedQty"),0)::int,COALESCE(SUM(g."acceptedQty"),0)::int,COALESCE(SUM(g."rejectedQty"),0)::int FROM "PurchaseItem" i LEFT JOIN "GoodsReceiptNoteItem" g ON g."purchaseItemId"=i.id AND g.tenant_id=$1::uuid WHERE i.tenant_id=$1::uuid AND i."purchaseId"=$2 GROUP BY i.id,i.quantity,i."shortClosedQty""#)
+    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(r#"SELECT i.quantity::bigint,i."shortClosedQty"::bigint,COALESCE(SUM(g."receivedQty"),0)::bigint,COALESCE(SUM(g."acceptedQty"),0)::bigint,COALESCE(SUM(g."rejectedQty"),0)::bigint FROM "PurchaseItem" i LEFT JOIN "GoodsReceiptNoteItem" g ON g."purchaseItemId"=i.id AND g.tenant_id=$1::uuid WHERE i.tenant_id=$1::uuid AND i."purchaseId"=$2 GROUP BY i.id,i.quantity,i."shortClosedQty""#)
         .bind(t).bind(id).fetch_all(&mut *conn).await.map_err(db_err)?;
     if rows.is_empty() {
         return Ok(fallback.into());
@@ -399,7 +408,7 @@ pub async fn create_purchase(
         let po=mint_number(conn,t,"PO").await?;
         let exact:Decimal=items.iter().map(|i|i.total_bill).sum();
         let purchase_id=Uuid::new_v4().to_string();
-        let r:(Value,)=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&purchase_id).bind(&supplier_id).bind(&po).bind(fstr(&d,"orderDate").flatten()).bind(fstr(&d,"expectedDate").flatten()).bind(round2(exact).normalize().to_string()).bind(&notes).fetch_one(&mut *conn).await.map_err(db_err)?;
+        let r:(Value,)=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&purchase_id).bind(&supplier_id).bind(&po).bind(fdate(&d,"orderDate")).bind(fdate(&d,"expectedDate")).bind(round2(exact).normalize().to_string()).bind(&notes).fetch_one(&mut *conn).await.map_err(db_err)?;
         let inserted=insert_items(conn,t,&purchase_id,&items).await?;
         insert_event(conn,t,&purchase_id,"created",&format!("Purchase order {po} created ({} item(s), ৳{})",items.len(),exact.normalize()),json!({"items":items.len(),"subtotal":serde_json::from_str::<Value>(&exact.normalize().to_string()).unwrap_or_default()}),None).await?;
         let sup_sql=format!(r#"SELECT {} AS j FROM "Supplier" s WHERE s.tenant_id=$1::uuid AND s.id=$2"#,supplier_json());
@@ -453,7 +462,7 @@ pub async fn update_purchase(
         }
         let subtotal=if items_present{Some(round2(items.iter().map(|i|i.total_bill).sum::<Decimal>()).normalize().to_string())}else{None};
         let sql=format!(r#"UPDATE "Purchase" AS pu SET "supplierId"=CASE WHEN $3 THEN $4 ELSE "supplierId" END,"orderDate"=CASE WHEN $5 THEN ($6::timestamptz AT TIME ZONE 'UTC') ELSE "orderDate" END,"expectedDate"=CASE WHEN $7 THEN ($8::timestamptz AT TIME ZONE 'UTC') ELSE "expectedDate" END,notes=CASE WHEN $9 THEN $10 ELSE notes END,subtotal=COALESCE($11::numeric,subtotal),total=COALESCE($11::numeric,total),status=CASE WHEN $12 THEN 'ordered'::"PurchaseStatus" ELSE status END,"updatedAt"=(now() AT TIME ZONE 'UTC') WHERE pu.tenant_id=$1::uuid AND pu.id=$2 RETURNING {} AS j"#,purchase_json("pu"));
-        let r:Option<(Value,)>=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&id).bind(d.contains_key("supplierId")).bind(fstr(&d,"supplierId").flatten()).bind(d.contains_key("orderDate")).bind(fstr(&d,"orderDate").flatten()).bind(d.contains_key("expectedDate")).bind(fstr(&d,"expectedDate").flatten()).bind(d.contains_key("notes")).bind(fstr(&d,"notes").flatten()).bind(&subtotal).bind(items_present).fetch_optional(&mut *conn).await.map_err(db_err)?;
+        let r:Option<(Value,)>=sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(t).bind(&id).bind(d.contains_key("supplierId")).bind(fstr(&d,"supplierId").flatten()).bind(d.contains_key("orderDate")).bind(fdate(&d,"orderDate")).bind(d.contains_key("expectedDate")).bind(fdate(&d,"expectedDate")).bind(d.contains_key("notes")).bind(fstr(&d,"notes").flatten()).bind(&subtotal).bind(items_present).fetch_optional(&mut *conn).await.map_err(db_err)?;
         let Some((mut out,))=r else{return Err(ApiError::not_found(format!("Purchase with ID {id} not found")));};
         insert_event(conn,t,&id,"updated","Purchase order updated",json!({}),None).await?;
         let extra_sql=format!(r#"SELECT jsonb_build_object('supplier',{},'items',COALESCE((SELECT jsonb_agg({} ORDER BY i.id ASC) FROM "PurchaseItem" i WHERE i.tenant_id=$1::uuid AND i."purchaseId"=pu.id),'[]'::jsonb),'grns',COALESCE((SELECT jsonb_agg({} ORDER BY g.id ASC) FROM "GoodsReceiptNote" g WHERE g.tenant_id=$1::uuid AND g."purchaseId"=pu.id),'[]'::jsonb)) AS j FROM "Purchase" pu WHERE pu.tenant_id=$1::uuid AND pu.id=$2"#,supplier_of(),item_json("i"),grn_json("g"));
@@ -590,4 +599,22 @@ pub async fn cancel_purchase(
         find_one_in_tx(conn,t,&id).await?.ok_or_else(||ApiError::not_found(format!("Purchase with ID {id} not found")))
     })).await?;
     Ok(Json(add_summary(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fdate;
+    use serde_json::{Map, json};
+
+    #[test]
+    fn empty_date_is_unset_not_cast_error() {
+        let mut d = Map::new();
+        d.insert("orderDate".into(), json!(""));
+        d.insert("expectedDate".into(), json!("  "));
+        assert_eq!(fdate(&d, "orderDate"), None);
+        assert_eq!(fdate(&d, "expectedDate"), None);
+        d.insert("orderDate".into(), json!("2026-12-27"));
+        assert_eq!(fdate(&d, "orderDate").as_deref(), Some("2026-12-27"));
+        assert_eq!(fdate(&d, "missing"), None);
+    }
 }

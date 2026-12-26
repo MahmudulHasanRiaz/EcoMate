@@ -104,7 +104,7 @@ async fn adjust_in_tx(
     if let Some(vid) = &input.variant_id {
         #[allow(clippy::type_complexity)]
         let row: Option<(String, String, i64, i64, String, String)> = sqlx::query_as(
-            r#"SELECT v.id,v.sku,v.stock,v."reservedStock",v."productId",p.name
+            r#"SELECT v.id,COALESCE(v.sku,''),v.stock::bigint,v."reservedStock"::bigint,v."productId",p.name
                FROM "ProductVariant" v
                JOIN "Product" p ON p.id=v."productId" AND p.tenant_id=$1::uuid
                WHERE v.tenant_id=$1::uuid AND v.id=$2 LIMIT 1"#,
@@ -159,7 +159,7 @@ async fn adjust_in_tx(
     };
     #[allow(clippy::type_complexity)]
     let row: Option<(String, String, Option<String>, String, bool, i64, i64)> = sqlx::query_as(
-        r#"SELECT id,name,sku,type,"manageStock",stock,"reservedStock"
+        r#"SELECT id,name,sku,type::text,"manageStock",stock::bigint,"reservedStock"::bigint
                FROM "Product" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
     )
     .bind(t)
@@ -215,7 +215,7 @@ async fn adjust_in_tx(
     )
     .await?;
     let after: (String, String, i64, Option<String>) = sqlx::query_as(
-        r#"SELECT id,name,stock AS "managedStockQuantity",sku FROM "Product"
+        r#"SELECT id,name,stock::bigint AS "managedStockQuantity",sku FROM "Product"
            WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
     )
     .bind(t)
@@ -256,8 +256,8 @@ async fn adjust_combo(
         Option<i64>,
         Option<i64>,
     )> = sqlx::query_as(
-        r#"SELECT ci."productId",ci."variantId",ci.quantity,p.name,p."manageStock",
-                  p.stock,p."reservedStock",v.sku,v.stock,v."reservedStock"
+        r#"SELECT ci."productId",ci."variantId",ci.quantity::bigint,p.name,p."manageStock",
+                  p.stock::bigint,p."reservedStock"::bigint,v.sku,v.stock::bigint,v."reservedStock"::bigint
            FROM "ComboItem" ci
            JOIN "Product" p ON p.id=ci."productId" AND p.tenant_id=$1::uuid
            LEFT JOIN "ProductVariant" v ON v.id=ci."variantId" AND v.tenant_id=$1::uuid

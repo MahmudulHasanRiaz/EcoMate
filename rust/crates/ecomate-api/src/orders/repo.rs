@@ -5,49 +5,42 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
-/// Real "Order" columns (Node gate-a DDL): displayId (no
-/// orderNumber), statusId (no status), paymentOptionType enum
-/// (no paymentMethod). Selecting a nonexistent column 500s both
-/// list and detail. Enum columns cast ::text like orders_extra.
-const ORDER_COLUMNS: &str = "o.id, o.\"displayId\", o.\"statusId\", o.subtotal::text AS subtotal, \
-    o.discount::text AS discount, o.\"autoDiscount\"::text AS \"autoDiscount\", \
-    o.\"shippingCost\"::text AS \"shippingCost\", o.total::text AS total, \
-    o.\"paymentOptionType\"::text AS \"paymentOptionType\", \
-    o.\"paymentStatus\"::text AS \"paymentStatus\", o.\"guestName\", o.\"guestPhone\"";
-
-fn order_json(row: &sqlx::postgres::PgRow) -> Value {
-    json!({
-        "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "displayId": row.try_get::<Option<String>, _>("displayId").ok().flatten(),
-        "statusId": row.try_get::<Option<String>, _>("statusId").ok().flatten(),
-        "subtotal": row.try_get::<Option<String>, _>("subtotal").ok().flatten(),
-        "discount": row.try_get::<Option<String>, _>("discount").ok().flatten(),
-        "autoDiscount": row.try_get::<Option<String>, _>("autoDiscount").ok().flatten(),
-        "shippingCost": row.try_get::<Option<String>, _>("shippingCost").ok().flatten(),
-        "total": row.try_get::<Option<String>, _>("total").ok().flatten(),
-        "paymentOptionType": row.try_get::<Option<String>, _>("paymentOptionType").ok().flatten(),
-        "paymentStatus": row.try_get::<Option<String>, _>("paymentStatus").ok().flatten(),
-        "guestName": row.try_get::<Option<String>, _>("guestName").ok().flatten(),
-        "guestPhone": row.try_get::<Option<String>, _>("guestPhone").ok().flatten(),
-    })
-}
-
-/// One order by id within tenant.
+/// One order by id within tenant, in the SAME rich shape as the
+/// list row (status object, items, payments, dispatches, dates,
+/// shippingCharge). The previous 12-column subset left the detail
+/// page/print invoice with Invalid Date / NaN / empty items even
+/// when the query itself succeeded.
 pub async fn get_order(
     conn: &mut PgConnection,
     tenant_id: &str,
     id: &str,
 ) -> Result<Value, HttpError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ORDER_COLUMNS} FROM \"Order\" o \
-         WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1"
-    )))
-    .bind(tenant_id)
-    .bind(id)
-    .fetch_optional(conn)
-    .await
-    .map_err(|_| HttpError::internal())?;
-    row.map(|r| order_json(&r))
+    let sql = format!(
+        "SELECT {} AS j FROM \"Order\" o \
+         LEFT JOIN \"OrderStatus\" st \
+           ON st.tenant_id = $1::uuid AND st.id = o.\"statusId\" \
+         LEFT JOIN \"User\" u \
+           ON u.tenant_id = $1::uuid AND u.id = o.\"assignedToId\" \
+         LEFT JOIN \"OrderEditLock\" el \
+           ON el.tenant_id = $1::uuid AND el.\"orderId\" = o.id \
+         LEFT JOIN \"User\" lu \
+           ON lu.tenant_id = $1::uuid AND lu.id = el.\"userId\" \
+         WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1",
+        super::repo_list::list_row_json()
+    );
+    let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "order detail query failed");
+            HttpError::internal()
+        })?;
+    let now_iso = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    row.map(|r| super::repo_list::transform_list_row(r, &now_iso))
         .ok_or_else(|| HttpError::not_found("Order not found"))
 }
 
@@ -126,27 +119,21 @@ pub async fn list_customers(
 
 #[cfg(test)]
 mod tests {
-    use super::ORDER_COLUMNS;
-
     #[test]
-    fn order_columns_are_real_order_columns() {
-        for col in [
-            r#"o."displayId""#,
-            r#"o."statusId""#,
-            r#"o."paymentOptionType"::text"#,
-            r#"o."paymentStatus"::text"#,
-            r#"o."shippingCost"::text"#,
+    fn detail_shape_carries_dates_items_and_shipping() {
+        let j = super::super::repo_list::list_row_json();
+        for key in [
+            "'createdAt'",
+            "'items'",
+            "'shippingCharge'",
+            "'status'",
+            "'payments'",
+            "'dispatches'",
+            "'timeline'",
         ] {
-            assert!(
-                ORDER_COLUMNS.contains(col),
-                "missing {col}: {ORDER_COLUMNS}"
-            );
+            assert!(j.contains(key), "detail shape missing {key}");
         }
-        for gone in [r#""orderNumber""#, "o.status,", r#""paymentMethod""#] {
-            assert!(
-                !ORDER_COLUMNS.contains(gone),
-                "nonexistent {gone}: {ORDER_COLUMNS}"
-            );
-        }
+        assert!(!j.contains("orderNumber"));
+        assert!(!j.contains("paymentMethod"));
     }
 }
