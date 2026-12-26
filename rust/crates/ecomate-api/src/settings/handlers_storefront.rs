@@ -441,4 +441,59 @@ mod tests {
         assert_eq!(canonical_origin("https://localhost"), "");
         assert_eq!(canonical_origin("https://shop.example.org:8443"), "");
     }
+    #[test]
+    fn saved_canonical_wins_over_main_host() {
+        // Regression: mainHost (primary TenantDomain, present for
+        // every SaaS tenant) outranked the saved canonical_domain,
+        // so the settings field differed from the in-effect domain
+        // and saving was a silent no-op. Node order: saved first,
+        // detected domain only when unset.
+        let mut map = Map2::new();
+        map.insert("canonical_domain".into(), "https://shop.example.org".into());
+        assert_eq!(
+            resolve_canonical(&map, Some("tenant.faah.net")),
+            "https://shop.example.org"
+        );
+        // Unset saved value: mainHost is the detected fallback.
+        assert_eq!(
+            resolve_canonical(&Map2::new(), Some("tenant.faah.net")),
+            "https://tenant.faah.net"
+        );
+        // Invalid legacy saved value: falls back, never poisons.
+        map.insert("canonical_domain".into(), "http://shop.example.org".into());
+        assert_eq!(
+            resolve_canonical(&map, Some("tenant.faah.net")),
+            "https://tenant.faah.net"
+        );
+    }
+    #[test]
+    fn validate_canonical_domain_node_parity() {
+        assert_eq!(validate_canonical_domain("").unwrap(), "");
+        assert_eq!(validate_canonical_domain("  ").unwrap(), "");
+        assert_eq!(
+            validate_canonical_domain("https://Shop.Example.org/").unwrap(),
+            "https://shop.example.org"
+        );
+        assert_eq!(
+            validate_canonical_domain("https://shop.example.org:443").unwrap(),
+            "https://shop.example.org"
+        );
+        assert_eq!(
+            validate_canonical_domain("http://shop.example.org").unwrap_err(),
+            "canonical_domain must use https:// (got http://shop.example.org)"
+        );
+        assert_eq!(
+            validate_canonical_domain("https://shop.example.org:8443").unwrap_err(),
+            "canonical_domain must not include a port (got :8443)"
+        );
+        assert_eq!(
+            validate_canonical_domain("shop.example.org").unwrap_err(),
+            "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd"
+        );
+        assert!(validate_canonical_domain("https://example.com").is_err());
+        assert!(validate_canonical_domain("https://demo.example.com").is_err());
+        assert!(validate_canonical_domain("https://user:pw@shop.example.org").is_err());
+        assert!(validate_canonical_domain("https://localhost").is_err());
+        assert!(validate_canonical_domain("https://192.168.1.5").is_err());
+    }
 }

@@ -174,6 +174,8 @@ pub struct TenantRecord {
     pub is_system: bool,
     pub features: Option<Vec<String>>,
     pub subscription_status: Option<String>,
+    /// Registry `plan.name` (Node record.planName); None = no plan.
+    pub plan_name: Option<String>,
     pub grace_ends_at_ms: Option<i64>,
     pub valid_until_ms: Option<i64>,
     pub blocked_areas: Vec<String>,

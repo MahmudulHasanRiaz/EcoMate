@@ -174,9 +174,18 @@ fn parse_record(v: &Value) -> Option<TenantRecord> {
             .get("graceEndsAt")
             .and_then(Value::as_str)
             .and_then(iso_to_ms),
-        // validUntil source field is still unpinned
-        // (TENANT-RESOLUTION.md §7); left None, never guessed.
-        valid_until_ms: None,
+        plan_name: v
+            .pointer("/plan/name")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        // Node registry-sync validUntil: subscription
+        // currentPeriodEnd ?? tenant trialEndsAt ?? graceEndsAt.
+        valid_until_ms: v
+            .pointer("/subscription/currentPeriodEnd")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("trialEndsAt").and_then(Value::as_str))
+            .or_else(|| v.get("graceEndsAt").and_then(Value::as_str))
+            .and_then(iso_to_ms),
         blocked_areas: strings("blockedAreas"),
         limits: parse_limits(v),
         quota: parse_quota(v),
@@ -244,7 +253,7 @@ mod tests {
             "hosts": ["zammam.example.com"],
             "mainHost": "zammam.example.com",
             "redirectHosts": [],
-            "subscription": {"status": "ACTIVE"},
+            "subscription": {"status": "ACTIVE", "currentPeriodEnd": "2027-02-01T00:00:00Z"},
             "plan": {"name": "Advanced", "features": ["storefront", "admin_orders"],
                      "limits": {"products": 500.9, "warehouses": -1, "staff_users": "x"}},
             "blockedAreas": [],
@@ -260,6 +269,8 @@ mod tests {
             Some(&["storefront".to_string(), "admin_orders".to_string()][..])
         );
         assert_eq!(r.grace_ends_at_ms, Some(1_798_761_600_000));
+        assert_eq!(r.plan_name.as_deref(), Some("Advanced"));
+        assert_eq!(r.valid_until_ms, Some(1_801_440_000_000));
         // coerceLimit: floored finite non-negative only; -1 and
         // non-number drop to unlimited.
         assert_eq!(r.limit("products"), Some(500));

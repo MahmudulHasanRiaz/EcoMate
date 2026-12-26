@@ -176,6 +176,13 @@ pub fn shape_product(p: &mut Value) {
 
 /// Product list SQL. $4 categoryId binds as text: tenant ids are
 /// text columns, and `text = uuid` has no operator in Postgres.
+/// $9 status mirrors Node buildWhere: 'draft'/'active' filter
+/// exactly, anything else (incl. absent — the public list) hides
+/// drafts (`status <> 'draft'`). Without this, drafts leaked into
+/// the public total (staging: public 26 vs admin Active 22).
+/// Dashboard totalProducts is a different definition in both
+/// stacks (`isActive = true`, deactivated excluded), so it can
+/// legitimately sit below the Active-tab count.
 fn list_products_sql(order_col: &str, dir: &str) -> String {
     format!(
         r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
@@ -189,7 +196,9 @@ fn list_products_sql(order_col: &str, dir: &str) -> String {
              AND ($6::numeric IS NULL OR p."effectivePrice" <= $6)
              AND ($7::bool IS NULL OR p."isActive" = $7)
              AND ($8::bool IS NULL OR p."isFeatured" = $8)
-             AND ($9::text IS NULL OR p.status = $9)
+             AND (CASE WHEN $9::text IN ('draft', 'active')
+                       THEN p.status = $9
+                       ELSE p.status <> 'draft' END)
              AND ($10::text[] IS NULL OR p.id::text = ANY($10))
              AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "Brand" b
                     WHERE b.id = p."brandId" AND b.tenant_id = p.tenant_id
@@ -206,6 +215,23 @@ mod tests {
         SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql, list_products_sql,
         product_by_id_sql, sku_available_sql,
     };
+
+    /// Node buildWhere: drafts hidden from every listing unless
+    /// status='draft' is explicit; absent/other status must not
+    /// fall through to "all rows" (public list leaked drafts).
+    #[test]
+    fn list_hides_drafts_by_default_like_node() {
+        let sql = list_products_sql("p.\"createdAt\"", "DESC");
+        assert!(
+            sql.contains("WHEN $9::text IN ('draft', 'active')"),
+            "{sql}"
+        );
+        assert!(sql.contains("ELSE p.status <> 'draft' END"), "{sql}");
+        assert!(
+            !sql.contains("($9::text IS NULL OR p.status = $9)"),
+            "{sql}"
+        );
+    }
 
     #[test]
     fn category_filter_binds_text_not_uuid() {

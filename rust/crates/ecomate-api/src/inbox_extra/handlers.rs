@@ -113,6 +113,7 @@ pub fn tenant_ctx(tenant_id: Uuid, slug: &str, is_system: bool) -> Arc<TenantCon
             is_system,
             features: None,
             subscription_status: None,
+            plan_name: None,
             grace_ends_at_ms: None,
             valid_until_ms: None,
             blocked_areas: Vec::new(),

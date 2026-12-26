@@ -108,16 +108,101 @@ pub(super) fn canonical_origin(raw: &str) -> String {
     }
     format!("https://{host_l}")
 }
+/// Node validateCanonicalDomain: strict validation +
+/// normalisation on save (trailing slash stripped, host
+/// lowercased, default :443 dropped); "" clears. Precise 400
+/// reasons mirror Node so the admin card can show them. A value
+/// accepted here always round-trips through canonical_origin, so
+/// the saved field and the in-effect domain cannot diverge.
+pub(super) fn validate_canonical_domain(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    let value = value.strip_suffix('/').unwrap_or(value);
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let invalid =
+        || "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd".to_string();
+    if value.chars().any(char::is_whitespace) {
+        return Err(invalid());
+    }
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err(invalid());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if scheme != "https" {
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        return Err(format!(
+            "canonical_domain must use https:// (got {scheme}://{host})"
+        ));
+    }
+    if authority.is_empty() {
+        return Err(invalid());
+    }
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let (host, port) = if let Some(end) = hostport.find(']') {
+        match hostport[end + 1..].strip_prefix(':') {
+            Some(p) => (&hostport[..=end], Some(p)),
+            None if hostport.len() == end + 1 => (hostport, None),
+            None => return Err(invalid()),
+        }
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (hostport, None)
+    };
+    if let Some(p) = port {
+        // Node URL drops the default :443; any other port fails.
+        if p.parse::<u32>().map_err(|_| invalid())? != 443 {
+            return Err(format!(
+                "canonical_domain must not include a port (got :{p})"
+            ));
+        }
+    }
+    if host.is_empty() {
+        return Err("canonical_domain must include a domain, e.g. https://demo.ecomate.bd".into());
+    }
+    let host_l = host.to_lowercase();
+    if host_l == "example.com" || host_l.ends_with(".example.com") {
+        return Err(
+            "canonical_domain must not be example.com — save the store\u{2019}s real public domain"
+                .into(),
+        );
+    }
+    if userinfo.is_some() {
+        return Err("canonical_domain must not include a username or password".into());
+    }
+    if is_internal_host(&host_l) {
+        return Err(format!(
+            "canonical_domain must be a public domain, not an internal host (got {host_l})"
+        ));
+    }
+    let origin = format!("https://{host_l}");
+    if canonical_origin(&origin) != origin {
+        return Err(invalid());
+    }
+    Ok(origin)
+}
+/// Effective canonical domain (Node resolveCanonicalDomain):
+/// the saved `canonical_domain` first — saving pins it and wins
+/// over detection; when unset/invalid, the tenant's primary
+/// TenantDomain host (registry mainHost, the SaaS equivalent of
+/// Node's CLIENT_DOMAIN derive), then CLIENT_DOMAIN. mainHost
+/// must NOT outrank the saved value: every SaaS tenant has a
+/// primary domain row, so that order made the settings field a
+/// silent no-op and diverged from the in-effect domain.
 pub(super) fn resolve_canonical(map: &Map2, main_host: Option<&str>) -> String {
+    let saved = canonical_origin(get(map, "canonical_domain"));
+    if !saved.is_empty() {
+        return saved;
+    }
     if let Some(mh) = main_host {
         let main = canonical_origin(&format!("https://{mh}"));
         if !main.is_empty() {
             return main;
         }
-    }
-    let saved = canonical_origin(get(map, "canonical_domain"));
-    if !saved.is_empty() {
-        return saved;
     }
     let client = std::env::var("CLIENT_DOMAIN").unwrap_or_default();
     let client = client.trim();

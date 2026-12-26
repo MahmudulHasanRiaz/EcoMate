@@ -1,7 +1,7 @@
 //! Entitlements handlers. Snapshot legs read TenantContext.record
-//! (features/limits/quota/blockedAreas); fields the record does
-//! not carry (planName, trustedPostpaid object, full snapshot)
-//! are named gaps in COVERAGE.md, never invented. Internal legs:
+//! (features/limits/quota/blockedAreas/planName/validUntil);
+//! fields the record does not carry (trustedPostpaid object,
+//! full snapshot) are named gaps in COVERAGE.md, never invented. Internal legs:
 //! PlatformServiceTokenGuard fail-closed (env token timing-safe +
 //! no forwarded headers + private peer). Refresh wakes the
 //! registry poller (the same sync the 60s poll runs), awaits the
@@ -106,16 +106,17 @@ pub async fn me(
             })
         }
     };
-    // Snapshot fields available on TenantRecord; Node getSnapshot()
-    // full shape (plan/effectivePricing/subscription dates) is not
-    // carried by the record — gap, COVERAGE.md.
+    // Node getSnapshot() fields the record carries; plan object /
+    // effectivePricing are not carried — gap, COVERAGE.md.
     Ok(Json(json!({
         "id": record.id,
         "slug": record.slug,
         "name": record.name,
         "status": record.status,
         "isSystem": record.is_system,
-        "planName": Value::Null,
+        "planName": record.plan_name,
+        "validUntil": record.valid_until_ms.map(|ms| repo::rfc3339(ms / 1000)),
+        "graceEndsAt": record.grace_ends_at_ms.map(|ms| repo::rfc3339(ms / 1000)),
         "features": features(&record, is_system),
         "limits": limits_obj(&record),
         "blockedAreas": record.blocked_areas,
@@ -131,8 +132,7 @@ pub async fn me(
 pub async fn public(ctx: Option<Extension<TenantContext>>) -> HandlerResult {
     let (_, record, is_system) = ctx_record(&ctx)?;
     Ok(Json(json!({
-        // planName not carried by TenantRecord (gap).
-        "planName": Value::Null,
+        "planName": record.plan_name,
         "features": features(&record, is_system),
         "accessState": access_state_str(&record, is_system),
     })))

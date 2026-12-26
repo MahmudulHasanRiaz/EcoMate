@@ -2,6 +2,7 @@
 //! presence-only reads, write-only secret writes, cipher seam for
 //! AES-256-GCM legs (None = honest 501, never plaintext).
 use super::dto::*;
+use super::handlers_storefront_helpers::validate_canonical_domain;
 use super::repo;
 use crate::guard::{AuthUser, UserRole, can_use};
 use crate::tenant_middleware::TenantContext;
@@ -198,6 +199,13 @@ pub async fn set_key(
         .to_string();
     if value == "null" || value == "undefined" {
         value = String::new();
+    }
+    // Node parity: strict validation + normalisation on save, so
+    // the stored field always equals the in-effect domain (an
+    // unvalidated raw value could be silently ignored by
+    // resolve_canonical while the card claimed "(saved)").
+    if key == "canonical_domain" {
+        value = validate_canonical_domain(&value).map_err(ApiError::bad)?;
     }
     // Turning an offline-conversion switch OFF stays allowed
     // without the micro (downgrade path, source-policy parity);
