@@ -16,7 +16,6 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { useHeaderSlot } from '@/components/layout/use-header-slot'
 import {
   formatDuration,
   formatTime,
@@ -26,7 +25,7 @@ import {
 import {
   useMyAttendanceActionMutation,
   useMyAttendanceTodayQuery,
-  useAttendanceClockApplicability,
+  useMyHrProfileQuery,
   type MyAttendanceAction,
 } from '../hooks'
 
@@ -41,7 +40,7 @@ const STATE_TONE: Record<DayStateValue, string> = {
   on_break:
     'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
   checked_out:
-    'bg-rose-500/10 text-rose-600/80 dark:text-rose-300/80 border-rose-500/20',
+    'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
 }
 
 const STATE_DOT: Record<DayStateValue, string> = {
@@ -49,7 +48,7 @@ const STATE_DOT: Record<DayStateValue, string> = {
   before_work: 'bg-muted-foreground/50',
   working: 'bg-emerald-500',
   on_break: 'bg-amber-500',
-  checked_out: 'bg-rose-400/70',
+  checked_out: 'bg-sky-500',
 }
 
 const STATE_LABEL: Record<DayStateValue, string> = {
@@ -89,16 +88,12 @@ const ACTION_META: Record<
   checkOut: { label: 'Check Out', icon: LogOut, variant: 'outline' },
 }
 
-function useNow() {
+function useDhakaClock() {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(id)
   }, [])
-  return now
-}
-
-function formatWallClock(now: Date) {
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Dhaka',
     hour: '2-digit',
@@ -107,50 +102,49 @@ function formatWallClock(now: Date) {
   }).format(now)
 }
 
-/** Elapsed as H:MM:SS — always the same shape so the pill never jumps. */
-function formatElapsed(totalSeconds: number) {
-  const t = Math.max(0, Math.floor(totalSeconds))
-  const h = Math.floor(t / 3600)
-  const m = Math.floor((t % 3600) / 60)
-  const sec = t % 60
-  return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
-}
-
-function ClockSkeleton() {
-  return (
-    <div
-      data-attendance-clock-skeleton
-      aria-hidden='true'
-      className='h-8 w-[5.25rem] shrink-0 animate-pulse rounded-[12px] border border-border/50 bg-muted/80'
-    />
-  )
+function useHeaderSlot(): HTMLElement | null {
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    // The <Header> that owns the placeholder mounts with the current route, so
+    // the lookup has to re-run after every navigation — not just on mount.
+    const id = setInterval(() => {
+      setSlot((prev) => {
+        if (prev?.isConnected) return prev
+        return document.querySelector<HTMLElement>('[data-attendance-clock-slot]')
+      })
+    }, 250)
+    return () => clearInterval(id)
+  }, [])
+  return slot
 }
 
 function ClockBody() {
-  // Applicability = HR entitlement + linked Employee profile + app
-  // attendance allowed (shared with the account placement, so the two
-  // can never disagree). NOT gated on `permissions`: a staff member with
-  // no access preset legitimately has an empty permission list, yet is
-  // exactly who this widget exists for.
+  // Gate on the employee link alone, NOT on `permissions`: a staff member with
+  // no access preset legitimately has an empty permission list, yet is exactly
+  // who this widget exists for. The /hr/my endpoints are role-guarded
+  // server-side, and a 404 from the profile probe means "not an employee".
   const signedIn = useAuthStore((s) => s.auth.isSignedIn)
-  const { applicable, employee } = useAttendanceClockApplicability()
-  const isEmployee = employee !== null
+  const profile = useMyHrProfileQuery(signedIn)
+  const isEmployee = profile.data !== null && profile.isSuccess
 
   const today = useMyAttendanceTodayQuery(isEmployee)
   const mutate = useMyAttendanceActionMutation()
-  const now = useNow()
-  const clock = formatWallClock(now)
+  const clock = useDhakaClock()
 
   const day: MyDayState | undefined = today.data
-  const state: DayStateValue = day?.state ?? 'none'
+  // Never index the label/tone maps with an unrecognised state string: a
+  // backend value outside DayStateValue (e.g. the old Rust
+  // "not_checked_in") rendered a blank chip — "Attendance: undefined".
+  const state: DayStateValue =
+    day?.state && STATE_LABEL[day.state] ? day.state : 'none'
 
-  if (!signedIn || applicable === false) return null
-  // First visit, answer not known yet (or cached applicable while the
-  // day state loads): same-size skeleton, never a wrong-state pill.
-  if (applicable === null || !day) return <ClockSkeleton />
+  // Until today's state is known (loading or failed), render nothing rather
+  // than a blind "Not In" chip with a live Check In button. The 30s refetch
+  // interval recovers an errored query without user action.
+  if (!signedIn || !isEmployee || today.isPending || today.isError) return null
   // System mode (MACHINE) or the employee's own method blocks app attendance —
   // hide the control entirely rather than offering a button that cannot work.
-  if (day.appAllowed === false) return null
+  if (day && day.appAllowed === false) return null
 
   const actions = actionsFor(state)
   const busy = mutate.isPending
@@ -158,67 +152,53 @@ function ClockBody() {
   const workedMinutes = day?.workedMinutes ?? 0
   const progressPct = Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100))
 
-  // Pill time semantics (Boss spec): not-in = wall clock; working = worked
-  // elapsed counting up (second precision, anchored at the query fetch so
-  // it ticks between the 60s refetches); on break = THIS break counting
-  // up from its start; checked out = total worked, static until the next
-  // check-in (next day the state resets to not-in and wall clock returns).
-  const sinceFetch = today.dataUpdatedAt
-    ? Math.max(0, (now.getTime() - today.dataUpdatedAt) / 1000)
-    : 0
-  const pillTime =
-    state === 'working'
-      ? formatElapsed((day?.workedSeconds ?? workedMinutes * 60) + sinceFetch)
-      : state === 'on_break'
-        ? formatElapsed(
-            day?.breakStartedAt
-              ? (now.getTime() - new Date(day.breakStartedAt).getTime()) / 1000
-              : (day?.breakSeconds ?? (day?.breakMinutes ?? 0) * 60) +
-                  sinceFetch
-          )
-        : state === 'checked_out'
-          ? formatElapsed(day?.workedSeconds ?? workedMinutes * 60)
-          : clock
-
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type='button'
-          data-attendance-clock
-          aria-label={`Attendance: ${STATE_LABEL[state]}`}
-          title={`Attendance: ${STATE_LABEL[state]} · ${pillTime}`}
+          aria-label='Attendance clock'
           className={cn(
-            // Half-size pill (12px radius: soft, not full-round, so it sits
-            // with the rest of the header chrome): icon + time only —
-            // status reads from colour alone (working green + pulse,
-            // break amber + pulse, day done soft red still, not-in
-            // neutral). Same pill in the mobile and desktop header.
-            'group inline-flex h-8 w-[5.25rem] shrink-0 items-center justify-center gap-1.5 rounded-[12px] border px-2 text-[11px] font-semibold tabular-nums shadow-2xs transition-all duration-150',
-            STATE_TONE[state],
-            'hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            'group inline-flex h-8 shrink-0 items-center gap-1.5 sm:gap-2 rounded-md px-2 text-xs',
+            'border border-transparent transition-all duration-150',
+            'hover:bg-accent/80 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
           )}
         >
-          <span className='relative flex size-3.5 shrink-0 items-center justify-center'>
-            {(state === 'working' || state === 'on_break') && (
-              <span
-                className={cn(
-                  'absolute inline-flex h-full w-full animate-ping rounded-full opacity-40',
-                  state === 'working' ? 'bg-emerald-400' : 'bg-amber-400'
-                )}
-              />
+          <div className='flex items-center gap-1 text-[11px] font-medium tabular-nums text-muted-foreground group-hover:text-foreground transition-colors'>
+            <Clock className='size-3 shrink-0 text-muted-foreground/70' />
+            <span>{clock}</span>
+          </div>
+
+          <span className='h-3 w-px bg-border/60' />
+
+          <span
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors shadow-2xs',
+              STATE_TONE[state]
             )}
-            <Clock className='relative size-3.5 shrink-0' />
+          >
+            {state === 'working' ? (
+              <span className='relative flex size-2 items-center justify-center'>
+                <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75' />
+                <span className='relative inline-flex size-1.5 rounded-full bg-emerald-500' />
+              </span>
+            ) : state === 'on_break' ? (
+              <span className='relative flex size-2 items-center justify-center'>
+                <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75' />
+                <span className='relative inline-flex size-1.5 rounded-full bg-amber-500' />
+              </span>
+            ) : (
+              <span className={cn('size-1.5 rounded-full', STATE_DOT[state])} />
+            )}
+            {STATE_LABEL[state]}
           </span>
-          <span>{pillTime}</span>
         </button>
       </PopoverTrigger>
 
       <PopoverContent
         align='end'
         sideOffset={6}
-        collisionPadding={8}
-        className='w-[min(360px,calc(100vw-16px))] p-0 overflow-hidden rounded-md border border-border/80 shadow-xl backdrop-blur-xl bg-popover/95'
+        className='w-80 sm:w-[360px] p-0 overflow-hidden rounded-2xl border border-border/80 shadow-2xl backdrop-blur-xl bg-popover/95'
       >
         {/* Dynamic State Header */}
         <div
@@ -283,7 +263,7 @@ function ClockBody() {
         <div className='p-4 space-y-3.5'>
           {/* Metrics Grid */}
           <div className='grid grid-cols-2 gap-2.5'>
-            <div className='p-2.5 rounded-lg border border-border/60 bg-muted/30 flex items-center gap-2.5'>
+            <div className='p-2.5 rounded-xl border border-border/60 bg-muted/30 flex items-center gap-2.5'>
               <div className='size-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0'>
                 <Timer className='size-4' />
               </div>
@@ -297,7 +277,7 @@ function ClockBody() {
               </div>
             </div>
 
-            <div className='p-2.5 rounded-lg border border-border/60 bg-muted/30 flex items-center gap-2.5'>
+            <div className='p-2.5 rounded-xl border border-border/60 bg-muted/30 flex items-center gap-2.5'>
               <div className='size-8 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0'>
                 <Coffee className='size-4' />
               </div>
@@ -378,7 +358,7 @@ function ClockBody() {
               })}
             </div>
           ) : (
-            <div className='rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground flex items-center gap-2.5'>
+            <div className='rounded-xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground flex items-center gap-2.5'>
               <CheckCircle2 className='size-4 text-emerald-600 dark:text-emerald-400 shrink-0' />
               <span>Your attendance for today is complete.</span>
             </div>
@@ -407,17 +387,15 @@ function ClockBody() {
 /**
  * Global attendance clock. Mounted once in the app shell, then portalled into
  * every page's <Header> via a placeholder the header renders itself — that
- * keeps the widget in the bar's flex row (immediately left of the
- * header user menu instead of floating over it) without every page having to
+ * keeps the widget in the bar's flex row (so it sits beside the theme switch
+ * and profile menu instead of floating over them) without every page having to
  * render it by hand.
  *
  * Renders nothing unless the account is an employee whose app attendance is
  * currently permitted — no dead buttons, and no wasted header space.
  */
 export function AttendanceClock() {
-  const slot = useHeaderSlot('[data-attendance-clock-slot]')
-  // One live instance, portalled into the header slot at every width:
-  // desktop beside the account, mobile as the compact header pill.
+  const slot = useHeaderSlot()
   if (!slot) return null
   return createPortal(<ClockBody />, slot)
 }

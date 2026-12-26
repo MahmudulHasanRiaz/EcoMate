@@ -33,7 +33,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { DatePicker } from '@/components/date-picker'
-import { PersonAvatar } from '@/components/person-avatar'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { formatDhakaDate, toDhakaDateString, parseDhakaDateString } from '@/lib/dhaka-time'
 import { useEmployeeQuery, useUpdateEmployeeMutation, useBankAccountsQuery, useCreateBankAccountMutation, useUpdateBankAccountMutation, useDeleteBankAccountMutation, useSetPrimaryBankAccountMutation } from '../hooks'
 import { employeesApi, type EmployeeStatus, type EmploymentType, type UpdateEmployeeDto, type AttendanceMethod, type EmployeeResponse, type EmployeeGender, GENDER_LABELS, ATTENDANCE_METHOD_LABELS } from '../api'
@@ -222,7 +222,7 @@ function CompensationTab({ employeeId, mirrorSalary }: { employeeId: string; mir
           <div>
             <CardTitle>Current Salary Structure</CardTitle>
             <CardDescription>
-              Recorded base salary: {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
+              Employee.salary (mirror): {mirrorSalary == null ? '—' : `${mirrorSalary.toLocaleString()} ৳`}
             </CardDescription>
           </div>
           <Button variant='outline' size='sm' onClick={openDialog}>
@@ -630,7 +630,9 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
   const { data: allEmployees } = useQuery({
     queryKey: ['employees', 'picker'],
     queryFn: () =>
-      employeesApi.listAll(),
+      employeesApi
+        .list({ page: 1, perPage: 100 })
+        .then((r) => r.data.data),
     enabled: empEditOpen,
   })
 
@@ -724,6 +726,12 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
 
   const tenure = computeTenure(employee?.joiningDate)
 
+  // Undefined for a missing OR unrecognised method value, so the header badge
+  // and KPI never render "Attendance: undefined" / "Method: undefined".
+  const attendanceMethodLabel = employee.attendanceMethod
+    ? ATTENDANCE_METHOD_LABELS[employee.attendanceMethod]
+    : undefined
+
   const activeShiftName = shiftRotationData?.rotation?.[0]?.shift?.name || 'Standard Shift'
   const activeShiftHours = shiftRotationData?.rotation?.[0]?.shift
     ? shiftRotationData.rotation[0].shift.name
@@ -779,15 +787,14 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
             <div className='flex flex-col gap-5 md:flex-row md:items-center md:justify-between'>
               {/* Identity & Avatar */}
               <div className='flex items-center gap-4 sm:gap-5'>
-                <PersonAvatar
-                  name={displayName}
-                  email={employee.betterAuthUser?.email}
-                  imageUrl={employee.profilePictureUrl || employee.betterAuthUser?.image}
-                  gravatarSize={160}
-                  className='h-16 w-16 sm:h-20 sm:w-20 rounded-lg border-2 border-border/80 shadow-xs'
-                  fallbackClassName='rounded-lg bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl'
-                  fallback={initials}
-                />
+                <Avatar className='h-16 w-16 sm:h-20 sm:w-20 rounded-2xl border-2 border-border/80 shadow-xs'>
+                  {(employee.profilePictureUrl || employee.betterAuthUser?.image) && (
+                    <AvatarImage src={(employee.profilePictureUrl || employee.betterAuthUser?.image) ?? undefined} alt={displayName} />
+                  )}
+                  <AvatarFallback className='rounded-2xl bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl'>
+                    {initials}
+                  </AvatarFallback>
+                </Avatar>
 
                 <div className='space-y-1.5 min-w-0'>
                   <div className='flex flex-wrap items-center gap-2'>
@@ -828,9 +835,9 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                     <Badge variant='secondary' className={EMPLOYMENT_TYPE_BADGE[employee.employmentType]}>
                       {EMPLOYMENT_TYPE_LABELS[employee.employmentType]}
                     </Badge>
-                    {employee.attendanceMethod && (
+                    {attendanceMethodLabel && (
                       <Badge variant='outline' className='text-xs'>
-                        Attendance: {ATTENDANCE_METHOD_LABELS[employee.attendanceMethod]}
+                        Attendance: {attendanceMethodLabel}
                       </Badge>
                     )}
                   </div>
@@ -876,12 +883,12 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                 <span className='text-xl sm:text-2xl font-bold tracking-tight'>
                   {todayState?.workedMinutes != null && todayState.workedMinutes > 0
                     ? `${(todayState.workedMinutes / 60).toFixed(1)}h`
-                    : (employee.attendanceMethod ? ATTENDANCE_METHOD_LABELS[employee.attendanceMethod] : 'Not Set')}
+                    : (attendanceMethodLabel ?? 'Not Set')}
                 </span>
                 <p className='text-[11px] text-muted-foreground mt-0.5 truncate'>
                   {todayState?.state && todayState.state !== 'none'
                     ? `Status: ${todayState.state.replace('_', ' ')}`
-                    : (employee.attendanceMethod ? `Method: ${ATTENDANCE_METHOD_LABELS[employee.attendanceMethod]}` : 'Attendance disabled')}
+                    : (attendanceMethodLabel ? `Method: ${attendanceMethodLabel}` : 'Attendance disabled')}
                 </p>
               </div>
             </CardContent>
@@ -1036,9 +1043,7 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
                   <InfoRow label='Confirmation Date'>{formatDhakaDate(employee.confirmationDate)}</InfoRow>
                   <InfoRow label='Exit Reason'>{employee.exitReason || '—'}</InfoRow>
                   <InfoRow label='Attendance Method'>
-                    {employee.attendanceMethod
-                      ? ATTENDANCE_METHOD_LABELS[employee.attendanceMethod]
-                      : '—'}
+                    {attendanceMethodLabel ?? '—'}
                   </InfoRow>
                 </div>
               </CardContent>
