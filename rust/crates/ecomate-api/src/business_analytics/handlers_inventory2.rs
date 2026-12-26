@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 use super::context::{kpi_no_data, kpi_ok_date_basis, kpi_unavailable, kpi_zero, number, resolve};
-use super::dto::{ApiError, FilterQuery, HandlerResult, inventory_pagination};
+use super::dto::{FilterQuery, HandlerResult, inventory_pagination};
 use super::handlers::{BusinessAnalyticsState, respond, tenant_uuid};
 use super::inventory_fetch::{
     MOVEMENT_RATIONALE, delegated_valuation_total, fetch_all, meta, names, now_iso,

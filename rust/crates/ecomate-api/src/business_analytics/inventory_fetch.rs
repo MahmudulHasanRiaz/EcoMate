@@ -512,6 +512,6 @@ mod valuation_tests {
             "reconstructed"
         );
         let (_, reason) = reconcile_basis(Decimal::from(50), Decimal::from(100));
-        assert!(reason.unwrap().contains("lot history is incomplete"));
+        assert!(matches!(reason, Some(r) if r.contains("lot history is incomplete")));
     }
 }

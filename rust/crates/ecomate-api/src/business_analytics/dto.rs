@@ -31,6 +31,7 @@ impl ApiError {
     pub fn bad(m: impl Into<String>) -> Self {
         Self(HttpError::bad_request(m))
     }
+    #[allow(dead_code)]
     /// Honest 501 for a named unported leg (never a fake aggregate).
     pub fn not_ported(gap: &str) -> Self {
         Self(HttpError::new(
