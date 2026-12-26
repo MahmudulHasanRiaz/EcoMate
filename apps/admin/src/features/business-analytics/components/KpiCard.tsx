@@ -4,7 +4,6 @@ import { CountUp, kpiAccentForTitle, kpiIconForTitle } from '@/components/ui/das
 import { cn } from '@/lib/utils'
 import { appHref } from '@/lib/app-href'
 import { formatBDT, type KpiValue } from '../types'
-import { MetricUnavailable } from './badges'
 import { InfoDisclosure } from './analytics-ui'
 import { plainDateBasis, plainFormulaLabel, plainReason, plainReference } from './info-copy'
 
@@ -33,6 +32,9 @@ interface KpiCardProps {
  * visually distinct from unavailable; estimated shows a badge.
  */
 export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, animate = true }: KpiCardProps) {
+  // Absent = hidden: an unavailable metric gets no card at all
+  // (audit 2026-12-26 — "Unavailable" cards are config-truth noise).
+  if (kpi.state === 'unavailable') return null
   const fmt = format ?? formatBDT
   const accent = kpiAccentForTitle(title)
   const Icon = kpiIconForTitle(title)
@@ -41,7 +43,7 @@ export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, ani
   // Unavailable renders its reason inline (MetricUnavailable) — keep it out
   // of the disclosure so screen readers don't hear it twice.
   const infoLines = [
-    kpi.state === 'unavailable' ? null : plainReason(kpi.reason),
+    plainReason(kpi.reason),
     plainDateBasis(kpi.dateBasis),
     plainFormulaLabel(formulaVersion),
     kpi.estimatedReference ? plainReference(kpi.estimatedReference.label) : null,
@@ -66,8 +68,6 @@ export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, ani
         return <p className="kpi-value text-muted-foreground">No data</p>
       case 'not_applicable':
         return <p className="kpi-value text-muted-foreground/60">—</p>
-      case 'unavailable':
-        return <MetricUnavailable reason={kpi.reason} />
       case 'estimated':
         return (
           <div className="flex items-center gap-2">

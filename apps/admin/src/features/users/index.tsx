@@ -21,7 +21,7 @@ export function Users() {
   })
   const [roleFilter, setRoleFilter] = useState<string>('all_except_customer')
 
-  const { data, isLoading } = useUsersQuery({
+  const { data, isLoading, isError, refetch } = useUsersQuery({
     page: pagination.pageIndex + 1,
     perPage: pagination.pageSize,
     role: roleFilter,
@@ -63,6 +63,18 @@ export function Users() {
           </Select>
         </div>
 
+        {isError && !data ? (
+          <div className='flex flex-wrap items-center gap-3 rounded-[4px] border border-destructive/30 bg-destructive/5 p-4'>
+            <p className='text-sm'>Could not load users.</p>
+            <button
+              type='button'
+              className='text-sm font-medium text-primary hover:underline'
+              onClick={() => void refetch()}
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
         <UsersTable
           data={data?.data || []}
           pageCount={data?.meta?.totalPages || 0}
@@ -70,6 +82,7 @@ export function Users() {
           onPaginationChange={setPagination}
           isLoading={isLoading}
         />
+        )}
       </Main>
 
       <UsersDialogs />

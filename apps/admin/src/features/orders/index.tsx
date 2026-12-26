@@ -46,7 +46,7 @@ import { appHref } from '@/lib/app-href'
 
 const fallbackStatusColors: Record<string, string> = { Pending: 'var(--warning)', Confirmed: 'var(--info)', Cancelled: 'var(--danger)', 'On Hold': 'var(--accent-violet)', 'Hold': 'var(--accent-violet)', 'Recall': 'var(--warning)', 'No Response': 'var(--muted-foreground)', Packed: 'var(--accent-cyan)', Shipped: 'var(--success)', 'Shipping': 'var(--accent-cyan)', 'In Courier': 'var(--accent-violet)', Delivered: 'var(--success)', 'Partial Return': 'var(--warning)', 'Return Pending': 'var(--accent-pink)', Returned: 'var(--danger)', Damaged: 'var(--danger)' }
 const nn = (v: number | string) => Number(v)
-const fmt = (v: number | string) => nn(v).toFixed(2)
+const fmt = (v: number | string) => (Number.isFinite(nn(v)) ? nn(v) : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 function getStatusColor(statusName: string, statusColor?: string): string {
   if (statusColor && statusColor !== '#6B7280') return statusColor
@@ -56,13 +56,17 @@ function getStatusColor(statusName: string, statusColor?: string): string {
 function relativeTime(date: string): string {
   const diff = Date.now() - new Date(date).getTime()
   const mins = Math.floor(diff / 60000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins}m ago`
+  let bn = false
+  try { bn = localStorage.getItem('ecomate-admin-language') === 'bn' } catch { /* ignore */ }
+  const num = (n: number) => (bn ? String(n).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]) : String(n))
+  if (mins < 1) return bn ? 'এইমাত্র' : 'just now'
+  if (mins < 60) return bn ? `${num(mins)} মিনিট আগে` : `${mins}m ago`
   const hrs = Math.floor(mins / 60)
-  if (hrs < 24) return `${hrs}h ago`
+  if (hrs < 24) return bn ? `${num(hrs)} ঘণ্টা আগে` : `${hrs}h ago`
   const days = Math.floor(hrs / 24)
-  if (days < 30) return `${days}d ago`
-  return `${Math.floor(days / 30)}mo ago`
+  if (days < 30) return bn ? `${num(days)} দিন আগে` : `${days}d ago`
+  const months = Math.floor(days / 30)
+  return bn ? `${num(months)} মাস আগে` : `${months}mo ago`
 }
 
 type AddressParts = { line1?: string; line2?: string; city?: string; zone?: string; postcode?: string; country?: string; phone?: string; name?: string }
@@ -133,10 +137,10 @@ function OrderRowSkeleton() {
       <TableCell><div className='space-y-1.5'><Skeleton className='h-3.5 w-28 rounded' /><Skeleton className='h-3 w-20 rounded' /></div></TableCell>
       <TableCell><Skeleton className='h-6 w-24 rounded-full' /></TableCell>
       <TableCell><Skeleton className='h-5 w-20 rounded-full' /></TableCell>
-      <TableCell><Skeleton className='h-6 w-24 rounded-md' /></TableCell>
+      <TableCell><Skeleton className='h-6 w-24 rounded-[4px]' /></TableCell>
       <TableCell><Skeleton className='h-3.5 w-16 ml-auto rounded' /></TableCell>
       <TableCell className='pr-4'><Skeleton className='h-3.5 w-6 ml-auto rounded' /></TableCell>
-      <TableCell className='pr-3'><Skeleton className='h-7 w-7 rounded-md ml-auto' /></TableCell>
+      <TableCell className='pr-3'><Skeleton className='h-7 w-7 rounded-[4px] ml-auto' /></TableCell>
     </TableRow>
   )
 }
@@ -151,7 +155,7 @@ function OrderRowSkeleton() {
 export function EmptyState({ hasActiveFilters, showTrashed, onClear }: { hasActiveFilters: boolean; showTrashed?: boolean; onClear: () => void }) {
   return (
     <div className='flex flex-col items-center justify-center py-20 px-4 text-center'>
-      <div className='h-14 w-14 rounded-lg bg-surface-raised border border-border/70 flex items-center justify-center mb-3.5 shadow-2xs text-muted-foreground'>
+      <div className='h-14 w-14 rounded-[4px] bg-surface-raised border border-border/70 flex items-center justify-center mb-3.5 shadow-2xs text-muted-foreground'>
         <Inbox className='h-7 w-7' />
       </div>
       <h3 className='text-base font-semibold mb-1 text-foreground'>{showTrashed ? 'No trashed orders' : 'No orders found'}</h3>
@@ -165,7 +169,7 @@ export function EmptyState({ hasActiveFilters, showTrashed, onClear }: { hasActi
             : 'No orders have been placed yet in this workspace.')}
       </p>
       {hasActiveFilters && (
-        <Button variant='outline' size='sm' className='mt-4 h-8 text-xs rounded-lg gap-1.5 shadow-2xs' onClick={onClear}>
+        <Button variant='outline' size='sm' className='mt-4 h-8 text-xs rounded-[4px] gap-1.5 shadow-2xs' onClick={onClear}>
           <X className='h-3.5 w-3.5 mr-1' /> Clear filters
         </Button>
       )}
@@ -195,7 +199,7 @@ export function AssigneeCell({ assignee }: { assignee: { id: string; firstName?:
   const shown = user ?? null
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} title={name} className='flex items-center gap-1.5 rounded-md px-1 -mx-1 transition-colors hover:bg-muted/50 cursor-pointer'>
+      <button type="button" onClick={() => setOpen(true)} title={name} className='flex items-center gap-1.5 rounded-[4px] px-1 -mx-1 transition-colors hover:bg-muted/50 cursor-pointer'>
         <div className='h-6 w-6 rounded-full bg-primary/10 flex items-center justify-center text-[11px] font-semibold text-primary shrink-0'>
           {assignee.firstName?.[0]}{assignee.lastName?.[0]}
         </div>
@@ -300,7 +304,7 @@ function CourierQuickView({ phone }: { phone: string }) {
           <Truck className='h-3 w-3' /> Courier Analytics
         </div>
         
-        <div className='rounded-lg border border-border/70 dark:border-border/60 bg-card text-card-foreground shadow-2xs overflow-hidden'>
+        <div className='rounded-[4px] border border-border/70 dark:border-border/60 bg-card text-card-foreground shadow-2xs overflow-hidden'>
           <div className='bg-muted/40 dark:bg-muted/20 px-3 py-2 border-b border-border/60 flex items-center justify-between'>
              <div className='text-xs font-bold uppercase tracking-wider text-muted-foreground'>Overall Success Rate</div>
              <div className='text-[10px] font-semibold text-muted-foreground bg-background px-1.5 py-0.5 rounded border border-border/60 shadow-2xs'>Total Parcels: <span className='text-foreground'>{overallTotal}</span></div>
@@ -326,7 +330,7 @@ function CourierQuickView({ phone }: { phone: string }) {
                  const delivered = stats['Delivered Parcels'] || stats['Successful Delivery'] || 0;
                  const cancelled = stats['Canceled Parcels'] || stats['Canceled Delivery'] || 0;
                  return (
-                   <div key={name} className='flex items-center gap-1.5 bg-muted/40 dark:bg-muted/20 rounded-md px-2 py-1 text-[10px] border border-border/60 shadow-2xs'>
+                   <div key={name} className='flex items-center gap-1.5 bg-muted/40 dark:bg-muted/20 rounded-[4px] px-2 py-1 text-[10px] border border-border/60 shadow-2xs'>
                      <span className='font-bold text-foreground'>{name}</span>
                      <div className='flex items-center gap-1.5 bg-background px-1.5 py-0.5 rounded-sm border border-border/60'>
                        <span className='text-emerald-600 dark:text-emerald-400 font-bold' title='Delivered'>{delivered}</span>
@@ -370,7 +374,10 @@ function OrdersStatusFilterBar({
   setShowTrashed: (v: boolean) => void
   setPage: (p: number) => void
 }) {
-  const visible = statusList.filter((s: any) => (statusCountMap[s.id] || 0) > 0)
+  // Stable pills: searching must not make status pills vanish (counts
+  // change, the catalogue doesn't). Shadow/synthetic statuses are test
+  // plumbing — never shown in the live list.
+  const visible = statusList.filter((s: any) => !/shadow|synthetic/i.test(String(s.name ?? '')))
   if (visible.length === 0 && totalOrders === 0 && !showTrashed) return null
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -922,7 +929,7 @@ export function Orders() {
               <Button
                 variant='outline'
                 size='sm'
-                className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+                className='h-8.5 gap-1.5 rounded-[4px] border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
                 onClick={() => navigate({ to: '/op/import-orders' })}
               >
                 <Upload className='h-3.5 w-3.5' /> Import Orders
@@ -930,7 +937,7 @@ export function Orders() {
             )}
             <Button
               size='sm'
-              className='h-8.5 gap-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'
+              className='h-8.5 gap-1.5 rounded-[4px] bg-primary hover:bg-primary/90 text-primary-foreground font-semibold shadow-xs'
               onClick={() => navigate({ to: '/op/orders/create' })}
             >
               <Plus className='h-3.5 w-3.5' /> Create Order
@@ -951,7 +958,7 @@ export function Orders() {
           setPage={setPage}
         />
 
-        <div className='rounded-lg border border-border/70 bg-card/60 backdrop-blur-md p-2.5 shadow-2xs space-y-2'>
+        <div className='rounded-[4px] border border-border/70 bg-card/60 backdrop-blur-md p-2.5 shadow-2xs space-y-2'>
           <div className='flex flex-wrap items-center gap-2'>
             <div className='relative flex-1 min-w-[240px] max-w-md'>
               <SearchIcon className='absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/70' />
@@ -962,7 +969,7 @@ export function Orders() {
                 title='Search by order ID, phone number (with or without country code), customer name or product SKU'
                 value={search}
                 onChange={e => setSearch(extractOrderScanCode(e.target.value))}
-                className='h-8.5 text-xs pl-8.5 pr-14 bg-background/80 focus:bg-background border-border/60 focus:border-primary/50 shadow-2xs transition-colors rounded-lg'
+                className='h-8.5 text-xs pl-8.5 pr-14 bg-background/80 focus:bg-background border-border/60 focus:border-primary/50 shadow-2xs transition-colors rounded-[4px]'
               />
               {search ? (
                 <button
@@ -982,7 +989,7 @@ export function Orders() {
             {!showTrashed && hasCourierFeature && (
               <div className='w-[135px]'>
                 <Select value={courierFilter} onValueChange={v => { setCourierFilter(v); setPage(1) }}>
-                  <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'>
+                  <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'>
                     <div className='flex items-center gap-1.5 truncate'>
                       <Truck className='h-3.5 w-3.5 text-muted-foreground/70 shrink-0' />
                       <SelectValue placeholder='Courier' />
@@ -1010,14 +1017,14 @@ export function Orders() {
                   onChange={(v) => { setAssigneeFilter(v); setPage(1) }}
                   placeholder='Staff'
                   searchPlaceholder='Search staff...'
-                  triggerClassName='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'
+                  triggerClassName='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'
                 />
               </div>
             )}
 
             <div className='w-[90px]'>
               <Select value={String(perPage)} onValueChange={v => { if (v === 'custom') { setShowCustomRows(true) } else { setPerPage(parseInt(v)); setPage(1) } }}>
-                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'>
+                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1032,13 +1039,13 @@ export function Orders() {
 
             {showCustomRows && (
               <div className='flex items-center gap-1 animate-in fade-in slide-in-from-left-2 duration-200'>
-                <Input type='number' min={1} max={1000} className='h-8.5 w-16 text-xs bg-background/80 rounded-lg' placeholder='#' value={customRows} onChange={e => setCustomRows(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') applyCustomRows() }} />
+                <Input type='number' min={1} max={1000} className='h-8.5 w-16 text-xs bg-background/80 rounded-[4px]' placeholder='#' value={customRows} onChange={e => setCustomRows(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') applyCustomRows() }} />
                 <Button size='sm' variant='ghost' className='h-8 w-8 px-0 hover:bg-background/70' onClick={applyCustomRows} aria-label='Apply custom rows per page'><Check className='h-4 w-4' /></Button>
               </div>
             )}
 
             {hasActiveFilters && (
-              <Button variant='ghost' size='sm' className='h-8.5 text-xs text-muted-foreground hover:text-foreground hover:bg-background/60 rounded-lg gap-1.5' onClick={clearAllFilters}>
+              <Button variant='ghost' size='sm' className='h-8.5 text-xs text-muted-foreground hover:text-foreground hover:bg-background/60 rounded-[4px] gap-1.5' onClick={clearAllFilters}>
                 <X className='h-3.5 w-3.5' /> Reset
               </Button>
             )}
@@ -1089,13 +1096,13 @@ export function Orders() {
         {/* Stale-data guard: a failed refetch must never read as fresh — keep
             the last loaded rows but flag them under a retryable banner. */}
         {isError && data ? (
-          <div className='flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+          <div className='flex items-center justify-between gap-2 rounded-[4px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
             <span>{classifyApiError(error).message} Showing last loaded data.</span>
             <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
           </div>
         ) : null}
 
-        <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
+        <Card className='rounded-[4px] border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
               <Table>
@@ -1128,7 +1135,7 @@ export function Orders() {
                   ) : isError && !data ? (
                     <TableRow>
                       <TableCell colSpan={10} className='p-0 border-0'>
-                        <div className='m-4 rounded-lg border p-6 text-center text-sm'>
+                        <div className='m-4 rounded-[4px] border p-6 text-center text-sm'>
                           <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
                           <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
                         </div>
@@ -1282,7 +1289,7 @@ export function Orders() {
                               }}
                             >
                               <SelectTrigger
-                                className='h-6.5 w-[125px] text-xs font-medium rounded-full border shadow-2xs transition-all hover:opacity-90'
+                                title={o.status.name} className='h-6.5 w-auto min-w-[140px] max-w-[200px] text-xs font-medium rounded-full border shadow-2xs transition-all hover:opacity-90'
                                 style={{
                                   backgroundColor: `color-mix(in srgb, ${accentColor} 14%, transparent)`,
                                   color: accentColor,
@@ -1298,6 +1305,7 @@ export function Orders() {
                               </SelectTrigger>
                               <SelectContent>
                                 {statusList.filter((s: any) => {
+                                  if (/shadow|synthetic/i.test(String(s.name ?? ''))) return false
                                   const next = Array.isArray(o.status?.nextStatuses) ? o.status.nextStatuses : []
                                   return s.id === o.status?.id || next.includes(s.id)
                                 }).map((s: any) => (
@@ -1315,7 +1323,7 @@ export function Orders() {
                         <TableCell>
                           {o.courierService ? (
                             <div className='flex items-center gap-1.5'>
-                              <Badge variant='outline' className='text-[11px] font-medium capitalize gap-1 py-0 px-2 rounded-md border-border/70 shadow-2xs'>
+                              <Badge variant='outline' className='text-[11px] font-medium capitalize gap-1 py-0 px-2 rounded-[4px] border-border/70 shadow-2xs'>
                                 <Truck className='size-3 text-muted-foreground/70' /> {o.courierService}
                               </Badge>
                               {o.trackingUrl && (
@@ -1357,7 +1365,7 @@ export function Orders() {
                             <Button
                               variant='outline'
                               size='sm'
-                              className='h-7 text-xs rounded-md gap-1.5 shadow-2xs'
+                              className='h-7 text-xs rounded-[4px] gap-1.5 shadow-2xs'
                               disabled={restoreOrderMut.isPending}
                               onClick={() => restoreOrderMut.mutate(o.id)}
                             >
@@ -1366,11 +1374,11 @@ export function Orders() {
                           ) : (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant='ghost' size='icon' className='h-7 w-7 rounded-md hover:bg-surface-raised'>
+                              <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] hover:bg-surface-raised'>
                                 <MoreHorizontal className='h-3.5 w-3.5 text-muted-foreground' />
                               </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align='end' className='min-w-44 rounded-lg border-border/80 shadow-pop'>
+                            <DropdownMenuContent align='end' className='min-w-44 rounded-[4px] border-border/80 shadow-pop'>
                               <DropdownMenuItem asChild><Link to='/op/orders/$id' params={{ id: o.id }} className='text-xs font-medium cursor-pointer'><Eye className='h-3.5 w-3.5 mr-2 text-muted-foreground' />View Details</Link></DropdownMenuItem>
                               <DropdownMenuItem onClick={() => copyToClipboard(o.displayId, 'Order ID')} className='text-xs cursor-pointer'><ClipboardCopy className='h-3.5 w-3.5 mr-2 text-muted-foreground' />Copy Order ID</DropdownMenuItem>
                               <DropdownMenuItem onClick={() => copyToClipboard(getCustomerPhone(o) || '', 'Phone')} className='text-xs cursor-pointer'><Phone className='h-3.5 w-3.5 mr-2 text-muted-foreground' />Copy Phone</DropdownMenuItem>
@@ -1408,11 +1416,11 @@ export function Orders() {
                                       const thumb = getProductThumb(item)
                                       const lineTotal = nn(item.price) * item.quantity
                                       return (
-                                        <div key={item.id} className='flex items-center gap-3 rounded-lg border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs hover:border-border transition-colors'>
+                                        <div key={item.id} className='flex items-center gap-3 rounded-[4px] border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs hover:border-border transition-colors'>
                                           {thumb ? (
-                                            <SafeImage src={thumb} alt={item.product?.name} className='h-10 w-10 rounded-md object-cover border border-border/60 shrink-0' thumbWidth={40} thumbHeight={40} />
+                                            <SafeImage src={thumb} alt={item.product?.name} className='h-10 w-10 rounded-[4px] object-cover border border-border/60 shrink-0' thumbWidth={40} thumbHeight={40} />
                                           ) : (
-                                            <div className='h-10 w-10 rounded-md border border-border/60 bg-muted/50 flex items-center justify-center shrink-0'>
+                                            <div className='h-10 w-10 rounded-[4px] border border-border/60 bg-muted/50 flex items-center justify-center shrink-0'>
                                               <Package className='size-4 text-muted-foreground/60' />
                                             </div>
                                           )}
@@ -1434,7 +1442,7 @@ export function Orders() {
                                       )
                                     })}
                                   </div>
-                                  <div className='rounded-lg border border-border/70 dark:border-border/60 bg-card p-3 shadow-2xs space-y-1.5 text-xs'>
+                                  <div className='rounded-[4px] border border-border/70 dark:border-border/60 bg-card p-3 shadow-2xs space-y-1.5 text-xs'>
                                     <div className='flex justify-between text-muted-foreground'>
                                       <span>Subtotal</span>
                                       <span className='font-mono font-medium text-foreground'>৳{fmt(o.subtotal)}</span>
@@ -1467,7 +1475,7 @@ export function Orders() {
                                       </button>
                                     )}
                                   </div>
-                                  <div className='rounded-lg border border-border/70 dark:border-border/60 bg-card p-3 shadow-2xs space-y-2 text-xs'>
+                                  <div className='rounded-[4px] border border-border/70 dark:border-border/60 bg-card p-3 shadow-2xs space-y-2 text-xs'>
                                     <div className='font-semibold text-xs text-foreground'>
                                       {addr.name || getCustomerDisplayName(o)}
                                     </div>
@@ -1506,7 +1514,7 @@ export function Orders() {
                                   {(o.customerNotes || o.officeNotes) && (
                                     <div className='space-y-1.5'>
                                       {o.customerNotes && (
-                                        <div className='rounded-lg border-l-3 border-l-amber-500 bg-amber-500/10 dark:bg-amber-950/25 border-y border-r border-amber-500/20 dark:border-amber-500/15 px-3 py-2 shadow-2xs'>
+                                        <div className='rounded-[4px] border-l-3 border-l-amber-500 bg-amber-500/10 dark:bg-amber-950/25 border-y border-r border-amber-500/20 dark:border-amber-500/15 px-3 py-2 shadow-2xs'>
                                           <div className='flex items-center gap-1.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider mb-0.5'>
                                             <MessageCircle className='size-3' /> Customer Note
                                           </div>
@@ -1514,7 +1522,7 @@ export function Orders() {
                                         </div>
                                       )}
                                       {o.officeNotes && (
-                                        <div className='rounded-lg border-l-3 border-l-blue-500 bg-blue-500/10 dark:bg-blue-950/25 border-y border-r border-blue-500/20 dark:border-blue-500/15 px-3 py-2 shadow-2xs'>
+                                        <div className='rounded-[4px] border-l-3 border-l-blue-500 bg-blue-500/10 dark:bg-blue-950/25 border-y border-r border-blue-500/20 dark:border-blue-500/15 px-3 py-2 shadow-2xs'>
                                           <div className='flex items-center gap-1.5 text-[10.5px] font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider mb-0.5'>
                                             <FileText className='size-3' /> Office Note
                                           </div>
@@ -1525,7 +1533,7 @@ export function Orders() {
                                   )}
 
                                   {o.assignee && (
-                                    <div className='rounded-lg border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs'>
+                                    <div className='rounded-[4px] border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs'>
                                       <div className='flex items-center gap-2'>
                                         <div className='size-6 rounded-full bg-primary/10 flex items-center justify-center text-[10px] font-bold text-primary shrink-0'>
                                           {o.assignee.firstName?.[0]}{o.assignee.lastName?.[0]}
@@ -1546,7 +1554,7 @@ export function Orders() {
                                         const pm = paymentMethodLabel(gw || '')
                                         const ps = paymentStatusBadgeClass(p.status)
                                         return (
-                                          <div key={p.id} className='flex items-center justify-between rounded-lg border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs'>
+                                          <div key={p.id} className='flex items-center justify-between rounded-[4px] border border-border/70 dark:border-border/60 bg-card px-3 py-2 shadow-2xs'>
                                             <div className='flex items-center gap-2'>
                                               <CreditCard className={`size-3.5 ${pm.colorClass}`} />
                                               <span className='text-xs font-medium'>{pm.label}</span>
@@ -1582,7 +1590,7 @@ export function Orders() {
               Page <span className='font-semibold text-foreground'>{page}</span> of <span className='font-semibold text-foreground'>{totalPages}</span> ({totalOrders} {showTrashed ? 'trashed orders' : 'orders'})
             </span>
             <div className='flex items-center gap-1'>
-              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-lg shadow-2xs' disabled={page <= 1} onClick={() => setPage(p => p - 1)}>
+              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page <= 1} onClick={() => setPage(p => p - 1)}>
                 <ChevronLeft className='h-3.5 w-3.5' />
               </Button>
               {Array.from({ length: totalPages }, (_, i) => i + 1)
@@ -1593,14 +1601,14 @@ export function Orders() {
                     <Button
                       variant={p === page ? 'default' : 'outline'}
                       size='sm'
-                      className={`h-8 w-8 p-0 text-xs rounded-lg font-semibold shadow-2xs ${p === page ? 'bg-primary text-primary-foreground' : ''}`}
+                      className={`h-8 w-8 p-0 text-xs rounded-[4px] font-semibold shadow-2xs ${p === page ? 'bg-primary text-primary-foreground' : ''}`}
                       onClick={() => setPage(p)}
                     >
                       {p}
                     </Button>
                   </span>
                 ))}
-              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-lg shadow-2xs' disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>
+              <Button variant='outline' size='sm' className='h-8 w-8 p-0 rounded-[4px] shadow-2xs' disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>
                 <ChevronRight className='h-3.5 w-3.5' />
               </Button>
             </div>
@@ -1608,8 +1616,8 @@ export function Orders() {
         )}
 
         {selected.length > 0 && (
-          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-lg px-3.5 py-2 flex flex-wrap items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
-            <Button variant='ghost' size='icon' className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground' onClick={() => setSelected([])}>
+          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-[4px] px-3.5 py-2 flex flex-wrap items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
+            <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground' onClick={() => setSelected([])}>
               <X className='h-3.5 w-3.5' />
             </Button>
             <span className='inline-flex items-center rounded-full bg-primary/15 text-primary border border-primary/20 px-2 py-0.5 text-xs font-bold whitespace-nowrap shadow-2xs'>
@@ -1617,7 +1625,7 @@ export function Orders() {
             </span>
             <div className='h-4 w-px bg-border/60' />
             <Select onValueChange={v => bulkStatusMut.mutate({ ids: selected, statusId: v })}>
-              <SelectTrigger className='h-8 w-[145px] text-xs rounded-lg'><SelectValue placeholder='Status' /></SelectTrigger>
+              <SelectTrigger className='h-8 w-[145px] text-xs rounded-[4px]'><SelectValue placeholder='Status' /></SelectTrigger>
               <SelectContent>{statusList.map((s: any) => <SelectItem key={s.id} value={s.id} className='text-xs'>{s.name}</SelectItem>)}</SelectContent>
             </Select>
             <div className='flex items-center gap-1'>
@@ -1630,25 +1638,25 @@ export function Orders() {
                 onChange={(v) => { if (v) bulkAssignMut.mutate({ ids: selected, assignedToId: v === 'unassigned' ? null : v }) }}
                 placeholder='Assign to...'
                 searchPlaceholder='Search staff...'
-                triggerClassName='h-8 text-xs w-[130px] rounded-lg'
+                triggerClassName='h-8 text-xs w-[130px] rounded-[4px]'
               />
               {selected.length > 0 && (
-                <Button variant='outline' size='icon' className='h-8 w-8 text-xs text-muted-foreground rounded-lg' onClick={() => bulkAssignMut.mutate({ ids: selected, assignedToId: '__unassign__' })} title='Unassign all selected'>
+                <Button variant='outline' size='icon' className='h-8 w-8 text-xs text-muted-foreground rounded-[4px]' onClick={() => bulkAssignMut.mutate({ ids: selected, assignedToId: '__unassign__' })} title='Unassign all selected'>
                   <X className='h-3 w-3' />
                 </Button>
               )}
             </div>
             <div className='h-4 w-px bg-border/60' />
-            <Button variant='outline' size='sm' className='h-8 text-xs rounded-lg gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=sticker&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
+            <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=sticker&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
               <Printer className='h-3 w-3' /> Stickers
             </Button>
-            <Button variant='outline' size='sm' className='h-8 text-xs rounded-lg gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=invoice&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
+            <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={() => { const ids = selected.join(','); window.open(appHref(`/op/print/bulk?type=invoice&ids=${ids}`), '_blank', 'noopener,noreferrer') }}>
               <Receipt className='h-3 w-3' /> Invoices
             </Button>
             <Button
               variant='outline'
               size='sm'
-              className='h-8 text-xs text-destructive hover:bg-destructive/10 rounded-lg gap-1.5'
+              className='h-8 text-xs text-destructive hover:bg-destructive/10 rounded-[4px] gap-1.5'
               disabled={selectedPhones.length === 0}
               onClick={() => setBlockPhones({ phones: selectedPhones, contextLabel: `${selected.length} orders` })}
             >
@@ -1657,14 +1665,14 @@ export function Orders() {
             {hasCourierFeature && (
             <div className='flex items-center gap-1.5 border-l border-border/60 pl-2.5'>
               <Select value={dispatchCourier} onValueChange={setDispatchCourier}>
-                <SelectTrigger className='h-8 w-[115px] text-xs rounded-lg'><SelectValue placeholder='Courier' /></SelectTrigger>
+                <SelectTrigger className='h-8 w-[115px] text-xs rounded-[4px]'><SelectValue placeholder='Courier' /></SelectTrigger>
                 <SelectContent>
                   {activeCouriers.filter((c: any) => c.enabled).map((c: any) => (
                     <SelectItem key={c.courier} value={c.courier} className='text-xs'>{c.courier.charAt(0).toUpperCase() + c.courier.slice(1)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <Button size='sm' className='h-8 text-xs rounded-lg gap-1' disabled={!dispatchCourier || dispatchMut.isPending} onClick={() => dispatchMut.mutate({ courier: dispatchCourier, ids: selected })}>
+              <Button size='sm' className='h-8 text-xs rounded-[4px] gap-1' disabled={!dispatchCourier || dispatchMut.isPending} onClick={() => dispatchMut.mutate({ courier: dispatchCourier, ids: selected })}>
                 {dispatchMut.isPending ? <EcoMateLoader size="sm" className="text-white dark:text-white" /> : <Send className='h-3 w-3' />}
                 Send
               </Button>
@@ -1696,7 +1704,7 @@ export function Orders() {
             </DialogHeader>
             {statusDialog && (
               <div className="space-y-4 py-2">
-                <div className="flex items-center gap-3 rounded-lg border border-border/70 dark:border-border/60 bg-muted/40 dark:bg-muted/20 p-3">
+                <div className="flex items-center gap-3 rounded-[4px] border border-border/70 dark:border-border/60 bg-muted/40 dark:bg-muted/20 p-3">
                   <div className="flex-1">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Current</p>
                     <p className="text-sm font-semibold mt-0.5 text-foreground">{statusDialog.order.status.name}</p>
@@ -1709,13 +1717,13 @@ export function Orders() {
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="status-note" className="text-xs font-medium">Note (optional)</Label>
-                  <Textarea id="status-note" placeholder="Reason for this status change..." value={statusNote} onChange={e => setStatusNote(e.target.value)} rows={2} className="text-xs rounded-lg border-border/70" />
+                  <Textarea id="status-note" placeholder="Reason for this status change..." value={statusNote} onChange={e => setStatusNote(e.target.value)} rows={2} className="text-xs rounded-[4px] border-border/70" />
                 </div>
               </div>
             )}
             <DialogFooter>
-              <Button variant="outline" className="rounded-lg shadow-2xs" onClick={() => { setStatusDialog(null); setStatusNote('') }}>Cancel</Button>
-              <Button className="rounded-lg shadow-2xs" onClick={() => {
+              <Button variant="outline" className="rounded-[4px] shadow-2xs" onClick={() => { setStatusDialog(null); setStatusNote('') }}>Cancel</Button>
+              <Button className="rounded-[4px] shadow-2xs" onClick={() => {
                 if (!statusDialog) return
                 statusMut.mutate(
                   { id: statusDialog.order.id, statusId: statusDialog.newStatusId, note: statusNote || undefined },

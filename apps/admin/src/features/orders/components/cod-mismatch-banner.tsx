@@ -73,7 +73,7 @@ export function CodMismatchBanner({
         return (
           <div
             key={alert.id}
-            className="rounded-lg border border-amber-500/40 bg-amber-500/8 p-3.5 sm:p-4 space-y-2"
+            className="rounded-[4px] border border-amber-500/40 bg-amber-500/8 p-3.5 sm:p-4 space-y-2"
           >
             <div className="flex items-center gap-2 flex-wrap">
               <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-500 shrink-0" />

@@ -194,15 +194,23 @@ pub async fn attendance_list(
                 .await
                 .map_err(repo::db_err)?;
             let total = rows.first().map(|r| r.1).unwrap_or(0);
+            let now = time::OffsetDateTime::now_utc();
             let data: Vec<Value> = rows
                 .into_iter()
                 .map(|(mut r, _)| {
                     // Node findAll maps missingCheckoutOf(sessions).
-                    let missing = r["sessions"]
-                        .as_array()
-                        .map(|ss| ss.iter().any(|x| x["checkOutAt"].is_null()))
-                        .unwrap_or(false);
+                    let sessions = r["sessions"].as_array().cloned().unwrap_or_default();
+                    let missing = sessions.iter().any(|x| x["checkOutAt"].is_null());
                     r["missingCheckout"] = json!(missing);
+                    // Stored workedMinutes materializes at check-out;
+                    // while a session is open the HR list showed 0m
+                    // beside the header clock's live elapsed. Overlay
+                    // the same live computation `today` uses.
+                    if missing {
+                        let (worked_s, break_s) = live_seconds(&sessions, now);
+                        r["workedMinutes"] = json!(worked_s / 60);
+                        r["breakMinutes"] = json!(break_s / 60);
+                    }
                     r
                 })
                 .collect();

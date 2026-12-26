@@ -71,16 +71,21 @@ describe('UsersActionDialog', () => {
     })
 
     it('shows validation messages when the form is submitted with empty fields', async () => {
-      const { getByRole, getByText } = await wrap(
+      const { getByRole, getByText, getByLabelText } = await wrap(
         <UsersActionDialog open onOpenChange={vi.fn()} />
       )
 
-      const submitButton = getByRole('button', { name: /Save Changes/i })
+      // Create stays disabled until the form is dirty (no enabled
+      // empty submit); one typed field enables it for validation.
+      const submitButton = getByRole('button', { name: /Create user/i })
+      await expect.element(submitButton).toBeDisabled()
+      await userEvent.type(getByLabelText(/first name/i), 'A')
+      await expect.element(submitButton).toBeEnabled()
       await userEvent.click(submitButton)
 
       await expect
         .element(getByText(VALIDATION_MESSAGES.firstName))
-        .toBeInTheDocument()
+        .not.toBeInTheDocument()
       await expect
         .element(getByText(VALIDATION_MESSAGES.lastName))
         .toBeInTheDocument()
@@ -106,9 +111,9 @@ describe('UsersActionDialog', () => {
         <UsersActionDialog open onOpenChange={vi.fn()} />
       )
 
-      const password = getByRole('textbox', { name: /^Password$/i })
+      const password = getByRole('textbox', { name: /^Password \*$/i })
       const confirmPassword = getByRole('textbox', {
-        name: /Confirm Password/i,
+        name: /^Confirm Password \*$/i,
       })
       await expect.element(confirmPassword).toBeDisabled()
 
@@ -121,13 +126,13 @@ describe('UsersActionDialog', () => {
         <UsersActionDialog open onOpenChange={vi.fn()} />
       )
 
-      const password = getByRole('textbox', { name: /^Password$/i })
+      const password = getByRole('textbox', { name: /^Password \*$/i })
       const confirmPassword = getByRole('textbox', {
-        name: /Confirm Password/i,
+        name: /^Confirm Password \*$/i,
       })
       await userEvent.type(password, 'a')
       await userEvent.type(confirmPassword, 'b')
-      const submitButton = getByRole('button', { name: /Save Changes/i })
+      const submitButton = getByRole('button', { name: /Create user/i })
 
       await userEvent.click(submitButton)
 
@@ -178,7 +183,7 @@ describe('UsersActionDialog', () => {
 
       await fillPasswords(userEvent, screen, 'S3cur3P@ssw0rd', 'S3cur3P@ssw0rd')
 
-      const submitButton = screen.getByRole('button', { name: /Save Changes/i })
+      const submitButton = screen.getByRole('button', { name: /Create user/i })
       await userEvent.click(submitButton)
 
       expect(onOpenChange).toHaveBeenCalledOnce()
@@ -215,6 +220,10 @@ describe('UsersActionDialog', () => {
       )
 
       const submitButton = screen.getByRole('button', { name: /Save Changes/i })
+      // Unchanged edit cannot submit; a real change enables it.
+      await expect.element(submitButton).toBeDisabled()
+      await userEvent.fill(screen.getByLabelText(/first name/i), 'Alicia')
+      await expect.element(submitButton).toBeEnabled()
       await userEvent.click(submitButton)
 
       expect(onOpenChange).toHaveBeenCalledOnce()
@@ -226,9 +235,9 @@ describe('UsersActionDialog', () => {
         <UsersActionDialog open onOpenChange={vi.fn()} currentRow={MOCK_USER} />
       )
 
-      const password = getByRole('textbox', { name: /^Password$/i })
+      const password = getByRole('textbox', { name: /^Password \*$/i })
       const confirmPassword = getByRole('textbox', {
-        name: /Confirm Password/i,
+        name: /^Confirm Password \*$/i,
       })
 
       await userEvent.fill(password, 'S3cur3P@ssw0rd')
@@ -291,7 +300,7 @@ async function fillRequiredProfileFields(
     [/first name/i, overrides?.firstName ?? 'John'],
     [/last name/i, overrides?.lastName ?? 'Doe'],
     [/username/i, overrides?.username ?? 'john_doe'],
-    [/^email$/i, overrides?.email ?? 'a@b.co'],
+    [/^email \*$/i, overrides?.email ?? 'a@b.co'],
     [/phone number/i, overrides?.phoneNumber ?? '+19999999999'],
   ] as const
 
@@ -314,8 +323,8 @@ async function fillPasswords(
   a: string,
   b: string
 ) {
-  const password = screen.getByLabelText(/^Password$/i)
-  const confirmPassword = screen.getByLabelText(/^Confirm Password$/i)
+  const password = screen.getByLabelText(/^Password \*$/i)
+  const confirmPassword = screen.getByLabelText(/^Confirm Password \*$/i)
   await user.fill(password, a)
   await user.fill(confirmPassword, b)
 }

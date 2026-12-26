@@ -390,7 +390,7 @@ export function GatewaySettings() {
             const Icon = optionIcons[option.type] || ShieldCheck
             const isCod = option.type === 'CASH_ON_DELIVERY'
             return (
-              <Card key={option.id} className={cn(isCod ? 'border-none shadow-sm bg-muted/20' : 'shadow-sm')}>
+              <Card key={option.id} className='rounded-[4px] border shadow-sm'>
                 <CardContent className='p-3 flex items-center justify-between gap-3'>
                   <div className='flex items-center gap-3'>
                     <div className={cn('p-1.5 rounded-lg border shadow-sm shrink-0', isCod ? 'bg-background' : 'bg-primary/5')}>
@@ -452,7 +452,7 @@ export function GatewaySettings() {
 
                 if (isCashType) {
                   return (
-                    <Card key={g.id} className='border-none shadow-sm bg-muted/20'>
+                    <Card key={g.id} className='rounded-[4px] border shadow-sm'>
                       <CardContent className='p-3.5 space-y-2.5'>
                         <div className='flex items-center justify-between'>
                           <div className='flex items-center gap-3'>

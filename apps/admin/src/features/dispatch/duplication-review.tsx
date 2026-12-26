@@ -15,7 +15,7 @@ export function DuplicationReviewPage() {
   const qc = useQueryClient();
   const [resolving, setResolving] = useState<string | null>(null);
 
-  const { data: flagged, isLoading } = useQuery({
+  const { data: flagged, isLoading, isError, refetch } = useQuery({
     queryKey: ['dispatches-flagged'],
     queryFn: () => apiClient.get<DispatchResponse[]>('/dispatch/flagged').then(r => r.data),
     refetchInterval: SAFETY_POLL_MS,
@@ -28,7 +28,7 @@ export function DuplicationReviewPage() {
       toast.success('Duplicate resolved');
       qc.invalidateQueries({ queryKey: ['dispatches-flagged'] });
     },
-    onError: (e: any) => toast.error(e?.response?.data?.message || 'Failed to resolve'),
+    onError: () => toast.error('Could not resolve this duplicate. Please try again.'),
   });
 
   if (isLoading) {
@@ -43,12 +43,18 @@ export function DuplicationReviewPage() {
         <Badge variant="outline" className="ml-2">{flagged?.length || 0} flagged</Badge>
       </div>
 
-      {(!flagged || flagged.length === 0) && (
-        <Card><CardContent className="py-12 text-center text-muted-foreground">No flagged duplicates</CardContent></Card>
+      {isError && !flagged && (
+        <Card><CardContent className="py-6 text-center">
+          <p className="mb-2 text-sm text-destructive">Could not load flagged duplicates.</p>
+          <Button variant="outline" size="sm" onClick={() => refetch()}>Retry</Button>
+        </CardContent></Card>
+      )}
+      {!isError && (!flagged || flagged.length === 0) && (
+        <Card><CardContent className="py-6 text-center text-sm text-muted-foreground">No flagged duplicates — nothing needs review.</CardContent></Card>
       )}
 
       {flagged?.map((d: any) => (
-        <Card key={d.id} className="chart-card rounded-lg border-warning/30">
+        <Card key={d.id} className="chart-card rounded-[4px] border-warning/30">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-base flex items-center gap-2">

@@ -341,7 +341,7 @@ export function Transfers() {
               Nothing moves until you approve.
             </p>
 
-            <div className='rounded-md border bg-card'>
+            <div className='rounded-[4px] border bg-card'>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -470,7 +470,7 @@ export function Transfers() {
           </TabsContent>
 
           <TabsContent value='history' className='flex flex-col gap-4'>
-            <div className="flex items-center gap-4 bg-muted/30 p-2 rounded-lg border">
+            <div className="flex items-center gap-4 bg-muted/30 p-2 rounded-[4px] border">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
@@ -493,7 +493,7 @@ export function Transfers() {
               </Select>
             </div>
 
-            <div className="rounded-md border bg-card">
+            <div className="rounded-[4px] border bg-card">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -642,7 +642,7 @@ export function Transfers() {
                 </div>
 
                 {viewTransfer.notes && (
-                  <div className="rounded-md bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                  <div className="rounded-[4px] bg-muted/40 p-2.5 text-xs text-muted-foreground">
                     {viewTransfer.notes}
                   </div>
                 )}
@@ -651,7 +651,7 @@ export function Transfers() {
                   <h4 className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5">
                     Items moved
                   </h4>
-                  <div className="rounded-md border">
+                  <div className="rounded-[4px] border">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -684,7 +684,7 @@ export function Transfers() {
                   <h4 className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5">
                     Stock movements ({viewTransfer.movements.length})
                   </h4>
-                  <div className="rounded-md border">
+                  <div className="rounded-[4px] border">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -836,7 +836,7 @@ export function Transfers() {
 
             <div className="space-y-2">
               <Label>Stock Impact Preview</Label>
-              <div className="rounded-lg border bg-muted/20 p-3 sm:p-4 space-y-3">
+              <div className="rounded-[4px] border bg-muted/20 p-3 sm:p-4 space-y-3">
                 {selectedProduct ? (
                   <>
                     <div className="flex items-center justify-between text-sm">
@@ -904,7 +904,7 @@ export function Transfers() {
 
           {decision && (
             <div className='space-y-4 py-2'>
-              <div className='rounded-lg border bg-muted/20 p-3 space-y-2 text-sm'>
+              <div className='rounded-[4px] border bg-muted/20 p-3 space-y-2 text-sm'>
                 <div className='flex items-center gap-2'>
                   <span className='font-medium'>{decision.request.sourceWarehouse?.name}</span>
                   <ArrowRight className='h-3 w-3 text-muted-foreground' />

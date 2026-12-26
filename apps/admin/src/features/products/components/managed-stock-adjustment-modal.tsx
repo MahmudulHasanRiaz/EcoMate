@@ -244,8 +244,8 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
           <div className='space-y-2'>
             <Label className='text-sm font-semibold'>Product</Label>
             {productId ? (
-              <div className='flex items-center gap-3 bg-primary/5 border border-primary/20 rounded-lg p-3'>
-                <div className='w-12 h-12 rounded-lg border bg-white overflow-hidden flex items-center justify-center flex-shrink-0'>
+              <div className='flex items-center gap-3 bg-primary/5 border border-primary/20 rounded-[4px] p-3'>
+                <div className='w-12 h-12 rounded-[4px] border bg-white overflow-hidden flex items-center justify-center flex-shrink-0'>
                   {productImage ? (
                     <SafeImage src={appUrl(productImage)} alt='' className='w-full h-full object-cover' />
                   ) : (
@@ -270,7 +270,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                 <Input value={productSearch} onChange={e => setProductSearch(e.target.value)}
                   placeholder='Search products by name or SKU...' className='pl-9' autoFocus />
                 {searchResults.length > 0 && (
-                  <div className='absolute z-10 mt-1 w-full bg-popover border rounded-lg shadow-md max-h-56 overflow-auto'>
+                  <div className='absolute z-10 mt-1 w-full bg-popover border rounded-[4px] shadow-md max-h-56 overflow-auto'>
                     {searchResults.map((p: any) => (
                       <button key={p.id} type='button' className='w-full text-left px-3 py-2.5 text-sm hover:bg-muted flex items-center gap-3 border-b last:border-0'
                         onClick={() => { setProductId(p.id); setProductName(p.name); setProductType(p.type); setProductImage(p.images?.[0] || p.image || ''); setProductSearch(''); setSearchResults([]) }}>
@@ -313,7 +313,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                         key={v.id}
                         type='button'
                         onClick={() => setVariantId(v.id)}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg border text-left text-sm transition-all ${
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] border text-left text-sm transition-all ${
                           isSelected
                             ? 'border-primary bg-primary/5 ring-1 ring-primary'
                             : 'border-border hover:border-muted-foreground/30 hover:bg-muted/30'
@@ -349,7 +349,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
 
           {/* ── Availability notice ── */}
           {productId && selectedProductAvailability && selectedProductAvailability !== 'MANAGED_STOCK' && (
-            <div className='bg-amber-50 border border-amber-200 rounded-md px-3 py-2 text-xs text-amber-700'>
+            <div className='bg-amber-50 border border-amber-200 rounded-[4px] px-3 py-2 text-xs text-amber-700'>
               Availability mode: <strong>{selectedProductAvailability}</strong>. Adjustments not allowed.
             </div>
           )}
@@ -369,13 +369,13 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
               available stock shows the insufficient-stock error instead of
               this box. */}
           {insufficientManaged ? (
-            <div role='alert' className='rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive leading-snug'>
+            <div role='alert' className='rounded-[4px] border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive leading-snug'>
               <strong>Insufficient stock</strong> — only {availableManagedStock} available.
               Managed stock can never go below zero, so this deduction is
               rejected with or without confirmation.
             </div>
           ) : qtyNum < 0 ? (
-            <label className='flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 cursor-pointer'>
+            <label className='flex items-start gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 p-3 cursor-pointer'>
               <Checkbox
                 checked={confirmDestructive}
                 onCheckedChange={(v) => setConfirmDestructive(v === true)}
@@ -399,7 +399,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                 <button
                   key={preset}
                   type='button'
-                  className={`text-xs px-2 py-1 rounded-md border transition-colors ${reason === preset ? 'bg-primary text-primary-foreground border-primary' : 'bg-background hover:bg-muted'}`}
+                  className={`text-xs px-2 py-1 rounded-[4px] border transition-colors ${reason === preset ? 'bg-primary text-primary-foreground border-primary' : 'bg-background hover:bg-muted'}`}
                   onClick={() => setReason(reason === preset ? '' : preset)}
                 >
                   {preset}

@@ -150,7 +150,7 @@ export function ProductDetail() {
                 ) : (
                   <div className='flex gap-3 flex-wrap'>
                     {images.map((img: any, i: number) => (
-                      <SafeImage key={i} src={mediaUrl(typeof img === 'string' ? img : img)} alt='' className='w-24 h-24 rounded-md border object-cover' thumbWidth={120} thumbHeight={120} />
+                      <SafeImage key={i} src={mediaUrl(typeof img === 'string' ? img : img)} alt='' className='w-24 h-24 rounded-[4px] border object-cover' thumbWidth={120} thumbHeight={120} />
                     ))}
                   </div>
                 )}

@@ -1,5 +1,5 @@
-import { format } from 'date-fns'
 import { Calendar as CalendarIcon } from 'lucide-react'
+import { formatDate } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import {
@@ -32,11 +32,12 @@ export function DatePicker({
       <PopoverTrigger asChild>
         <Button
           variant='outline'
+          aria-label={selected ? `Date: ${formatDate(selected)}` : placeholder}
           data-empty={!selected}
           className='w-60 justify-start text-start font-normal data-[empty=true]:text-muted-foreground'
         >
           {selected ? (
-            format(selected, 'MMM d, yyyy')
+            formatDate(selected)
           ) : (
             <span>{placeholder}</span>
           )}

@@ -157,7 +157,7 @@ export default function SalesAnalytics() {
       <AnalyticsPageHeader
         icon={ShoppingCart}
         title="Sales & Orders"
-        subtitle="Booked (when placed). Recognised (when delivered, counts as sales). Cash (when paid). Three lines, never mixed."
+        subtitle="Booked value = order total when placed (same orders as Booked Orders count). Recognised = when delivered, counts as sales. Cash = when paid. Three lines, never mixed."
         tileClassName="bg-success-soft text-success border-success/25"
       />
 
@@ -174,7 +174,7 @@ export default function SalesAnalytics() {
             <RecognitionStrip strip={data.data.strip} />
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 animate-rise" style={riseStyle(0)} data-testid="lens-trio">
-              <KpiCard title="Booked (L1)" kpi={data.data.lenses.booked} formulaVersion={data.meta.formulaVersion} animate={false} />
+              <KpiCard title="Booked value (when placed)" kpi={data.data.lenses.booked} formulaVersion={data.meta.formulaVersion} animate={false} />
               <KpiCard title="Recognised (L2)" kpi={data.data.lenses.recognised} formulaVersion={data.meta.formulaVersion} animate={false} />
               <KpiCard title="Cash Collected (L3)" kpi={data.data.lenses.cashCollected} formulaVersion={data.meta.formulaVersion} animate={false} />
             </div>

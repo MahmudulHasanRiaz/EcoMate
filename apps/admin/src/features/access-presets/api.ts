@@ -5,6 +5,9 @@ export interface AccessPresetResponse {
   name: string
   description: string | null
   permissions: string[]
+  /** Built-in/system presets (e.g. HR) cannot be deleted. */
+  isSystem?: boolean
+  isBuiltIn?: boolean
   createdAt: string
   updatedAt: string
 }

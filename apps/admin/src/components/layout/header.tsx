@@ -4,15 +4,19 @@ import { Separator } from '@/components/ui/separator'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { OrgSwitcher } from '@/components/layout/org-switcher'
 import { HeaderUserMenu } from '@/components/layout/header-user-menu'
+import { HeaderNotifications } from '@/components/layout/header-notifications'
+import { GlobalSearchBar } from '@/components/global-search-bar'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
 import { EcoMateLogo } from '@/assets/ecomate-logo'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
   fixed?: boolean
   ref?: React.Ref<HTMLElement>
+  /** True only for the layout-rendered fallback (see ShellHeaderFallback). */
+  fallback?: boolean
 }
 
-export function Header({ className, fixed, children, ...props }: HeaderProps) {
+export function Header({ className, fixed, fallback, children, ...props }: HeaderProps) {
   const [offset, setOffset] = useState(0)
 
   useEffect(() => {
@@ -31,6 +35,7 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
 
   return (
     <header
+      data-shell-header={fallback ? 'fallback' : 'page'}
       className={cn(
         'z-50 h-12 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70',
         fixed && 'header-fixed peer/header sticky top-0 w-[inherit]',
@@ -74,10 +79,52 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
             sidebar bottom; otherwise the account stays here — no empty
             bordered space either way. */}
         <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-1.5'>
+          <HeaderNotifications />
           <div data-attendance-clock-slot className='flex shrink-0 items-center empty:hidden' />
           <HeaderUserMenu />
         </div>
       </div>
     </header>
+  )
+}
+
+/**
+ * One shell on every page (audit 2026-12-26: Payments / Landing Pages /
+ * Billing / Inbox lost search, language and the whole header because
+ * each page renders its own <Header> and some render none).
+ *
+ * The layout mounts this once; it renders the standard header — search,
+ * notifications, attendance slot, account menu (language/theme inside)
+ * — only while the current page has NOT rendered its own. A
+ * MutationObserver watches for page headers mounting/unmounting across
+ * navigation, so there is never a duplicate header and never a missing
+ * one. Pages should still render <Header> with their own actions; this
+ * is the safety net, not a replacement.
+ */
+export function ShellHeaderFallback() {
+  const [show, setShow] = useState(false)
+
+  useEffect(() => {
+    let frame = 0
+    const check = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        setShow(!document.querySelector('[data-shell-header="page"]'))
+      })
+    }
+    check()
+    const observer = new MutationObserver(check)
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [])
+
+  if (!show) return null
+  return (
+    <Header fixed fallback>
+      <GlobalSearchBar />
+    </Header>
   )
 }

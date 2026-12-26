@@ -21,6 +21,22 @@ import {
 
 const VALIDITY = [1, 6, 12, 24, 72]
 
+const ENUM_LABELS: Record<string, string> = {
+  export: 'Export',
+  import: 'Import',
+  replace: 'Replace',
+  merge: 'Merge',
+  online: 'Online',
+  file: '.ecomate file',
+}
+
+function enumLabel(value: string): string {
+  return (
+    ENUM_LABELS[value] ??
+    value.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+  )
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   const message = (
     err as { response?: { data?: { message?: string | string[] } } }
@@ -191,6 +207,25 @@ export function MigrationSettings() {
         <h2 className="text-base font-semibold">Migration</h2>
         <Badge variant="secondary">Super Admin only</Badge>
       </div>
+      <p className="text-sm text-muted-foreground">
+        Only the store Super Admin can run a migration. Set the package
+        passphrase first — it encrypts the .ecomate file and is required
+        to download or import it.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor="migration-passphrase">1. Package passphrase</Label>
+        <input
+          id="migration-passphrase"
+          type="password"
+          autoComplete="new-password"
+          className="h-9 rounded-[4px] border bg-transparent px-2 text-sm"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+          placeholder="Encrypts the .ecomate file"
+        />
+        {progress ? <span className="text-sm text-muted-foreground">{progress}</span> : null}
+      </div>
+      <p className="text-sm font-medium">2. Choose direction and create the link</p>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1">
@@ -266,19 +301,6 @@ export function MigrationSettings() {
         {create.isPending ? 'Creating…' : 'Create migration link'}
       </Button>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Label htmlFor="migration-passphrase">Package passphrase</Label>
-        <input
-          id="migration-passphrase"
-          type="password"
-          autoComplete="new-password"
-          className="h-9 rounded-[4px] border bg-transparent px-2 text-sm"
-          value={passphrase}
-          onChange={(e) => setPassphrase(e.target.value)}
-          placeholder="Encrypts the .ecomate file"
-        />
-        {progress ? <span className="text-sm text-muted-foreground">{progress}</span> : null}
-      </div>
       <input
         ref={fileRef}
         type="file"
@@ -340,10 +362,10 @@ export function MigrationSettings() {
               key={job.id}
               className="flex flex-wrap items-center gap-2 rounded-[4px] border p-3 text-sm"
             >
-              <Badge variant="outline">{job.direction}</Badge>
-              <Badge variant="outline">{job.mode}</Badge>
-              <Badge variant="outline">{job.transport}</Badge>
-              <Badge>{job.phase}</Badge>
+              <Badge variant="outline">{enumLabel(job.direction)}</Badge>
+              <Badge variant="outline">{enumLabel(job.mode)}</Badge>
+              <Badge variant="outline">{enumLabel(job.transport)}</Badge>
+              <Badge>{enumLabel(job.phase)}</Badge>
               <span className="text-muted-foreground">
                 {new Date(job.createdAt).toLocaleString()}
               </span>
@@ -352,12 +374,14 @@ export function MigrationSettings() {
               ) : null}
               <span className="ml-auto flex gap-2">
                 <Button size="sm" variant="outline" className="rounded-[4px]"
-                  disabled={busyJob === job.id}
+                  disabled={busyJob === job.id || !passphrase}
+                  title={passphrase ? undefined : 'Enter the package passphrase first'}
                   onClick={() => void downloadFile(job)}>
                   <Download size={14} /> Download .ecomate
                 </Button>
                 <Button size="sm" variant="outline" className="rounded-[4px]"
-                  disabled={busyJob === job.id}
+                  disabled={busyJob === job.id || !passphrase}
+                  title={passphrase ? undefined : 'Enter the package passphrase first'}
                   onClick={() => { uploadJobRef.current = job.id; fileRef.current?.click() }}>
                   <Upload size={14} /> Upload &amp; import
                 </Button>

@@ -3,11 +3,11 @@ import { toast } from 'sonner'
 import { usersApi, type UsersQuery } from './api'
 
 export function useUsersQuery(query: UsersQuery) {
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['users', query],
     queryFn: () => usersApi.list(query).then((r) => r.data),
   })
-  return { data, isLoading, isError, error }
+  return { data, isLoading, isError, error, refetch }
 }
 
 export function useUserMutations() {

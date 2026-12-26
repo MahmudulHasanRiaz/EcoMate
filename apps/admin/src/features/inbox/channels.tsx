@@ -198,10 +198,17 @@ function ConnectionRow({
   state,
   entities,
   duplicateName,
+  configEnabled = true,
 }: {
   state: ChannelState
   entities: SalesChannelEntityOption[]
   duplicateName?: boolean
+  /**
+   * False when the channel feature is off / not in plan (e.g. WhatsApp):
+   * config (entity link/change) is hidden entirely — only Disconnect
+   * stays, so an existing connection can still be turned off.
+   */
+  configEnabled?: boolean
 }) {
   const bn = useBn()
   const queryClient = useQueryClient()
@@ -373,7 +380,7 @@ function ConnectionRow({
             )}
           </ul>
 
-          {state.connectionId && state.channel !== 'WEBSITE' && (
+          {configEnabled && state.connectionId && state.channel !== 'WEBSITE' && (
             <div className='flex flex-col gap-1.5'>
               <p className='text-[11px] font-medium'>
                 {state.salesChannelEntity
@@ -659,7 +666,7 @@ function ChannelCard({
       {!isWebsite && accounts.length > 0 && (
         <ul className='flex flex-col gap-1.5'>
           {accounts.map((state, index) => (
-            <ConnectionRow key={state.connectionId ?? `${channel}-${index}`} state={state} entities={entities} duplicateName={allAccounts.filter(a=>(a.displayName??a.accountName)===(state.displayName??state.accountName)).length>1} />
+            <ConnectionRow key={state.connectionId ?? `${channel}-${index}`} state={state} entities={entities} configEnabled={featureIncluded} duplicateName={allAccounts.filter(a=>(a.displayName??a.accountName)===(state.displayName??state.accountName)).length>1} />
           ))}
         </ul>
       )}
@@ -683,7 +690,7 @@ function ChannelCard({
           {intent.message}
         </p>
       )}
-      {intentUrl && (
+      {featureIncluded && intentUrl && (
         <a
           href={intentUrl}
           target='_blank'

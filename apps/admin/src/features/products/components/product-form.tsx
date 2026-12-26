@@ -745,11 +745,12 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
   const saveDraftMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => productsApi.updateDraft(id, data),
-    onSuccess: (_, variables) => {
+    onSuccess: (res: any, variables) => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
       queryClient.invalidateQueries({ queryKey: ['product', variables.id] })
       onOpenChange(false)
-      toast.success('Draft saved')
+      const saved = res?.data || res
+      toast.success(`Draft saved${saved?.name ? `: ${saved.name}` : ''} (Draft · ID ${String(variables.id).slice(0, 8)})`)
     },
     onError: handleBackendError,
   })
@@ -767,7 +768,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       const created = res.data || res
       if (created?.id && !serverDraftId) setServerDraftId(created.id)
       queryClient.invalidateQueries({ queryKey: ['products'] })
-      toast.success('Draft saved')
+      toast.success(`Draft saved${created?.name ? `: ${created.name}` : ''} (Draft${created?.id ? ` · ID ${String(created.id).slice(0, 8)}` : ''}) — find it in the Drafts tab`)
     },
     onError: (e: any) => notifyDraftSaveFailure(e, true),
   })
@@ -1348,7 +1349,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
           <div className='flex-1 overflow-y-auto px-8 py-6'>
             <TabsContent value='general' className='mt-0 space-y-8'>
               {/* Product Type + Status Row */}
-              <section className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <section className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Product Settings</h3>
                 <div className='grid grid-cols-2 gap-6'>
                   <div className='space-y-1.5'>
@@ -1375,7 +1376,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                           )
                         }
                       }}
-                      className='w-full rounded-md border px-3 py-2 text-sm bg-background'
+                      className='w-full rounded-[4px] border px-3 py-2 text-sm bg-background'
                     >
                       <option value='simple'>Simple Product</option>
                       <option value='variable'>Variable Product</option>
@@ -1386,11 +1387,11 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='flex items-center gap-4 h-10'>
                       <div className='flex items-center gap-2'>
                         <Switch checked={isActive} onCheckedChange={setIsActive} />
-                        <Label className='font-normal text-sm'>{isActive ? 'Active' : 'Draft'}</Label>
+                        <Label className='font-normal text-sm'>{isActive ? 'Visible on storefront' : 'Hidden from storefront'}</Label>
                       </div>
                       <div className='flex items-center gap-2'>
                         <Switch checked={isFeatured} onCheckedChange={setIsFeatured} />
-                        <Label className='font-normal text-sm'>{isFeatured ? 'Featured' : 'Regular'}</Label>
+                        <Label className='font-normal text-sm'>{isFeatured ? 'Featured on homepage' : 'Not featured'}</Label>
                       </div>
                     </div>
                   </div>
@@ -1398,7 +1399,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               </section>
 
               {/* Basic Info */}
-              <section className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <section className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Basic Information</h3>
                 <div className='grid grid-cols-2 gap-6'>
                   <div className='space-y-1.5'>
@@ -1555,7 +1556,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               </section>
 
               {/* Pricing */}
-              <section className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <section className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Pricing</h3>
                 <div className='grid grid-cols-3 gap-6'>
                   <div className='space-y-1.5'>
@@ -1576,12 +1577,12 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               </section>
 
               {/* Inventory */}
-              <section className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <section className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Inventory</h3>
                 <div className='space-y-1.5'>
                   <Label>Availability Mode</Label>
                   <select
-                    className='flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
+                    className='flex h-10 w-full rounded-[4px] border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
                     value={availabilityMode}
                     onChange={e => {
                       availabilityModeTouchedRef.current = true
@@ -1595,7 +1596,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   </select>
                 </div>
                 {showModeSwitchNote && (
-                  <div className='bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md px-3 py-2' data-testid='mode-switch-clear-note'>
+                  <div className='bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-[4px] px-3 py-2' data-testid='mode-switch-clear-note'>
                     <p className='text-xs text-amber-700 dark:text-amber-300'>
                       You are changing the Availability Mode away from Managed Stock. On save, the managed stock below will <strong>all become 0</strong>, and the clearing will be recorded in the stock ledger:
                     </p>
@@ -1628,7 +1629,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                           <Input type='number' value={lowStockQty} onChange={e => setLowStockQty(e.target.value)} placeholder='5' className='h-8 text-xs' />
                         </div>
                       </div>
-                      <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-3 py-2'>
+                      <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                         <p className='text-xs text-blue-700 dark:text-blue-300'>
                           Stock adjustments tracked in Managed Stock Ledger. Adjust managed stock from the Products list or the Stock page.
                         </p>
@@ -1640,7 +1641,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         <Label>Low Stock Alert</Label>
                         <Input type='number' value={lowStockQty} onChange={e => setLowStockQty(e.target.value)} placeholder='5' />
                       </div>
-                      <div className='flex-1 bg-muted/30 border rounded-md px-3 py-2'>
+                      <div className='flex-1 bg-muted/30 border rounded-[4px] px-3 py-2'>
                         <p className='text-xs text-muted-foreground'>
                           Stock starts at 0. Use <strong>Inventory &gt; Stock</strong> to add stock after creation.
                         </p>
@@ -1652,7 +1653,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         <Label>Low Stock Alert</Label>
                         <Input type='number' value={lowStockQty} onChange={e => setLowStockQty(e.target.value)} placeholder='5' />
                       </div>
-                      <div className='flex-1 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-3 py-2'>
+                      <div className='flex-1 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                         <p className='text-xs text-blue-700 dark:text-blue-300'>
                           Starting stock cannot be set here. Please load initial quantities via the <strong>Inventory &gt; Stock</strong> page's adjustment tool after creating the product to preserve ledger audit trail integrity.
                         </p>
@@ -1664,7 +1665,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   <div className='space-y-3'>
                     <p className='text-sm text-muted-foreground'>Stock is managed at the variant level.</p>
                     {isEdit && (
-                      <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-3 py-2'>
+                      <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                         <p className='text-xs text-blue-700 dark:text-blue-300'>
                           Adjust variant stock from the Products list or the Stock page — there is no stock edit in this form.
                         </p>
@@ -1673,21 +1674,21 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   </div>
                 )}
                 {availabilityMode === 'ALWAYS_IN_STOCK' && (
-                  <div className='bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-md px-3 py-2'>
+                  <div className='bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800 rounded-[4px] px-3 py-2'>
                     <p className='text-xs text-green-700 dark:text-green-300'>
                       Product is always in stock. No quantity tracking.
                     </p>
                   </div>
                 )}
                 {availabilityMode === 'ALWAYS_OUT_OF_STOCK' && (
-                  <div className='bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-md px-3 py-2'>
+                  <div className='bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-[4px] px-3 py-2'>
                     <p className='text-xs text-red-700 dark:text-red-300'>
                       Product is marked as out of stock.
                     </p>
                   </div>
                 )}
                 {availabilityMode === 'INVENTORY_CONTROLLED' && (
-                  <div className='flex items-center justify-between bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-3 py-2'>
+                  <div className='flex items-center justify-between bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                     <p className='text-xs text-blue-700 dark:text-blue-300'>
                       Stock controlled by physical Inventory module. Managed Stock rules do not apply.
                     </p>
@@ -1704,7 +1705,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
             </TabsContent>
 
             <TabsContent value='images' className='mt-0 space-y-6'>
-              <div className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <div className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <div className='flex items-center justify-between'>
                   <div>
                     <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Product Images</h3>
@@ -1727,7 +1728,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                         />
                       ))}
                       {images.length === 0 && (
-                        <div className='col-span-6 flex flex-col items-center justify-center py-12 text-muted-foreground border-2 border-dashed rounded-lg'>
+                        <div className='col-span-6 flex flex-col items-center justify-center py-12 text-muted-foreground border-2 border-dashed rounded-[4px]'>
                           <Package className='h-10 w-10 mb-3' />
                           <p className='text-sm'>No images selected</p>
                           <Button variant='outline' size='sm' className='mt-3' onClick={() => setGalleryOpen(true)}>Browse Library</Button>
@@ -1748,14 +1749,14 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
             <TabsContent value='variants' className='mt-0 space-y-6'>
               {isDuplicate && type === 'variable' && (
-                <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-4 py-3'>
+                <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-4 py-3'>
                   <p className='text-sm text-blue-700 dark:text-blue-300'>
                     Variants are <strong>not copied</strong> from the original product. Select the attributes below and click <strong>Generate Variants</strong> to create fresh variants with new SKUs. Stock starts at 0 — add it from Inventory &gt; Stock after creation.
                   </p>
                 </div>
               )}
               {type !== 'variable' ? (
-                <div className='bg-muted/20 rounded-lg p-8 text-center space-y-3'>
+                <div className='bg-muted/20 rounded-[4px] p-8 text-center space-y-3'>
                   <Package className='h-10 w-10 text-muted-foreground mx-auto' />
                   <div>
                     <h3 className='font-medium'>Variable product only</h3>
@@ -1764,13 +1765,13 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                 </div>
               ) : (
                 <>
-                  <div className='bg-muted/20 rounded-lg p-5 space-y-5'>
+                  <div className='bg-muted/20 rounded-[4px] p-5 space-y-5'>
                     <div>
                       <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1'>Step 1: Select Attributes & Values</h3>
                       <p className='text-xs text-muted-foreground mb-4'>Choose attributes and pick specific values for variant generation.</p>
                       <div className='space-y-3'>
                         {(attrs || []).map((attr: any) => (
-                          <div key={attr.id} className='border rounded-lg overflow-hidden'>
+                          <div key={attr.id} className='border rounded-[4px] overflow-hidden'>
                             <button
                               type='button'
                               onClick={() => toggleAttr(attr.id)}
@@ -1852,7 +1853,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                           }
                         }
                         return (
-                          <div className='mt-3 bg-muted/20 rounded-lg p-4 space-y-2'>
+                          <div className='mt-3 bg-muted/20 rounded-[4px] p-4 space-y-2'>
                             <div className='flex items-center justify-between'>
                               <span className='text-sm font-medium'>Expected combinations: <strong>{total}</strong></span>
                               <span className='text-xs text-muted-foreground'>Default stock: {parseInt(defaultVariantStock) || 0} per variant</span>
@@ -1884,12 +1885,12 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   </div>
 
                   {isEdit && !fullProductReady && (
-                    <div className='border-2 border-dashed rounded-lg p-6 text-center text-sm text-muted-foreground flex items-center justify-center gap-2'>
+                    <div className='border-2 border-dashed rounded-[4px] p-6 text-center text-sm text-muted-foreground flex items-center justify-center gap-2'>
                       <EcoMateLoader size="sm" /> Loading variants…
                     </div>
                   )}
                   {fullProductReady && variantList.length === 0 && (
-                    <div className='border-2 border-dashed rounded-lg p-8 text-center space-y-2'>
+                    <div className='border-2 border-dashed rounded-[4px] p-8 text-center space-y-2'>
                       <Package className='h-8 w-8 text-muted-foreground mx-auto' />
                       <h3 className='font-medium text-sm'>No variants yet</h3>
                       <p className='text-xs text-muted-foreground'>Select attributes above and click <strong>Generate Variants</strong> to create the combinations.</p>
@@ -1897,7 +1898,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   )}
 
                   {variantList.length > 0 && (
-                    <div className='border rounded-lg overflow-hidden'>
+                    <div className='border rounded-[4px] overflow-hidden'>
                       <div className='bg-muted/30 px-4 py-2 border-b flex items-center justify-between'>
                         <h3 className='font-medium'>Variants ({variantList.length})</h3>
                         <div className='flex items-center gap-2'>
@@ -2000,7 +2001,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
             </TabsContent>
 
             <TabsContent value='payments' className='mt-0 space-y-6'>
-              <div className='bg-muted/20 rounded-lg p-5 space-y-4'>
+              <div className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Payment Options</h3>
                 <p className='text-xs text-muted-foreground'>Override global payment option settings for this product.</p>
                 {!isEdit ? (
@@ -2012,7 +2013,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                       { type: 'PARTIAL_PAYMENT', label: 'Partial Payment', desc: 'Pay in installments' },
                       { type: 'CASH_ON_DELIVERY', label: 'Cash on Delivery', desc: 'Pay upon delivery' },
                     ].map(({ type, label, desc }) => (
-                      <div key={type} className='border rounded-lg p-4 space-y-3'>
+                      <div key={type} className='border rounded-[4px] p-4 space-y-3'>
                         <div className='flex items-center justify-between'>
                           <div>
                             <p className='text-sm font-medium'>{label}</p>
@@ -2059,7 +2060,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
             </TabsContent>
 
             <TabsContent value='seo' className='mt-0 space-y-6'>
-              <div className='bg-muted/20 rounded-lg p-5 space-y-5'>
+              <div className='bg-muted/20 rounded-[4px] p-5 space-y-5'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Search Engine Optimization</h3>
                 <div className='grid grid-cols-2 gap-6'>
                   <div className='space-y-1.5'>
@@ -2083,7 +2084,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
 
             {hasCustomizationFeature && (
               <TabsContent value='customization' className='mt-0 space-y-6'>
-                <div className='bg-muted/20 rounded-lg p-5'>
+                <div className='bg-muted/20 rounded-[4px] p-5'>
                   <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-4'>Customization Options</h3>
                   <CustomizationEditor value={customizationGroups} onChange={setCustomizationGroups} />
                 </div>
@@ -2149,7 +2150,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         </DialogHeader>
         <div className='space-y-2'>
           {reviewGuardItems.map((item, i) => (
-            <div key={i} className='flex items-center gap-2 text-sm border rounded-lg p-3'>
+            <div key={i} className='flex items-center gap-2 text-sm border rounded-[4px] p-3'>
               <TriangleAlert className='h-4 w-4 flex-none text-amber-500' />
               <span>{item}</span>
             </div>
@@ -2181,7 +2182,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
           </Button>
         </div>
         {variantImgMgr && variantImgMgr.images.length === 0 ? (
-          <div className='flex flex-col items-center justify-center py-10 text-muted-foreground border-2 border-dashed rounded-lg'>
+          <div className='flex flex-col items-center justify-center py-10 text-muted-foreground border-2 border-dashed rounded-[4px]'>
             <Package className='h-8 w-8 mb-2' />
             <p className='text-sm'>No images for this variant</p>
             <Button variant='outline' size='sm' className='mt-2' onClick={() => setVariantImgGalleryOpen(true)}>Browse Library</Button>
@@ -2354,7 +2355,7 @@ function SortableImageCard({ url, isPrimary, onSetPrimary, onRemove }: { url: st
     opacity: isDragging ? 0.5 : 1,
   }
   return (
-    <div ref={setNodeRef} style={style} className='relative group border rounded-lg overflow-hidden bg-muted/30 aspect-square'>
+    <div ref={setNodeRef} style={style} className='relative group border rounded-[4px] overflow-hidden bg-muted/30 aspect-square'>
       <SafeImage src={imgUrl(url)} alt='' className='w-full h-full object-cover' />
       <button
         type='button'

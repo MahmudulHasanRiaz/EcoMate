@@ -163,6 +163,12 @@ export function WarehouseHierarchy() {
         </Select>
       </div>
 
+      {!warehouseId && (
+        <div className="rounded-[4px] border border-dashed px-4 py-6 text-center">
+          <p className="text-sm font-medium">{activeWarehouses.length ? 'Select a warehouse to manage its zones, racks and shelves.' : 'No active warehouse yet.'}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{activeWarehouses.length ? 'Zones contain racks, racks contain shelves — pick a warehouse above to start.' : 'Create a warehouse first, then add zones, racks and shelves here.'}</p>
+        </div>
+      )}
       {warehouseId && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Zones Column */}

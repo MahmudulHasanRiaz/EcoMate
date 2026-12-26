@@ -228,7 +228,7 @@ export function CreateReturnDialog({
                 aria-checked={kind === o.v}
                 aria-label={o.t}
                 onClick={() => setKind(o.v)}
-                className={`rounded-lg border p-4 text-left transition-colors ${
+                className={`rounded-[4px] border p-4 text-left transition-colors ${
                   kind === o.v ? 'border-pink-500/60 bg-pink-500/5' : 'border-border hover:bg-muted/40'
                 }`}
               >
@@ -241,14 +241,14 @@ export function CreateReturnDialog({
           {kind === 'PARTIAL' ? (
             <ReturnItemPicker items={order?.items} value={qtys} onChange={setQtys} maxQty={maxQty} />
           ) : (
-            <div className='rounded-lg border border-border p-4 text-sm leading-relaxed'>
+            <div className='rounded-[4px] border border-border p-4 text-sm leading-relaxed'>
               All {totalUnits} item{totalUnits === 1 ? '' : 's'} will be returned. Stock restores
               when the return is marked received — exactly once.
             </div>
           )}
 
           {kind === 'PARTIAL' && (
-            <div data-testid='return-billing-card' className='rounded-lg border border-border p-4 space-y-3'>
+            <div data-testid='return-billing-card' className='rounded-[4px] border border-border p-4 space-y-3'>
               <div className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
                 Billing — applied to the original order
               </div>
@@ -325,7 +325,7 @@ export function CreateReturnDialog({
             returnsEverything ? (
               <div
                 data-testid='return-covers-all'
-                className='rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'
+                className='rounded-[4px] border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'
               >
                 <p className='text-sm font-medium text-amber-800 dark:text-amber-300'>
                   This selection returns everything — the order will close as Returned, not Delivered.
@@ -335,7 +335,7 @@ export function CreateReturnDialog({
                 </p>
               </div>
             ) : (
-              <div className='flex items-start gap-2.5 rounded-lg border border-border p-3'>
+              <div className='flex items-start gap-2.5 rounded-[4px] border border-border p-3'>
                 <Checkbox
                   id='return-mark-delivered'
                   data-testid='return-mark-delivered'

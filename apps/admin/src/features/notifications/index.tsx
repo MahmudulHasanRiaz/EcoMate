@@ -44,6 +44,15 @@ const typeOptions = [
   { value: 'low_stock', label: 'Low Stock' },
 ]
 
+/** order_status_changed -> "Order status changed" (never raw event keys). */
+export function humanEventLabel(eventType?: string | null): string {
+  if (!eventType) return ''
+  const known = typeOptions.find((o) => o.value === eventType)
+  if (known) return known.label
+  const words = eventType.replace(/_/g, ' ').trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 const statusBadgeVariant = (status: string) => {
   switch (status) {
     case 'sent': return 'default'
@@ -69,6 +78,8 @@ export function Notifications() {
   const [settingForm, setSettingForm] = useState({ channel: 'email', type: 'order_confirmation', enabled: true })
 
   const [sendForm, setSendForm] = useState({ channel: 'email', eventType: '', recipient: '', subject: '', content: '' })
+  const [sendOpen, setSendOpen] = useState(false)
+  const [confirmSend, setConfirmSend] = useState(false)
 
   const [logPagination, setLogPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
   // 'all' sentinel, not '': Radix Select throws on an empty-string
@@ -215,7 +226,7 @@ export function Notifications() {
                       {allSettings.map((s) => (
                         <TableRow key={s.id}>
                           <TableCell><Badge variant='outline'>{s.channel}</Badge></TableCell>
-                          <TableCell className='capitalize'>{s.type.replace(/_/g, ' ')}</TableCell>
+                          <TableCell>{humanEventLabel(s.type)}</TableCell>
                           <TableCell>
                             <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} />
                           </TableCell>
@@ -243,9 +254,18 @@ export function Notifications() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className='flex flex-row items-center justify-between'>
                 <CardTitle className='text-lg'>Send Notification</CardTitle>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  aria-expanded={sendOpen}
+                  onClick={() => setSendOpen((v) => !v)}
+                >
+                  {sendOpen ? 'Hide' : 'Send manually'}
+                </Button>
               </CardHeader>
+              {sendOpen && (
               <CardContent>
                 <div className='grid gap-4'>
                   <div className='grid grid-cols-2 gap-4'>
@@ -259,13 +279,18 @@ export function Notifications() {
                       </Select>
                     </div>
                     <div className='grid gap-2'>
-                      <Label>Event Type</Label>
-                      <Input value={sendForm.eventType} onChange={e => setSendForm(f => ({ ...f, eventType: e.target.value }))} placeholder='e.g. order_confirmation' />
+                      <Label>Event</Label>
+                      <Select value={sendForm.eventType || undefined} onValueChange={v => setSendForm(f => ({ ...f, eventType: v }))}>
+                        <SelectTrigger><SelectValue placeholder='Choose event' /></SelectTrigger>
+                        <SelectContent>
+                          {typeOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
                     </div>
                   </div>
                   <div className='grid gap-2'>
                     <Label>Recipient</Label>
-                    <Input value={sendForm.recipient} onChange={e => setSendForm(f => ({ ...f, recipient: e.target.value }))} placeholder='email@example.com or phone' />
+                    <Input value={sendForm.recipient} onChange={e => setSendForm(f => ({ ...f, recipient: e.target.value }))} placeholder='Recipient email' />
                   </div>
                   <div className='grid gap-2'>
                     <Label>Subject</Label>
@@ -276,12 +301,13 @@ export function Notifications() {
                     <Textarea value={sendForm.content} onChange={e => setSendForm(f => ({ ...f, content: e.target.value }))} placeholder='Notification content' rows={4} />
                   </div>
                   <div className='flex justify-end'>
-                    <Button onClick={() => sendMut.mutate(sendForm)} disabled={sendMut.isPending || !sendForm.recipient || !sendForm.content}>
+                    <Button onClick={() => setConfirmSend(true)} disabled={sendMut.isPending || !sendForm.recipient || !sendForm.content}>
                       <Send className='h-4 w-4 mr-1' /> {sendMut.isPending ? 'Sending...' : 'Send'}
                     </Button>
                   </div>
                 </div>
               </CardContent>
+              )}
             </Card>
           </TabsContent>
 
@@ -324,7 +350,7 @@ export function Notifications() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Channel</TableHead>
-                          <TableHead>Event Type</TableHead>
+                          <TableHead>Event</TableHead>
                           <TableHead>Recipient</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead>Sent At</TableHead>
@@ -334,7 +360,7 @@ export function Notifications() {
                         {logsList.map((log: NotificationLogResponse) => (
                           <TableRow key={log.id}>
                             <TableCell><Badge variant='outline'>{log.channel}</Badge></TableCell>
-                            <TableCell>{log.eventType}</TableCell>
+                            <TableCell>{humanEventLabel(log.eventType)}</TableCell>
                             <TableCell>{log.recipient}</TableCell>
                             <TableCell><Badge variant={statusBadgeVariant(log.status)}>{log.status}</Badge></TableCell>
                             <TableCell>{format(new Date(log.sentAt), 'PPpp')}</TableCell>
@@ -396,6 +422,19 @@ export function Notifications() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmSend}
+        onOpenChange={setConfirmSend}
+        title='Send this notification?'
+        desc={`Send ${sendForm.subject ? `"${sendForm.subject}" ` : ''}to ${sendForm.recipient} by ${sendForm.channel}?`}
+        confirmText='Send'
+        isLoading={sendMut.isPending}
+        handleConfirm={() => {
+          setConfirmSend(false)
+          sendMut.mutate(sendForm)
+        }}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

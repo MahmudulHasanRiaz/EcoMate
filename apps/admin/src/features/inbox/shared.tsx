@@ -170,13 +170,13 @@ export function ResponseTimeBadge({ stats }: { stats: ResponseTimeStats | null |
       <PopoverTrigger asChild>
         <button
           type='button'
-          title='Response time — fastest first, click for details'
+          title='Fastest staff reply to a customer message — click for average and slowest'
           aria-label={`Fastest response time ${formatDuration(stats.fastestMs)} — click for details`}
           onClick={(e) => e.stopPropagation()}
           className='inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground hover:text-foreground'
         >
           <Timer className='size-3' aria-hidden />
-          fastest {formatDuration(stats.fastestMs)}
+          fastest reply {formatDuration(stats.fastestMs)}
         </button>
       </PopoverTrigger>
       <PopoverContent align='start' className='w-56 p-3'>

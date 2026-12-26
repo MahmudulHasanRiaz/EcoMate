@@ -192,15 +192,15 @@ describe('TurnoverCards', () => {
     await expect.element(getByText('15.0 days')).toBeInTheDocument()
   })
 
-  it('renders withheld turnover as unavailable via KpiCard', async () => {
-    const { getByText } = await renderWithClient(
+  it('hides withheld turnover card entirely (absent = hidden)', async () => {
+    const { container } = await renderWithClient(
       <KpiCard
         title="Stock turnover (COGS ÷ avg)"
         kpi={{ value: null, state: 'unavailable', reason: 'history incomplete' }}
         format={(v) => `${v.toFixed(2)}×`}
       />,
     )
-    await expect.element(getByText('history incomplete')).toBeInTheDocument()
+    expect(container.textContent).toBe('')
   })
 })
 

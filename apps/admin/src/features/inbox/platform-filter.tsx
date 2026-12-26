@@ -42,7 +42,13 @@ export function InboxPlatformFilter() {
   const overview = overviewQuery.data
 
   const platforms = INBOX_CHANNELS.filter(
-    (c) => !entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[c]),
+    (c) =>
+      (!entitlementsLoaded || hasFeature(INBOX_CHANNEL_FEATURES[c])) &&
+      // 0-count platforms are hidden; the selected one stays so the
+      // active filter never vanishes under the user.
+      (channel === c ||
+        overview?.byChannel?.[c] === undefined ||
+        overview.byChannel[c] > 0),
   )
 
   const pick = (next: InboxChannel | '') => {

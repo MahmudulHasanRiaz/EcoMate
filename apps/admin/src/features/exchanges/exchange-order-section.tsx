@@ -201,11 +201,11 @@ export function ExchangeOrderSection({ order }: { order: ExchangeSectionOrder | 
         </div>
 
         <div className='grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4'>
-          <div className='rounded-lg border bg-muted/30 px-3 py-2'>
+          <div className='rounded-[4px] border bg-muted/30 px-3 py-2'>
             <p className='text-xs text-muted-foreground'>Credit consumed</p>
             <p className='font-semibold'>{credit === null || credit === undefined ? '—' : `৳${fmt(credit)}`}</p>
           </div>
-          <div className='rounded-lg border bg-muted/30 px-3 py-2'>
+          <div className='rounded-[4px] border bg-muted/30 px-3 py-2'>
             <p className='text-xs text-muted-foreground'>
               {deltaNum > 0 ? 'Collect on delivery' : deltaNum < 0 ? 'Refund pending' : 'No settlement due'}
             </p>
@@ -215,14 +215,14 @@ export function ExchangeOrderSection({ order }: { order: ExchangeSectionOrder | 
                 : `${remainingDelta > 0 && deltaNum > 0 ? '+' : remainingDelta > 0 && deltaNum < 0 ? '−' : ''}৳${fmt(remainingDelta)}`}
             </p>
           </div>
-          <div className='rounded-lg border bg-muted/30 px-3 py-2'>
+          <div className='rounded-[4px] border bg-muted/30 px-3 py-2'>
             <p className='text-xs text-muted-foreground'>Settlement</p>
             <p>
               {statusLabel ? <span className='font-semibold'>{statusLabel}</span> : <span className='text-muted-foreground'>—</span>}
               {settledAt ? <span className='ml-1 text-xs text-muted-foreground'>· {settledAt}</span> : null}
             </p>
           </div>
-          <div className='rounded-lg border bg-muted/30 px-3 py-2'>
+          <div className='rounded-[4px] border bg-muted/30 px-3 py-2'>
             <p className='text-xs text-muted-foreground'>Source</p>
             <p>
               {srcPayment && srcHref ? (

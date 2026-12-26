@@ -46,7 +46,7 @@ export function DispatchCancelNotice({
 
   if (blocked.length > 0) {
     return (
-      <div className='rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'>
+      <div className='rounded-[4px] border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'>
         <p className='flex items-center gap-1.5 text-sm font-semibold text-amber-900 dark:text-amber-200'>
           <AlertTriangle className='h-4 w-4 shrink-0' />
           This order cannot be cancelled
@@ -65,7 +65,7 @@ export function DispatchCancelNotice({
 
   return (
     <div className='space-y-2'>
-      <div className='rounded-lg border border-sky-300 bg-sky-50 p-3 dark:border-sky-500/40 dark:bg-sky-500/10'>
+      <div className='rounded-[4px] border border-sky-300 bg-sky-50 p-3 dark:border-sky-500/40 dark:bg-sky-500/10'>
         <p className='flex items-center gap-1.5 text-sm font-semibold text-sky-900 dark:text-sky-200'>
           <Truck className='h-4 w-4 shrink-0' />
           This order has a live dispatch
@@ -99,7 +99,7 @@ export function DispatchCancelNotice({
           return (
             <div
               key={`manual-${d.id}`}
-              className='rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'
+              className='rounded-[4px] border border-amber-300 bg-amber-50 p-3 dark:border-amber-500/40 dark:bg-amber-500/10'
             >
               <p className='flex items-center gap-1.5 text-sm font-semibold text-amber-900 dark:text-amber-200'>
                 <AlertTriangle className='h-4 w-4 shrink-0' />

@@ -112,8 +112,25 @@ export function ActivityLogs() {
               {!isLoading && data?.items.length === 0 && (
                 <TableRow><TableCell colSpan={4} className='text-muted-foreground'>No activity found.</TableCell></TableRow>
               )}
-              {data?.items.map((item) => (
+              {data?.items.map((item, index) => {
+                const day = format(new Date(item.createdAt), 'dd MMM yyyy')
+                const prev = data.items[index - 1]
+                const prevDay = prev
+                  ? format(new Date(prev.createdAt), 'dd MMM yyyy')
+                  : null
+                const showDay = day !== prevDay
+                const showEmail =
+                  !!item.actorEmail &&
+                  (showDay || prev?.actorEmail !== item.actorEmail)
+                return (
                 <Fragment key={item.id}>
+                  {showDay && (
+                    <TableRow className='bg-muted/40 hover:bg-muted/40'>
+                      <TableCell colSpan={4} className='py-1.5 text-xs font-semibold text-muted-foreground'>
+                        {day}
+                      </TableCell>
+                    </TableRow>
+                  )}
                   <TableRow
                     key={item.id}
                     className='cursor-pointer'
@@ -123,10 +140,20 @@ export function ActivityLogs() {
                       {format(new Date(item.createdAt), 'dd MMM, h:mm a')}
                     </TableCell>
                     <TableCell>
-                      <div className='text-sm'>{item.actorName}</div>
-                      {item.actorEmail && (
-                        <div className='text-xs text-muted-foreground'>{item.actorEmail}</div>
-                      )}
+                      <div className='flex items-center gap-2'>
+                        <span
+                          aria-hidden
+                          className='flex size-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[11px] font-semibold text-primary-ink'
+                        >
+                          {(item.actorName || '?').trim().charAt(0).toUpperCase()}
+                        </span>
+                        <div className='min-w-0'>
+                          <div className='truncate text-sm'>{item.actorName}</div>
+                          {showEmail && (
+                            <div className='truncate text-xs text-muted-foreground'>{item.actorEmail}</div>
+                          )}
+                        </div>
+                      </div>
                     </TableCell>
                     <TableCell className='text-sm'>
                       {item.summary}
@@ -151,7 +178,8 @@ export function ActivityLogs() {
                     </TableRow>
                   )}
                 </Fragment>
-              ))}
+                )
+              })}
             </TableBody>
           </Table>
         </div>

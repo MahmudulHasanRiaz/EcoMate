@@ -176,16 +176,17 @@ function MarketingCampaignsPage() {
                   <TableHead className="hidden md:table-cell">Product</TableHead>
                   <TableHead className="hidden xl:table-cell text-right">Orders</TableHead>
                   <TableHead className="hidden xl:table-cell">Last sync</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading && (
-                  <TableRow><TableCell colSpan={8} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
                     Loading…
                   </TableCell></TableRow>
                 )}
                 {isError && (
-                  <TableRow><TableCell colSpan={8} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
                     Could not load campaigns.{' '}
                     <button type="button" className="text-primary underline" onClick={() => refetch()}>
                       Retry
@@ -193,7 +194,7 @@ function MarketingCampaignsPage() {
                   </TableCell></TableRow>
                 )}
                 {!isLoading && !isError && campaigns.length === 0 && (
-                  <TableRow><TableCell colSpan={8} className="py-6 text-center text-sm text-muted-foreground">
+                  <TableRow><TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
                     No campaigns match. Sync an ad account to pull them from the platform.
                   </TableCell></TableRow>
                 )}
@@ -201,14 +202,7 @@ function MarketingCampaignsPage() {
                   <TableRow key={c.id}>
                     <TableCell>
                       {c.isArchived ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={!canManage || restoreMut.isPending}
-                          onClick={() => restoreMut.mutate(c.id)}
-                        >
-                          Restore
-                        </Button>
+                        <Badge variant="secondary">Archived</Badge>
                       ) : (
                         <StatusToggle
                           level="campaign"
@@ -258,6 +252,7 @@ function MarketingCampaignsPage() {
                       {c._count?.orderAttributions ?? 0}
                     </TableCell>
                     <TableCell className="hidden text-sm xl:table-cell">{fmtDate(c.lastSyncedAt)}</TableCell>
+                    <TableCell className="text-right">{c.isArchived && (<Button variant="outline" size="sm" disabled={!canManage || restoreMut.isPending} onClick={() => restoreMut.mutate(c.id)}>Restore</Button>)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

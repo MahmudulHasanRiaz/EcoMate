@@ -295,7 +295,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"UPDATE "MarketingFundingEntry" SET status='confirmed',
-                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id=$2"#,
+                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id::text=$2"#,
                         t,
                         id,
                     )
@@ -305,7 +305,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"UPDATE "MarketingFundingEntry" SET status='archived',
-                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id=$2"#,
+                    "updatedAt"=now() WHERE tenant_id=$1::uuid AND id::text=$2"#,
                         t,
                         id,
                     )
@@ -315,7 +315,7 @@ pub async fn funding_status(
                     repo::exec(
                         conn,
                         r#"DELETE FROM "MarketingFundingEntry"
-                    WHERE tenant_id=$1::uuid AND id=$2"#,
+                    WHERE tenant_id=$1::uuid AND id::text=$2"#,
                         t,
                         id,
                     )

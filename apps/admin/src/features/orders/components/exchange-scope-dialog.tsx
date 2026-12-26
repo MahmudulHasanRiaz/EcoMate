@@ -173,7 +173,7 @@ export function ExchangeScopeDialog({
             <button
               type='button'
               onClick={goFull}
-              className='rounded-lg border border-border p-4 text-left hover:bg-muted/40 transition-colors'
+              className='rounded-[4px] border border-border p-4 text-left hover:bg-muted/40 transition-colors'
             >
               <div className='text-sm font-semibold mb-1'>Full exchange</div>
               <p className='text-xs text-muted-foreground leading-relaxed'>
@@ -184,7 +184,7 @@ export function ExchangeScopeDialog({
             <button
               type='button'
               onClick={() => setStep('partial')}
-              className='rounded-lg border border-border p-4 text-left hover:bg-muted/40 transition-colors'
+              className='rounded-[4px] border border-border p-4 text-left hover:bg-muted/40 transition-colors'
             >
               <div className='text-sm font-semibold mb-1'>Partial exchange</div>
               <p className='text-xs text-muted-foreground leading-relaxed'>
@@ -210,7 +210,7 @@ export function ExchangeScopeDialog({
                 className='h-9 text-sm'
               />
               {results.length > 0 && (
-                <div className='mt-1.5 rounded-lg border border-border divide-y divide-border/50 max-h-44 overflow-y-auto'>
+                <div className='mt-1.5 rounded-[4px] border border-border divide-y divide-border/50 max-h-44 overflow-y-auto'>
                   {results.map((p: any) => (
                     <button
                       key={p.id}
@@ -227,7 +227,7 @@ export function ExchangeScopeDialog({
               {rows.length > 0 && (
                 <div className='mt-2 space-y-1.5'>
                   {rows.map((r) => (
-                    <div key={r.productId} className='flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5'>
+                    <div key={r.productId} className='flex items-center gap-2 rounded-[4px] border border-border px-2.5 py-1.5'>
                       <span className='text-sm font-medium flex-1 truncate'>{r.name}</span>
                       <div className='flex items-center gap-1'>
                         <Button variant='ghost' size='icon' className='h-6 w-6' aria-label={`Decrease quantity for ${r.name}`}

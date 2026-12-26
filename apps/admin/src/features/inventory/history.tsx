@@ -239,12 +239,12 @@ export function MovementHistory() {
             <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Movement History<PageInfo text='Audit trail of physical warehouse stock and product catalog managed changes.' /></h1>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-muted/40 p-1 border rounded-lg shrink-0 w-fit">
+          <div className="flex items-center gap-1.5 bg-muted/40 p-1 border rounded-[4px] shrink-0 w-fit">
             {imEnabled && (
               <Button
                 variant={ledgerMode === 'PHYSICAL' ? 'secondary' : 'ghost'}
                 size="sm"
-                className="h-7 text-xs px-3 rounded-md font-medium"
+                className="h-7 text-xs px-3 rounded-[4px] font-medium"
                 onClick={() => {
                   setLedgerMode('PHYSICAL')
                   setTypeFilter('all')
@@ -256,7 +256,7 @@ export function MovementHistory() {
             <Button
               variant={ledgerMode === 'MANAGED' ? 'secondary' : 'ghost'}
               size="sm"
-              className="h-7 text-xs px-3 rounded-md font-medium"
+              className="h-7 text-xs px-3 rounded-[4px] font-medium"
               onClick={() => {
                 setLedgerMode('MANAGED')
                 setTypeFilter('all')
@@ -268,7 +268,7 @@ export function MovementHistory() {
         </div>
 
         {/* Filters Area */}
-        <div className="flex flex-wrap items-center gap-4 bg-muted/30 p-4 rounded-lg border">
+        <div className="flex flex-wrap items-center gap-4 bg-muted/30 p-4 rounded-[4px] border">
           {/* Product Filter */}
           <div className="flex flex-col gap-1.5 w-full sm:w-[250px]">
             <span className="text-xs font-medium text-muted-foreground">Filter by Product</span>
@@ -415,8 +415,8 @@ export function MovementHistory() {
 
         {/* Ledger Table */}
         <Card>
-          <CardContent className="p-0">
-            <Table>
+          <CardContent className="overflow-x-auto p-0">
+            <Table className="min-w-[1100px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>Date & Time</TableHead>

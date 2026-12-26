@@ -288,4 +288,7 @@ describe('sidebarRevealDelta', () => {
   it('caps at the trigger offset for a group taller than the container', () => {
     expect(sidebarRevealDelta(scroller, { top: 300, bottom: 1200 })).toBe(200)
   })
+  it('scrolls up when the active item is above the fold', () => {
+    expect(sidebarRevealDelta(scroller, { top: 40, bottom: 70 })).toBe(-60)
+  })
 })

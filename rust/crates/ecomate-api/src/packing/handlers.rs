@@ -641,7 +641,11 @@ pub async fn stats(
                        AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'UTC'))::int,
                    count(*) FILTER (WHERE o."statusId"=$4)::int
                    FROM "Order" o WHERE o.tenant_id=$1 AND o."trashedAt" IS NULL
-                   AND ($5::text IS NULL OR o."assignedToId"=$5)"#,
+                   AND ($5::text IS NULL OR o."assignedToId"=$5
+                        OR EXISTS (SELECT 1 FROM "PackingEvent" pe
+                                   WHERE pe.tenant_id=$1 AND pe."orderId"=o.id
+                                     AND pe."packerId"=$5
+                                     AND pe.type::text IN ('HELD','PACKED')))"#,
             )
             .bind(t)
             .bind(packed)
@@ -725,6 +729,9 @@ pub async fn history(
                    LEFT JOIN "User" u ON u.id=o."assignedToId" AND u.tenant_id=$1
                    WHERE o.tenant_id=$1 AND o."trashedAt" IS NULL
                    AND o."statusId"=ANY($2::text[])
+                   AND o."updatedAt" >=
+                     ((date_trunc('day', now() AT TIME ZONE 'Asia/Dhaka')
+                       AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'UTC')
                    ORDER BY o."updatedAt" DESC, o.id ASC LIMIT 50"#,
             )
             .bind(t)

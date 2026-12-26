@@ -540,7 +540,7 @@ export function DispatchTable({
         </div>
         <DataTableViewOptions table={table} />
       </div>
-      <div className='overflow-hidden rounded-md border'>
+      <div className='overflow-hidden rounded-[4px] border'>
         <Table className='min-w-xl'>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (

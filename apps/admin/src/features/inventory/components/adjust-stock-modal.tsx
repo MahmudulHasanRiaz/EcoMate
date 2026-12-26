@@ -230,7 +230,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
         <DialogHeader>
           <DialogTitle>{physicalAdjustTitle(productName)} {variantName ? `(${variantName})` : ''}</DialogTitle>
           {variantLabel && (
-            <div className="mt-1.5 rounded-md bg-muted/50 border px-3 py-2 text-xs text-muted-foreground">
+            <div className="mt-1.5 rounded-[4px] bg-muted/50 border px-3 py-2 text-xs text-muted-foreground">
               {variantLabel}
             </div>
           )}
@@ -239,14 +239,14 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
           <>
             <div className="grid gap-4 py-4">
               {availabilityMode && availabilityMode !== 'MANAGED_STOCK' && availabilityMode !== 'INVENTORY_CONTROLLED' && (
-                <div className='bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md px-3 py-2'>
+                <div className='bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-[4px] px-3 py-2'>
                   <p className='text-xs text-amber-700 dark:text-amber-300'>
                     Availability mode: <strong>{availabilityMode}</strong>. Stock adjustments are not available for this product.
                   </p>
                 </div>
               )}
               {availabilityMode === 'MANAGED_STOCK' && imEnabled && (
-                <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-md px-3 py-2'>
+                <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                   <p className='text-xs text-blue-700 dark:text-blue-300'>
                     <strong>Managed Stock product:</strong> This adjustment updates physical warehouse stock used for order processing. To update storefront availability, set the managed stock quantity in the product settings.
                   </p>
@@ -341,7 +341,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
               </div>
 
               {quantity && !isNaN(Number(quantity)) && (
-                <div className="bg-muted/50 p-3 rounded-lg border flex items-center justify-between">
+                <div className="bg-muted/50 p-3 rounded-[4px] border flex items-center justify-between">
                   <span className="text-sm font-medium">Stock Impact:</span>
                   <span className={`font-bold ${Number(quantity) > 0 ? 'text-green-600' : Number(quantity) < 0 ? 'text-red-600' : ''}`}>
                     {Number(quantity) > 0 ? '+' : ''}{quantity} units
@@ -356,13 +356,13 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
                   are still loading the check has not run yet: no false
                   block, the server stays the backstop. */}
               {insufficientStock && (
-                <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive leading-snug space-y-1">
+                <div role="alert" className="rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive leading-snug space-y-1">
                   <p>Insufficient stock — only {onHand} available.</p>
                   <p>Physical stock can never go below zero, so this deduction is rejected with or without confirmation.</p>
                 </div>
               )}
               {warehouseId && qtyNum < 0 && isStockLoading && onHand == null && !insufficientStock && (
-                <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm text-muted-foreground">
+                <div className="flex items-center gap-2 rounded-[4px] border px-3 py-2 text-sm text-muted-foreground">
                   <EcoMateLoader size='sm' />
                   Checking available stock…
                 </div>

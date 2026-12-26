@@ -64,3 +64,21 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   return failureCount < 3
 }
 export const queryRetryDelay = (attempt: number) => Math.min(1000 * 2 ** attempt, 8000)
+
+/**
+ * Server-supplied title/message is only shown when it reads like human
+ * copy. Raw backend text — "Internal Server Error", "/sync/issues 500",
+ * stack frames, HTML, snake_case codes, over-long dumps — must never
+ * reach a toast (audit 2026-12-26); the classified message replaces it.
+ */
+export function humanServerMessage(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!text || text.length > 160) return null
+  if (/internal server error|request failed with status|status code \d{3}/i.test(text)) return null
+  if (/^\//.test(text) || /\s\d{3}$/.test(text)) return null // "/sync/issues 500"
+  if (/<[a-z][\s>]/i.test(text)) return null // HTML error page fragment
+  if (/^[A-Z][A-Z0-9_]+$/.test(text)) return null // FEATURE_NOT_INCLUDED etc.
+  if (/\bat\s+\S+\s*\(|\.ts:\d+|\.js:\d+|prisma|sqlstate|ECONNREFUSED/i.test(text)) return null
+  return text
+}

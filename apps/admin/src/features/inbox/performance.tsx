@@ -4,7 +4,7 @@ import { inboxApi } from './api'
 import { InboxErrorState, InboxGate, InboxShell } from './shared'
 
 function cell(value?: number): string {
-  return value === undefined ? '—' : value.toLocaleString()
+  return value === undefined ? '' : value.toLocaleString()
 }
 
 const QUEUES = [
@@ -49,7 +49,9 @@ function OverviewCounts() {
   return (
     <div className='flex flex-col gap-3'>
       <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
-        {QUEUES.map(([key, label]) => (
+        {QUEUES.filter(
+          ([key]) => key === 'all' || (queues?.[key] ?? 0) > 0,
+        ).map(([key, label]) => (
           <div key={key} className='rounded-md border bg-card px-3 py-2'>
             <p className='text-xs text-muted-foreground'>{label}</p>
             <p className='text-lg font-semibold leading-tight'>
@@ -62,7 +64,9 @@ function OverviewCounts() {
         className='flex flex-wrap gap-2'
         aria-label='Conversations by channel'
       >
-        {Object.keys(CHANNEL_LABELS).map((channel) => (
+        {Object.keys(CHANNEL_LABELS)
+          .filter((channel) => (byChannel[channel] ?? 0) > 0)
+          .map((channel) => (
           <span
             key={channel}
             className='rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground'
@@ -130,7 +134,7 @@ function StaffPerformance() {
               <td className='px-3 py-2'>{cell(row.resolved)}</td>
               <td className='px-3 py-2'>
                 {row.avgResponseMinutes === undefined
-                  ? '—'
+                  ? ''
                   : `${Math.round(row.avgResponseMinutes)} min`}
               </td>
             </tr>

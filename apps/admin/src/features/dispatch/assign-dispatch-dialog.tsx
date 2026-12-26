@@ -80,7 +80,7 @@ export function AssignDispatchDialog({
           onChange={(e) => setSearch(e.target.value)}
         />
 
-        <div className='max-h-80 overflow-auto rounded-md border'>
+        <div className='max-h-80 overflow-auto rounded-[4px] border'>
           {isFetching ? (
             <div className='flex h-24 items-center justify-center text-sm text-muted-foreground'>
               <EcoMateLoader size='sm' className='mr-2' /> Searching…

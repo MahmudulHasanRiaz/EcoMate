@@ -54,10 +54,18 @@ export function AttendancePage({ initialTab }: { initialTab?: string }) {
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-center justify-between gap-3'>
           <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Attendance Management</h2>
+            <h2 className='text-2xl font-bold tracking-tight'>
+              {initialTab === 'settings' ? 'HR Settings' : 'Attendance Management'}
+            </h2>
           </div>
-          <AddDayAction canAdd={canAdjustDays} />
+          {initialTab !== 'settings' && <AddDayAction canAdd={canAdjustDays} />}
         </div>
+
+        {initialTab === 'settings' ? (
+          // HR Settings is its own page — not a second copy of the
+          // whole Attendance workspace (audit 2026-12-26).
+          <SettingsTab />
+        ) : (
 
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className='h-auto w-full flex-nowrap overflow-x-auto lg:w-auto lg:flex-wrap lg:overflow-visible'>
@@ -120,6 +128,7 @@ export function AttendancePage({ initialTab }: { initialTab?: string }) {
             <SettingsTab />
           </TabsContent>
         </Tabs>
+        )}
       </Main>
     </>
   )

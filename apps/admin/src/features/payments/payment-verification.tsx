@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -198,7 +198,7 @@ export function PaymentVerificationPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {order.paymentProof?.screenshot && (
-              <div className="rounded-md overflow-hidden border max-w-md">
+              <div className="rounded-[4px] overflow-hidden border max-w-md">
                 <img loading='lazy'
                   src={order.paymentProof.screenshot}
                   alt="Payment screenshot"
@@ -231,7 +231,7 @@ export function PaymentVerificationPage() {
                   min="0"
                   step="0.01"
                   placeholder="0.00"
-                  className="w-full h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  className="w-full h-9 rounded-[4px] border border-input bg-background px-2 text-sm"
                   value={fees[order.id] || ''}
                   onChange={(e) =>
                     setFees((prev) => ({ ...prev, [order.id]: e.target.value }))
@@ -299,6 +299,16 @@ function AllPaymentsLedger() {
   // PENDING rows are what staff came here to act on; All/Verified stay one
   // click away.
   const [stateFilter, setStateFilter] = useState<'all' | 'pending' | 'verified'>('pending');
+  const [filterTouched, setFilterTouched] = useState(false);
+  const { data: ledgerPendingTotal } = useQuery({
+    queryKey: ['payments-pending-count'],
+    queryFn: paymentsApi.pendingCount,
+  });
+  // Default to All when nothing is pending — landing on an empty Pending
+  // queue reads as "no payments". Never overrides a manual choice.
+  useEffect(() => {
+    if (!filterTouched && ledgerPendingTotal === 0) setStateFilter('all');
+  }, [filterTouched, ledgerPendingTotal]);
   // D-B: order-number search (displayId, e.g. ORD-260818-0013). Draft edits
   // locally; Search applies it to the query. `?order=` deep-links from the
   // Refunds menu with the number prefilled.
@@ -367,7 +377,7 @@ function AllPaymentsLedger() {
           onChange={(e) => setOrderDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { setOrderNumber(orderDraft.trim()); resetPage(); } }}
           placeholder="Search order number (e.g. ORD-260818-0013)"
-          className="h-9 w-72 rounded-md border border-input bg-background px-3 text-xs"
+          className="h-9 w-72 rounded-[4px] border border-input bg-background px-3 text-xs"
         />
         <Button size="sm" variant="outline" className="h-9 text-xs" onClick={() => { setOrderNumber(orderDraft.trim()); resetPage(); }}>
           Search
@@ -378,7 +388,7 @@ function AllPaymentsLedger() {
           </Button>
         )}
         <select
-          className="h-9 rounded-md border border-input bg-background px-3 text-xs font-medium"
+          className="h-9 rounded-[4px] border border-input bg-background px-3 text-xs font-medium"
           value={gatewayCode}
           onChange={(e) => { setGatewayCode(e.target.value); resetPage(); }}
         >
@@ -389,14 +399,14 @@ function AllPaymentsLedger() {
           <option value="bank">Bank</option>
           <option value="card">Card</option>
         </select>
-        <div className="flex gap-1 rounded-lg bg-muted p-1 w-fit">
+        <div className="flex gap-1 rounded-[4px] bg-muted p-1 w-fit">
           {(['all', 'pending', 'verified'] as const).map((f) => (
             <Button
               key={f}
               size="sm"
               variant={stateFilter === f ? 'default' : 'ghost'}
               className="h-7 text-xs capitalize"
-              onClick={() => { setStateFilter(f); resetPage(); }}
+              onClick={() => { setFilterTouched(true); setStateFilter(f); resetPage(); }}
             >
               {f === 'all' ? 'All' : f === 'pending' ? 'Pending' : 'Verified'}
             </Button>
@@ -405,7 +415,7 @@ function AllPaymentsLedger() {
       </div>
 
       {selectedRows.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 rounded-[4px] border border-border/60 bg-muted/30 px-3 py-2">
           <span className="text-xs text-muted-foreground">{selectedRows.length} selected</span>
           <Button size="sm" className="h-7 text-xs" disabled={!canRefund} onClick={() => setRefundOpen(true)}>
             Refund (৳{totalRemainder})

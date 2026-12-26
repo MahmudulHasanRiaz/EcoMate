@@ -90,7 +90,7 @@ export function CustomerViewCard({ order }: CustomerViewCardProps) {
 
         {!viewToken && (
           <CardContent className='pt-0'>
-            <div className='flex items-start gap-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md p-2'>
+            <div className='flex items-start gap-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-[4px] p-2'>
               <AlertCircle className='h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5' />
               <p className='text-xs text-amber-800 dark:text-amber-400'>
                 No view token. Click <RotateCw className='h-3 w-3 inline' /> to generate one.

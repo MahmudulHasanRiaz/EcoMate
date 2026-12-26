@@ -51,12 +51,71 @@ export function canManageSubscription(
   )
 }
 
+const FEATURE_WORD_CASING: Record<string, string> = {
+  bkash: 'bKash',
+  nagad: 'Nagad',
+  rocket: 'Rocket',
+  sslcommerz: 'SSLCommerz',
+  surjopay: 'ShurjoPay',
+  aamarpay: 'aamarPay',
+  hr: 'HR',
+  db: 'DB',
+  sms: 'SMS',
+  smtp: 'SMTP',
+  pos: 'POS',
+  api: 'API',
+  seo: 'SEO',
+  og: 'OG',
+  cod: 'COD',
+  whatsapp: 'WhatsApp',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  tiktok: 'TikTok',
+  ga4: 'GA4',
+  s3: 'S3',
+  pwa: 'PWA',
+  ai: 'AI',
+}
+
 export function prettyFeature(feature: string): string {
   return feature
-    .replace(/^admin_/, '')
-    .replace(/^storefront_/, 'storefront · ')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase())
+    .replace(/^(admin|storefront|gateway|courier|integration)_/, '')
+    .split('_')
+    .filter(Boolean)
+    .map(
+      (word) =>
+        FEATURE_WORD_CASING[word.toLowerCase()] ??
+        word.charAt(0).toUpperCase() + word.slice(1),
+    )
+    .join(' ')
+}
+
+/** Group feature keys by their leading area so billing shows sections, not a pill dump. */
+export function groupFeatures(
+  features: string[],
+): { label: string; features: string[] }[] {
+  const groups = new Map<string, string[]>()
+  for (const feature of features) {
+    if (feature === '*') continue
+    const label = feature.startsWith('storefront_')
+      ? 'Storefront'
+      : feature.startsWith('gateway_')
+        ? 'Payment gateways'
+        : feature.startsWith('courier_')
+          ? 'Courier'
+          : feature.startsWith('integration_') || feature.startsWith('channel')
+            ? 'Channels & integrations'
+            : feature.startsWith('hr_') || feature.includes('payroll') || feature.includes('attendance') || feature.includes('leave')
+              ? 'HR & people'
+              : feature.startsWith('admin_')
+                ? 'Admin'
+                : 'Other'
+    groups.set(label, [...(groups.get(label) ?? []), feature])
+  }
+  const order = ['Admin', 'Storefront', 'HR & people', 'Payment gateways', 'Courier', 'Channels & integrations', 'Other']
+  return order
+    .filter((label) => groups.has(label))
+    .map((label) => ({ label, features: groups.get(label)! }))
 }
 
 export function formatDate(value: string | null | undefined): string {

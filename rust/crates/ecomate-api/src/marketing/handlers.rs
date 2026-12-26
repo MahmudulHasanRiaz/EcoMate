@@ -187,10 +187,10 @@ pub async fn update_connection(
                 r#"UPDATE "MarketingConnection" SET
             "providerUserId" = COALESCE($3, "providerUserId"),
             "tokenExpiry" = COALESCE($4::timestamptz, "tokenExpiry"), "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id::text=$2"#,
             )
             .bind(t)
-            .bind(id)
+            .bind(id.to_string())
             .bind(dto.provider_user_id.as_deref())
             .bind(dto.token_expiry.as_deref())
             .execute(&mut *conn)
@@ -222,7 +222,7 @@ pub async fn disconnect_connection(
                 conn,
                 r#"UPDATE "MarketingConnection" SET status='disconnected',
             "accessTokenEnc"='', "refreshTokenEnc"=NULL, "tokenExpiry"=NULL, "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id::text=$2"#,
                 t,
                 id,
             )
@@ -233,7 +233,7 @@ pub async fn disconnect_connection(
             repo::exec(
                 conn,
                 r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
+            WHERE tenant_id=$1::uuid AND "connectionId"::text=$2"#,
                 t,
                 id,
             )
@@ -270,10 +270,10 @@ pub async fn remove_connection(
                 return Err(ApiError::not_found_msg("Connection not found"));
             }
             let (n,): (i64,) = sqlx::query_as(
-                r#"SELECT count(*) FROM "AdAccount" WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
+                r#"SELECT count(*) FROM "AdAccount" WHERE tenant_id=$1::uuid AND "connectionId"::text=$2"#,
             )
             .bind(t)
-            .bind(id)
+            .bind(id.to_string())
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
@@ -282,7 +282,7 @@ pub async fn remove_connection(
                     conn,
                     r#"UPDATE "MarketingConnection" SET status='disconnected',
                 "accessTokenEnc"='', "refreshTokenEnc"=NULL, "tokenExpiry"=NULL, "updatedAt"=now()
-                WHERE tenant_id=$1::uuid AND id=$2"#,
+                WHERE tenant_id=$1::uuid AND id::text=$2"#,
                     t,
                     id,
                 )
@@ -290,7 +290,7 @@ pub async fn remove_connection(
                 repo::exec(
                     conn,
                     r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-                WHERE tenant_id=$1::uuid AND "connectionId"=$2"#,
+                WHERE tenant_id=$1::uuid AND "connectionId"::text=$2"#,
                     t,
                     id,
                 )
@@ -303,7 +303,7 @@ pub async fn remove_connection(
             }
             repo::exec(
                 conn,
-                r#"DELETE FROM "MarketingConnection" WHERE tenant_id=$1::uuid AND id=$2"#,
+                r#"DELETE FROM "MarketingConnection" WHERE tenant_id=$1::uuid AND id::text=$2"#,
                 t,
                 id,
             )
@@ -348,7 +348,7 @@ macro_rules! paged_list {
 paged_list!(
     list_insights,
     "MarketingCampaignInsight",
-    r#"AND ($2::uuid IS NULL OR t."campaignId"=$2)
+    r#"AND ($2::text IS NULL OR t."campaignId"::text=$2)
        AND ($3::text IS NULL OR t.date >= $3::date)
        AND ($4::text IS NULL OR t.date <= $4::date)"#,
     |q: &PageQuery| vec![
@@ -366,20 +366,20 @@ paged_list!(
 paged_list!(
     list_attributions,
     "OrderAttribution",
-    r#"AND ($2::uuid IS NULL OR t."campaignId"=$2)"#,
+    r#"AND ($2::text IS NULL OR t."campaignId"::text=$2)"#,
     |q: &PageQuery| vec![q.campaign_id.clone()]
 );
 paged_list!(list_audit, "MarketingAuditLog", "", |_q: &PageQuery| vec![]);
 paged_list!(
     list_funding,
     "MarketingFundingEntry",
-    r#"AND ($2::uuid IS NULL OR t."adAccountId"=$2)"#,
+    r#"AND ($2::text IS NULL OR t."adAccountId"::text=$2)"#,
     |q: &PageQuery| vec![q.ad_account_id.clone()]
 );
 paged_list!(
     list_payments,
     "MarketingPayment",
-    r#"AND ($2::uuid IS NULL OR t."adAccountId"=$2)
+    r#"AND ($2::text IS NULL OR t."adAccountId"::text=$2)
        AND ($3::text IS NULL OR t.status::text=$3)"#,
     |q: &PageQuery| vec![q.ad_account_id.clone(), q.status.clone()]
 );

@@ -30,7 +30,7 @@ export function DispatchMetrics({
     return (
       <div className='flex items-center gap-1.5 overflow-x-auto pb-0.5'>
         {Array.from({ length: 6 }).map((_, i) => (
-          <Skeleton key={i} className='h-7 w-24 shrink-0 rounded-md' />
+          <Skeleton key={i} className='h-7 w-24 shrink-0 rounded-[4px]' />
         ))}
       </div>
     )
@@ -41,7 +41,7 @@ export function DispatchMetrics({
   if (isError && !data) {
     return (
       <div className='flex flex-wrap items-center gap-2'>
-        <span className='inline-flex h-8 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 text-sm text-destructive'>
+        <span className='inline-flex h-8 items-center gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 text-sm text-destructive'>
           {classifyApiError(error).message}
           <button
             type='button'
@@ -65,7 +65,7 @@ export function DispatchMetrics({
       aria-label='Dispatch overview'
       className='flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
     >
-      <span className='inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border bg-card px-2.5 text-xs sm:text-sm'>
+      <span className='inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[4px] border bg-card px-2.5 text-xs sm:text-sm'>
         <span className='whitespace-nowrap text-muted-foreground'>
           {filtered ? 'Filtered total' : 'Total dispatches'}
         </span>
@@ -74,7 +74,7 @@ export function DispatchMetrics({
       {courierCounts.map(({ courier, count }) => (
         <span
           key={courier}
-          className='inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border bg-card px-2.5 text-xs sm:text-sm'
+          className='inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border bg-card px-2.5 text-xs sm:text-sm'
         >
           <span
             className='h-2 w-2 rounded-full'
@@ -91,7 +91,7 @@ export function DispatchMetrics({
         <span
           key={status}
           className={cn(
-            'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-muted/60 px-2.5 text-xs capitalize sm:text-sm',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-muted/60 px-2.5 text-xs capitalize sm:text-sm',
           )}
         >
           <span className='text-muted-foreground'>{statusLabel(status)}</span>

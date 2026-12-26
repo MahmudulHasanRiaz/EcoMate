@@ -118,7 +118,7 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
     const other = state.status === 'heldByOther' ? state.lock : null
     return (
       <>
-        <div className={`flex items-center gap-3 rounded-lg px-4 py-2 text-sm ${state.status === 'acquiring' ? 'bg-muted/50 text-muted-foreground' : 'border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'}`}>
+        <div className={`flex items-center gap-3 rounded-[4px] px-4 py-2 text-sm ${state.status === 'acquiring' ? 'bg-muted/50 text-muted-foreground' : 'border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'}`}>
           {state.status === 'acquiring' ? (
             <>
               <EcoMateLoader size="sm" /> Taking edit lock...
@@ -162,7 +162,7 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
 
   if (state.status === 'heldByMe') {
     return (
-      <div className='flex items-center gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-4 py-2 text-sm text-emerald-700 dark:text-emerald-400'>
+      <div className='flex items-center gap-2 rounded-[4px] bg-emerald-500/10 border border-emerald-500/25 px-4 py-2 text-sm text-emerald-700 dark:text-emerald-400'>
         <Unlock className='h-4 w-4 shrink-0' />
         <span className='flex-1'>You hold the edit lock — other staff will be warned while you edit.</span>
         <span className='text-xs opacity-70'>Auto-updates every {HEARTBEAT_MS / 1000}s</span>

@@ -276,7 +276,7 @@ export function PermissionCheckboxMatrix({ selected, onChange }: PermissionCheck
                     {allSelected ? 'Deselect All' : 'Select All'}
                   </Button>
                   <CollapsibleTrigger asChild>
-                    <Button type='button' variant='ghost' size='icon' className='size-7 shrink-0'>
+                    <Button type='button' variant='ghost' size='icon' className='size-7 shrink-0' aria-label={`Toggle ${module.label}`} title={`Toggle ${module.label}`}>
                       <ChevronDown
                         className={cn('size-4 transition-transform', !open && '-rotate-90')}
                       />

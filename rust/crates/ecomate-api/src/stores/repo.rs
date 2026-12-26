@@ -35,12 +35,14 @@ pub(super) async fn one(
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
+        // Entity ids are TEXT in DDL: t.id = $2 with a Uuid bind
+        // is text=uuid (no operator) -> 500. ::text works either way.
         r#"SELECT row_to_json(t) AS j FROM "{table}" t
-           WHERE t.tenant_id = $1::uuid AND t.id = $2"#
+           WHERE t.tenant_id = $1::uuid AND t.id::text = $2"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;

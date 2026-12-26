@@ -592,7 +592,7 @@ function OAuthAccountPicker({
               {visible.map((a) => (
                 <label
                   key={a.providerAccountId}
-                  className={`flex items-center gap-3 rounded-md border px-3 py-2 ${
+                  className={`flex items-center gap-3 rounded-[4px] border px-3 py-2 ${
                     a.alreadyConnected ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-muted/50'
                   }`}
                 >

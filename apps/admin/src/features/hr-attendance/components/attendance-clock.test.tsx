@@ -137,8 +137,8 @@ describe('AttendanceClock', () => {
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
-    // en-GB 24h HH:mm — two digits, a colon, two digits.
-    expect(trigger.textContent).toMatch(/\d{2}:\d{2}/)
+    // 12h hh:mm AM/PM — unified with the popover "since" time.
+    expect(trigger.textContent).toMatch(/\d{2}:\d{2} [AP]M/)
   })
 
   it('falls back to Not In for an unrecognised backend state value', async () => {

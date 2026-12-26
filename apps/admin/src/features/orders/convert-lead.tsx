@@ -304,7 +304,7 @@ export function ConvertLead({ id }: { id: string }) {
                     ))}
                     <TableRow>
                       <TableCell colSpan={5}>
-                        <Command className='border rounded-md shadow-sm' shouldFilter={false}>
+                        <Command className='border rounded-[4px] shadow-sm' shouldFilter={false}>
                           <CommandInput
                             placeholder='Search or scan product by name or SKU...'
                             value={productSearchQuery}
@@ -444,11 +444,11 @@ export function ConvertLead({ id }: { id: string }) {
               <CardContent className='space-y-3'>
                 <div><Label className='text-xs'>Shipping Charge</Label><Input type='number' step='0.01' value={shippingCharge} onChange={e => setShippingCharge(e.target.value)} /></div>
                 <div><Label className='text-xs'>Discount</Label><Input type='number' step='0.01' value={discount} onChange={e => setDiscount(e.target.value)} /></div>
-                <div className='flex gap-1 border rounded-md p-0.5 w-fit'>
+                <div className='flex gap-1 border rounded-[4px] p-0.5 w-fit'>
                   <Button variant={discountType === 'flat' ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => setDiscountType('flat')}><DollarSign className='h-3 w-3 mr-1' />Flat (৳)</Button>
                   <Button variant={discountType === 'percentage' ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => setDiscountType('percentage')}><Percent className='h-3 w-3 mr-1' />%</Button>
                 </div>
-                <div className='bg-muted/50 rounded-lg p-3 space-y-1.5 text-sm'>
+                <div className='bg-muted/50 rounded-[4px] p-3 space-y-1.5 text-sm'>
                   <div className='flex justify-between'><span className='text-muted-foreground'>Subtotal</span><span>৳{fmt(itemSubtotal)}</span></div>
                   <div className='flex justify-between'><span className='text-muted-foreground'>Shipping</span><span>+৳{fmt(parseFloat(shippingCharge) || 0)}</span></div>
                   {rawDiscount > 0 && <div className='flex justify-between text-green-600'><span className='text-muted-foreground'>Discount {discountType === 'percentage' ? `(${rawDiscount}%)` : ''}</span><span>-৳{fmt(effectiveDiscount)}</span></div>}
@@ -472,7 +472,7 @@ export function ConvertLead({ id }: { id: string }) {
                 />
                 <div>
                   <Label className='text-xs'>Mode</Label>
-                  <select className='w-full h-9 rounded-md border border-input bg-background px-3 text-sm mt-1' value={paymentMode} onChange={e => setPaymentMode(e.target.value as any)}>
+                  <select className='w-full h-9 rounded-[4px] border border-input bg-background px-3 text-sm mt-1' value={paymentMode} onChange={e => setPaymentMode(e.target.value as any)}>
                     <option value='cod'>COD</option>
                     <option value='full'>Full Payment</option>
                     <option value='partial'>Partial Payment</option>
@@ -497,7 +497,7 @@ export function ConvertLead({ id }: { id: string }) {
             <p className='text-sm font-medium'>{selectedProductForVariants?.name}</p>
             <div className='space-y-2 max-h-60 overflow-y-auto'>
               {selectedProductForVariants?.variants?.map((v: any) => (
-                <div key={v.id} className='flex items-center justify-between p-2 border rounded-md hover:bg-muted cursor-pointer' onClick={() => {
+                <div key={v.id} className='flex items-center justify-between p-2 border rounded-[4px] hover:bg-muted cursor-pointer' onClick={() => {
                   setOrderItems([...orderItems, { productId: selectedProductForVariants.id, variantId: v.id, product: { ...selectedProductForVariants, name: `${selectedProductForVariants.name} (${variantLabel(v)})` }, quantity: 1,                     price: v.salePrice ?? v.price ?? selectedProductForVariants.salePrice ?? selectedProductForVariants.basePrice ?? 0  }])
                   setSelectedProductForVariants(null)
                   setProductSearchQuery('')

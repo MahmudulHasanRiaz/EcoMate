@@ -220,7 +220,7 @@ export function MarketingAttribution() {
         </div>
       </Header>
       <Main>
-        <div className="mb-3 rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+        <div className="mb-3 rounded-[4px] border bg-muted/40 p-3 text-xs text-muted-foreground">
           <GitBranch className="mr-1 inline h-3 w-3" />
                 Deterministic single-touch attribution. Orders are matched by tracking session (journey cookie), click ID (provider-agnostic), or exact
           UTM campaign match — first match wins, one record per order, later resolutions never overwrite the first outcome.

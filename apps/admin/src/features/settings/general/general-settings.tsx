@@ -46,13 +46,15 @@ export function GeneralSettings() {
 
   useEffect(() => {
     if (!settingsData) return
+    const realValue = (v?: string) =>
+      v && !/(^|\.)example\.com(\/|$)/.test(v.replace(/^https?:\/\//, '')) ? v : ''
     const extracted: GeneralValues = {
       app_name: settingsData.app_name ?? '',
-      app_url: settingsData.app_url ?? '',
+      app_url: realValue(settingsData.app_url),
       default_timezone: settingsData.default_timezone ?? 'Asia/Dhaka',
       default_locale: settingsData.default_locale ?? 'en',
       maintenance_mode: settingsData.maintenance_mode ?? 'false',
-      admin_email: settingsData.admin_email ?? '',
+      admin_email: realValue(settingsData.admin_email),
       pagination_default: settingsData.pagination_default ?? '20',
       size_chart_enabled: settingsData.size_chart_enabled ?? 'false',
       accounting_enabled: settingsData.accounting_enabled ?? 'false',

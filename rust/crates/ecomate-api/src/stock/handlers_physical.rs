@@ -192,7 +192,7 @@ pub async fn reservations(
                 let mut linked: HashMap<String, Vec<Value>> = HashMap::new();
                 for table in ["PhysicalReservation", "ComboComponentPhysicalReservation"] {
                     let sql = format!(
-                        r#"SELECT r.id, r."orderId", o."displayId", r.quantity,
+                        r#"SELECT r.id, r."orderId", o."displayId", r.quantity::bigint,
                                   to_char(r."createdAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                                   r."productId", r."variantId", r."warehouseId"
                            FROM "{table}" r

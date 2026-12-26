@@ -31,7 +31,9 @@ export function InboxInstallButton() {
   const { canPrompt, showIosGuidance, installed, promptInstall } =
     usePwaInstall(INBOX_MANIFEST_HREF)
   const bn = useAdminLanguage().language === 'bn'
-  const label = bn ? 'ইনবক্স অ্যাপ ইনস্টল করুন' : 'Install Inbox app'
+  const label = bn
+    ? 'ইনবক্স অ্যাপ ইনস্টল করুন — হোম স্ক্রিন থেকে সরাসরি ইনবক্স খুলবে'
+    : 'Install Inbox app — opens the inbox straight from your home screen'
 
   if (installed) return null
 
@@ -63,7 +65,7 @@ export function InboxInstallButton() {
       }}
     >
       <Download className='size-3.5' aria-hidden />
-      <span className='hidden min-[420px]:inline'>{bn ? 'ইনস্টল' : 'Install'}</span>
+      <span className='hidden min-[420px]:inline'>{bn ? 'ইনবক্স অ্যাপ ইনস্টল' : 'Install Inbox app'}</span>
     </Button>
   )
 }

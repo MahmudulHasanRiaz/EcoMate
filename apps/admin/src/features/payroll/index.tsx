@@ -11,7 +11,7 @@ import { GlobalSearchBar } from '@/components/global-search-bar'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
@@ -24,12 +24,45 @@ import { payrollApi, type PayslipResponse } from './api'
 import { PayrollSummaryBar } from './components/payroll-summary-bar'
 import { PAYSLIP_STATUS_BADGE } from './components/payslip-status-badge'
 import { PageInfo } from '@/components/page-info'
+import { SearchableSelect } from '@/components/ui/searchable-select'
+import { employeesApi } from '@/features/employees/api'
 
 export function Payroll() {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
   const [perPage] = useState(20)
   const [periodFilter, setPeriodFilter] = useState('')
+  const [generateOpen, setGenerateOpen] = useState(false)
+  const [generateEmployeeId, setGenerateEmployeeId] = useState('')
+  const [generatePeriod, setGeneratePeriod] = useState(() =>
+    new Date().toISOString().slice(0, 7),
+  )
+  const { data: generateEmployees } = useQuery({
+    queryKey: ['employees', 'payroll-generate-picker'],
+    queryFn: () => employeesApi.listAll(),
+    enabled: generateOpen,
+  })
+  const generateMut = useMutation({
+    mutationFn: () => {
+      const [year, month] = generatePeriod.split('-').map(Number)
+      const periodStart = `${generatePeriod}-01`
+      const periodEnd = new Date(Date.UTC(year, month, 0))
+        .toISOString()
+        .slice(0, 10)
+      return payrollApi.generatePayslip({
+        employeeId: generateEmployeeId,
+        periodStart,
+        periodEnd,
+      })
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['payroll-payslips'] })
+      toast.success('Payslip generated')
+      setGenerateOpen(false)
+    },
+    onError: (e: any) =>
+      toast.error(e.response?.data?.message || 'Could not generate payslip'),
+  })
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['payroll-payslips', page, periodFilter],
@@ -64,6 +97,9 @@ export function Payroll() {
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Payroll</h2>
             </div>
+          <Button size='sm' onClick={() => setGenerateOpen(true)}>
+            <Plus className='mr-1 h-4 w-4' /> Generate payslip
+          </Button>
         </div>
 
         {isLoading ? (
@@ -88,8 +124,7 @@ export function Payroll() {
               <div className='flex flex-wrap items-center justify-between gap-4'>
                 <div>
                   <CardTitle>Payslips</CardTitle>
-                  <CardDescription>All generated payslips across employees.</CardDescription>
-                </div>
+                                  </div>
                 <div className='flex items-center gap-2'>
                   <Input
                     type='month'
@@ -117,7 +152,12 @@ export function Payroll() {
             </CardHeader>
             <CardContent>
               {payslips.length === 0 ? (
-                <div className='text-center py-12 text-muted-foreground'>No payslips generated yet</div>
+                <div className='space-y-3 py-12 text-center text-muted-foreground'>
+                  <p>No payslips generated yet</p>
+                  <Button size='sm' onClick={() => setGenerateOpen(true)}>
+                    <Plus className='mr-1 h-4 w-4' /> Generate payslip
+                  </Button>
+                </div>
               ) : (
                 <Table>
                   <TableHeader>
@@ -178,6 +218,58 @@ export function Payroll() {
           </>
         )}
       </Main>
+
+      <Dialog open={generateOpen} onOpenChange={setGenerateOpen}>
+        <DialogContent className='rounded-[6px] sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle>Generate payslip</DialogTitle>
+          </DialogHeader>
+          <div className='space-y-3'>
+            <div className='space-y-1.5'>
+              <Label>Employee *</Label>
+              <SearchableSelect
+                options={(generateEmployees ?? [])
+                  .filter(
+                    (e) =>
+                      !/shadow|synthetic|synth/i.test(
+                        `${e.employeeId} ${e.betterAuthUser?.name ?? ''}`,
+                      ),
+                  )
+                  .map((e) => ({
+                    id: e.id,
+                    label: `${e.employeeId} · ${e.betterAuthUser?.name ?? ''}`,
+                  }))}
+                value={generateEmployeeId || undefined}
+                onChange={setGenerateEmployeeId}
+                placeholder='Select employee'
+                searchPlaceholder='Search employees…'
+              />
+            </div>
+            <div className='space-y-1.5'>
+              <Label htmlFor='payroll-generate-period'>Period *</Label>
+              <Input
+                id='payroll-generate-period'
+                type='month'
+                value={generatePeriod}
+                onChange={(e) => setGeneratePeriod(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant='outline' onClick={() => setGenerateOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                !generateEmployeeId || !generatePeriod || generateMut.isPending
+              }
+              onClick={() => generateMut.mutate()}
+            >
+              {generateMut.isPending ? 'Generating…' : 'Generate'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

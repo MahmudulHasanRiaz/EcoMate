@@ -381,7 +381,7 @@ export function ReturnDetail() {
         </div>
 
         {/* Coverage accident-spotter */}
-        <div className='rounded-lg border bg-card p-4 space-y-2'>
+        <div className='rounded-[4px] border bg-card p-4 space-y-2'>
           {coverage.unknown ? (
             <p className='text-sm font-medium'>
               Coverage quantities not confirmed — the courier never reports the split; confirm exact quantities at mark-received.
@@ -396,7 +396,7 @@ export function ReturnDetail() {
             </p>
           )}
           {contradiction ? (
-            <p className='rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300'>
+            <p className='rounded-[4px] border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300'>
               {contradiction}
             </p>
           ) : null}

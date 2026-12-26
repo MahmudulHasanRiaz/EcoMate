@@ -1025,7 +1025,7 @@ export default function ScannerPage() {
                     id="scan-task"
                     value={tasks.some((t) => t.purpose === mode) ? mode : (tasks[0]?.purpose ?? '')}
                     onChange={(e) => selectMode(e.target.value)}
-                    className="h-10 w-full appearance-none rounded-lg border border-border bg-card pl-3 pr-9 text-sm font-semibold outline-none transition-colors duration-200 cursor-pointer hover:border-primary/50 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/30"
+                    className="h-10 w-full appearance-none rounded-[4px] border border-border bg-card pl-3 pr-9 text-sm font-semibold outline-none transition-colors duration-200 cursor-pointer hover:border-primary/50 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/30"
                   >
                     {tasks.map((p: ScanPurposeDescriptor, i: number) => (
                       <option key={p.purpose} value={p.purpose}>
@@ -1054,7 +1054,7 @@ export default function ScannerPage() {
                     <li><span className="font-semibold text-foreground">3.</span> The action runs at once — the result appears below.</li>
                     <li><span className="font-semibold text-foreground">4.</span> The input stays ready for the next scan.</li>
                   </ol>
-                  <div className="rounded-lg border border-border/60 bg-muted/20 p-2.5 text-xs">
+                  <div className="rounded-[4px] border border-border/60 bg-muted/20 p-2.5 text-xs">
                     <p className="mb-1.5 font-semibold">Keyboard shortcuts</p>
                     <div className="flex flex-col gap-1 text-muted-foreground">
                       <p><kbd className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold">Enter</kbd> submit a typed code</p>
@@ -1069,7 +1069,7 @@ export default function ScannerPage() {
 
           {/* ── Primary scan workspace ─────────────────────────────────── */}
           <section aria-label="Scan workspace" className="animate-rise" style={riseStyle(1)}>
-            <Card className="chart-card rounded-lg overflow-hidden">
+            <Card className="chart-card rounded-[4px] overflow-hidden">
               <div className="h-0.5 bg-primary" aria-hidden />
               <CardContent className="flex flex-col gap-2 p-4 sm:p-5">
                 <div className="flex items-center justify-between gap-2">
@@ -1086,7 +1086,7 @@ export default function ScannerPage() {
                 </div>
 
                 <div
-                  className={`flex items-center gap-2 rounded-lg border bg-muted/20 px-3 transition-colors duration-200 focus-within:border-primary focus-within:bg-card focus-within:ring-2 focus-within:ring-primary/25 ${
+                  className={`flex items-center gap-2 rounded-[4px] border bg-muted/20 px-3 transition-colors duration-200 focus-within:border-primary focus-within:bg-card focus-within:ring-2 focus-within:ring-primary/25 ${
                     busy ? 'border-border/60' : 'border-border'
                   }`}
                 >
@@ -1118,7 +1118,7 @@ export default function ScannerPage() {
                   </kbd>
                   {input && (
                     <button
-                      className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
+                      className="shrink-0 rounded-[4px] p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
                       title="Clear input (Esc)"
                       aria-label="Clear scan input"
                       onClick={() => { setInput(''); inputRef.current?.focus() }}
@@ -1143,7 +1143,7 @@ export default function ScannerPage() {
                 </div>
 
                 {cameraActive && (
-                  <div className="rounded-lg border border-border bg-black/[0.03] p-2 dark:bg-white/[0.03]">
+                  <div className="rounded-[4px] border border-border bg-black/[0.03] p-2 dark:bg-white/[0.03]">
                     <div className="flex items-center justify-between px-1 pb-2">
                       <p className="text-[11px] font-semibold text-muted-foreground">Camera scanner</p>
                       <Button variant="ghost" size="sm" className="tap-h press text-xs" onClick={() => setCameraActive(false)}>
@@ -1156,7 +1156,7 @@ export default function ScannerPage() {
                     <div
                       ref={cameraSession.containerRef}
                       id={cameraSession.containerId}
-                      className="relative w-full max-w-sm mx-auto rounded-lg overflow-hidden border border-border min-h-[180px] bg-black/5"
+                      className="relative w-full max-w-sm mx-auto rounded-[4px] overflow-hidden border border-border min-h-[180px] bg-black/5"
                     />
                     {cameraSession.status === 'starting' && (
                       <p className="text-xs text-muted-foreground text-center mt-2">Starting the camera…</p>
@@ -1171,7 +1171,7 @@ export default function ScannerPage() {
 
                 {/* ── Inline dispatch resolution (never leave the page) ── */}
                 {selection && (
-                  <div className="rounded-lg border border-warning/40 bg-warning-soft/40 p-2.5 flex flex-col gap-2" role="group" aria-label="Select return option">
+                  <div className="rounded-[4px] border border-warning/40 bg-warning-soft/40 p-2.5 flex flex-col gap-2" role="group" aria-label="Select return option">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-semibold">
                         {mode === 'DISPATCH_RETURN'
@@ -1180,7 +1180,7 @@ export default function ScannerPage() {
                         <span className="font-mono">{selection.identifier}</span>
                       </p>
                       <button
-                        className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+                        className="shrink-0 rounded-[4px] p-1 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
                         aria-label="Dismiss return selection"
                         onClick={() => { setSelection(null); inputRef.current?.focus() }}
                       >
@@ -1197,7 +1197,7 @@ export default function ScannerPage() {
                       <div className="flex flex-col gap-1.5">
                         <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Courier returns</p>
                         {selectionDispatches.map((d) => (
-                          <div key={d.id} className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2">
+                          <div key={d.id} className="flex items-center gap-2.5 rounded-[4px] border border-border bg-card px-3 py-2">
                             <div className="flex-1 min-w-0">
                               <p className="text-sm font-semibold truncate">
                                 Courier return — <span className="font-mono">{d.consignmentId ?? PENDING_WEBHOOK_LABEL}</span>
@@ -1222,7 +1222,7 @@ export default function ScannerPage() {
                       <div className="flex flex-col gap-1.5">
                         <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{mode === 'DISPATCH_RETURN' ? 'Returns' : 'Returns & exchanges'}</p>
                         {selectionLinked.map((c) => (
-                          <div key={c.id} className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2">
+                          <div key={c.id} className="flex items-center gap-2.5 rounded-[4px] border border-border bg-card px-3 py-2">
                             <div className="flex-1 min-w-0">
                               <p className="text-sm font-semibold truncate">
                                 {c.labelKind === 'exchange' || (c.labelKind === undefined && c.kind === 'exchange') ? 'Exchange' : 'Return'}{' '}
@@ -1405,7 +1405,7 @@ export default function ScannerPage() {
 
           {/* ── Recent scans (the primary activity workspace) ──────────── */}
           <section aria-label="Recent scans" className="animate-rise" style={riseStyle(3)}>
-            <Card className="chart-card rounded-lg">
+            <Card className="chart-card rounded-[4px]">
               <CardHeader className="pb-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1448,7 +1448,7 @@ export default function ScannerPage() {
                      page while the real work sits in a thin strip. */
                   <div
                     data-testid="recent-scans-empty"
-                    className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2"
+                    className="flex items-center gap-2 rounded-[4px] border border-border/60 bg-muted/20 px-3 py-2"
                   >
                     <span className="shrink-0 text-muted-foreground" aria-hidden>
                       <ScanLine className="h-4 w-4" />
@@ -1471,7 +1471,7 @@ export default function ScannerPage() {
                     const meta = RESULT_META[h.status] ?? RESULT_META.error
                     const Icon = meta.icon
                     return (
-                      <div key={h.rid} className="flex items-start gap-2.5 rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5 transition-colors duration-200 hover:bg-muted/40">
+                      <div key={h.rid} className="flex items-start gap-2.5 rounded-[4px] border border-border/50 bg-muted/20 px-3 py-2.5 transition-colors duration-200 hover:bg-muted/40">
                         <span className={`kpi-icon-badge kpi-accent-${meta.tone} shrink-0 mt-0.5`} aria-hidden>
                           <Icon className="h-3.5 w-3.5" />
                         </span>

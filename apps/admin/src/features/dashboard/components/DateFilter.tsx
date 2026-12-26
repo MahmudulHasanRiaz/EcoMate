@@ -137,9 +137,9 @@ export function DateFilter() {
               }`}
             >
               {p.label}
-              {isActive && (
+              {range && (
                 <span className="text-[10px] font-semibold tabular-nums text-muted-foreground sm:text-[11px]">
-                  · {resolvedLabel}
+                  · {humanRange(formatParam(range.start), formatParam(range.end))}
                 </span>
               )}
             </button>
@@ -179,11 +179,12 @@ export function DateFilter() {
                 {rangeSummary}
               </p>
               <CalendarComponent
+                disabled={{ after: new Date() }}
                 mode="range"
                 selected={range}
                 onSelect={handleSelect}
                 numberOfMonths={isMobile ? 1 : 2}
-                className="rounded-md border border-border/50"
+                className="rounded-[4px] border border-border/50"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 border-border/50">
                 <p className="text-[11px] text-muted-foreground">

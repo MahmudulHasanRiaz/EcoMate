@@ -77,7 +77,7 @@ describe("HeaderUserMenu", () => {
     });
   });
 
-  it("shows only user-profile options with employee identity and inline theme options", async () => {
+  it("shows only user-profile options with employee identity and flyout theme options", async () => {
     const screen = await wrap();
     const trigger = screen.getByRole("button", { name: "Account menu" });
     // Mobile: avatar-only (name/chevron hidden below md).
@@ -98,9 +98,10 @@ describe("HeaderUserMenu", () => {
     await expect
       .element(screen.getByRole("menuitem", { name: /My Profile/ }))
       .toBeVisible();
-    await expect
-      .element(screen.getByRole("menuitem", { name: /^Profile/ }))
-      .toBeVisible();
+    // Deduped: an employee gets My Profile only, never Profile too.
+    expect(
+      screen.getByRole("menuitem", { name: /^Profile/ }).query(),
+    ).toBeNull();
     await expect
       .element(screen.getByRole("menuitem", { name: /Account & Security/ }))
       .toBeVisible();
@@ -117,11 +118,9 @@ describe("HeaderUserMenu", () => {
     expect(menuText).not.toContain("Billing");
 
     const profileLink = screen
-      .getByRole("menuitem", { name: /^Profile/ })
+      .getByRole("menuitem", { name: /My Profile/ })
       .element() as HTMLAnchorElement;
-    expect(profileLink.getAttribute("href")).toBe(
-      "/op/settings/personal?section=profile",
-    );
+    expect(profileLink.getAttribute("href")).toBe("/op/my-profile");
     const securityLink = screen
       .getByRole("menuitem", { name: /Account & Security/ })
       .element() as HTMLAnchorElement;
@@ -129,9 +128,9 @@ describe("HeaderUserMenu", () => {
       "/op/settings/personal?section=security",
     );
 
-    // Theme expands inline inside the account menu (no fly-out submenu
-    // to land offscreen), and expanding keeps the menu open.
-    await userEvent.click(screen.getByRole("menuitem", { name: /Theme/ }));
+    // Theme is a flyout submenu (collision-aware, flips inward at the
+    // right edge) instead of pushing the menu contents down inline.
+    await userEvent.hover(screen.getByRole("menuitem", { name: /Theme/ }));
     await expect
       .element(screen.getByRole("menuitem", { name: /System/ }))
       .toBeVisible();
@@ -194,12 +193,12 @@ describe("HeaderUserMenu", () => {
     ).not.toBeNull();
   });
 
-  it("expands theme inline so every option is reachable and selectable", async () => {
+  it("opens theme as a flyout submenu so every option is reachable and selectable", async () => {
     const screen = await wrap();
 
     await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
     const themeItem = screen.getByRole("menuitem", { name: /Theme/ });
-    await userEvent.click(themeItem);
+    await userEvent.hover(themeItem);
 
     // The menu content is portalled to document.body, so query there —
     // screen.container never contains it.
@@ -208,26 +207,14 @@ describe("HeaderUserMenu", () => {
         document.querySelector('[data-testid="theme-options"]'),
       ).not.toBeNull();
     });
-    expect(themeItem.element().getAttribute("aria-expanded")).toBe("true");
     for (const label of ["System", "Dark", "Light"]) {
       await expect
         .element(screen.getByRole("menuitem", { name: new RegExp(label) }))
         .toBeVisible();
     }
-
-    // Collapsing and re-expanding works without closing the account menu.
-    await userEvent.click(themeItem);
-    await vi.waitFor(() => {
-      expect(
-        document.querySelector('[data-testid="theme-options"]'),
-      ).toBeNull();
-    });
+    // The account menu itself stays open behind the flyout.
     await expect
       .element(screen.getByRole("menuitem", { name: /Sign out/ }))
-      .toBeVisible();
-    await userEvent.click(themeItem);
-    await expect
-      .element(screen.getByRole("menuitem", { name: /Light/ }))
       .toBeVisible();
 
     await userEvent.click(screen.getByRole("menuitem", { name: /Light/ }));

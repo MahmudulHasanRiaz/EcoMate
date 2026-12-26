@@ -46,7 +46,7 @@ describe('lens trio', () => {
     const booked = kpi({ value: 50000, dateBasis: 'Order.createdAt — intake only, never in the ladder' })
     const recognised = kpi({ value: 42000, dateBasis: 'Delivered transition — the P&L basis' })
     const cash = kpi({ value: 38000, dateBasis: 'Payment.createdAt (PAID only)' })
-    const b = await renderWithClient(<KpiCard title="Booked (L1)" kpi={booked} />)
+    const b = await renderWithClient(<KpiCard title="Booked value (when placed)" kpi={booked} />)
     await expect.element(b.getByText('৳50,000', { exact: true })).toBeInTheDocument()
     await expect.element(b.getByText(/placed orders only/)).toBeInTheDocument()
     const r = await renderWithClient(<KpiCard title="Recognised (L2)" kpi={recognised} />)

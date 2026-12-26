@@ -175,7 +175,7 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
             {rows.map((row, i) => {
               const result = resultFor(row)
               return (
-                <div key={row.key} className="rounded-md border p-3 space-y-2">
+                <div key={row.key} className="rounded-[4px] border p-3 space-y-2">
                   <div className="flex items-start gap-2">
                     <div className="flex-1">
                       <ProductSkuCombobox
@@ -239,7 +239,7 @@ export function BulkAdjustDialog({ open, onOpenChange, onSuccess }: BulkAdjustDi
             </Select>
           </div>
           {destructiveFailures.length > 0 && (
-            <div className="rounded-md border border-warning-border bg-warning-soft p-3 space-y-2">
+            <div className="rounded-[4px] border border-warning-border bg-warning-soft p-3 space-y-2">
               <p className="text-sm text-warning-ink">
                 {destructiveFailures.length} adjustment
                 {destructiveFailures.length === 1 ? '' : 's'} would remove nearly

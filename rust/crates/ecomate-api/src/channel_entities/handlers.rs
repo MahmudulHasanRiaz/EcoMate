@@ -1456,9 +1456,14 @@ pub async fn overview(
         }));
     }
     Ok(Json(json!({
+        // Mutually exclusive buckets over EXTERNAL stores (NATIVE
+        // storefront is not a connected channel): a connected store
+        // with problems counts as problems, not connected+attention
+        // ("2 connected + 2 attention of 2 total"). connected +
+        // problems <= total always.
         "website": {
-            "total": stores.len(),
-            "connected": stores.iter().filter(|x| js(x, "status").as_deref() == Some("CONNECTED")).count(),
+            "total": stores.iter().filter(|x| js(x, "kind").as_deref() != Some("NATIVE")).count(),
+            "connected": stores.iter().filter(|x| js(x, "kind").as_deref() != Some("NATIVE") && js(x, "status").as_deref() == Some("CONNECTED") && !problem(x)).count(),
             "openIssues": issue_map.values().sum::<i64>(),
             "problems": stores.iter().filter(|x| problem(x)).count(),
         },

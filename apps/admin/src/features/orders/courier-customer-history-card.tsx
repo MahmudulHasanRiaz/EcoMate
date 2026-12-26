@@ -140,7 +140,7 @@ export function CourierCustomerHistoryCard({
   }
 
   return (
-    <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
+    <Card className='rounded-[4px] border border-border/70 bg-card shadow-2xs overflow-hidden'>
       <CardHeader className='p-4 pb-2.5 space-y-1.5'>
         <div className='flex items-center justify-between gap-2'>
           <CardTitle className='text-sm font-semibold tracking-tight'>Customer History</CardTitle>
@@ -205,7 +205,7 @@ export function CourierCustomerHistoryCard({
 
               return (
                 <Fragment key={key}>
-                <div className={`${GRID} py-1 px-1 -mx-1 rounded-md hover:bg-muted/30 transition-colors`}>
+                <div className={`${GRID} py-1 px-1 -mx-1 rounded-[4px] hover:bg-muted/30 transition-colors`}>
                   <div className='flex min-w-0 items-center gap-2'>
                     <img loading='lazy'
                       src={courierLogos[key]}
@@ -259,7 +259,7 @@ export function CourierCustomerHistoryCard({
                   )}
                 </div>
                 {fraud && (
-                  <div className='ml-7 -mt-0.5 mb-1 flex flex-col gap-0.5 rounded-md bg-muted/30 px-2 py-1.5'>
+                  <div className='ml-7 -mt-0.5 mb-1 flex flex-col gap-0.5 rounded-[4px] bg-muted/30 px-2 py-1.5'>
                     <span className='text-[10px] tabular-nums text-foreground/90'>
                       Delivery {fraud.deliveryRatio != null ? `${fraud.deliveryRatio}%` : 'No data'} · Cancelled{' '}
                       {fraud.cancellationRatio != null ? `${fraud.cancellationRatio}%` : 'No data'}
@@ -285,7 +285,7 @@ export function CourierCustomerHistoryCard({
             })}
 
             {overall ? (
-              <div className={`${GRID} mt-2 rounded-lg border border-border/70 bg-muted/40 px-2 py-1.5`}>
+              <div className={`${GRID} mt-2 rounded-[4px] border border-border/70 bg-muted/40 px-2 py-1.5`}>
                 <span className='text-[11px] font-semibold text-foreground'>Overall</span>
                 <span className='text-right text-[11px] font-semibold tabular-nums text-foreground'>{overall.total}</span>
                 <span className='flex items-center justify-end gap-1 text-right'>
@@ -308,7 +308,7 @@ export function CourierCustomerHistoryCard({
                     <Button
                       variant='ghost'
                       size='sm'
-                      className='h-6 gap-1 px-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 rounded-md transition-colors'
+                      className='h-6 gap-1 px-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 rounded-[4px] transition-colors'
                     >
                       <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} /> Live
                     </Button>

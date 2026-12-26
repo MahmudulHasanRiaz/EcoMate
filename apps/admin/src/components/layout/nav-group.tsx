@@ -162,8 +162,13 @@ export function NavGroup({ title, items }: NavGroupProps) {
       const scroller = root.closest<HTMLElement>("[data-slot='sidebar-content']")
       if (!scroller) return
       const key = openKey ?? activeKey
-      let target: HTMLElement | null = null
-      if (key) {
+      // No manual open: reveal the active item itself, not just its
+      // group block (the item can sit below/above the fold inside an
+      // already-open group).
+      let target: HTMLElement | null = openKey
+        ? null
+        : root.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!target && key) {
         target =
           Array.from(root.querySelectorAll<HTMLElement>('li[data-nav-key]')).find(
             (li) => li.dataset.navKey === key,
@@ -321,7 +326,8 @@ function SidebarMenuCollapsible({
         <CollapsibleContent id={contentId} className="CollapsibleContent">
           <SidebarMenuSub className="border-l border-border/60 ml-3.5 pl-2 space-y-0.5 my-0.5">
             {item.items.map((subItem) => {
-              const isSubActive = checkIsActive(href, subItem)
+              const isSubActive =
+                subItem.url === activeSubUrl(href, item.items)
               return (
                 <SidebarMenuSubItem key={subItem.title}>
                   <SidebarMenuSubButton
@@ -438,6 +444,9 @@ export function sidebarRevealDelta(
   scroller: { top: number; bottom: number },
   item: { top: number; bottom: number },
 ): number {
+  // Above the fold (scroll hid the active item / Dashboard): scroll up
+  // so its top is visible.
+  if (item.top < scroller.top) return item.top - scroller.top
   const belowFold = item.bottom - scroller.bottom
   if (belowFold <= 0) return 0
   return Math.min(belowFold, Math.max(0, item.top - scroller.top))
@@ -445,18 +454,40 @@ export function sidebarRevealDelta(
 
 /** Title of the collapsible group holding the current route, if any. */
 function activeCollapsibleKey(items: NavItem[], href: string): string | null {
-  return items.find((item) => item.items && checkIsActive(href, item, true))?.title ?? null
+  return items.find((item) => item.items && checkIsActive(href, item))?.title ?? null
 }
 
-function checkIsActive(href: string, item: NavItem, mainNav = false) {
-  return (
-    href === item.url || // /endpoint?search=param
-    href.split('?')[0] === item.url || // endpoint
-    // Child match is query-insensitive too, so a filtered list such as
-    // /op/orders?status=pending still keeps its group open and highlighted.
-    !!item?.items?.filter((i) => i.url === href.split('?')[0]).length || // if child nav is active
-    (mainNav &&
-      href.split('/')[1] !== '' &&
-      href.split('/')[1] === item?.url?.split('/')[1])
-  )
+/** Pathname without query, for active matching. */
+function pathnameOf(href: string) {
+  return href.split('?')[0]
+}
+
+/** Exact match, or a detail/child route under the item at a segment
+ * boundary (/op/orders/123 activates /op/orders, never /op/orders-x). */
+function urlMatchesPath(url: unknown, pathname: string): url is string {
+  if (typeof url !== 'string' || !url.startsWith('/')) return false
+  return pathname === url || pathname.startsWith(`${url}/`)
+}
+
+/** The one sub-item that owns the current route: longest matching URL. */
+function activeSubUrl(
+  href: string,
+  items: { url: unknown }[],
+): string | null {
+  const pathname = pathnameOf(href)
+  let best: string | null = null
+  for (const item of items) {
+    if (urlMatchesPath(item.url, pathname) && (!best || item.url.length > best.length)) {
+      best = item.url as string
+    }
+  }
+  return best
+}
+
+function checkIsActive(href: string, item: NavItem) {
+  const pathname = pathnameOf(href)
+  if (urlMatchesPath(item.url, pathname)) return true
+  // A group is active when one of its children owns the route. (The old
+  // first-segment fallback lit the first /op group for every page.)
+  return !!item.items?.some((i) => urlMatchesPath(i.url, pathname))
 }

@@ -34,7 +34,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
     queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]),
   })
 
-  const orders = data?.data || []
+  const orders = (data?.data || []).filter((o: any) => !/shadow|synthetic/i.test(String(o.status ?? '')))
 
   // Status transitions. The lifecycle status is 'Shipping' — there is no
   // status named 'Shipped', so looking it up always missed and the Ship
@@ -93,7 +93,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
       iconTone="warning"
     >
       {orders.length === 0 ? (
-        <div className="flex flex-col items-center py-6 text-center md:py-10">
+        <div className="flex flex-col items-center py-4 text-center">
           <div className="h-10 w-10 rounded-full bg-success-soft border border-success/25 flex items-center justify-center mb-3">
             <CheckCircle2 className="h-6 w-6 text-success" />
           </div>
@@ -103,6 +103,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
               period, not that every order everywhere is processed. */}
           <p className="text-sm font-semibold text-foreground">No pending orders in the selected period</p>
           <p className="text-xs text-muted-foreground mt-1">Pre-confirmation orders appear here when they arrive.</p>
+          <Link to="/op/orders"><Button variant="outline" size="sm" className="mt-3 h-8 text-xs">View all orders</Button></Link>
         </div>
       ) : (
         <>

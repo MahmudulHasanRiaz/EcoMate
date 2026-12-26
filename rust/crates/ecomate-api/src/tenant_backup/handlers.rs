@@ -114,8 +114,9 @@ pub async fn list(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let rows = with_tenant(&s.db, t, ro(), |conn| {
+    let rows = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
+            repo::reap_stale(conn, t).await?;
             let sql = format!(
                 r#"SELECT row_to_json(b) AS j FROM (
                      SELECT {} FROM "BackupJob"
@@ -144,8 +145,11 @@ pub async fn get_one(
     Path(p1): Path<String>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let row = with_tenant(&s.db, t, ro(), |conn| {
-        Box::pin(async move { repo::get_row(conn, t, &p1).await })
+    let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo::reap_stale(conn, t).await?;
+            repo::get_row(conn, t, &p1).await
+        })
     })
     .await?;
     row.map(|r| Json(serialize(&r)))
@@ -319,6 +323,7 @@ pub async fn create(
     let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
             repo::advisory_lock(conn, t).await?;
+            repo::reap_stale(conn, t).await?;
             if repo::active_exists(conn, t).await? {
                 return Err(ApiError::conflict(
                     "A backup or restore is already in progress for this tenant",
@@ -349,8 +354,11 @@ pub async fn remove(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let id = p1.clone();
-    let row = with_tenant(&s.db, t, ro(), |conn| {
-        Box::pin(async move { repo::get_row(conn, t, &id).await })
+    let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo::reap_stale(conn, t).await?;
+            repo::get_row(conn, t, &id).await
+        })
     })
     .await?
     .ok_or_else(|| ApiError::not_found("Backup not found"))?;

@@ -26,7 +26,7 @@ export function CategorySidebar({
         className='w-full flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground border border-border/60 rounded-md hover:bg-muted/50 transition-colors'
       >
         <kbd className='inline-flex items-center gap-0.5 text-[10px] font-medium text-muted-foreground/60'>
-          <span className='text-xs'>⌘</span>K
+          <span className='text-xs'>⌘⇧</span>K
         </kbd>
         <span>Search settings...</span>
       </button>

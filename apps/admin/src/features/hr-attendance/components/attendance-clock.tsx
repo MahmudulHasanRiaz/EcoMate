@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 import {
   formatDuration,
   formatTime,
+  liveDayMinutes,
   type DayStateValue,
   type MyDayState,
 } from '../api'
@@ -94,12 +95,15 @@ function useDhakaClock() {
     const id = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(id)
   }, [])
-  return new Intl.DateTimeFormat('en-GB', {
+  // 12h everywhere — header and popover must agree (audit 2026-12-26:
+  // 24h header vs 12h "since" popover). Same shape as formatTime.
+  const label = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Dhaka',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hour12: true,
   }).format(now)
+  return { now, label }
 }
 
 function useHeaderSlot(): HTMLElement | null {
@@ -129,7 +133,7 @@ function ClockBody() {
 
   const today = useMyAttendanceTodayQuery(isEmployee)
   const mutate = useMyAttendanceActionMutation()
-  const clock = useDhakaClock()
+  const { now, label: clock } = useDhakaClock()
 
   const day: MyDayState | undefined = today.data
   // Never index the label/tone maps with an unrecognised state string: a
@@ -149,7 +153,9 @@ function ClockBody() {
   const actions = actionsFor(state)
   const busy = mutate.isPending
   const shiftMinutes = 480 // 8 hours standard full-time shift
-  const workedMinutes = day?.workedMinutes ?? 0
+  // Elapsed from the clock-in timestamp, ticking with `now` — server
+  // totals alone showed 4h 9m for a 1:40 PM start at 23:50.
+  const { workedMinutes, breakMinutes } = liveDayMinutes(day, now)
   const progressPct = Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100))
 
   return (
@@ -198,7 +204,7 @@ function ClockBody() {
       <PopoverContent
         align='end'
         sideOffset={6}
-        className='w-80 sm:w-[360px] p-0 overflow-hidden rounded-2xl border border-border/80 shadow-2xl backdrop-blur-xl bg-popover/95'
+        className='w-80 sm:w-[360px] p-0 overflow-hidden rounded-[6px] border border-border/80 shadow-2xl backdrop-blur-xl bg-popover/95'
       >
         {/* Dynamic State Header */}
         <div
@@ -253,8 +259,8 @@ function ClockBody() {
               )}
             </p>
             <p className='mt-0.5 text-xs text-muted-foreground'>
-              Worked {formatDuration(day?.workedMinutes ?? 0)} · Break{' '}
-              {formatDuration(day?.breakMinutes ?? 0)}
+              Worked {formatDuration(workedMinutes)} · Break{' '}
+              {formatDuration(breakMinutes)}
             </p>
           </div>
         </div>
@@ -263,8 +269,8 @@ function ClockBody() {
         <div className='p-4 space-y-3.5'>
           {/* Metrics Grid */}
           <div className='grid grid-cols-2 gap-2.5'>
-            <div className='p-2.5 rounded-xl border border-border/60 bg-muted/30 flex items-center gap-2.5'>
-              <div className='size-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0'>
+            <div className='p-2.5 rounded-[4px] border border-border/60 bg-muted/30 flex items-center gap-2.5'>
+              <div className='size-8 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0'>
                 <Timer className='size-4' />
               </div>
               <div className='min-w-0'>
@@ -272,13 +278,13 @@ function ClockBody() {
                   Worked
                 </span>
                 <p className='text-sm font-bold tabular-nums text-foreground truncate'>
-                  {formatDuration(day?.workedMinutes ?? 0)}
+                  {formatDuration(workedMinutes)}
                 </p>
               </div>
             </div>
 
-            <div className='p-2.5 rounded-xl border border-border/60 bg-muted/30 flex items-center gap-2.5'>
-              <div className='size-8 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0'>
+            <div className='p-2.5 rounded-[4px] border border-border/60 bg-muted/30 flex items-center gap-2.5'>
+              <div className='size-8 rounded-[4px] bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0'>
                 <Coffee className='size-4' />
               </div>
               <div className='min-w-0'>
@@ -286,7 +292,7 @@ function ClockBody() {
                   Break
                 </span>
                 <p className='text-sm font-bold tabular-nums text-foreground truncate'>
-                  {formatDuration(day?.breakMinutes ?? 0)}
+                  {formatDuration(breakMinutes)}
                 </p>
               </div>
             </div>
@@ -358,7 +364,7 @@ function ClockBody() {
               })}
             </div>
           ) : (
-            <div className='rounded-xl border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground flex items-center gap-2.5'>
+            <div className='rounded-[4px] border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground flex items-center gap-2.5'>
               <CheckCircle2 className='size-4 text-emerald-600 dark:text-emerald-400 shrink-0' />
               <span>Your attendance for today is complete.</span>
             </div>

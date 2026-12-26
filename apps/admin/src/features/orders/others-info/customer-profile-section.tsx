@@ -27,7 +27,7 @@ function AddressList({ addresses }: { addresses: CustomerAddressView[] }) {
   return (
     <div className='space-y-2'>
       {[...groups.values()].map((group) => (
-        <div key={group[0].id} className='rounded-md border p-2'>
+        <div key={group[0].id} className='rounded-[4px] border p-2'>
           <p className='text-xs font-medium'>{group[0].addressLine}</p>
           <p className='text-[11px] text-muted-foreground'>
             {[group[0].area, group[0].thana, group[0].district, group[0].postalCode, group[0].country]
@@ -65,14 +65,14 @@ export function CustomerProfileSection({ data }: { data: OrderOthersInfoResponse
 
   return (
     <div className='space-y-3'>
-      <div className='rounded-md border border-sky-500/30 bg-sky-500/5 p-2.5 text-[11px] text-sky-800 dark:text-sky-300'>
+      <div className='rounded-[4px] border border-sky-500/30 bg-sky-500/5 p-2.5 text-[11px] text-sky-800 dark:text-sky-300'>
         <strong>Current customer profile</strong> — this is the customer's live data, not the
         order-time record. It changes when the profile is edited; the Order Snapshot section above
         does not.
       </div>
 
       {profile.fieldDiffs.length > 0 && (
-        <div className='rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5'>
+        <div className='rounded-[4px] border border-amber-500/40 bg-amber-500/5 p-2.5'>
           <p className='mb-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-400'>
             Differs from the order-time snapshot
           </p>

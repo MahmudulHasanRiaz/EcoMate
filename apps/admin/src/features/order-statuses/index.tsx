@@ -24,17 +24,21 @@ export function OrderStatusSettings() {
 
   if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
 
-  const sorted = (statuses || []).sort((a, b) => a.sortOrder - b.sortOrder)
+  // Shadow/synthetic statuses are internal test rows — never in the live list.
+  const isSynthetic = (s: { id: string; name: string }) =>
+    /shadow|synthetic|synth/i.test(`${s.id} ${s.name}`)
+  const sorted = (statuses || [])
+    .filter((s) => !isSynthetic(s))
+    .sort((a, b) => a.sortOrder - b.sortOrder)
 
   return (
     <div className='space-y-4'>
-      <p className='text-sm text-muted-foreground'>Click badges to toggle allowed transitions. Edit name or color inline.</p>
-      {!sorted.length && (
+            {!sorted.length && (
         <div className='py-12 text-center text-sm text-muted-foreground'>No order statuses yet.</div>
       )}
       {sorted.map((s: { id: string; name: string; color: string; isInitial: boolean; isFinal: boolean; nextStatuses: string[] | null; sortOrder: number }) => (
         <Card key={s.id}>
-          <CardContent className='p-4 space-y-3'>
+          <CardContent className='p-3 space-y-2'>
             <div className='flex items-center gap-3'>
               <div className='h-5 w-5 rounded-full shrink-0' style={{ backgroundColor: s.color }} />
               <input className='font-medium bg-transparent border-b border-transparent hover:border-muted-foreground/30 focus:border-primary outline-none flex-1' defaultValue={s.name} onBlur={(e) => { if (e.target.value.trim() && e.target.value !== s.name) updateMut.mutate({ id: s.id, data: { name: e.target.value } }) }} />

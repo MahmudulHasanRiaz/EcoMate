@@ -31,6 +31,7 @@ import {
   useMyCheckOutMutation,
 } from '../hooks'
 import type { AttendanceStatus } from '../api'
+import { liveDayMinutes } from '@/features/hr-attendance/api'
 
 const STATUS_CONFIG: Record<AttendanceStatus, { label: string; className: string }> = {
   PRESENT: { label: 'Present', className: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20' },
@@ -98,7 +99,20 @@ export function AttendanceTab() {
   const state = todayState?.state || 'not_checked_in'
   const appAllowed = todayState?.appAllowed !== false
   const shiftMinutes = 480
-  const workedMinutes = todayState?.workedMinutes ?? 0
+  // Elapsed from clock-in, not stale server totals (audit 2026-12-26).
+  const { workedMinutes, breakMinutes } = liveDayMinutes(
+    todayState
+      ? {
+          state:
+            todayState.state === 'working' || todayState.state === 'on_break'
+              ? todayState.state
+              : 'checked_out',
+          checkInAt: todayState.checkInAt ?? undefined,
+          workedMinutes: todayState.workedMinutes ?? 0,
+          breakMinutes: todayState.breakMinutes ?? 0,
+        }
+      : null,
+  )
   const progressPct = Math.min(100, Math.round((workedMinutes / shiftMinutes) * 100))
 
   return (
@@ -235,7 +249,7 @@ export function AttendanceTab() {
                   Worked Time
                 </span>
                 <p className="mt-0.5 text-base font-bold tabular-nums text-foreground">
-                  {formatMinutes(todayState?.workedMinutes)}
+                  {formatMinutes(workedMinutes)}
                 </p>
               </div>
             </div>
@@ -249,7 +263,7 @@ export function AttendanceTab() {
                   Break Time
                 </span>
                 <p className="mt-0.5 text-base font-bold tabular-nums text-foreground">
-                  {formatMinutes(todayState?.breakMinutes)}
+                  {formatMinutes(breakMinutes)}
                 </p>
               </div>
             </div>

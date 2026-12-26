@@ -21,6 +21,8 @@ export function GlobalSearchBar({
       {...props}
       variant='outline'
       aria-expanded={open}
+      aria-label='Search orders, products, customers'
+      title='Search (⌘K)'
       aria-keyshortcuts='Meta+K Control+K'
       className={cn(
         // Shrinkable (max-width, never fixed flex-none): the search

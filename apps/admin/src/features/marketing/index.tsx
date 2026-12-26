@@ -199,7 +199,7 @@ export function MarketingDashboard() {
         </div>
         <div className="ml-auto flex items-center gap-2">
           <select
-            className="h-9 rounded-md border bg-background px-3 text-sm"
+            className="h-9 rounded-[4px] border bg-background px-3 text-sm"
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
           >
@@ -270,30 +270,30 @@ export function MarketingDashboard() {
         <Card className="mt-4">
           <CardHeader>
             <CardTitle className="text-base">Marketing Intelligence</CardTitle>
-            <CardDescription>Last {days} days · CAC, CPP, attribution confidence, ROI</CardDescription>
+            <CardDescription>{days === 1 ? 'Today' : `Last ${days} days`} · CAC, CPP, attribution confidence, ROI</CardDescription>
           </CardHeader>
           <CardContent>
             {!intelligence && <p className="text-sm text-muted-foreground">Loading…</p>}
             {intelligence && (
               <div className="grid gap-4 lg:grid-cols-3">
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                     <span className="text-sm text-muted-foreground">CAC</span>
                     <span className="text-sm font-semibold tabular-nums">{intelligence.cac === null ? '—' : money(intelligence.cac)}</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                     <span className="text-sm text-muted-foreground">CPP</span>
                     <span className="text-sm font-semibold tabular-nums">{intelligence.cpp === null ? '—' : money(intelligence.cpp)}</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                     <span className="text-sm text-muted-foreground">Break-even CPA</span>
                     <span className="text-sm font-semibold tabular-nums">{intelligence.breakEvenCpa === null ? '—' : money(intelligence.breakEvenCpa)}</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                     <span className="text-sm text-muted-foreground">Gross margin</span>
                     <span className="text-sm font-semibold tabular-nums">{intelligence.grossMargin === null ? '—' : `${(intelligence.grossMargin * 100).toFixed(1)}%`}</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                  <div className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                     <span className="text-sm text-muted-foreground">Avg attribution confidence</span>
                     <span className="text-sm font-semibold tabular-nums">
                       {intelligence.attributionConfidence?.avg ?? 0}%
@@ -302,11 +302,11 @@ export function MarketingDashboard() {
                       </span>
                     </span>
                   </div>
-                  <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">{intelligence.explainProfit?.text}</p>
+                  <p className="rounded-[4px] border bg-muted/40 p-3 text-xs text-muted-foreground">{intelligence.explainProfit?.text}</p>
                 </div>
                 <div className="lg:col-span-2">
                   <p className="mb-2 text-xs text-muted-foreground">ROI trend · daily (revenue − cost) / cost</p>
-                  {roiSeries.length === 0 ? (
+                  {roiSeries.length === 0 || roiSeries.every((d: any) => !d.roi && !d.cost) ? (
                     <p className="py-8 text-center text-sm text-muted-foreground">
                       No data yet — sync an ad account and run "Recalculate summaries" in Reports.
                     </p>
@@ -339,10 +339,11 @@ export function MarketingDashboard() {
               <CardDescription>BDT revenue · platform spend</CardDescription>
             </CardHeader>
             <CardContent>
-              {rows.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">
-                  No daily summaries yet. Sync an ad account and run "Recalculate summaries" in Reports.
-                </p>
+              {rows.length === 0 || rows.every((r) => !r.revenue && !r.spend) ? (
+                <div className="py-6 text-center">
+                  <p className="text-sm text-muted-foreground">No revenue or spend in this period yet.</p>
+                  <Link to="/op/marketing/connections"><Button variant="outline" size="sm" className="mt-2 h-8 text-xs">Connect an ad account</Button></Link>
+                </div>
               ) : (
                 <div className="flex h-48 items-end gap-1">
                   {rows.map((r) => (
@@ -371,7 +372,7 @@ export function MarketingDashboard() {
             </CardHeader>
             <CardContent className="space-y-3">
               {fundingSummary && fundingSummary.length > 0 && (
-                <div className="rounded-md border bg-muted/40 px-3 py-2">
+                <div className="rounded-[4px] border bg-muted/40 px-3 py-2">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium">Total prepaid</span>
                     <span className="text-lg font-semibold tabular-nums">{money(totalPrepaid)}</span>
@@ -386,7 +387,7 @@ export function MarketingDashboard() {
                 <p className="text-sm text-muted-foreground">No funding entries yet.</p>
               )}
               {(fundingSummary ?? []).map((f) => (
-                <div key={f.adAccountId} className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div key={f.adAccountId} className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                   <div>
                     <p className="text-sm font-medium">{f.adAccountName ?? 'Ad account'}</p>
                     <p className="text-xs text-muted-foreground">
@@ -411,9 +412,10 @@ export function MarketingDashboard() {
             <CardContent>
               {campaignsLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
               {(campaigns?.data ?? []).length === 0 && !campaignsLoading && (
-                <p className="py-6 text-center text-sm text-muted-foreground">
-                  No synced campaigns. Connect a platform and sync an ad account.
-                </p>
+                <div className="py-4 text-center">
+                  <p className="text-sm text-muted-foreground">No synced campaigns yet.</p>
+                  <Link to="/op/marketing/connections"><Button variant="outline" size="sm" className="mt-2 h-8 text-xs">Connect a platform</Button></Link>
+                </div>
               )}
               {(campaigns?.data ?? []).length > 0 && (
                 <Table>
@@ -471,7 +473,7 @@ export function MarketingDashboard() {
                 </p>
               )}
               {(accounts?.data ?? []).map((a) => (
-                <div key={a.id} className="flex items-center justify-between rounded-md border px-3 py-2">
+                <div key={a.id} className="flex items-center justify-between rounded-[4px] border px-3 py-2">
                   <div>
                     <p className="text-sm font-medium">{a.name}</p>
                     <p className="text-xs text-muted-foreground">
@@ -487,7 +489,7 @@ export function MarketingDashboard() {
           </Card>
         </div>
 
-        <div className="mt-4 rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+        <div className="mt-4 rounded-[4px] border bg-muted/40 p-3 text-xs text-muted-foreground">
           <RefreshCw className="mr-1 inline h-3 w-3" />
           Numbers come from recorded rows (insights, attributions, allocations) and are reproducible. Use the
           <Link to="/op/marketing/reports" className="mx-1 text-primary underline">Reports</Link>

@@ -91,7 +91,7 @@ function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
 
   return (
     <div className='relative' ref={boxRef}>
-      <div className='flex items-center border rounded-md px-2 bg-background h-8'>
+      <div className='flex items-center border rounded-[4px] px-2 bg-background h-8'>
         <Search className='h-3.5 w-3.5 text-muted-foreground mr-2 shrink-0' />
         <input
           type='search' autoComplete='off'
@@ -103,7 +103,7 @@ function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
         {searching && <EcoMateLoader size='sm' />}
       </div>
       {open && (
-        <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
+        <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-[4px] shadow-lg max-h-60 overflow-y-auto'>
           {results.map((p: any) => (
             <button
               key={p.id}
@@ -946,7 +946,7 @@ export function LandingPages() {
 
       {/* Create/Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={(v) => { if (!v) requestClose() }}>
-        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-lg p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
+        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[4px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
                       </DialogHeader>
@@ -1196,7 +1196,7 @@ export function LandingPages() {
                 <div className='space-y-1.5'>
                   <Label>Assigned Products</Label>
                   <div className='relative' ref={productSearchRef}>
-                    <div className='flex items-center border rounded-md px-3 py-2 bg-background'>
+                    <div className='flex items-center border rounded-[4px] px-3 py-2 bg-background'>
                       <Search className='h-4 w-4 text-muted-foreground mr-2 shrink-0' />
                       <input
                         type='search' name='landing-product-search' autoComplete='off'
@@ -1208,7 +1208,7 @@ export function LandingPages() {
                       {searching && <EcoMateLoader size="sm" />}
                     </div>
                     {showProductDropdown && (
-                      <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto'>
+                      <div className='absolute z-50 top-full mt-1 left-0 right-0 bg-background border rounded-[4px] shadow-lg max-h-60 overflow-y-auto'>
                         {productResults.map((p: any) => (
                           <button
                             key={p.id}
@@ -1343,7 +1343,7 @@ export function PromptReferenceModal() {
           </DialogHeader>
           <div className='space-y-4 text-sm'>
             {AI_INSTRUCTION_SECTIONS.map((sec, i) => (
-              <div key={i} className='bg-muted/20 rounded-lg p-4 space-y-1'>
+              <div key={i} className='bg-muted/20 rounded-[4px] p-4 space-y-1'>
                 <h4 className='font-semibold text-xs uppercase tracking-wider text-muted-foreground'>{sec.title}</h4>
                 <p className='text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap'>{sec.content}</p>
               </div>

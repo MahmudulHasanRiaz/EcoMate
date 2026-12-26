@@ -180,11 +180,11 @@ export function Settings() {
           <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight md:text-3xl'>Settings<PageInfo text='Configure system-level settings, storefront appearance, and third-party integrations.' /></h1>
         </div>
         <Separator className='my-4 lg:my-6' />
-        <div className='flex flex-1 flex-col space-y-2 overflow-hidden md:space-y-2 lg:flex-row lg:space-y-0 lg:space-x-12 lg:overflow-hidden'>
-          <aside className='top-0 lg:sticky lg:w-1/5 lg:flex lg:flex-col lg:overflow-hidden lg:self-start lg:max-h-[calc(100vh-10rem)]'>
+        <div className='flex flex-1 flex-col gap-2 overflow-hidden lg:flex-row lg:gap-6 lg:overflow-hidden'>
+          <aside className='top-0 shrink-0 lg:sticky lg:w-56 lg:flex lg:flex-col lg:overflow-hidden lg:self-start lg:max-h-[calc(100vh-10rem)]'>
             <SidebarNav groups={navGroups} />
           </aside>
-          <div className='flex w-full overflow-y-auto p-1 pr-4'>
+          <div className='flex min-w-0 flex-1 overflow-y-auto p-1 pr-4'>
             <Outlet />
           </div>
         </div>

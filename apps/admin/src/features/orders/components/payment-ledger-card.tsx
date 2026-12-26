@@ -78,11 +78,11 @@ export function PaymentLedgerCard({
       </div>
 
       {payments.length === 0 ? (
-        <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border/60 px-3 py-4 text-center">
+        <p className="text-xs text-muted-foreground rounded-[4px] border border-dashed border-border/60 px-3 py-4 text-center">
           No payments recorded yet — use Record payment for the first entry.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border/60">
+        <div className="overflow-x-auto rounded-[4px] border border-border/60">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-border/50 text-left text-[10px] uppercase tracking-wider text-muted-foreground">

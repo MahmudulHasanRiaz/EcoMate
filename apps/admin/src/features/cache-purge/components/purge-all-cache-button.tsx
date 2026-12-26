@@ -33,8 +33,9 @@ import {
  * "Purge all cache" — the manual escape hatch for stale devices
  * (P0 stale-bundle round, 2026-11-12; edge-tab redesign).
  *
- * Desktop: a mini reversed-D tab pinned to the right edge around the
- * vertical middle — flat against the screen edge, a small semicircular
+ * Desktop: a mini reversed-D tab at the right edge around the
+ * vertical middle — inset 2px with a full border (flush right:0 was
+ * clipped by the scrollbar/viewport edge, audit 2026-12-26), a small semicircular
  * bulge into the page, one tiny trash icon, no label (Boss, 2026-12-07:
  * the D is a shape concept, not a big tab — keep it cute and compact:
  * 20px wide, 36px tall, 12px icon). Clicking it opens the options
@@ -103,7 +104,7 @@ export function PurgeAllCacheButton() {
             type='button'
             aria-label='Purge cache'
             title='Purge cache'
-            className='fixed right-0 top-1/2 z-40 hidden h-9 w-5 -translate-y-1/2 items-center justify-center rounded-l-full rounded-r-none border border-r-0 border-border bg-background/90 text-muted-foreground shadow-sm backdrop-blur transition-colors before:absolute before:inset-y-0 before:-left-1 before:w-1 before:content-[""] hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:hover:border-indigo-700 dark:hover:text-indigo-400 md:flex'
+            className='fixed right-[2px] top-1/2 z-40 hidden h-9 w-5 -translate-y-1/2 items-center justify-center rounded-l-full rounded-r-[4px] border border-border bg-background/90 text-muted-foreground shadow-sm backdrop-blur transition-colors before:absolute before:inset-y-0 before:-left-1 before:w-1 before:content-[""] hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:hover:border-indigo-700 dark:hover:text-indigo-400 md:flex'
           >
             <Trash2 className='h-3 w-3' aria-hidden />
           </button>

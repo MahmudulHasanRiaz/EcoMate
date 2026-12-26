@@ -104,7 +104,7 @@ function MarketingReportsPage() {
           <DateRangeFilter value={range} onChange={setRange} />
         </div>
         {(overviewError || kpisError || perfError || profitabilityError || fundingError) && (
-          <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2">
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2">
             <p className="text-sm text-destructive">Some report data could not be loaded — affected figures show “—”, not zero.</p>
             <Button variant="outline" size="sm" onClick={() => { refetchOverview(); refetchKpis(); refetchPerf(); refetchProfitability(); refetchFunding() }}>Retry</Button>
           </div>
@@ -123,7 +123,7 @@ function MarketingReportsPage() {
           <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-semibold">{periodLabels[period] ?? 'Daily'} spend vs order revenue</CardTitle>
             <select
-              className="h-8 rounded-md border bg-background px-2 text-xs"
+              className="h-8 rounded-[4px] border bg-background px-2 text-xs"
               value={period}
               onChange={(e) => setPeriod(e.target.value)}
             >

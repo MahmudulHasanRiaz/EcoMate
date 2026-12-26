@@ -116,7 +116,7 @@ export function StoreReconnectDialog({
 
   return (
     <Dialog open={store !== null} onOpenChange={(v) => { if (!v) { reset(); onClose() } }}>
-      <DialogContent className="max-w-sm rounded-lg">
+      <DialogContent className="max-w-sm rounded-[4px]">
         <DialogHeader>
           <DialogTitle>{mode === 'rotate' ? 'Rotate credentials' : 'Reconnect'} {store?.name ?? 'store'}</DialogTitle>
         </DialogHeader>

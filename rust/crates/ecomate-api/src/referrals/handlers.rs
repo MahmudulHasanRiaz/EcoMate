@@ -203,8 +203,8 @@ pub async fn my_referral(
             let referral_id = referral["id"].as_str().unwrap_or_default().to_string();
             let rewards = repo::rewards_for(conn, t, &referral_id).await?;
             let (pending, converted): (i64, i64) = sqlx::query_as(
-                r#"SELECT COUNT(*) FILTER (WHERE l.status='pending')::int,
-                          COUNT(*) FILTER (WHERE l.status='converted')::int
+                r#"SELECT COUNT(*) FILTER (WHERE l.status='pending')::bigint,
+                          COUNT(*) FILTER (WHERE l.status='converted')::bigint
                    FROM "ReferralLead" l
                    WHERE l.tenant_id=$1::uuid AND l."referralId"=$2"#,
             )
@@ -336,7 +336,7 @@ pub async fn claim(
             }
             let prior: Option<(String, i64)> = sqlx::query_as(
                 r#"SELECT c.id,
-                     (SELECT COUNT(*)::int FROM "Order" o
+                     (SELECT COUNT(*)::bigint FROM "Order" o
                       WHERE o.tenant_id=$1::uuid AND o."customerId"=c.id)
                    FROM "CustomerProfile" c
                    WHERE c.tenant_id=$1::uuid AND c.phone = ANY($2::text[])
@@ -351,7 +351,7 @@ pub async fn claim(
                 return Err(ApiError::conflict("This number is already a customer"));
             }
             let (recent,): (i64,) = sqlx::query_as(
-                r#"SELECT COUNT(*)::int FROM "ReferralLead" l
+                r#"SELECT COUNT(*)::bigint FROM "ReferralLead" l
                    WHERE l.tenant_id=$1::uuid AND l."referralId"=$2
                      AND l."createdAt" >= ($3::timestamptz AT TIME ZONE 'UTC')"#,
             )
@@ -399,7 +399,7 @@ pub async fn list(
             let sql = format!(
                 r#"SELECT ({} || jsonb_build_object('referrer',{},
                      '_count',jsonb_build_object('leads',
-                       (SELECT COUNT(*)::int FROM "ReferralLead" l
+                       (SELECT COUNT(*)::bigint FROM "ReferralLead" l
                         WHERE l.tenant_id=$1::uuid AND l."referralId"=r.id)))) AS j
                    FROM "Referral" r
                    LEFT JOIN "User" u ON u.id=r."referrerId" AND u.tenant_id=$1::uuid
@@ -416,7 +416,7 @@ pub async fn list(
                 .await
                 .map_err(repo::db_err)?;
             let (total,): (i64,) = sqlx::query_as(
-                r#"SELECT COUNT(*)::int FROM "Referral" r WHERE r.tenant_id=$1::uuid"#,
+                r#"SELECT COUNT(*)::bigint FROM "Referral" r WHERE r.tenant_id=$1::uuid"#,
             )
             .bind(t)
             .fetch_one(&mut *conn)
@@ -545,7 +545,7 @@ pub async fn find_leads(
                 .await
                 .map_err(repo::db_err)?;
             let (total,): (i64,) = sqlx::query_as(
-                r#"SELECT COUNT(*)::int FROM "ReferralLead" l
+                r#"SELECT COUNT(*)::bigint FROM "ReferralLead" l
                    WHERE l.tenant_id=$1::uuid AND l."referralId"=$2"#,
             )
             .bind(t)

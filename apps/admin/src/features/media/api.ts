@@ -169,6 +169,7 @@ export function cleanMediaName(value: unknown): string {
     name = name.replace(new RegExp(UUID_RE.source, 'gi'), '').replace(/^[-_.\s]+/, '').replace(/[-_\s]+(?=\.)/, '')
   }
   if (!name || /^\.[a-z0-9]+$/i.test(name)) return ''
+  if (/^(files?|uploads?|media|image|photo|untitled)(\.[a-z0-9]+)?$/i.test(name)) return ''
   if (/^[0-9a-f]{16,}(\.[a-z0-9]+)?$/i.test(name)) return '' // bare hash name
   return name
 }

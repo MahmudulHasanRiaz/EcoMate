@@ -130,6 +130,9 @@ export function CourierSettings() {
 
   const [forms, setForms] = useState<Record<string, CourierFormState>>({})
   const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  // Subscribe to the list itself too: locked providers must disappear
+  // the moment entitlements land, not on the next unrelated render.
+  const entitledFeatures = useEntitlementsStore((s) => s.features)
   // Steadfast may authenticate through a default credential set even when the
   // legacy single row below has no keys — the label must not warn in that case.
   const { data: steadfastSets } = useSteadfastSets()
@@ -140,7 +143,9 @@ export function CourierSettings() {
   const rawList = Array.isArray(creds) ? creds : (creds as Record<string, unknown>)?.data as unknown[] || []
   const list = useMemo(
     () => rawList.filter((c) => hasFeature(`courier_${(c as Record<string, unknown>)['courier'] as string}`)),
-    [rawList, hasFeature],
+    // entitledFeatures is the reactive trigger; hasFeature reads it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawList, hasFeature, entitledFeatures],
   )
 
   // SECURITY (2026-10-25): GET /couriers/credentials no longer returns
@@ -272,7 +277,14 @@ export function CourierSettings() {
     queryKey: ['courier-webhook-status'],
     queryFn: () => courierApi.webhookStatus().then(r => (r.data ?? r) as WebhookStatusPayload),
   })
-  const webhookBanner = webhookBannerCopy(unconfiguredCouriers(webhookStatusData))
+  // Locked/unentitled providers are hidden entirely (absent = hidden),
+  // including from the webhook banner — never name a courier the plan
+  // does not include.
+  const webhookBanner = webhookBannerCopy(
+    unconfiguredCouriers(webhookStatusData).filter((c) =>
+      hasFeature(`courier_${c}`),
+    ),
+  )
 
   const saveDefaultNoteMut = useMutation({
     mutationFn: (note: string) => courierApi.saveDefaultNote(note),
@@ -329,13 +341,26 @@ export function CourierSettings() {
         </div>
         <div className='flex flex-col items-center justify-center p-8 border border-dashed rounded-lg bg-muted/30 text-center max-w-lg mx-auto mt-8'>
           <AlertCircle className='h-10 w-10 text-muted-foreground mb-3' />
-          <h3 className='text-base font-semibold text-foreground'>No courier integrations found</h3>
-          <p className='text-sm text-muted-foreground mt-1 mb-4'>
-            The system could not find any couriers seeded in the database. Please ensure you have run the database seed script.
-          </p>
-          <Button size='sm' onClick={() => refetch()} variant='outline' className='gap-2'>
-            <RefreshCw className='h-3.5 w-3.5' /> Refresh
-          </Button>
+          {rawList.length > 0 ? (
+            <>
+              {/* Providers exist but none are in this plan: locked
+                  providers stay hidden, with no Retry/Refresh bait. */}
+              <h3 className='text-base font-semibold text-foreground'>No courier integrations in your plan</h3>
+              <p className='text-sm text-muted-foreground mt-1'>
+                Courier providers are not included in your current plan.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 className='text-base font-semibold text-foreground'>No courier integrations found</h3>
+              <p className='text-sm text-muted-foreground mt-1 mb-4'>
+                The system could not find any couriers seeded in the database. Please ensure you have run the database seed script.
+              </p>
+              <Button size='sm' onClick={() => refetch()} variant='outline' className='gap-2'>
+                <RefreshCw className='h-3.5 w-3.5' /> Refresh
+              </Button>
+            </>
+          )}
         </div>
       </div>
     )

@@ -66,13 +66,24 @@ async function renderNotifications(settings: unknown[]) {
       <Notifications />
     </QueryClientProvider>,
   )
-  await expect.element(page.getByText('order confirmation')).toBeInTheDocument()
+  // Human event label, never the raw order_confirmation key.
+  await expect.element(page.getByText('Order Confirmation', { exact: true })).toBeInTheDocument()
   return page
 }
 
 describe('Notifications settings delete confirm (§0.1 regression)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('manual send starts collapsed behind Send manually', async () => {
+    const page = await renderNotifications([settingFixture()])
+    await expect
+      .element(page.getByRole('button', { name: 'Send manually' }))
+      .toBeInTheDocument()
+    await expect
+      .element(page.getByPlaceholder('Recipient email'))
+      .not.toBeInTheDocument()
   })
 
   it('trash opens ConfirmDialog naming the type and channel', async () => {

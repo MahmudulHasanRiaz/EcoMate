@@ -166,7 +166,7 @@ export function ReconFixAllResultCard({
             ? 'Re-check: all good — the fixed rows have no more problems.'
             : `Re-check: ${remainingTotal} still left — do not fix again. Contact support with the backup ID below to restore from the backup.`}
         </p>
-        <div className='space-y-1 rounded-md border p-3'>
+        <div className='space-y-1 rounded-[4px] border p-3'>
           <p className='text-xs font-medium text-muted-foreground'>
             Backup (created automatically)
           </p>

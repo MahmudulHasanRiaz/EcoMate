@@ -1,17 +1,20 @@
 import { AxiosError } from 'axios'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { handleQueryError } from './query-error-handler'
+import { dismissQueryErrorToasts, handleQueryError } from './query-error-handler'
 
 const toastError = vi.hoisted(() => vi.fn())
+const toastDismiss = vi.hoisted(() => vi.fn())
 
 vi.mock('sonner', () => ({
   toast: {
     error: toastError,
+    dismiss: toastDismiss,
   },
 }))
 
 beforeEach(() => {
   vi.mocked(toastError).mockClear()
+  vi.mocked(toastDismiss).mockClear()
 })
 
 function axiosError(status: number, url?: string, data?: unknown) {
@@ -22,21 +25,26 @@ function axiosError(status: number, url?: string, data?: unknown) {
 }
 
 describe('handleQueryError', () => {
-  it('toasts a deduped, endpoint-named error on a 500 — and never navigates', () => {
-    handleQueryError(axiosError(500, '/access-presets'))
+  it('toasts human copy on a 500 — raw backend text/endpoint never shown', () => {
+    handleQueryError(
+      axiosError(500, '/access-presets', { message: 'Internal Server Error' }),
+    )
 
     expect(toastError).toHaveBeenCalledTimes(1)
-    expect(toastError).toHaveBeenCalledWith('Internal Server Error — /access-presets', {
-      id: 'query-cache-500-/access-presets',
-    })
+    // Endpoint survives only in the dedupe id, never in the copy.
+    expect(toastError).toHaveBeenCalledWith(
+      'Service temporarily unavailable. Try again in a moment.',
+      { id: 'query-cache-500-/access-presets', duration: 6000 },
+    )
   })
 
   it('falls back to the generic message when the failing URL is unknown', () => {
     handleQueryError(axiosError(500))
 
-    expect(toastError).toHaveBeenCalledWith('Internal Server Error!', {
-      id: 'query-cache-500-',
-    })
+    expect(toastError).toHaveBeenCalledWith(
+      'Service temporarily unavailable. Try again in a moment.',
+      { id: 'query-cache-500-', duration: 6000 },
+    )
   })
 
   it('stays silent on 401 (the apiClient interceptor owns session expiry)', () => {
@@ -51,6 +59,7 @@ describe('handleQueryError', () => {
     expect(toastError).toHaveBeenCalledTimes(1)
     expect(toastError).toHaveBeenCalledWith('You do not have permission for this action.', {
       id: 'query-cache-403',
+      duration: 6000,
     })
   })
 
@@ -59,6 +68,7 @@ describe('handleQueryError', () => {
 
     expect(toastError).toHaveBeenCalledWith('This feature is not included in your plan.', {
       id: 'query-cache-403',
+      duration: 6000,
     })
   })
 
@@ -68,6 +78,7 @@ describe('handleQueryError', () => {
     expect(toastError).toHaveBeenCalledTimes(1)
     expect(toastError).toHaveBeenCalledWith('Service temporarily unavailable. Try again in a moment.', {
       id: 'query-cache-503-/access-presets',
+      duration: 6000,
     })
   })
 
@@ -75,5 +86,14 @@ describe('handleQueryError', () => {
     handleQueryError(new Error('network'))
 
     expect(toastError).not.toHaveBeenCalled()
+  })
+  it('dismissQueryErrorToasts clears raised toasts + plan-excluded on navigation', () => {
+    handleQueryError(axiosError(500, '/sync/issues'))
+    handleQueryError(axiosError(403, '/access-presets'))
+    dismissQueryErrorToasts()
+
+    expect(toastDismiss).toHaveBeenCalledWith('query-cache-500-/sync/issues')
+    expect(toastDismiss).toHaveBeenCalledWith('query-cache-403')
+    expect(toastDismiss).toHaveBeenCalledWith('plan-excluded')
   })
 })

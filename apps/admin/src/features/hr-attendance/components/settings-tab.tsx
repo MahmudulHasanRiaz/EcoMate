@@ -52,9 +52,6 @@ export function SettingsTab() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div>
             <CardTitle>Attendance Settings</CardTitle>
-            <CardDescription>
-              Choose how attendance is recorded: app, machine devices, or both.
-            </CardDescription>
           </div>
           {!canManage && (
             <span className='inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground'>
@@ -94,7 +91,7 @@ export function SettingsTab() {
 
         {!isLoading && !isError && (
           <div className='flex justify-end'>
-            <Button onClick={handleSave} disabled={!canManage || updateMut.isPending}>
+            <Button onClick={handleSave} disabled={!canManage || updateMut.isPending || mode === data?.mode}>
               {updateMut.isPending && <EcoMateLoader size='sm' />}
               Save
             </Button>

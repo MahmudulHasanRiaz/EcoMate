@@ -589,6 +589,9 @@ export function PackingWorkspace() {
   // history entries — filtering on `h.status` matched nothing and left the
   // Packed tab permanently empty.
   const packedLogs = history.filter(h => h.statusName === 'Packed')
+  // Single source: header stat and Packed tab both read the stats API
+  // count; the log list is detail, not a second counter.
+  const packedCount = stats?.packed ?? packedLogs.length
   const heldLogs = queue.filter(o => o.statusName === 'Packing Hold')
 
   // Verification helper variables (read from the ref, which is always in sync
@@ -1004,7 +1007,7 @@ export function PackingWorkspace() {
                   </span>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="flex min-w-0 flex-col rounded bg-success-soft border border-success/25 px-1 py-2 text-center">
-                      <span className="text-success text-base font-black leading-tight">{stats?.packed ?? 0}</span>
+                      <span className="text-success text-base font-black leading-tight">{packedCount}</span>
                       <span className="w-full truncate text-[8px] sm:text-[9px] text-[var(--ink-muted)] font-bold uppercase tracking-wider">Packed</span>
                     </div>
                     <div className="flex min-w-0 flex-col rounded bg-warning-soft border border-warning/25 px-1 py-2 text-center">
@@ -1412,7 +1415,7 @@ export function PackingWorkspace() {
             }`}
           >
             <CheckCircle2 className="h-[18px] w-[18px] shrink-0" />
-            <span className="max-w-full truncate text-[10px] leading-tight">Packed ({packedLogs.length})</span>
+            <span className="max-w-full truncate text-[10px] leading-tight">Packed ({packedCount})</span>
           </button>
 
           {/* Tab 3: Held Logs */}
@@ -1431,7 +1434,7 @@ export function PackingWorkspace() {
       {/* 5. MODAL: Packed Log details viewer */}
       {viewedPackedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-text" onClick={() => setViewedPackedOrder(null)}>
-          <div className="w-full max-w-md space-y-3 rounded-md border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-md space-y-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2.5">
               <span className="font-mono font-bold text-white">Packed Details {viewedPackedOrder.displayId}</span>
               <button onClick={() => setViewedPackedOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-[var(--ink-muted)] select-none cursor-pointer">
@@ -1458,7 +1461,7 @@ export function PackingWorkspace() {
       {/* 6. MODAL: Held Log details viewer with Resume */}
       {viewedHeldOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-text" onClick={() => setViewedHeldOrder(null)}>
-          <div className="w-full max-w-md space-y-3 rounded-md border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-md space-y-3 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2.5">
               <span className="font-mono font-bold text-white">Held Details {viewedHeldOrder.displayId}</span>
               <button onClick={() => setViewedHeldOrder(null)} className="p-1 rounded-full hover:bg-[var(--surface-raised)] text-muted-foreground select-none cursor-pointer">

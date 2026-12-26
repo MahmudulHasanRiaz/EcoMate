@@ -292,6 +292,69 @@ export function formatDuration(minutes?: number | null): string {
   return `${h}h ${rest}m`
 }
 
+/**
+ * Live worked/break minutes for an open session, computed from the
+ * clock-in timestamp — never trusting the server totals alone.
+ * Audit 2026-12-26: header showed "Since 1:40 PM · 4h 9m" at 23:50
+ * and HR showed 0m while Working, because stored workedMinutes only
+ * materializes at check-out / on the server's own schedule.
+ *
+ * Working: elapsed since check-in minus breaks. On break: worked is
+ * frozen at break start. Server totals still win when larger (earlier
+ * closed sessions today are not in checkInAt, which is the open
+ * session only). Past/future check-ins (viewing another date, missing
+ * checkout) fall back to the server totals untouched.
+ */
+export function liveDayMinutes(
+  day:
+    | Pick<
+        DayState,
+        'state' | 'checkInAt' | 'workedMinutes' | 'breakMinutes' | 'breakStartedAt'
+      >
+    | null
+    | undefined,
+  now: Date = new Date(),
+): { workedMinutes: number; breakMinutes: number } {
+  const serverWorked = Math.max(0, day?.workedMinutes ?? 0)
+  const serverBreak = Math.max(0, day?.breakMinutes ?? 0)
+  if (!day || (day.state !== 'working' && day.state !== 'on_break')) {
+    return { workedMinutes: serverWorked, breakMinutes: serverBreak }
+  }
+  const checkIn = day.checkInAt ? new Date(day.checkInAt) : null
+  if (
+    !checkIn ||
+    Number.isNaN(checkIn.getTime()) ||
+    checkIn.getTime() > now.getTime() ||
+    dhakaToday(checkIn) !== dhakaToday(now)
+  ) {
+    return { workedMinutes: serverWorked, breakMinutes: serverBreak }
+  }
+  const elapsed = Math.floor((now.getTime() - checkIn.getTime()) / 60_000)
+  if (day.state === 'working') {
+    return {
+      workedMinutes: Math.max(serverWorked, Math.max(0, elapsed - serverBreak)),
+      breakMinutes: serverBreak,
+    }
+  }
+  const breakStart = day.breakStartedAt ? new Date(day.breakStartedAt) : null
+  if (!breakStart || Number.isNaN(breakStart.getTime())) {
+    return { workedMinutes: serverWorked, breakMinutes: serverBreak }
+  }
+  const currentBreak = Math.max(
+    0,
+    Math.floor((now.getTime() - breakStart.getTime()) / 60_000),
+  )
+  const closedBreak = Math.max(0, serverBreak - currentBreak)
+  const workedAtBreakStart = Math.max(
+    0,
+    Math.floor((breakStart.getTime() - checkIn.getTime()) / 60_000) - closedBreak,
+  )
+  return {
+    workedMinutes: Math.max(serverWorked, workedAtBreakStart),
+    breakMinutes: Math.max(serverBreak, closedBreak + currentBreak),
+  }
+}
+
 export function getErrorMessage(e: unknown, fallback: string): string {
   const message = (e as any)?.response?.data?.message
   if (Array.isArray(message)) return message.join(', ')

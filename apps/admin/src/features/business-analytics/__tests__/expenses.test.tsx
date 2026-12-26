@@ -168,7 +168,7 @@ describe('ExpensesOverviewCards', () => {
     expect(container.querySelector('[data-testid="expenses-growth"]')?.textContent).toMatch(/—/)
   })
 
-  it('renders withheld ratios as Unavailable, never ৳0', async () => {
+  it('hides withheld ratio cards entirely, never ৳0', async () => {
     const { container } = await renderWithClient(
       <ExpensesOverviewCards
         summary={summaryData({
@@ -182,10 +182,10 @@ describe('ExpensesOverviewCards', () => {
         })}
       />,
     )
-    // Real splits still render; the withheld ratios render words with reasons.
+    // Real splits still render; unavailable ratio cards are hidden (absent=hidden).
     expect(container.textContent).toMatch(/৳1,150/)
-    expect(container.textContent).toMatch(/Net Sales ≤ 0 in range/)
-    expect(container.textContent).toMatch(/no recognised orders in range/)
+    expect(container.textContent).not.toMatch(/Net Sales ≤ 0 in range/)
+    expect(container.textContent).not.toMatch(/no recognised orders in range/)
     expect(container.textContent).not.toMatch(/৳0/)
   })
 })
@@ -334,19 +334,27 @@ describe('KpiCard states on the expenses page', () => {
     ['zero', '৳0'],
     ['no_data', 'No data'],
     ['not_applicable', '—'],
-    ['unavailable', 'Unavailable'],
     ['estimated', 'Estimated'],
   ])('renders %s', async (state, text) => {
     const { container } = await renderWithClient(
       <KpiCard title={`T-${state}`} kpi={{ value: state === 'ok' || state === 'estimated' || state === 'zero' ? 1000 : null, state: state as KpiValue['state'], reason: `why-${state}` }} />,
     )
     expect(container.textContent).toContain(text)
-    // Every non-ok state carries its reason; ok renders the bare figure.
+    // Every rendered non-ok state carries its reason; ok renders the bare figure.
     if (state !== 'ok') expect(container.textContent).toContain(`why-${state}`)
   })
 })
 
 // ─── query keys ──────────────────────────────────────────────────────────────
+
+describe('KpiCard unavailable state', () => {
+  it('renders nothing — absent = hidden', async () => {
+    const { container } = await renderWithClient(
+      <KpiCard title="T-unavailable" kpi={{ value: null, state: 'unavailable', reason: 'why-unavailable' }} />,
+    )
+    expect(container.textContent).toBe('')
+  })
+})
 
 describe('expenses query keys', () => {
   it('carry the category/kind narrow so the narrow changes the request', () => {

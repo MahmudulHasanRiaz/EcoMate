@@ -340,6 +340,24 @@ describe('filterNavItems', () => {
     expect(filterNavItems([analytics], [], ownPermissions)).toHaveLength(0)
   })
 
+  it('Orders hides plan-excluded Incomplete Leads + Reviews, shows them when entitled', () => {
+    // Audit 2026-12-26: plan-excluded pages sat in nav while their
+    // routes/pages self-gated. Nav must match (absent = hidden).
+    const orders = opGroup.items.find(i => i.title === 'Orders')!
+    const titles = (features: string[]) => {
+      const r = filterNavItems([orders], features, ownPermissions)
+      return r.length && 'items' in r[0] ? r[0].items.map(i => i.title) : []
+    }
+    expect(titles(['admin_orders'])).toEqual(['All Orders', 'Returns', 'Exchanges'])
+    expect(titles(['admin_orders', 'admin_incomplete_orders'])).toContain('Incomplete Leads')
+    expect(titles(['admin_orders', 'admin_incomplete_orders'])).not.toContain('Reviews')
+    expect(titles(['admin_orders', 'storefront_reviews'])).toContain('Reviews')
+    expect(titles(['admin_orders', 'storefront_reviews'])).not.toContain('Incomplete Leads')
+    expect(titles([EVERYTHING_FEATURE])).toEqual(
+      expect.arrayContaining(['Incomplete Leads', 'Reviews']),
+    )
+  })
+
   it('monitoring Billing & Plan shows only with a billing permission', () => {
     const billing = monitoringGroup.items.find(i => i.title === 'Billing & Plan')!
     expect(billing).toBeDefined()

@@ -115,13 +115,47 @@ pub async fn zones(
 async fn geo(s: &CourierState, ctx: &Ctx, city: Option<String>) -> HandlerResult {
     let t = tenant(ctx)?;
     let kind = if city.is_some() { "zones" } else { "cities" };
+    // Configured-but-failing must not masquerade as "not configured"
+    // (empty list, no retry) nor 400 the create-order form: try the
+    // next courier, and if every configured courier fails answer
+    // 503 with a human message so the client retries/backoffs.
+    // Only "no courier enabled at all" is the 200 empty envelope.
+    let mut configured = false;
+    let mut last_err: Option<String> = None;
     for courier in ["pathao", "carrybee"] {
-        if let Ok(c) = creds(s, t, courier).await {
-            let p = need_provider(s)?;
-            return Ok(Json(
-                p.geo(courier, &c, city.as_deref()).await.map_err(perr)?,
-            ));
+        let c = match creds(s, t, courier).await {
+            Ok(c) => c,
+            // creds() 400 = not configured/disabled: try next.
+            Err(e) if e.0.status == 400 => continue,
+            // DB/cipher failure: courier may be configured but
+            // unreadable — count it, try next, surface 503 below.
+            Err(e) => {
+                configured = true;
+                last_err = Some(e.0.message.as_str().unwrap_or_default().to_string());
+                continue;
+            }
+        };
+        configured = true;
+        let p = match need_provider(s) {
+            Ok(p) => p,
+            Err(e) => {
+                last_err = Some(e.0.message.as_str().unwrap_or_default().to_string());
+                continue;
+            }
+        };
+        match p.geo(courier, &c, city.as_deref()).await {
+            Ok(v) => return Ok(Json(v)),
+            Err(e) => last_err = Some(e.0),
         }
+    }
+    if configured {
+        tracing::warn!(kind, error = ?last_err, "courier geo lookup failed for all configured couriers");
+        return Err(ApiError(ecomate_core::error::HttpError::new(
+            503,
+            format!(
+                "Courier {kind} are temporarily unavailable. Please try again in a moment."
+            ),
+        )));
     }
     Ok(Json(
         json!({kind: [], "courierConfigured": false, "source": null}),

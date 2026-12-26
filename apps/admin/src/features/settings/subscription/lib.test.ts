@@ -4,7 +4,9 @@ import {
   canViewSubscription,
   daysLeftLabel,
   daysUntil,
+  groupFeatures,
   needsSubscriptionWarning,
+  prettyFeature,
 } from './lib'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -98,5 +100,34 @@ describe('canManageSubscription', () => {
     expect(canManageSubscription([])).toBe(false)
     expect(canManageSubscription(undefined)).toBe(false)
     expect(canManageSubscription(null)).toBe(false)
+  })
+})
+
+describe('feature grouping + casing (billing sections, not a pill dump)', () => {
+  it('prettyFeature uses brand casing, never Bkash/Hr/Db', () => {
+    expect(prettyFeature('gateway_bkash')).toBe('bKash')
+    expect(prettyFeature('admin_hr')).toBe('HR')
+    expect(prettyFeature('db_backup')).toBe('DB Backup')
+    expect(prettyFeature('storefront_wishlist')).toBe('Wishlist')
+    expect(prettyFeature('courier_steadfast')).toBe('Steadfast')
+  })
+
+  it('groupFeatures sections by area in display order, wildcard excluded', () => {
+    const groups = groupFeatures([
+      'gateway_bkash',
+      'admin_orders',
+      '*',
+      'storefront_wishlist',
+      'courier_steadfast',
+      'admin_products',
+    ])
+    expect(groups.map((g) => g.label)).toEqual([
+      'Admin',
+      'Storefront',
+      'Payment gateways',
+      'Courier',
+    ])
+    expect(groups[0].features).toEqual(['admin_orders', 'admin_products'])
+    expect(groups.flatMap((g) => g.features)).not.toContain('*')
   })
 })

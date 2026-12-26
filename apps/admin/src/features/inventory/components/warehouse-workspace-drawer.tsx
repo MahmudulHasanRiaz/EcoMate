@@ -408,15 +408,15 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
             </div>
 
             <div className="grid grid-cols-3 gap-4">
-              <div className="rounded-lg border bg-card p-3">
+              <div className="rounded-[4px] border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Units on Hand</div>
                 <div className="text-xl font-bold mt-1">{statsLoading ? <EcoMateLoader size='sm' /> : totalUnits.toLocaleString()}</div>
               </div>
-              <div className="rounded-lg border bg-card p-3">
+              <div className="rounded-[4px] border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Inventory Value (Base Price)</div>
                 <div className="text-xl font-bold mt-1">{statsLoading ? <EcoMateLoader size='sm' /> : pricedRows.length ? `৳${totalValue.toLocaleString()}` : '—'}</div>
               </div>
-              <div className="rounded-lg border bg-card p-3">
+              <div className="rounded-[4px] border bg-card p-3">
                 <div className="text-xs font-medium text-muted-foreground">Bin Locations</div>
                 <div className="text-xl font-bold mt-1">{warehouse._count?.binLocations || bins.length}</div>
               </div>
@@ -436,7 +436,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
                     <Plus className="h-3.5 w-3.5 mr-1" /> Add Bin
                   </Button>
                 </div>
-                <div className="rounded-md border bg-card">
+                <div className="rounded-[4px] border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -503,7 +503,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
                     <EcoMateLoader size='sm' />
                   </div>
                 ) : (
-                  <div className="rounded-md border bg-card">
+                  <div className="rounded-[4px] border bg-card">
                     <Table>
                       <TableHeader>
                         <TableRow>

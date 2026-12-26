@@ -68,7 +68,7 @@ export function SmtpSettings() {
   const { hasFeature, loading: featuresLoading } = useFeatures()
   const hasSmtp = hasFeature('smtp_server')
   const queryClient = useQueryClient()
-  const { data: settingsData, isLoading } = useQuery({
+  const { data: settingsData, isLoading, refetch: refetchSettings, isFetching: settingsFetching } = useQuery({
     queryKey: ['smtp-settings-v2'],
     queryFn: () =>
       apiClient.get<SmtpSettingsResponse>('/settings/smtp').then((r) => r.data),
@@ -333,6 +333,18 @@ export function SmtpSettings() {
             {settingsData?.balanceError ? (
               <p className='rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100'>
                 {settingsData.balanceError}
+              </p>
+            ) : !balance ? (
+              <p className='flex items-center gap-2 rounded-[4px] border p-3 text-sm text-muted-foreground'>
+                Email balance could not be loaded.
+                <button
+                  type='button'
+                  className='font-medium text-primary hover:underline disabled:opacity-50'
+                  disabled={settingsFetching}
+                  onClick={() => void refetchSettings()}
+                >
+                  Retry
+                </button>
               </p>
             ) : balance ? (
               <div className='rounded-lg border p-4'>

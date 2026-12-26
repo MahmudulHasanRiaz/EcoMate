@@ -189,7 +189,7 @@ function ProductPicker({
               type="button"
               disabled={saving}
               onClick={() => onPick(p.id)}
-              className="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left hover:bg-muted/50 disabled:opacity-60"
+              className="flex w-full items-center justify-between gap-3 rounded-[4px] border px-3 py-2 text-left hover:bg-muted/50 disabled:opacity-60"
             >
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium">{p.name}</span>
@@ -296,7 +296,7 @@ export function DateRangeFilter({
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex overflow-hidden rounded-md border">
+      <div className="flex overflow-hidden rounded-[4px] border">
         {presets.map((p) => (
           <button
             key={p.days}

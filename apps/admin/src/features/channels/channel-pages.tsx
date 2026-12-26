@@ -183,6 +183,16 @@ export function ChannelsOverviewPage() {
   const websitePending = stores
     ? stores.filter(store => store.kind !== 'NATIVE' && store.status === 'PENDING').length
     : null
+  // Mutually exclusive buckets (sum = total): a connected store with open
+  // issues is "needs attention", not both connected AND attention.
+  const websiteBuckets = stores ? (() => {
+    const ext = stores.filter(s => s.kind !== 'NATIVE')
+    const attention = ext.filter(s => s.status === 'CONNECTED' && ((s.openIssues ?? 0) > 0 || s.healthState === 'ATTENTION_REQUIRED' || isStoreSyncStale(s))).length
+    const healthy = ext.filter(s => s.status === 'CONNECTED').length - attention
+    const pending = ext.filter(s => s.status === 'PENDING').length
+    const other = Math.max(0, ext.length - healthy - attention - pending)
+    return { healthy, attention, pending, other, total: ext.length }
+  })() : null
   const posShowrooms = data?.pos.showrooms ?? 0
   const posOpenNow = data?.pos.openNow ?? 0
   const posTerminalsOnline = data?.pos.terminalsOnline ?? 0
@@ -192,7 +202,9 @@ export function ChannelsOverviewPage() {
   const cards = [
     { code: 'Storefront', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
       count: websiteTotal, label: websiteTotal===1?'store':'stores',
-      sub: [`${websiteConnected} connected`, ...(websitePending ? [`${websitePending} pending`] : []), `${websiteOpenIssues} open ${websiteOpenIssues===1?'issue':'issues'}`].join(' · '),
+      sub: websiteBuckets
+        ? [`${websiteBuckets.healthy} connected`, ...(websiteBuckets.attention ? [`${websiteBuckets.attention} needs attention`] : []), ...(websiteBuckets.pending ? [`${websiteBuckets.pending} pending`] : []), ...(websiteBuckets.other ? [`${websiteBuckets.other} not connected`] : [])].join(' · ')
+        : `${websiteConnected} of ${websiteTotal} connected`, 
       orders: ordersFor(['WEBSITE']), foot: websiteOpenIssues
         ? <span className="font-bold text-destructive">{plural(websiteOpenIssues,'open issue')}</span>
         : websitePending
@@ -316,7 +328,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       </div>)}
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[4px]">
       <DialogHeader className="shrink-0"><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {isMsg && <div><Label>Platform *</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={PLATFORMS.map(p => ({ id: p, label: PLATFORM_LABELS[p] }))}
@@ -377,7 +389,7 @@ export function PosPage() {
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
 
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[4px]">
       <DialogHeader className="shrink-0"><DialogTitle>Add showroom</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k, label, ph]) =>
@@ -496,7 +508,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
     <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
   return <Dialog open onOpenChange={v => !v && close()}>
-    <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-lg p-0">
+    <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[4px] p-0">
     <div className="flex h-full min-h-0 max-md:flex-col">
       <aside className="w-[288px] shrink-0 overflow-y-auto border-r bg-muted/30 p-[18px] max-md:w-full max-md:border-b max-md:border-r-0">
         <div className="flex items-start gap-[11px]">
@@ -687,7 +699,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </div>
     </div>
     </DialogContent>
-    <Dialog open={editOpen} onOpenChange={v => { setEditOpen(v); setNestedOpen(v) }}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
+    <Dialog open={editOpen} onOpenChange={v => { setEditOpen(v); setNestedOpen(v) }}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[4px]">
       <DialogHeader className="shrink-0"><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k,label,ph])=>

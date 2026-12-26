@@ -104,13 +104,13 @@ export function OthersInfoDialog({
                   </Button>
                 ))}
               </div>
-              <div className='flex shrink-0 items-center gap-1 rounded-lg border bg-muted p-0.5'>
+              <div className='flex shrink-0 items-center gap-1 rounded-[4px] border bg-muted p-0.5'>
                 {(['table', 'json'] as View[]).map((v) => (
                   <button
                     key={v}
                     onClick={() => setView(v)}
                     className={cn(
-                      'rounded-md px-2 py-0.5 text-[11px] transition-colors',
+                      'rounded-[4px] px-2 py-0.5 text-[11px] transition-colors',
                       view === v ? 'bg-background shadow-sm' : 'text-muted-foreground',
                     )}
                   >
@@ -129,7 +129,7 @@ export function OthersInfoDialog({
                       setSection(s.id)
                     }}
                     className={cn(
-                      'rounded-md px-2 py-1 text-left text-xs transition-colors',
+                      'rounded-[4px] px-2 py-1 text-left text-xs transition-colors',
                       section === s.id ? 'bg-accent font-medium' : 'text-muted-foreground hover:bg-accent/50',
                     )}
                   >
@@ -158,7 +158,7 @@ export function OthersInfoDialog({
                 ) : (
                   <>
                     {section === 'snapshot' && (
-                      <p className='rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground'>
+                      <p className='rounded-[4px] bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground'>
                         {SNAPSHOT_NOTE}
                       </p>
                     )}
@@ -185,7 +185,7 @@ function JsonView({ value, note }: { value: unknown; note?: string }) {
   return (
     <div className='flex min-h-0 flex-1 flex-col gap-1.5'>
       {note && <p className='text-[11px] text-muted-foreground'>{note}</p>}
-      <pre className='min-h-0 flex-1 overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed'>
+      <pre className='min-h-0 flex-1 overflow-auto rounded-[4px] border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed'>
         {JSON.stringify(value, null, 2)}
       </pre>
     </div>

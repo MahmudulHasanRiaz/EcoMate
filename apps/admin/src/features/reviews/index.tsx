@@ -18,6 +18,7 @@ import { PageInfo } from '@/components/page-info'
 import { Input } from '@/components/ui/input'
 import { QueryError } from '@/components/query-error'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { useFeatures } from '@/context/features-provider'
 
 const reviewsApi = {
   // GET /reviews returns the paginated envelope `{ data, meta }` — the same
@@ -56,7 +57,7 @@ function getProductImage(product: ReviewItem['product']): string | null {
 }
 
 function StarRating({ rating, size = 14 }: { rating: number | null; size?: number }) {
-  if (rating == null) return <span className='text-gray-400'>—</span>
+  if (rating == null) return null
   return (
     <div className='flex items-center gap-0.5'>
       {[1, 2, 3, 4, 5].map(s => (
@@ -71,6 +72,8 @@ function StarRating({ rating, size = 14 }: { rating: number | null; size?: numbe
 }
 
 export function Reviews() {
+  const { hasFeature, loading: featuresLoading } = useFeatures()
+  const reviewsEnabled = hasFeature('storefront_reviews')
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<'all' | 'pending' | 'approved'>('pending')
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
@@ -84,6 +87,7 @@ export function Reviews() {
     queryKey: ['reviews', statusParam, page, debouncedSearch],
     queryFn: () => reviewsApi.list(statusParam, page, debouncedSearch || undefined).then(r => r.data),
     placeholderData: (prev) => prev,
+    enabled: reviewsEnabled,
   })
   const totalPages = reviews?.meta?.totalPages ?? 1
 
@@ -107,6 +111,9 @@ export function Reviews() {
     },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Error deleting review'),
   })
+
+  // Plan-excluded = hidden entirely (nav gating is the shell lane's).
+  if (!featuresLoading && !reviewsEnabled) return null
 
   return (
     <>
@@ -172,7 +179,7 @@ export function Reviews() {
                     </div>
                   </TableCell>
                   <TableCell className='text-sm' data-no-translate>{r.customerName}</TableCell>
-                  <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>{r.mobile || <span className='italic'>—</span>}</TableCell>
+                  <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>{r.mobile || ''}</TableCell>
                   <TableCell><StarRating rating={r.rating} /></TableCell>
                   <TableCell className='max-w-[250px]' title={r.text || undefined}>
                     <p className='text-sm text-muted-foreground truncate' data-no-translate>{r.text || <span className='italic'>No text</span>}</p>

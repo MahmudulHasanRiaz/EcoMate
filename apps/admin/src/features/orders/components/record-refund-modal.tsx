@@ -207,12 +207,12 @@ export function RecordRefundModal({
         </DialogHeader>
         <div className="space-y-3 py-2">
           {unavailableReason ? (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+            <div className="rounded-[4px] border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
               {unavailableReason}
             </div>
           ) : null}
           {sourceContext?.length ? (
-            <div className="rounded-lg border border-border/60 bg-muted/30 p-3 space-y-1">
+            <div className="rounded-[4px] border border-border/60 bg-muted/30 p-3 space-y-1">
               <p className="text-xs font-medium text-muted-foreground">Refunding from {sourceContext.length} payment row{sourceContext.length > 1 ? 's' : ''}</p>
               {sourceContext.map((s) => (
                 <p key={s.id} className="text-xs font-mono">
@@ -254,7 +254,7 @@ export function RecordRefundModal({
               setAccountId(next.accountId)
             }}
           />
-          <div className="rounded-lg border border-border/60 bg-muted/30 p-3 space-y-2">
+          <div className="rounded-[4px] border border-border/60 bg-muted/30 p-3 space-y-2">
             <p className="text-sm font-medium">{REFUND_CANCEL_QUESTION}</p>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <input

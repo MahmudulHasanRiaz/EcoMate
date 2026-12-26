@@ -32,7 +32,7 @@ pub async fn list_ad_accounts(
                 conn,
                 t,
                 "AdAccount",
-                r#"AND ($2 OR t."isActive") AND ($3::uuid IS NULL OR t."connectionId"=$3)"#,
+                r#"AND ($2::boolean OR t."isActive") AND ($3::text IS NULL OR t."connectionId"::text=$3)"#,
                 r#"t."createdAt" DESC"#,
                 page,
                 pp,
@@ -42,8 +42,11 @@ pub async fn list_ad_accounts(
         })
     })
     .await?;
-    // NOTE: $2 bound as text bool cast handled by PG; hasActivity
-    // enrichment omitted (counts leg) — coverage doc.
+    // $2 binds as text ("true"/"false") via repo::page, so the
+    // clause casts ::boolean explicitly — bare `text OR boolean`
+    // has no operator and 500'd every ad-accounts list. Entity ids
+    // are TEXT in DDL: compare ::text, never =$n::uuid (text=uuid
+    // has no operator either). hasActivity enrichment omitted.
     Ok(paged(data, total, page, pp))
 }
 
@@ -101,10 +104,10 @@ pub async fn update_ad_account(
             let n = sqlx::query(
                 r#"UPDATE "AdAccount" SET name=COALESCE($3,name),
             status=COALESCE($4,status), "isActive"=COALESCE($5,"isActive"), "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id::text=$2"#,
             )
             .bind(t)
-            .bind(id)
+            .bind(id.to_string())
             .bind(dto.name.as_deref())
             .bind(dto.status.as_deref())
             .bind(dto.is_active)
@@ -135,7 +138,7 @@ pub async fn disconnect_ad_account(
             let n = repo::exec(
                 conn,
                 r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id::text=$2"#,
                 t,
                 id,
             )
@@ -166,17 +169,17 @@ pub async fn remove_ad_account(
             return Err(ApiError::not_found_msg("Ad account not found"));
         }
         let (n,): (i64,) = sqlx::query_as(r#"SELECT
-            (SELECT count(*) FROM "MarketingCampaign" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)
-          + (SELECT count(*) FROM "MarketingFundingEntry" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)
-          + (SELECT count(*) FROM "MarketingPayment" WHERE tenant_id=$1::uuid AND "adAccountId"=$2)"#)
-            .bind(t).bind(id).fetch_one(&mut *conn).await.map_err(repo::db_err)?;
+            (SELECT count(*) FROM "MarketingCampaign" WHERE tenant_id=$1::uuid AND "adAccountId"::text=$2)
+          + (SELECT count(*) FROM "MarketingFundingEntry" WHERE tenant_id=$1::uuid AND "adAccountId"::text=$2)
+          + (SELECT count(*) FROM "MarketingPayment" WHERE tenant_id=$1::uuid AND "adAccountId"::text=$2)"#)
+            .bind(t).bind(id.to_string()).fetch_one(&mut *conn).await.map_err(repo::db_err)?;
         if n > 0 {
             repo::exec(conn, r#"UPDATE "AdAccount" SET "isActive"=false, "updatedAt"=now()
-                WHERE tenant_id=$1::uuid AND id=$2"#, t, id).await?;
+                WHERE tenant_id=$1::uuid AND id::text=$2"#, t, id).await?;
             let row = repo::one(conn, t, "AdAccount", id).await?;
             return Ok(json!({"success": true, "deleted": false, "disconnected": true, "adAccount": row}));
         }
-        repo::exec(conn, r#"DELETE FROM "AdAccount" WHERE tenant_id=$1::uuid AND id=$2"#, t, id).await?;
+        repo::exec(conn, r#"DELETE FROM "AdAccount" WHERE tenant_id=$1::uuid AND id::text=$2"#, t, id).await?;
         Ok(json!({"success": true, "deleted": true, "disconnected": false}))
     })).await?;
     Ok(Json(out))
@@ -194,11 +197,11 @@ pub async fn list_campaigns(
     let status_clause = match kind {
         CampaignStatusFilter::Archived => r#"AND (t.status='ARCHIVED' OR t."isArchived")"#,
         CampaignStatusFilter::Deleted => r#"AND (t.status='DELETED' OR t."deletedFromProvider")"#,
-        CampaignStatusFilter::Exact => "AND t.status=$4",
+        CampaignStatusFilter::Exact => "AND t.status::text=$4",
         CampaignStatusFilter::Any => "AND $4::text IS NULL",
     };
     let extra = format!(
-        r#"AND ($2::uuid IS NULL OR t."adAccountId"=$2)
+        r#"AND ($2::text IS NULL OR t."adAccountId"::text=$2)
         AND ($3::text IS NULL OR t.name ILIKE '%' || $3 || '%') {status_clause}"#
     );
     let binds = vec![
@@ -259,10 +262,10 @@ pub async fn update_campaign(
             let n = sqlx::query(
                 r#"UPDATE "MarketingCampaign" SET name=COALESCE($3,name),
             "isArchived"=COALESCE($4,"isArchived"), "updatedAt"=now()
-            WHERE tenant_id=$1::uuid AND id=$2"#,
+            WHERE tenant_id=$1::uuid AND id::text=$2"#,
             )
             .bind(t)
-            .bind(id)
+            .bind(id.to_string())
             .bind(dto.name.as_deref())
             .bind(dto.is_archived)
             .execute(&mut *conn)

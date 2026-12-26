@@ -126,7 +126,7 @@ pub async fn order_sync_rows(
                     conn,
                     t,
                     "SyncAttempt",
-                    r#"AND t."storeId" = $2::uuid AND t.status = 'PENDING'"#,
+                    r#"AND t."storeId"::text = $2 AND t.status::text = 'PENDING'"#,
                     r#"t."createdAt" DESC"#,
                     page,
                     per,
@@ -138,7 +138,7 @@ pub async fn order_sync_rows(
                     conn,
                     t,
                     "StoreWebhookFailure",
-                    r#"AND t."storeId" = $2::uuid AND t.status = 'OPEN'"#,
+                    r#"AND t."storeId"::text = $2 AND t.status::text = 'OPEN'"#,
                     r#"t."lastSeenAt" DESC"#,
                     page,
                     per,
@@ -184,7 +184,10 @@ macro_rules! sync_list {
     };
 }
 sync_list!(sync_attempts, "SyncAttempt", r#"t."createdAt" DESC"#);
-sync_list!(sync_issues, "StoreSyncIssue", r#"t."createdAt" DESC"#);
+// StoreSyncIssue has firstSeenAt/lastSeenAt and NO createdAt
+// (insert sites + admin SyncIssueResponse); ordering by
+// "createdAt" made GET /api/sync/issues 500 on every call.
+sync_list!(sync_issues, "StoreSyncIssue", r#"t."lastSeenAt" DESC"#);
 sync_list!(
     sync_overrides,
     "ProductStoreFieldState",
@@ -224,7 +227,7 @@ pub async fn sync_run_items(
                 conn,
                 t,
                 "SyncRunItem",
-                r#"AND t."runId" = $2::uuid"#,
+                r#"AND t."runId"::text = $2"#,
                 r#"t."createdAt" ASC"#,
                 page,
                 per,
@@ -277,15 +280,25 @@ async fn flip(
     status: &'static str,
     not_found: &'static str,
 ) -> Result<Json<Value>, ApiError> {
+    // None of the sync tables has "updatedAt" (StoreSyncIssue:
+    // firstSeenAt/lastSeenAt; SyncAttempt/SyncRun: createdAt only,
+    // per insert sites + admin response types) — setting it 500'd
+    // every ignore/resolve/cancel. Touch lastSeenAt for issues,
+    // status only otherwise. Ids are TEXT: compare ::text.
+    let touch = if table == "StoreSyncIssue" {
+        r#", "lastSeenAt"=now()"#
+    } else {
+        ""
+    };
     let sql = format!(
-        r#"UPDATE "{table}" SET status=$3, "updatedAt"=now()
-           WHERE tenant_id=$1::uuid AND id=$2"#
+        r#"UPDATE "{table}" SET status=$3{touch}
+           WHERE tenant_id=$1::uuid AND id::text=$2"#
     );
     let n = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
-                .bind(id)
+                .bind(id.to_string())
                 .bind(status)
                 .execute(&mut *conn)
                 .await
@@ -584,7 +597,7 @@ pub async fn webhook_failures(
                 conn,
                 t,
                 "StoreWebhookFailure",
-                r#"AND t."storeId" = $2::uuid"#,
+                r#"AND t."storeId"::text = $2"#,
                 r#"t."lastSeenAt" DESC"#,
                 page,
                 per,

@@ -36,7 +36,7 @@ const fmtTime = (iso: string) => {
  */
 function MetricsTable({ dispatches, acceptanceLabel }: { dispatches: DispatchRow[]; acceptanceLabel: string }) {
   return (
-    <div className='overflow-auto rounded-md border'>
+    <div className='overflow-auto rounded-[4px] border'>
       <table className='w-full text-xs'>
         <thead className='sticky top-0 z-10 bg-muted'>
           <tr>
@@ -85,7 +85,7 @@ function MetricsTable({ dispatches, acceptanceLabel }: { dispatches: DispatchRow
 function Timeline({ event }: { event: PurchaseEventView }) {
   if (!event.transitionLogAvailable) {
     return (
-      <div className='flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-700 dark:text-amber-400'>
+      <div className='flex items-start gap-2 rounded-[4px] border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-700 dark:text-amber-400'>
         <Clock className='mt-0.5 size-3.5 shrink-0' />
         <span>
           Transition log purged {event.transitionLogAvailable === false ? 'after 30 days' : ''} — the
@@ -99,7 +99,7 @@ function Timeline({ event }: { event: PurchaseEventView }) {
     return <p className='text-xs text-muted-foreground'>No transitions recorded yet.</p>
   }
   return (
-    <ol className='space-y-1 rounded-md border p-2.5'>
+    <ol className='space-y-1 rounded-[4px] border p-2.5'>
       {event.timeline.map((t) => (
         <li key={`${t.at}-${t.toStatus}-${t.attempt}`} className='flex items-start gap-2 text-xs'>
           <span className='w-32 shrink-0 font-mono text-[10px] text-muted-foreground'>
@@ -127,7 +127,7 @@ function PayloadInspector({ event }: { event: PurchaseEventView }) {
         <p className='mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground'>
           As captured
         </p>
-        <pre className='max-h-56 overflow-auto rounded-md border bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed'>
+        <pre className='max-h-56 overflow-auto rounded-[4px] border bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed'>
           {JSON.stringify(event.payloadCaptured, null, 2)}
         </pre>
       </div>
@@ -141,7 +141,7 @@ function PayloadInspector({ event }: { event: PurchaseEventView }) {
               </Badge>
             ) : null}
           </p>
-          <pre className='max-h-56 overflow-auto rounded-md border bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed'>
+          <pre className='max-h-56 overflow-auto rounded-[4px] border bg-muted/30 p-2.5 font-mono text-[11px] leading-relaxed'>
             {JSON.stringify(p.value, null, 2)}
           </pre>
           {p.truncated ? (
@@ -174,7 +174,7 @@ function CoverageTable({ event }: { event: PurchaseEventView }) {
           {missing} of {event.coverage.length} metrics were not present for this event.
         </p>
       )}
-      <div className='overflow-auto rounded-md border'>
+      <div className='overflow-auto rounded-[4px] border'>
         <table className='w-full text-xs'>
           <thead className='sticky top-0 bg-muted'>
             <tr>
@@ -209,9 +209,9 @@ function CoverageTable({ event }: { event: PurchaseEventView }) {
 function EventBlock({ event }: { event: PurchaseEventView }) {
   const [open, setOpen] = useState(false)
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className='rounded-md border'>
+    <Collapsible open={open} onOpenChange={setOpen} className='rounded-[4px] border'>
       <CollapsibleTrigger asChild>
-        <Button variant='ghost' className='tap-h w-full justify-between rounded-md px-2.5 text-left'>
+        <Button variant='ghost' className='tap-h w-full justify-between rounded-[4px] px-2.5 text-left'>
           <span className='flex items-center gap-2'>
             <ChevronRight className={cn('size-3.5 transition-transform', open && 'rotate-90')} />
             <span className='font-medium'>{event.eventType}</span>
@@ -266,7 +266,7 @@ export function PurchaseEvents({ events }: { events: PurchaseEventView[] }) {
   }
   return (
     <div className='space-y-2'>
-      <div className='flex items-start gap-2 rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground'>
+      <div className='flex items-start gap-2 rounded-[4px] bg-muted/40 p-2 text-[11px] text-muted-foreground'>
         <AlertTriangle className='mt-0.5 size-3 shrink-0' />
         <span>
           Attempts count every send attempt including retries. Dispatched counts delivery targets.

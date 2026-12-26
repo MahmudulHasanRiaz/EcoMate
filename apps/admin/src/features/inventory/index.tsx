@@ -458,11 +458,11 @@ export function Inventory() {
                 <Layers className='h-4 w-4 mr-1' /> Bulk Adjust
               </Button>
             )}
-            <div className='flex items-center gap-1.5 bg-muted/40 p-1 border rounded-lg shrink-0'>
+            <div className='flex items-center gap-1.5 bg-muted/40 p-1 border rounded-[4px] shrink-0'>
               <Button
                 variant={viewMode === 'MANAGED' ? 'secondary' : 'ghost'}
                 size='sm'
-                className='h-7 text-xs px-2.5 rounded-md font-medium'
+                className='h-7 text-xs px-2.5 rounded-[4px] font-medium'
                 onClick={() => { setViewMode('MANAGED'); setPage(1) }}
               >
                 Managed Stock
@@ -471,7 +471,7 @@ export function Inventory() {
                 <Button
                   variant={viewMode === 'PHYSICAL' ? 'secondary' : 'ghost'}
                   size='sm'
-                  className='h-7 text-xs px-2.5 rounded-md font-medium'
+                  className='h-7 text-xs px-2.5 rounded-[4px] font-medium'
                   onClick={() => { setViewMode('PHYSICAL'); setPage(1) }}
                 >
                   Physical Inventory
@@ -481,7 +481,7 @@ export function Inventory() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 bg-muted/30 p-2 rounded-lg border">
+        <div className="flex flex-wrap items-center gap-4 bg-muted/30 p-2 rounded-[4px] border">
           <div className="flex items-center gap-2 text-sm text-muted-foreground mr-2 shrink-0">
             <Filter className="h-4 w-4" /> Filters:
           </div>
@@ -622,7 +622,7 @@ export function Inventory() {
                             ) : (
                               <div className="w-7 shrink-0" />
                             )}
-                            <div className="h-10 w-10 shrink-0 rounded-md border bg-muted flex items-center justify-center overflow-hidden">
+                            <div className="h-10 w-10 shrink-0 rounded-[4px] border bg-muted flex items-center justify-center overflow-hidden">
                               {p.image ? (
                                 <img loading='lazy' src={p.image} alt={p.name} className="h-full w-full object-cover" />
                               ) : (

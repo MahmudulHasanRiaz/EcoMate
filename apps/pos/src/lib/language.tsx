@@ -35,7 +35,11 @@ const PHRASES: Record<string, string> = {
   'Enter password': 'পাসওয়ার্ড দিন',
   'Launch POS Terminal': 'POS টার্মিনাল চালু করুন',
   'Signing you in...': 'সাইন ইন হচ্ছে...',
-  'OTP diye login': 'OTP দিয়ে লগইন',
+  'Sign in with OTP': 'OTP দিয়ে লগইন',
+  '— a 6-digit code was sent to this email. The code is valid for 15 minutes.':
+    '— এই ইমেইলে একটা ৬ ডিজিটের কোড পাঠানো হয়েছে। কোডটা ১৫ মিনিট পর্যন্ত valid।',
+  'A 6-digit code will be sent to your email. Sign in with the code — no password needed.':
+    'আপনার ইমেইলে একটা ৬ ডিজিটের কোড পাঠানো হবে। কোড দিয়ে সাইন ইন করুন — পাসওয়ার্ড লাগবে না।',
   'Send OTP': 'OTP পাঠান',
   'Sending...': 'পাঠানো হচ্ছে...',
   'Sending…': 'পাঠানো হচ্ছে…',

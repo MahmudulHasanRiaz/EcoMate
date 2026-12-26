@@ -34,14 +34,19 @@ export function BrandingSettings() {
   const [ogImagePickerOpen, setOgImagePickerOpen] = useState(false)
   const [storeLogoPickerOpen, setStoreLogoPickerOpen] = useState(false)
 
+  // Seeded example.com values are not real config — show them as
+  // empty so the placeholder (not a fake value) is what the user sees.
+  const realValue = (v?: string) =>
+    v && !/(^|\.)example\.com(\/|$)/.test(v.replace(/^https?:\/\//, '')) ? v : ''
+
   useEffect(() => {
     if (settings) {
       setAdminTitle(settings.admin_title || '')
-      setAdminFavicon(settings.admin_favicon || '')
+      setAdminFavicon(realValue(settings.admin_favicon))
       setAdminTagline(settings.admin_tagline || 'Admin Dashboard')
-      setStorefrontFavicon(settings.storefront_favicon || '')
-      setStorefrontOgImage(settings.storefront_og_image || '')
-      setStoreLogo(settings.store_logo || '')
+      setStorefrontFavicon(realValue(settings.storefront_favicon))
+      setStorefrontOgImage(realValue(settings.storefront_og_image))
+      setStoreLogo(realValue(settings.store_logo))
       setBrandColors({
         brand_primary: settings.brand_primary || '#1446CB',
         brand_primary_dark: settings.brand_primary_dark || '#0F3497',
@@ -77,11 +82,11 @@ export function BrandingSettings() {
 
   const isDirty = !!settings && (
     adminTitle !== (settings.admin_title || '') ||
-    adminFavicon !== (settings.admin_favicon || '') ||
+    adminFavicon !== realValue(settings.admin_favicon) ||
     adminTagline !== (settings.admin_tagline || 'Admin Dashboard') ||
-    storefrontFavicon !== (settings.storefront_favicon || '') ||
-    storefrontOgImage !== (settings.storefront_og_image || '') ||
-    storeLogo !== (settings.store_logo || '') ||
+    storefrontFavicon !== realValue(settings.storefront_favicon) ||
+    storefrontOgImage !== realValue(settings.storefront_og_image) ||
+    storeLogo !== realValue(settings.store_logo) ||
     Object.entries(brandColors).some(([key, value]) => value !== (settings[key] || {
       brand_primary: '#1446CB', brand_primary_dark: '#0F3497', brand_accent: '#E77250',
       brand_text: '#0a0a0a', brand_bg: '#FFFFFF', brand_success: '#22C55E',
@@ -206,10 +211,29 @@ export function BrandingSettings() {
           <div className='space-y-2'>
             <Label>Store Logo</Label>
             <div className='flex items-start gap-3'>
-              <div className='h-16 w-40 rounded border overflow-hidden bg-muted shrink-0 flex items-center justify-center'>
-                {storeLogo
-                  ? <SafeImage src={mediaUrl(storeLogo)} alt='Store logo' className='h-full w-full object-contain' />
-                  : <ImageIcon className='h-6 w-6 text-muted-foreground' />}
+              <div className='flex shrink-0 gap-2'>
+                {(['Light', 'Dark'] as const).map((theme) => (
+                  <figure key={theme} className='space-y-1'>
+                    <div
+                      className={`flex h-16 w-28 items-center justify-center overflow-hidden rounded-[4px] border ${
+                        theme === 'Dark' ? 'bg-zinc-950' : 'bg-white'
+                      }`}
+                    >
+                      {storeLogo ? (
+                        <SafeImage
+                          src={mediaUrl(storeLogo)}
+                          alt={`Store logo on ${theme.toLowerCase()}`}
+                          className='h-full w-full object-contain'
+                        />
+                      ) : (
+                        <ImageIcon className='h-6 w-6 text-muted-foreground' />
+                      )}
+                    </div>
+                    <figcaption className='text-center text-[10px] text-muted-foreground'>
+                      {theme}
+                    </figcaption>
+                  </figure>
+                ))}
               </div>
               <div className='flex-1 flex flex-col gap-2'>
                 <div className='flex gap-2'>
@@ -315,7 +339,7 @@ export function BrandingSettings() {
         <div className='text-sm text-muted-foreground'>
           Branding changes take effect after refreshing the affected pages.
         </div>
-        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
+        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending || !isDirty}>
           {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Branding
         </Button>

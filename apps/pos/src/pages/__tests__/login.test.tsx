@@ -248,7 +248,7 @@ describe('POS LoginPage (Phase 3)', () => {
   it('OTP login: sends a code, verifies it, and enters the terminal', async () => {
     const onSuccess = vi.fn()
     render(<LoginPage onSuccess={onSuccess} />)
-    fireEvent.click(screen.getByRole('button', { name: 'OTP diye login' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with OTP' }))
     fireEvent.change(screen.getByPlaceholderText('Enter email address'), {
       target: { value: 'cashier@shop.test' },
     })
@@ -273,7 +273,7 @@ describe('POS LoginPage (Phase 3)', () => {
 
   it('OTP login: resend requests a fresh code', async () => {
     render(<LoginPage onSuccess={() => {}} />)
-    fireEvent.click(screen.getByRole('button', { name: 'OTP diye login' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with OTP' }))
     fireEvent.change(screen.getByPlaceholderText('Enter email address'), {
       target: { value: 'cashier@shop.test' },
     })

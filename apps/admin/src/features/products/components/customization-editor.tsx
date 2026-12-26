@@ -105,7 +105,7 @@ export function CustomizationEditor({
       </p>
 
       {groups.map((g, gi) => (
-        <div key={gi} className='border rounded-lg p-4 space-y-3'>
+        <div key={gi} className='border rounded-[4px] p-4 space-y-3'>
           <div className='flex items-start gap-3'>
             <div className='flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3'>
               <div className='space-y-1.5'>

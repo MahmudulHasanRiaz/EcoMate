@@ -92,7 +92,7 @@ function LeadRowSkeleton() {
       <TableCell><Skeleton className='h-6 w-20 rounded-full' /></TableCell>
       <TableCell><Skeleton className='h-5 w-24 rounded-full' /></TableCell>
       <TableCell><Skeleton className='h-4 w-16 rounded' /></TableCell>
-      <TableCell className='pr-3.5 text-right'><Skeleton className='h-7 w-7 rounded-lg ml-auto' /></TableCell>
+      <TableCell className='pr-3.5 text-right'><Skeleton className='h-7 w-7 rounded-[4px] ml-auto' /></TableCell>
     </TableRow>
   )
 }
@@ -349,7 +349,7 @@ export function IncompleteLeads() {
             <Button
               variant='outline'
               size='sm'
-              className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+              className='h-8.5 gap-1.5 rounded-[4px] border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
               onClick={() => navigate({ to: '/op/orders' })}
             >
               <Package className='h-3.5 w-3.5' /> View Orders
@@ -357,7 +357,7 @@ export function IncompleteLeads() {
             <Button
               variant='outline'
               size='sm'
-              className='h-8.5 gap-1.5 rounded-lg border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
+              className='h-8.5 gap-1.5 rounded-[4px] border-border/70 hover:bg-surface-raised font-medium shadow-2xs'
               onClick={() => {
                 queryClient.invalidateQueries({ queryKey: ['checkout-leads'] })
                 queryClient.invalidateQueries({ queryKey: ['checkout-leads-summary'] })
@@ -379,13 +379,13 @@ export function IncompleteLeads() {
                 setStatusFilter(statusFilter === 'PENDING' ? 'all' : 'PENDING')
                 setPage(1)
               }}
-              className={`rounded-lg border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
+              className={`rounded-[4px] border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
                 statusFilter === 'PENDING' ? 'ring-2 ring-amber-500 border-amber-500/50' : 'border-border/70'
               }`}
             >
               <div className='flex items-center justify-between gap-2 mb-2'>
                 <span className='text-xs font-semibold text-muted-foreground'>Pending Recovery</span>
-                <div className='h-7 w-7 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold'>
+                <div className='h-7 w-7 rounded-[4px] bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold'>
                   <Clock className='h-3.5 w-3.5' />
                 </div>
               </div>
@@ -405,13 +405,13 @@ export function IncompleteLeads() {
                 setStatusFilter(statusFilter === 'CONVERTED' ? 'all' : 'CONVERTED')
                 setPage(1)
               }}
-              className={`rounded-lg border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
+              className={`rounded-[4px] border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
                 statusFilter === 'CONVERTED' ? 'ring-2 ring-emerald-500 border-emerald-500/50' : 'border-border/70'
               }`}
             >
               <div className='flex items-center justify-between gap-2 mb-2'>
                 <span className='text-xs font-semibold text-muted-foreground'>Converted (Staff)</span>
-                <div className='h-7 w-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold'>
+                <div className='h-7 w-7 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold'>
                   <CheckCircle2 className='h-3.5 w-3.5' />
                 </div>
               </div>
@@ -431,13 +431,13 @@ export function IncompleteLeads() {
                 setStatusFilter(statusFilter === 'SUPERSEDED' ? 'all' : 'SUPERSEDED')
                 setPage(1)
               }}
-              className={`rounded-lg border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
+              className={`rounded-[4px] border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
                 statusFilter === 'SUPERSEDED' ? 'ring-2 ring-violet-500 border-violet-500/50' : 'border-border/70'
               }`}
             >
               <div className='flex items-center justify-between gap-2 mb-2'>
                 <span className='text-xs font-semibold text-muted-foreground'>Self Converted</span>
-                <div className='h-7 w-7 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400 flex items-center justify-center font-bold'>
+                <div className='h-7 w-7 rounded-[4px] bg-violet-500/10 text-violet-600 dark:text-violet-400 flex items-center justify-center font-bold'>
                   <ShoppingBag className='h-3.5 w-3.5' />
                 </div>
               </div>
@@ -457,13 +457,13 @@ export function IncompleteLeads() {
                 setStatusFilter(statusFilter === 'NOT_CONVERTED' ? 'all' : 'NOT_CONVERTED')
                 setPage(1)
               }}
-              className={`rounded-lg border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
+              className={`rounded-[4px] border p-3 sm:p-4 text-left transition-all duration-200 bg-card hover:bg-surface-raised shadow-2xs group relative overflow-hidden ${
                 statusFilter === 'NOT_CONVERTED' ? 'ring-2 ring-slate-500 border-slate-500/50' : 'border-border/70'
               }`}
             >
               <div className='flex items-center justify-between gap-2 mb-2'>
                 <span className='text-xs font-semibold text-muted-foreground'>Dismissed / Deleted</span>
-                <div className='h-7 w-7 rounded-lg bg-muted text-muted-foreground flex items-center justify-center font-bold'>
+                <div className='h-7 w-7 rounded-[4px] bg-muted text-muted-foreground flex items-center justify-center font-bold'>
                   <XCircle className='h-3.5 w-3.5' />
                 </div>
               </div>
@@ -512,7 +512,7 @@ export function IncompleteLeads() {
         )}
 
         {/* ── Filter & Search Toolbar (Glassmorphic Card) ── */}
-        <div className='rounded-lg border border-border/70 bg-card/60 backdrop-blur-md p-2.5 shadow-2xs space-y-2'>
+        <div className='rounded-[4px] border border-border/70 bg-card/60 backdrop-blur-md p-2.5 shadow-2xs space-y-2'>
           <div className='flex flex-wrap items-center gap-2'>
             {/* Search Input with ⌘K */}
             <div className='relative flex-1 min-w-[240px] max-w-md'>
@@ -523,7 +523,7 @@ export function IncompleteLeads() {
                 aria-label='Search incomplete leads'
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                className='h-8.5 text-xs pl-8.5 pr-14 bg-background/80 focus:bg-background border-border/60 focus:border-primary/50 shadow-2xs transition-colors rounded-lg'
+                className='h-8.5 text-xs pl-8.5 pr-14 bg-background/80 focus:bg-background border-border/60 focus:border-primary/50 shadow-2xs transition-colors rounded-[4px]'
               />
               {search ? (
                 <button
@@ -549,7 +549,7 @@ export function IncompleteLeads() {
                   setPage(1)
                 }}
               >
-                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'>
+                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'>
                   <SelectValue placeholder='All Statuses' />
                 </SelectTrigger>
                 <SelectContent>
@@ -583,7 +583,7 @@ export function IncompleteLeads() {
                 }}
                 placeholder='Assigned Staff'
                 searchPlaceholder='Search staff...'
-                triggerClassName='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'
+                triggerClassName='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'
               />
             </div>
 
@@ -596,7 +596,7 @@ export function IncompleteLeads() {
                   setPage(1)
                 }}
               >
-                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-lg'>
+                <SelectTrigger className='h-8.5 text-xs bg-background/80 focus:bg-background border-border/60 shadow-2xs rounded-[4px]'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -614,7 +614,7 @@ export function IncompleteLeads() {
               <Button
                 variant='ghost'
                 size='sm'
-                className='h-8.5 text-xs text-muted-foreground hover:text-foreground hover:bg-background/60 rounded-lg gap-1.5'
+                className='h-8.5 text-xs text-muted-foreground hover:text-foreground hover:bg-background/60 rounded-[4px] gap-1.5'
                 onClick={clearAllFilters}
               >
                 <X className='h-3.5 w-3.5' /> Reset
@@ -684,7 +684,7 @@ export function IncompleteLeads() {
         </div>
 
         {/* ── Main Leads Table Card ── */}
-        <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
+        <Card className='rounded-[4px] border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
               <Table>
@@ -877,7 +877,7 @@ export function IncompleteLeads() {
                                 <Button
                                   variant='ghost'
                                   size='icon'
-                                  className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground'
+                                  className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground'
                                 >
                                   <MoreHorizontal className='h-4 w-4' />
                                 </Button>
@@ -951,7 +951,7 @@ export function IncompleteLeads() {
                               >
                                 <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
                                   {/* Left: Cart Items breakdown */}
-                                  <div className='rounded-lg border border-border/70 bg-card p-3.5 space-y-3 shadow-2xs'>
+                                  <div className='rounded-[4px] border border-border/70 bg-card p-3.5 space-y-3 shadow-2xs'>
                                     <div className='flex items-center justify-between pb-2 border-b border-border/50'>
                                       <div className='flex items-center gap-2 text-xs font-semibold text-foreground uppercase tracking-wider'>
                                         <ShoppingCart className='h-3.5 w-3.5 text-primary' />
@@ -967,18 +967,18 @@ export function IncompleteLeads() {
                                         {l.items.map((item: any, idx: number) => (
                                           <div
                                             key={idx}
-                                            className='flex items-center gap-3 rounded-lg border border-border/50 bg-background/80 p-2 shadow-2xs'
+                                            className='flex items-center gap-3 rounded-[4px] border border-border/50 bg-background/80 p-2 shadow-2xs'
                                           >
                                             {item.image ? (
                                               <SafeImage
                                                 src={item.image}
                                                 alt={item.name}
-                                                className='h-10 w-10 rounded-md object-cover border border-border/50 shrink-0'
+                                                className='h-10 w-10 rounded-[4px] object-cover border border-border/50 shrink-0'
                                                 thumbWidth={48}
                                                 thumbHeight={48}
                                               />
                                             ) : (
-                                              <div className='h-10 w-10 rounded-md border border-border/50 bg-muted/50 flex items-center justify-center shrink-0'>
+                                              <div className='h-10 w-10 rounded-[4px] border border-border/50 bg-muted/50 flex items-center justify-center shrink-0'>
                                                 <Package className='h-4 w-4 text-muted-foreground/60' />
                                               </div>
                                             )}
@@ -1004,7 +1004,7 @@ export function IncompleteLeads() {
                                   </div>
 
                                   {/* Right: Customer & Context Breakdown */}
-                                  <div className='rounded-lg border border-border/70 bg-card p-3.5 space-y-3 shadow-2xs flex flex-col justify-between'>
+                                  <div className='rounded-[4px] border border-border/70 bg-card p-3.5 space-y-3 shadow-2xs flex flex-col justify-between'>
                                     <div className='space-y-3'>
                                       <div className='flex items-center justify-between pb-2 border-b border-border/50'>
                                         <div className='flex items-center gap-2 text-xs font-semibold text-foreground uppercase tracking-wider'>
@@ -1040,7 +1040,7 @@ export function IncompleteLeads() {
                                         )}
 
                                         {l.address && typeof l.address === 'object' && (
-                                          <div className='rounded-lg bg-muted/30 border border-border/40 p-2.5 space-y-1'>
+                                          <div className='rounded-[4px] bg-muted/30 border border-border/40 p-2.5 space-y-1'>
                                             <p className='text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
                                               Shipping Address
                                             </p>
@@ -1071,7 +1071,7 @@ export function IncompleteLeads() {
                                         </div>
 
                                         {l.convertedOrder && (
-                                          <div className='rounded-lg bg-emerald-500/10 border border-emerald-500/20 p-2 flex items-center justify-between'>
+                                          <div className='rounded-[4px] bg-emerald-500/10 border border-emerald-500/20 p-2 flex items-center justify-between'>
                                             <span className='text-xs font-medium text-emerald-600 dark:text-emerald-400'>
                                               Converted to Order:
                                             </span>
@@ -1165,7 +1165,7 @@ export function IncompleteLeads() {
               <Button
                 variant='outline'
                 size='sm'
-                className='h-8 w-8 p-0 rounded-lg shadow-2xs'
+                className='h-8 w-8 p-0 rounded-[4px] shadow-2xs'
                 disabled={page <= 1}
                 onClick={() => setPage(p => p - 1)}
               >
@@ -1181,7 +1181,7 @@ export function IncompleteLeads() {
                     <Button
                       variant={p === page ? 'default' : 'outline'}
                       size='sm'
-                      className={`h-8 w-8 p-0 text-xs rounded-lg font-semibold shadow-2xs ${
+                      className={`h-8 w-8 p-0 text-xs rounded-[4px] font-semibold shadow-2xs ${
                         p === page ? 'bg-primary text-primary-foreground' : ''
                       }`}
                       onClick={() => setPage(p)}
@@ -1193,7 +1193,7 @@ export function IncompleteLeads() {
               <Button
                 variant='outline'
                 size='sm'
-                className='h-8 w-8 p-0 rounded-lg shadow-2xs'
+                className='h-8 w-8 p-0 rounded-[4px] shadow-2xs'
                 disabled={page >= totalPages}
                 onClick={() => setPage(p => p + 1)}
               >
@@ -1205,11 +1205,11 @@ export function IncompleteLeads() {
 
         {/* ── Floating Bulk Action Bar (Orders List Standard) ── */}
         {selected.length > 0 && (
-          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-lg px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
+          <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 backdrop-blur-md border border-border/80 shadow-2xl rounded-[4px] px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
             <Button
               variant='ghost'
               size='icon'
-              className='h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground'
+              className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground'
               onClick={() => setSelected([])}
             >
               <X className='h-3.5 w-3.5' />
@@ -1219,7 +1219,7 @@ export function IncompleteLeads() {
             </span>
             <div className='h-4 w-px bg-border/60' />
             <Select onValueChange={v => bulkStatusMut.mutate({ ids: selected, status: v })}>
-              <SelectTrigger className='h-8 w-[140px] text-xs rounded-lg bg-background/80'>
+              <SelectTrigger className='h-8 w-[140px] text-xs rounded-[4px] bg-background/80'>
                 <SelectValue placeholder='Change Status' />
               </SelectTrigger>
               <SelectContent>
@@ -1242,12 +1242,12 @@ export function IncompleteLeads() {
                 }}
                 placeholder='Assign to...'
                 searchPlaceholder='Search staff...'
-                triggerClassName='h-8 text-xs w-[130px] rounded-lg bg-background/80'
+                triggerClassName='h-8 text-xs w-[130px] rounded-[4px] bg-background/80'
               />
               <Button
                 variant='outline'
                 size='icon'
-                className='h-8 w-8 text-xs text-muted-foreground rounded-lg'
+                className='h-8 w-8 text-xs text-muted-foreground rounded-[4px]'
                 onClick={() => bulkAssignMut.mutate({ ids: selected, assignedToId: null })}
                 title='Unassign all selected'
               >
@@ -1260,7 +1260,7 @@ export function IncompleteLeads() {
                 <Button
                   variant='outline'
                   size='sm'
-                  className='h-8 text-xs text-destructive hover:bg-destructive/10 rounded-lg gap-1.5'
+                  className='h-8 text-xs text-destructive hover:bg-destructive/10 rounded-[4px] gap-1.5'
                   onClick={() =>
                     setBlockPhones({
                       phones: selectedPhones,

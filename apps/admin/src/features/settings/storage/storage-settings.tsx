@@ -6,7 +6,7 @@ import { systemSettingsApi } from '../storage-api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Cloud, HardDrive, ShieldCheck, Save } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
@@ -77,10 +77,6 @@ export function StorageSettings() {
       <Separator className='my-6' />
       <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
         <CardHeader className='pb-4'>
-          <div className='flex items-center gap-2 mb-1'>
-            <Cloud className='h-5 w-5 text-primary' />
-            <CardTitle className='text-xl'>Media Storage</CardTitle>
-          </div>
           <CardDescription>Choose where your product images and other assets are hosted.</CardDescription>
         </CardHeader>
         <CardContent>
@@ -154,7 +150,7 @@ export function StorageSettings() {
 
       <div className='flex items-center justify-between p-4 bg-muted/40 rounded-lg border border-dashed border-muted-foreground/20'>
         <div className='text-sm text-muted-foreground'>Changes will take effect immediately upon saving.</div>
-        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
+        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending || !isDirty}>
           {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Changes
         </Button>

@@ -106,8 +106,21 @@ interface EntitlementsStore {
   clearEntitlements: () => void
 }
 
+/**
+ * hasFeature is rebuilt (new identity) on every feature-list change.
+ * Many surfaces subscribe with `useEntitlementsStore((s) => s.hasFeature)`;
+ * a stable function identity meant zustand never re-rendered them when
+ * entitlements landed after mount, so locked providers / plan-excluded
+ * entries stayed visible until some unrelated render (audit 2026-12-26).
+ */
+function makeHasFeature(features: string[]): (key: string) => boolean {
+  return (key) =>
+    features.includes(EVERYTHING_FEATURE) || features.includes(key)
+}
+
 export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
   features: initialCache.features,
+  hasFeature: makeHasFeature(initialCache.features),
   previousFeatures:
     initialPrevious.tenantId === initialCache.tenantId
       ? initialPrevious.features
@@ -155,16 +168,13 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     })
     set({
       features,
+      hasFeature: makeHasFeature(features),
       previousFeatures: features,
       tenantId: nextTenantId,
       accessState: nextAccessState,
       loaded: true,
     })
     return { added, removed }
-  },
-  hasFeature: (key) => {
-    const features = get().features
-    return features.includes(EVERYTHING_FEATURE) || features.includes(key)
   },
   clearPreviousFeatures: () => {
     saveCached(previousCacheKey(), {
@@ -182,6 +192,7 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     dropLegacyKeys()
     set({
       features: [],
+      hasFeature: makeHasFeature([]),
       previousFeatures: [],
       tenantId: null,
       accessState: null,

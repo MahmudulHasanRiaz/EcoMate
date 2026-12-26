@@ -169,7 +169,7 @@ function PurchaseForm({
             const unitCost = qty > 0 ? bill / qty : 0
 
             return (
-              <div key={idx} className='rounded-lg border p-3 space-y-3 bg-muted/20'>
+              <div key={idx} className='rounded-[4px] border p-3 space-y-3 bg-muted/20'>
                 <div className='flex items-start gap-3'>
                   <div className='flex-1 min-w-0'>
                     <ProductSkuCombobox
@@ -213,7 +213,7 @@ function PurchaseForm({
                   </div>
                   <div className='space-y-1'>
                     <Label className='text-xs'>Unit Cost</Label>
-                    <div className='h-8 flex items-center px-3 rounded-md border bg-muted/50 text-sm font-medium'>
+                    <div className='h-8 flex items-center px-3 rounded-[4px] border bg-muted/50 text-sm font-medium'>
                       {unitCost > 0 ? `৳${unitCost.toFixed(2)}` : '—'}
                     </div>
                   </div>
@@ -303,7 +303,7 @@ function ShortCloseDialog({
             const r = rows[item.id] || { qty: '', reason: '' }
             const variantStr = item.variant?.attributeValues?.map(av => av.attributeValue.value).join(' / ')
             return (
-              <div key={item.id} className='rounded-lg border p-3 space-y-2 bg-muted/10'>
+              <div key={item.id} className='rounded-[4px] border p-3 space-y-2 bg-muted/10'>
                 <p className='text-sm font-medium truncate'>
                   {item.product?.name || item.productId.slice(0, 8)}
                   {variantStr && <span className='font-normal text-muted-foreground'> — {variantStr}</span>}
@@ -451,7 +451,7 @@ function PurchaseDetailDialog({
                 ['Pending qty', `${summary?.totals.remainingQty ?? 0}`],
                 ...(companyDamage > 0 ? [['Damage (co.)', `৳${fmt(companyDamage)}`]] : []),
               ].map(([label, value]) => (
-                <div key={label} className='rounded-lg border bg-muted/20 px-3 py-2'>
+                <div key={label} className='rounded-[4px] border bg-muted/20 px-3 py-2'>
                   <p className='text-[11px] text-muted-foreground'>{label}</p>
                   <p className='text-sm font-semibold'>{value}</p>
                 </div>
@@ -504,7 +504,7 @@ function PurchaseDetailDialog({
               )}
               <div className='space-y-2'>
                 {(p.grns || []).map(g => (
-                  <div key={g.id} className='rounded-lg border p-3 bg-muted/10'>
+                  <div key={g.id} className='rounded-[4px] border p-3 bg-muted/10'>
                     <div className='flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs'>
                       <span className='font-mono font-semibold'>{g.grnNumber}</span>
                       <span className='text-muted-foreground'>{new Date(g.receivedAt || g.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
@@ -702,9 +702,9 @@ function ReceiveGrnDialog({
             const sku = item.variant?.sku || product?.sku || item.product?.sku || ''
             const closed = st.remaining <= 0
             return (
-              <div key={item.id} className={`rounded-lg border p-3 flex flex-col gap-3 bg-muted/10 ${closed ? 'opacity-60' : ''}`}>
+              <div key={item.id} className={`rounded-[4px] border p-3 flex flex-col gap-3 bg-muted/10 ${closed ? 'opacity-60' : ''}`}>
                 <div className='flex items-center gap-3 w-full'>
-                  <div className='w-12 h-12 rounded-md bg-muted overflow-hidden flex-shrink-0 border'>
+                  <div className='w-12 h-12 rounded-[4px] bg-muted overflow-hidden flex-shrink-0 border'>
                     {imgUrl ? (
                       <img loading='lazy' src={imgUrl} alt='' className='w-full h-full object-cover' />
                     ) : (
@@ -830,7 +830,7 @@ function ReceiveGrnDialog({
                     <select
                       value={r.lineWarehouseId}
                       onChange={e => patchItem(item.id, { lineWarehouseId: e.target.value })}
-                      className='h-7 rounded-md border border-input bg-background px-1.5 text-xs'
+                      className='h-7 rounded-[4px] border border-input bg-background px-1.5 text-xs'
                     >
                       <option value=''>GRN warehouse</option>
                       {activeWarehouses.map((w: any) => (
@@ -891,7 +891,7 @@ function GrnViewDialog({
         ) : (
           <div className='space-y-3 max-h-[60vh] overflow-y-auto'>
             {grns?.map((grn: GrnResponse) => (
-              <div key={grn.id} className='rounded-lg border p-3'>
+              <div key={grn.id} className='rounded-[4px] border p-3'>
                 <div className='flex flex-wrap items-center gap-x-3 gap-y-0.5 mb-2'>
                   <span className='font-mono text-sm font-semibold'>{grn.grnNumber}</span>
                   <Badge variant='outline' className='text-xs'>{grn.status}</Badge>
@@ -1352,11 +1352,11 @@ export function Purchases() {
                                   const variantStr = item.variant?.attributeValues?.map(av => av.attributeValue.value).join(' / ')
                                   const sku = product?.sku || item.product?.sku || ''
                                   return (
-                                    <div key={item.id} className='flex items-center gap-3 rounded-lg border bg-background p-2.5'>
+                                    <div key={item.id} className='flex items-center gap-3 rounded-[4px] border bg-background p-2.5'>
                                       <div className='flex items-center justify-center w-6 text-xs text-muted-foreground font-medium'>
                                         {idx + 1}
                                       </div>
-                                      <div className='h-11 w-11 rounded-md bg-muted overflow-hidden border flex-shrink-0'>
+                                      <div className='h-11 w-11 rounded-[4px] bg-muted overflow-hidden border flex-shrink-0'>
                                         {imgUrl ? (
                                           <img loading='lazy' src={imgUrl} alt='' className='h-full w-full object-cover' />
                                         ) : (

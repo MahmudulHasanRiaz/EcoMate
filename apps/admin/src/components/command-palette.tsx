@@ -2,7 +2,6 @@ import React from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   ArrowRight,
-  ChevronRight,
   Laptop,
   Moon,
   Sun,
@@ -16,7 +15,6 @@ import { useSearch } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
   CommandDialog,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -27,7 +25,7 @@ import { sidebarData } from './layout/data/sidebar-data'
 import { filterNavItems } from './layout/data/sidebar-filter'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { ScrollArea } from './ui/scroll-area'
-import { formatMoney } from '@/lib/format'
+import { formatMoney, humanizeEnum } from '@/lib/format'
 
 function formatCurrency(n: number) {
   return formatMoney(n)
@@ -82,6 +80,50 @@ export function CommandPalette() {
     })
   }
 
+  // Every entitled page as a flat searchable command. Typing "order"
+  // must find All Orders / Returns / … in BOTH modes — previously nav
+  // commands only existed with an empty query in command mode, so a
+  // typed query searched the API alone and often returned one result
+  // in a huge blank dialog (audit 2026-12-26).
+  const navEntries = React.useMemo(
+    () =>
+      filteredNavGroups.flatMap((group) =>
+        group.items.flatMap((navItem) =>
+          navItem.url
+            ? [{ group: group.title || 'Go to', title: navItem.title, url: navItem.url, keywords: `${navItem.title} ${navItem.url.replace(/[/-]/g, ' ')}` }]
+            : (navItem.items ?? []).filter((sub) => sub.url).map((sub) => ({
+                group: group.title || 'Go to',
+                title: `${navItem.title} › ${sub.title}`,
+                url: sub.url,
+                keywords: `${navItem.title} ${sub.title} ${(sub.url ?? '').replace(/[/-]/g, ' ')}`,
+              })),
+        ),
+      ),
+    [filteredNavGroups],
+  )
+  const queryTokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const matchingNav = queryTokens.length
+    ? navEntries.filter((entry) =>
+        queryTokens.every((token) => entry.keywords.toLowerCase().includes(token)),
+      )
+    : navEntries
+  const navByGroup = React.useMemo(() => {
+    const groups = new Map<string, typeof matchingNav>()
+    for (const entry of matchingNav) {
+      groups.set(entry.group, [...(groups.get(entry.group) ?? []), entry])
+    }
+    return [...groups.entries()]
+  }, [matchingNav])
+  const themeCommands = [
+    { label: 'Light theme', value: 'light' as const, icon: Sun },
+    { label: 'Dark theme', value: 'dark' as const, icon: Moon },
+    { label: 'System theme', value: 'system' as const, icon: Laptop },
+  ].filter(
+    (cmd) =>
+      !queryTokens.length ||
+      queryTokens.every((token) => cmd.label.toLowerCase().includes(token)),
+  )
+
   const hasApiResults =
     results.orders.length > 0 ||
     results.products.length > 0 ||
@@ -93,14 +135,14 @@ export function CommandPalette() {
     canGlobalSearch && query.length >= 2 && !isLoading && !error
 
   return (
-    <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen}>
+    <CommandDialog modal shouldFilter={false} open={open} onOpenChange={setOpen} className='max-w-xl'>
       <CommandInput
         placeholder={mode === 'search' ? 'Search orders, products, customers...' : 'Type a command or search...'}
         value={query}
         onValueChange={search}
       />
       <CommandList>
-        <ScrollArea type='hover' className='h-72 pe-1'>
+        <ScrollArea type='hover' className='max-h-80 pe-1'>
           {/* Loading state */}
           {isLoading && (
             <div className='flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground'>
@@ -125,7 +167,7 @@ export function CommandPalette() {
           )}
 
           {/* No results */}
-          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && (
+          {canGlobalSearch && !isLoading && !error && query.length >= 2 && !hasApiResults && matchingNav.length === 0 && themeCommands.length === 0 && (
             <div className='flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground'>
               <SearchX className='h-8 w-8' />
               <span>
@@ -171,7 +213,7 @@ export function CommandPalette() {
                           )}
                           {order.status && (
                             <span className='text-[10px] px-1.5 py-0.5 rounded-full bg-muted'>
-                              {order.status}
+                              {humanizeEnum(order.status)}
                             </span>
                           )}
                         </div>
@@ -254,7 +296,7 @@ export function CommandPalette() {
           )}
 
           {/* Recent Searches (only when input is empty) */}
-          {canGlobalSearch && query.length === 0 && recentSearches.length > 0 && (
+          {query.length === 0 && recentSearches.length > 0 && (
             <CommandGroup heading='Recent Searches'>
               {recentSearches.map((s, i) => (
                 <CommandItem
@@ -274,71 +316,38 @@ export function CommandPalette() {
             </CommandGroup>
           )}
 
-          {/* Navigation + Theme (only in command mode with no query) */}
-          {mode === 'command' && query.length === 0 && !isLoading && !error && (
+          {/* Navigation commands + theme: grouped, filtered by the
+              typed query in both modes, shown with an empty query too
+              so the palette is never a blank dialog. */}
+          {!isLoading && !error && (navByGroup.length > 0 || themeCommands.length > 0) && (
             <>
-              {filteredNavGroups.map((group) => (
-                <CommandGroup
-                  key={group.title || 'nav'}
-                  heading={group.title}
-                >
-                  {group.items.map((navItem, i) => {
-                    if (navItem.url) {
-                      return (
-                        <CommandItem
-                          key={`nav-${navItem.url}-${i}`}
-                          value={navItem.title}
-                          onSelect={() =>
-                            runCommand(() =>
-                              navigate({ to: navItem.url }),
-                            )
-                          }
-                        >
-                          <div className='flex size-4 items-center justify-center'>
-                            <ArrowRight className='size-2 text-muted-foreground/80' />
-                          </div>
-                          {navItem.title}
-                        </CommandItem>
-                      )
-                    }
-                    return navItem.items?.map((subItem, si) => (
-                      <CommandItem
-                        key={`nav-${navItem.title}-${subItem.url}-${si}`}
-                        value={`${navItem.title}-${subItem.url}`}
-                        onSelect={() =>
-                          runCommand(() =>
-                            navigate({ to: subItem.url }),
-                          )
-                        }
-                      >
-                        <div className='flex size-4 items-center justify-center'>
-                          <ArrowRight className='size-2 text-muted-foreground/80' />
-                        </div>
-                        {navItem.title}{' '}
-                        <ChevronRight className='size-3' /> {subItem.title}
-                      </CommandItem>
-                    ))
-                  })}
+              {navByGroup.map(([groupTitle, entries]) => (
+                <CommandGroup key={groupTitle} heading={groupTitle}>
+                  {entries.map((entry) => (
+                    <CommandItem
+                      key={`nav-${entry.url}-${entry.title}`}
+                      value={entry.title}
+                      onSelect={() => runCommand(() => navigate({ to: entry.url }))}
+                    >
+                      <ArrowRight className='size-3 shrink-0 text-muted-foreground/80' />
+                      <span className='truncate'>{entry.title}</span>
+                    </CommandItem>
+                  ))}
                 </CommandGroup>
               ))}
-              <CommandSeparator />
-              <CommandGroup heading='Theme'>
-                <CommandItem
-                  onSelect={() => runCommand(() => setTheme('light'))}
-                >
-                  <Sun className='size-3' /> <span>Light</span>
-                </CommandItem>
-                <CommandItem
-                  onSelect={() => runCommand(() => setTheme('dark'))}
-                >
-                  <Moon className='size-3' /> <span>Dark</span>
-                </CommandItem>
-                <CommandItem
-                  onSelect={() => runCommand(() => setTheme('system'))}
-                >
-                  <Laptop className='size-3' /> <span>System</span>
-                </CommandItem>
-              </CommandGroup>
+              {themeCommands.length > 0 && (
+                <CommandGroup heading='Theme'>
+                  {themeCommands.map(({ label, value, icon: Icon }) => (
+                    <CommandItem
+                      key={value}
+                      value={label}
+                      onSelect={() => runCommand(() => setTheme(value))}
+                    >
+                      <Icon className='size-3' /> <span>{label}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
             </>
           )}
         </ScrollArea>

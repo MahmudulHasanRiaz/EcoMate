@@ -68,6 +68,22 @@ describe('entitlements store tenant scoping', () => {
     expect(localStorage.getItem(entitlementsCacheKey())).toBeNull()
   })
 
+  it('rebuilds hasFeature identity on every feature change (subscriber re-render)', () => {
+    // Surfaces subscribe via (s) => s.hasFeature; a stable identity
+    // never re-rendered them when entitlements landed after mount.
+    const before = useEntitlementsStore.getState().hasFeature
+    useEntitlementsStore.getState().setFeatures(['courier_steadfast'], 'tenant-a')
+    const after = useEntitlementsStore.getState().hasFeature
+    expect(after).not.toBe(before)
+    expect(after('courier_steadfast')).toBe(true)
+    expect(after('courier_pathao')).toBe(false)
+
+    useEntitlementsStore.getState().clearEntitlements()
+    const cleared = useEntitlementsStore.getState().hasFeature
+    expect(cleared).not.toBe(after)
+    expect(cleared('courier_steadfast')).toBe(false)
+  })
+
   it('caches accessState in the tenant-scoped envelope', () => {
     useEntitlementsStore
       .getState()

@@ -166,7 +166,7 @@ export function LinkedReturnsSection({
     <Card className='overflow-hidden border border-border/70 shadow-xs'>
       <CardHeader className='bg-muted/30 border-b border-border/50 py-2.5 px-3.5 sm:py-3.5 sm:px-6'>
         <div className='flex items-center gap-2.5'>
-          <div className='h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-semibold'>
+          <div className='h-8 w-8 rounded-[4px] bg-primary/10 text-primary flex items-center justify-center font-semibold'>
             <ArrowRightLeft className='h-4 w-4' />
           </div>
           <div>
@@ -187,7 +187,7 @@ export function LinkedReturnsSection({
           const lines = returnLines(r)
           const received = receivedByLine(r)
           return (
-            <div key={r.id} className='rounded-lg border border-border/50 px-2.5 py-2'>
+            <div key={r.id} className='rounded-[4px] border border-border/50 px-2.5 py-2'>
               <div className='flex items-center gap-2 text-xs flex-wrap'>
                 <RotateCcw className='h-3.5 w-3.5 text-pink-500 shrink-0' />
                 <Link to='/op/returns/$id' params={{ id: r.id }} className='font-mono font-semibold text-primary hover:underline'>
@@ -204,7 +204,7 @@ export function LinkedReturnsSection({
           )
         })}
         {exRows.map((e: any) => (
-          <div key={e.id} className='rounded-lg border border-border/50 px-2.5 py-2'>
+          <div key={e.id} className='rounded-[4px] border border-border/50 px-2.5 py-2'>
             <div className='flex items-center gap-2 text-xs flex-wrap'>
               <ArrowRightLeft className='h-3.5 w-3.5 text-violet-500 shrink-0' />
               <Link to='/op/orders/$id' params={{ id: e.id }} className='font-mono font-semibold text-primary hover:underline'>

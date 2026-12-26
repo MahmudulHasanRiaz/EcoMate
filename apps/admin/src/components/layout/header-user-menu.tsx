@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import {
   Check,
   ChevronDown,
@@ -28,6 +28,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SignOutDialog } from "@/components/sign-out-dialog";
@@ -70,8 +73,11 @@ export function HeaderUserMenu({
       ? isMobile && applicable === true
       : !isMobile || applicable === false;
   const [open, setOpen] = useDialogState();
-  const [themeOpen, setThemeOpen] = useState(false);
-  const [languageOpen, setLanguageOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
   const { language, setLanguage } = useAdminLanguage();
   const [purgeOpen, setPurgeOpen] = useState(false);
   const user = useAuthStore((s) => s.auth.user);
@@ -129,7 +135,7 @@ export function HeaderUserMenu({
 
   return (
     <>
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
@@ -221,7 +227,8 @@ export function HeaderUserMenu({
           <DropdownMenuSeparator className="bg-border/60" />
 
           <DropdownMenuGroup className="space-y-0.5 p-0.5">
-            {employee && (
+            {/* One profile entry, never My Profile + Profile together. */}
+            {employee ? (
               <DropdownMenuItem
                 asChild
                 className="rounded px-2.5 py-2 text-[13px]"
@@ -231,16 +238,17 @@ export function HeaderUserMenu({
                   My Profile
                 </Link>
               </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem
+                asChild
+                className="rounded px-2.5 py-2 text-[13px]"
+              >
+                <Link to="/op/settings/personal" search={{ section: "profile" }}>
+                  <UserCog className="size-4" />
+                  Profile
+                </Link>
+              </DropdownMenuItem>
             )}
-            <DropdownMenuItem
-              asChild
-              className="rounded px-2.5 py-2 text-[13px]"
-            >
-              <Link to="/op/settings/personal" search={{ section: "profile" }}>
-                <UserCog className="size-4" />
-                Profile
-              </Link>
-            </DropdownMenuItem>
             <DropdownMenuItem
               asChild
               className="rounded px-2.5 py-2 text-[13px]"
@@ -289,22 +297,16 @@ export function HeaderUserMenu({
                 Purge cache
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
-              aria-expanded={languageOpen}
-              onSelect={(event) => {
-                event.preventDefault();
-                setLanguageOpen((value) => !value);
-              }}
-              className="rounded px-2.5 py-2 text-[13px]"
-            >
-              <Languages className="size-4" />
-              Language
-              <ChevronDown
-                className={`ms-auto size-4 transition-transform ${languageOpen ? "rotate-180" : ""}`}
-              />
-            </DropdownMenuItem>
-            {languageOpen && (
-              <div data-testid="language-options" className="space-y-0.5 ps-4">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="rounded px-2.5 py-2 text-[13px]">
+                <Languages className="size-4" />
+                Language
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                data-testid="language-options"
+                collisionPadding={8}
+                className="min-w-40 rounded-md p-1"
+              >
                 <DropdownMenuItem
                   onSelect={() => setLanguage("en")}
                   className="rounded px-2.5 py-2 text-[13px]"
@@ -319,32 +321,18 @@ export function HeaderUserMenu({
                   বাংলা
                   {language === "bn" && <Check className="ms-auto size-4" />}
                 </DropdownMenuItem>
-              </div>
-            )}
-            {/* Theme expands inline inside the account menu on every
-                screen size. A fly-out submenu from a right-edge menu
-                lands offscreen on mobile, and branching on a mobile
-                hook made the options' presence depend on viewport
-                detection instead of the click itself. */}
-            <DropdownMenuItem
-              aria-expanded={themeOpen}
-              onSelect={(event) => {
-                // Radix fires onSelect for pointer and keyboard
-                // activation alike; preventDefault keeps the account
-                // menu open while the options expand/collapse.
-                event.preventDefault();
-                setThemeOpen((value) => !value);
-              }}
-              className="rounded px-2.5 py-2 text-[13px]"
-            >
-              <Sun className="size-4" />
-              Theme
-              <ChevronDown
-                className={`ms-auto size-4 transition-transform ${themeOpen ? "rotate-180" : ""}`}
-              />
-            </DropdownMenuItem>
-            {themeOpen && (
-              <div data-testid="theme-options" className="space-y-0.5 ps-4">
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="rounded px-2.5 py-2 text-[13px]">
+                <Sun className="size-4" />
+                Theme
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                data-testid="theme-options"
+                collisionPadding={8}
+                className="min-w-40 rounded-md p-1"
+              >
                 {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
                   <DropdownMenuItem
                     key={value}
@@ -356,8 +344,8 @@ export function HeaderUserMenu({
                     {theme === value && <Check className="ms-auto size-4" />}
                   </DropdownMenuItem>
                 ))}
-              </div>
-            )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           </DropdownMenuGroup>
 
           <DropdownMenuSeparator className="bg-border/60" />

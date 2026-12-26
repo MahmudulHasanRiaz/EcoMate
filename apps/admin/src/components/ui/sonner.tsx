@@ -24,8 +24,12 @@ export function Toaster({ ...props }: ToasterProps) {
       // are distinguishable at a glance. Do NOT force a uniform
       // background/color here: that flattens all types into the same look.
       richColors
+      // Toasts always auto-dismiss (errors longer, see above) and can
+      // be closed by hand — nothing sticks to the screen indefinitely.
+      duration={4000}
+      closeButton
       toastOptions={{
-        className: 'rounded-lg border shadow-pop',
+        className: 'rounded-md border shadow-pop',
       }}
       style={
         {

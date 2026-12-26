@@ -191,7 +191,7 @@ export function ExchangesList() {
   const total: number = data?.meta?.total ?? 0
   const totalPages = Math.max(1, data?.meta?.totalPages ?? 1)
 
-  const selectCls = 'h-8.5 text-xs bg-background/80 border-border/60 shadow-2xs rounded-lg'
+  const selectCls = 'h-8.5 text-xs bg-background/80 border-border/60 shadow-2xs rounded-[4px]'
 
   return (
     <>
@@ -203,14 +203,14 @@ export function ExchangesList() {
           <span className='text-xs text-muted-foreground'>{total} total</span>
         </div>
 
-        <div className='rounded-lg border border-border/70 bg-card/60 p-2.5 shadow-2xs'>
+        <div className='rounded-[4px] border border-border/70 bg-card/60 p-2.5 shadow-2xs'>
           <div className='flex flex-wrap items-center gap-2'>
             <Input
               placeholder='Search exchanges…'
               aria-label='Search exchanges'
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className='h-8.5 text-xs max-w-xs bg-background/80 border-border/60 rounded-lg'
+              className='h-8.5 text-xs max-w-xs bg-background/80 border-border/60 rounded-[4px]'
             />
             <Select value={statusId} onValueChange={(v) => { setStatusId(v); setPage(1) }}>
               <SelectTrigger className={selectCls}><SelectValue placeholder='Status' /></SelectTrigger>
@@ -234,14 +234,14 @@ export function ExchangesList() {
               aria-label='From date'
               value={dateFrom}
               onChange={(e) => { setDateFrom(e.target.value); setPage(1) }}
-              className='h-8.5 text-xs w-36 bg-background/80 border-border/60 rounded-lg'
+              className='h-8.5 text-xs w-36 bg-background/80 border-border/60 rounded-[4px]'
             />
             <Input
               type='date'
               aria-label='To date'
               value={dateTo}
               onChange={(e) => { setDateTo(e.target.value); setPage(1) }}
-              className='h-8.5 text-xs w-36 bg-background/80 border-border/60 rounded-lg'
+              className='h-8.5 text-xs w-36 bg-background/80 border-border/60 rounded-[4px]'
             />
           </div>
         </div>
@@ -249,13 +249,13 @@ export function ExchangesList() {
         {/* Stale-data guard: a failed refetch must never read as fresh — keep
             the last loaded rows but flag them under a retryable banner. */}
         {isError && data ? (
-          <div className='flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+          <div className='flex items-center justify-between gap-2 rounded-[4px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
             <span>{classifyApiError(error).message} Showing last loaded data.</span>
             <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
           </div>
         ) : null}
 
-        <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
+        <Card className='rounded-[4px] border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
               <Table>

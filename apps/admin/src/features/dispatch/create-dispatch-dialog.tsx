@@ -158,7 +158,7 @@ export function CreateDispatchDialog({
                   <FormControl>
                     <div className='relative'>
                       {selectedOrder ? (
-                        <div className='flex items-center justify-between rounded-md border border-input bg-background px-3 py-2'>
+                        <div className='flex items-center justify-between rounded-[4px] border border-input bg-background px-3 py-2'>
                           <span className='font-mono text-sm font-medium'>
                             {selectedOrder.displayId}
                           </span>
@@ -189,7 +189,7 @@ export function CreateDispatchDialog({
                             onFocus={() => setOrderResultsOpen(true)}
                           />
                           {orderResultsOpen && orderSearch.trim() && (
-                            <div className='absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-md border border-border bg-popover shadow-md'>
+                            <div className='absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-[4px] border border-border bg-popover shadow-md'>
                               {searchingOrders ? (
                                 <div className='flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground'>
                                   <EcoMateLoader size='sm' />
@@ -251,7 +251,7 @@ export function CreateDispatchDialog({
                 </FormItem>
               )}
             />
-            <div className='rounded-md border border-dashed border-border'>
+            <div className='rounded-[4px] border border-dashed border-border'>
               <button
                 type='button'
                 className='flex w-full items-center justify-between px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground'

@@ -323,12 +323,12 @@ export function ProductSkuCombobox({
       <SafeImage
         src={mediaUrl(row.image)}
         alt=''
-        className='h-11 w-11 rounded-lg border object-cover shrink-0'
+        className='h-11 w-11 rounded-[4px] border object-cover shrink-0'
         thumbWidth={48}
         thumbHeight={48}
       />
     ) : (
-      <div className='h-11 w-11 rounded-lg border bg-muted flex items-center justify-center shrink-0'>
+      <div className='h-11 w-11 rounded-[4px] border bg-muted flex items-center justify-center shrink-0'>
         <Package className='h-5 w-5 text-muted-foreground' />
       </div>
     )
@@ -339,7 +339,7 @@ export function ProductSkuCombobox({
 
       {/* Selected stock unit — order-create cart-row styling. */}
       {selected && (
-        <div className='flex items-center gap-3 rounded-lg border bg-muted/30 p-2.5 sm:p-3'>
+        <div className='flex items-center gap-3 rounded-[4px] border bg-muted/30 p-2.5 sm:p-3'>
           {thumb(selected)}
           <div className='min-w-0 flex-1'>
             <p className='text-sm font-semibold text-foreground truncate'>
@@ -414,7 +414,7 @@ export function ProductSkuCombobox({
               }}
               placeholder={placeholder}
               autoComplete='off'
-              className='w-full h-11 pl-10 pr-10 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring shadow-2xs'
+              className='w-full h-11 pl-10 pr-10 rounded-[4px] border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring shadow-2xs'
             />
             {isFetching ? (
               <EcoMateLoader size='sm' className='absolute right-3.5 top-1/2 -translate-y-1/2' />
@@ -437,7 +437,7 @@ export function ProductSkuCombobox({
             size='icon'
             aria-label='Scan barcode'
             title='Scan barcode'
-            className='h-11 w-11 shrink-0 rounded-lg cursor-pointer'
+            className='h-11 w-11 shrink-0 rounded-[4px] cursor-pointer'
             onClick={() => setScanning((s) => !s)}
           >
             <ScanLine className={cn('h-4 w-4', scanning && 'text-primary')} />
@@ -446,7 +446,7 @@ export function ProductSkuCombobox({
 
         {/* Rich dropdown — in-flow absolute panel (never escapes the dialog). */}
         {showPanel && (
-          <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-lg shadow-xl overflow-hidden'>
+          <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-[4px] shadow-xl overflow-hidden'>
             <div className='px-3.5 py-2 bg-muted/40 border-b flex items-center justify-between text-xs text-muted-foreground'>
               {isError ? (
                 <span className='text-destructive'>Lookup failed. {errorMessage(error)}</span>
@@ -530,13 +530,13 @@ export function ProductSkuCombobox({
 
       {/* Camera scanner — in-flow block under the search bar. */}
       {scanning && (
-        <div className='rounded-lg border p-2'>
+        <div className='rounded-[4px] border p-2'>
           {/* The shared session owns this container — React never remounts it,
               so the camera feed survives every re-render. */}
           <div
             ref={cameraSession.containerRef}
             id={cameraSession.containerId}
-            className='relative min-h-24 w-full overflow-hidden rounded-md'
+            className='relative min-h-24 w-full overflow-hidden rounded-[4px]'
           />
           {isFetching && (
             <p className='mt-1 flex items-center justify-center gap-1.5 text-xs text-muted-foreground'>

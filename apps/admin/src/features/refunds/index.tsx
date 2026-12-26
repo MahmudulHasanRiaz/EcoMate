@@ -81,7 +81,7 @@ export function Refunds() {
           </div>
         </div>
         {isError && !!data && (
-          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <div className='flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
             <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>

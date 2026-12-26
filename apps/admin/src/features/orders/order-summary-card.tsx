@@ -133,7 +133,7 @@ export function OrderSummaryCard({
       <Card className='overflow-hidden border border-border/70 shadow-xs'>
         <CardHeader className='bg-muted/30 border-b border-border/50 py-3.5 px-4 sm:px-6'>
           <div className='flex items-center gap-2.5'>
-            <div className='h-8 w-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-semibold'>
+            <div className='h-8 w-8 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-semibold'>
               <Receipt className='h-4 w-4' />
             </div>
             <div>
@@ -185,12 +185,12 @@ export function OrderSummaryCard({
               </div>
             </div>
             {editShipping && (
-              <div className='space-y-2 rounded-lg bg-muted/40 p-2.5 border'>
+              <div className='space-y-2 rounded-[4px] bg-muted/40 p-2.5 border'>
                 {shippingMode === 'options' && (shippingOptions?.length ?? 0) > 0 && (
                   <div className='space-y-1'>
                     <p className='text-xs text-muted-foreground'>Shipping Option</p>
                     <select
-                      className='w-full h-8 rounded-md border border-input bg-background px-2 text-xs'
+                      className='w-full h-8 rounded-[4px] border border-input bg-background px-2 text-xs'
                       value={draftShippingOptionId}
                       onChange={e => {
                         const optId = e.target.value
@@ -267,7 +267,7 @@ export function OrderSummaryCard({
               </div>
             </div>
             {editFulfillmentCost && (
-              <div className='space-y-2 rounded-lg bg-muted/40 p-2.5 border'>
+              <div className='space-y-2 rounded-[4px] bg-muted/40 p-2.5 border'>
                 <div className='space-y-1'>
                   <p className='text-xs text-muted-foreground'>Actual courier cost (৳)</p>
                   <Input type='number' step='0.01' min='0' value={draftFulfillmentCost} onChange={e => setDraftFulfillmentCost(e.target.value)} placeholder='0.00' className='h-8 text-sm' autoFocus />
@@ -307,8 +307,8 @@ export function OrderSummaryCard({
               </div>
             </div>
             {editDiscount && (
-              <div className='space-y-2 rounded-lg bg-muted/40 p-2.5 border'>
-                <div className='flex gap-1 border rounded-md p-0.5 w-full sm:w-fit bg-background'>
+              <div className='space-y-2 rounded-[4px] bg-muted/40 p-2.5 border'>
+                <div className='flex gap-1 border rounded-[4px] p-0.5 w-full sm:w-fit bg-background'>
                   <Button variant={draftDiscountType === 'flat' ? 'default' : 'ghost'} size='sm' className='h-6 text-xs px-3 flex-1 sm:flex-none' onClick={() => setDraftDiscountType('flat')}>
                     <DollarSign className='h-3 w-3 mr-0.5' />Flat
                   </Button>
@@ -363,7 +363,7 @@ export function OrderSummaryCard({
           <Separator className='my-1' />
 
           {/* Total */}
-          <div className='flex items-center justify-between py-2.5 mt-2 px-3 rounded-lg bg-primary/5 border border-primary/15'>
+          <div className='flex items-center justify-between py-2.5 mt-2 px-3 rounded-[4px] bg-primary/5 border border-primary/15'>
             <span className='font-bold text-sm sm:text-base text-foreground'>Total Amount</span>
             <span className='font-bold text-base sm:text-lg text-primary'>
               ৳{fmt(displayTotal)}
@@ -390,7 +390,7 @@ export function OrderSummaryCard({
                     </div>
                   )}
                   {!isFullPayment && (
-                    <div className='flex justify-between items-center text-sm font-bold text-amber-600 dark:text-amber-500 bg-amber-500/10 dark:bg-amber-500/15 p-2 rounded-lg border border-amber-500/20'>
+                    <div className='flex justify-between items-center text-sm font-bold text-amber-600 dark:text-amber-500 bg-amber-500/10 dark:bg-amber-500/15 p-2 rounded-[4px] border border-amber-500/20'>
                       <span>Due on Delivery (COD)</span>
                       <span className='text-base font-extrabold'>
                         ৳{fmt(effectiveDue)}

@@ -113,6 +113,7 @@ pub(super) async fn claim_restore(
     id: &str,
 ) -> Result<&'static str, ApiError> {
     advisory_lock(conn, t).await?;
+    reap_stale(conn, t).await?;
     if active_exists(conn, t).await? {
         return Ok("active");
     }
@@ -180,4 +181,48 @@ pub(super) async fn mark_queue_failed(
         .await
         .map_err(db_err)?;
     Ok(())
+}
+
+/// Orphan grace, same env/default as the worker reconcile
+/// (BACKUP_ORPHAN_GRACE_MS, 30min). Progress writes touch
+/// "updatedAt", so an active row older than this has a dead
+/// pipeline (staging: "Running 7%" since 19 Dec, blocking every
+/// new backup via active_exists forever).
+pub(super) fn orphan_grace_ms() -> i64 {
+    std::env::var("BACKUP_ORPHAN_GRACE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(30 * 60 * 1000)
+}
+
+/// Watchdog: stale pending/running backup -> failed with reason;
+/// stale restoring -> back to completed (the archive is intact;
+/// only the restore died) with reason. Returns rows reaped.
+/// Timestamps are naive-UTC in DDL, compare in that frame.
+/// Backup state never gates login/orders — this only runs on
+/// tenant-backup endpoints.
+pub(super) async fn reap_stale(conn: &mut PgConnection, t: Uuid) -> Result<u64, ApiError> {
+    let grace = orphan_grace_ms();
+    let sql = format!(
+        r#"UPDATE "BackupJob"
+           SET status = CASE WHEN status='restoring' THEN 'completed' ELSE 'failed' END,
+               stage = NULL,
+               "errorMessage" = 'Timed out: no progress heartbeat within the orphan grace period; marked stale by watchdog',
+               "completedAt" = CASE WHEN status='restoring' THEN "completedAt"
+                                    ELSE (now() AT TIME ZONE 'UTC') END,
+               "updatedAt" = (now() AT TIME ZONE 'UTC')
+           WHERE tenant_id=$1::uuid AND {VISIBLE}
+             AND status = ANY($2::text[])
+             AND "updatedAt" < (now() AT TIME ZONE 'UTC')
+                   - ($3::bigint * interval '1 millisecond')"#
+    );
+    let r = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(t)
+        .bind(ACTIVE.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        .bind(grace)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(r.rows_affected())
 }

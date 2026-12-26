@@ -1,7 +1,8 @@
 'use client'
 
 import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, MessagesSquare, type LucideIcon } from 'lucide-react'
-import { useNavigate } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+import { useLocation, useNavigate } from '@tanstack/react-router'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuTrigger,
@@ -31,6 +32,14 @@ export function TeamSwitcher() {
   // switcher re-renders when entitlements land / change tenant.
   const hasFeature = useEntitlementsStore(s => s.hasFeature)
   const navigate = useNavigate()
+  const pathname = useLocation({ select: (location) => location.pathname })
+  // Controlled so the workspace menu can never stay open across a
+  // navigation (audit 2026-12-26); Radix closes it on outside click /
+  // Escape, selecting a workspace closes it explicitly below.
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    setOpen(false)
+  }, [pathname])
 
   // Both halves are required for EVERYONE (admins included): the
   // licence gates the HR panel, the role/permission gates the data
@@ -65,7 +74,7 @@ export function TeamSwitcher() {
   return (
     <SidebarMenu>
       <SidebarMenuItem className="px-1.5 pt-1.5">
-        <DropdownMenu>
+        <DropdownMenu open={open} onOpenChange={setOpen}>
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="default"
@@ -101,7 +110,8 @@ export function TeamSwitcher() {
                 return (
                   <DropdownMenuItem
                     key={team.key}
-                    onClick={() => {
+                    onSelect={() => {
+                      setOpen(false)
                       setActivePanel(team.key as PanelType)
                       setOpenMobile(false)
                       navigate({ to: team.route })

@@ -115,6 +115,11 @@ describe('PurgeAllCacheButton', () => {
     expect(cls).toContain('w-5')
     expect(cls).toContain('h-9')
     expect(cls).toContain('rounded-l-full')
+    // Inset with a full border in the component itself — flush right:0
+    // clipped at the viewport edge (audit 2026-12-26); no CSS hack.
+    expect(cls).toContain('right-[2px]')
+    expect(cls).not.toContain('right-0')
+    expect(cls).not.toContain('border-r-0')
     expect(cls).not.toContain('w-7')
     expect(cls).not.toContain('h-12')
     const icon = tab.element().querySelector('svg')

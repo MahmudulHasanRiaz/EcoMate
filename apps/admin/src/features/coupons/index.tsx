@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Pencil, Trash2, Percent, DollarSign, Eye } from 'lucide-react'
+import { Plus, Pencil, Trash2, Percent, Eye } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
@@ -102,13 +102,15 @@ export function Coupons() {
           {tab === 'coupons' && <Button size='sm' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}><Plus className='h-4 w-4 mr-1' /> Add Coupon</Button>}
         </div>
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
-            <TabsTrigger value='coupons'>Coupons</TabsTrigger>
-            {canUseDiscountCampaigns && <TabsTrigger value='discounts'>Automatic Discounts</TabsTrigger>}
-          </TabsList>
+          {canUseDiscountCampaigns && (
+            <TabsList>
+              <TabsTrigger value='coupons'>Coupons</TabsTrigger>
+              <TabsTrigger value='discounts'>Automatic Discounts</TabsTrigger>
+            </TabsList>
+          )}
           <TabsContent value='coupons'>
         {isError && !!coupons && (
-          <div className='mb-2 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <div className='mb-2 flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
             <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>
@@ -125,9 +127,9 @@ export function Coupons() {
                list.length ? list.map((c: Record<string, unknown>) => (
                 <TableRow key={c['id'] as string}>
                   <TableCell className='font-mono font-medium'>{c['code'] as string}</TableCell>
-                  <TableCell><Badge variant='outline'>{c['type'] === 'percentage' ? <Percent className='h-3 w-3' /> : <DollarSign className='h-3 w-3' />} {c['type'] as string}</Badge></TableCell>
-                  <TableCell>{c['type'] === 'percentage' ? `${c['value']}%` : `৳${c['value']}`}</TableCell>
-                  <TableCell>{c['minOrderValue'] ? `৳${c['minOrderValue']}` : '—'}</TableCell>
+                  <TableCell><Badge variant='outline'>{c['type'] === 'percentage' ? <><Percent className='h-3 w-3' /> Percentage</> : 'Flat ৳'}</Badge></TableCell>
+                  <TableCell>{c['type'] === 'percentage' ? `${c['value']}%` : `৳${Number(c['value']).toLocaleString('en-IN')}`}</TableCell>
+                  <TableCell>{c['minOrderValue'] ? `৳${Number(c['minOrderValue']).toLocaleString('en-IN')}` : '—'}</TableCell>
                   <TableCell>{(c as any)._count?.usages ?? c['usedCount']}{c['maxUses'] ? ` / ${c['maxUses']}` : ''}</TableCell>
                   <TableCell>{(c['maxUsesPerCustomer'] as number | null) ?? '—'}</TableCell>
                   <TableCell><Badge className={c['isActive'] ? 'bg-green-500' : ''}>{c['isActive'] ? 'Active' : 'Inactive'}</Badge></TableCell>
@@ -137,7 +139,10 @@ export function Coupons() {
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
-              )) : <TableRow><TableCell colSpan={8} className='text-center py-8 text-muted-foreground'>No coupons yet</TableCell></TableRow>}
+              )) : <TableRow><TableCell colSpan={8} className='text-center py-6 text-muted-foreground'>
+                  <p className='text-sm'>No coupons yet.</p>
+                  <Button variant='outline' size='sm' className='mt-2 h-8 text-xs' onClick={() => { resetForm(); setEditing(null); setOpen(true) }}>Add coupon</Button>
+                </TableCell></TableRow>}
             </TableBody>
           </Table>
         </CardContent></Card>
@@ -154,7 +159,7 @@ export function Coupons() {
         <DialogContent className='max-w-lg'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Coupon' : 'New Coupon'}</DialogTitle></DialogHeader>
           <div className='space-y-3 py-2'>
-            <div><Label>Code</Label><Input value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder='SUMMER2026' /></div>
+            <div><Label>Code</Label><Input aria-invalid={!form.code} value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder='SUMMER2026' /></div>
             <div className='grid grid-cols-2 gap-3'>
               <div>
                 <Label>Type</Label>
@@ -192,7 +197,7 @@ export function Coupons() {
               maxUses: form.maxUses ? parseInt(form.maxUses) : undefined,
               maxUsesPerCustomer: form.maxUsesPerCustomer ? parseInt(form.maxUsesPerCustomer) : undefined,
               percentageCap: form.percentageCap ? parseFloat(form.percentageCap) : undefined,
-            })} disabled={!form.code || !form.value || saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save'}</Button>
+            })} disabled={!form.code || !(parseFloat(form.value) > 0) || (form.type === 'percentage' && parseFloat(form.value) > 100) || saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

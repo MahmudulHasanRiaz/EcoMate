@@ -442,6 +442,14 @@ pub fn compute_pnl(
     r.operating_profit = tbc - r.opex;
     r.net_profit = tbc - r.opex;
 
+    // Booked count/amount share ONE in-range predicate. Callers
+    // differ: pnl passes fetch_booked (already range-bound) while
+    // sales passes ALL orders — counting booked.len() made the
+    // strip say "Booked 34" beside "Booked Orders 0" in range.
+    let booked_in_range = booked
+        .iter()
+        .filter(|(at, _)| *at >= start_ms && *at <= end_ms)
+        .count();
     r.lenses_booked = booked
         .iter()
         .filter(|(at, _)| *at >= start_ms && *at <= end_ms)
@@ -502,16 +510,16 @@ pub fn compute_pnl(
         "shippingRefundInferences": inferences,
     });
     r.strip = json!({
-        "bookedOrders": booked.len(),
+        "bookedOrders": booked_in_range,
         "bookedAmount": number(r.lenses_booked),
         "recognised": r.recognised_orders,
         "inFulfilment": in_fulfilment,
         "delivered": delivered_in_range,
         "notYetRecognised": not_yet,
-        "recognitionRate": if booked.is_empty() {
+        "recognitionRate": if booked_in_range == 0 {
             Value::Null
         } else {
-            number(Decimal::from(r.recognised_orders) / Decimal::from(booked.len() as i64))
+            number(Decimal::from(r.recognised_orders) / Decimal::from(booked_in_range as i64))
         },
         "dateSourceMix": {"timeline": date_timeline, "dispatch": date_dispatch},
         "undatedDeliveries": undated,

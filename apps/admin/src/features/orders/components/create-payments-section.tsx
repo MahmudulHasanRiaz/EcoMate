@@ -95,14 +95,14 @@ export function CreatePaymentsSection({
   }
 
   return (
-    <div className="p-3.5 bg-muted/40 rounded-lg border border-border/60 space-y-3">
+    <div className="p-3.5 bg-muted/40 rounded-[4px] border border-border/60 space-y-3">
       <p className="text-xs text-muted-foreground leading-relaxed">
         Collected now — one row per method. Recorded after the order is created.
       </p>
       {rows.map((r, i) => {
         const needsTxn = rowTxnRequired(r.gatewayCode)
         return (
-        <div key={i} className="rounded-lg border border-border/60 bg-background p-3 space-y-2.5">
+        <div key={i} className="rounded-[4px] border border-border/60 bg-background p-3 space-y-2.5">
           <div>
             <Label className="text-xs font-medium text-muted-foreground mb-1 block">Amount (৳) *</Label>
             <Input
@@ -176,7 +176,7 @@ export function CreatePaymentsSection({
       )}
 
       {creditBalance > 0 && (
-        <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-3 space-y-2">
+        <div className="rounded-[4px] border border-violet-500/30 bg-violet-500/5 p-3 space-y-2">
           <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
             <input
               type="checkbox"

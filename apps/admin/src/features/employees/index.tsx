@@ -120,7 +120,13 @@ export function Employees() {
     setEditOpen(true)
   }
 
-  const listData = data?.data || []
+  // Shadow/synthetic employees are internal test rows — out of the live list.
+  const listData = (data?.data || []).filter(
+    (e) =>
+      !/shadow|synthetic|synth/i.test(
+        `${e.employeeId} ${e.betterAuthUser?.name ?? ''} ${e.betterAuthUser?.email ?? ''}`,
+      ),
+  )
   const totalPages = data?.meta?.totalPages || 1
 
   return (

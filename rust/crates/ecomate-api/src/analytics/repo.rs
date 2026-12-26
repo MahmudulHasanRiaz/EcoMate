@@ -224,11 +224,14 @@ pub async fn traffic_sources(
 }
 
 /// Resolve configured status names to ids once per call.
+/// OrderStatus.id is TEXT in DDL (only tenant_id is uuid):
+/// decoding as Uuid silently dropped every id, so pending-orders
+/// returned [] while the pipeline tile counted the same orders.
 pub async fn status_ids_by_names(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     names: &[&str],
-) -> Result<Vec<Uuid>, ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
     let rows = sqlx::query(
         "SELECT s.id FROM \"OrderStatus\" s WHERE s.tenant_id = $1::uuid AND s.name = ANY($2)",
@@ -239,7 +242,7 @@ pub async fn status_ids_by_names(
     .await?;
     Ok(rows
         .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("id").ok())
+        .filter_map(|r| r.try_get::<String, _>("id").ok())
         .collect())
 }
 
@@ -329,7 +332,7 @@ pub async fn dashboard_stats(
 
 fn order_tile(r: &sqlx::postgres::PgRow) -> Value {
     json!({
-        "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+        "id": r.try_get::<String, _>("id").unwrap_or_default(),
         "displayId": r.try_get::<Option<String>, _>("displayId").ok().flatten(),
         "total": number(dec(r, "total")),
         "status": r.try_get::<String, _>("statusName").unwrap_or_default(),
@@ -419,7 +422,7 @@ pub async fn dashboard_analytics(
 pub async fn pending_orders(
     conn: &mut PgConnection,
     tenant_id: Uuid,
-    status_ids: &[Uuid],
+    status_ids: &[String],
     start: Option<i64>,
     end: Option<i64>,
 ) -> Result<Vec<Value>, ApiError> {
@@ -433,6 +436,7 @@ pub async fn pending_orders(
          FROM \"Order\" o JOIN \"OrderStatus\" s \
          ON s.id = o.\"statusId\" AND s.tenant_id = $1::uuid \
          WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
+         AND o.kind::text = 'SALE' \
          AND o.\"statusId\" = ANY($2) {} \
          ORDER BY o.\"createdAt\" DESC, o.id DESC LIMIT 20",
         range("o", "createdAt", 3)
@@ -448,7 +452,7 @@ pub async fn pending_orders(
         .map(|r| {
             let get = |c: &str| r.try_get::<Option<String>, _>(c).ok().flatten();
             json!({
-                "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
                 "displayId": get("displayId"),
                 "total": number(dec(r, "total")),
                 "status": r.try_get::<String, _>("statusName").unwrap_or_default(),
@@ -493,7 +497,7 @@ pub async fn low_stock(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Value
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_else(|| json!([]));
             json!({
-                "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
                 "name": r.try_get::<String, _>("name").unwrap_or_default(),
                 "slug": r.try_get::<Option<String>, _>("slug").ok().flatten(),
                 "sku": r.try_get::<Option<String>, _>("sku").ok().flatten(),
@@ -536,7 +540,7 @@ pub async fn top_products(
         .iter()
         .map(|r| {
             json!({
-                "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
                 "name": r.try_get::<String, _>("name").unwrap_or_default(),
                 "image": r.try_get::<String, _>("image").unwrap_or_default(),
                 "quantity": r.try_get::<i32, _>("quantity").unwrap_or(0),
@@ -570,10 +574,11 @@ pub async fn status_distribution(
             .bind(tenant_id)
             .fetch_all(&mut *conn)
             .await?;
-    let name_of = |id: Uuid| {
+    // OrderStatus.id / Order.statusId are TEXT in DDL.
+    let name_of = |id: String| {
         statuses
             .iter()
-            .find(|s| s.try_get::<Uuid, _>("id").ok() == Some(id))
+            .find(|s| s.try_get::<String, _>("id").ok().as_deref() == Some(id.as_str()))
             .and_then(|s| s.try_get::<String, _>("name").ok())
             .unwrap_or_else(|| "Unknown".to_string())
     };
@@ -581,7 +586,7 @@ pub async fn status_distribution(
         .iter()
         .map(|g| {
             json!({
-                "status": g.try_get::<Uuid, _>("statusId").map(name_of).unwrap_or_else(|_| "Unknown".into()),
+                "status": g.try_get::<String, _>("statusId").map(name_of).unwrap_or_else(|_| "Unknown".into()),
                 "count": g.try_get::<i32, _>("_count").unwrap_or(0),
                 "totalAmount": number(dec(g, "sumTotal")),
             })
@@ -650,7 +655,7 @@ pub async fn new_customers(
                 .unwrap_or_default();
             let (first, last) = ecomate_domain::analytics::split_customer_name(&name);
             json!({
-                "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
                 "firstName": first,
                 "lastName": last,
                 "email": r.try_get::<Option<String>, _>("email").ok().flatten(),

@@ -137,7 +137,7 @@ export function UsersTable({
                   colSpan={columns.length}
                   className='h-24 text-center'
                 >
-                  No results.
+                  No users match this filter.
                 </TableCell>
               </TableRow>
             )}

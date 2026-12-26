@@ -54,19 +54,19 @@ export function Suppliers() {
   const createMut = useMutation({
     mutationFn: suppliersApi.create,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['suppliers'] }); setShowCreate(false); setForm({ name: '', slug: '', contactPerson: '', email: '', phone: '', address: '', city: '', country: 'Bangladesh', taxId: '', paymentTerms: '', notes: '', isActive: true }); toast.success('Created') },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error('Error' + '. Please try again.'),
   })
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => suppliersApi.update(id, data),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['suppliers'] }); setEditing(null); toast.success('Updated') },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error'),
+    onError: (e: any) => toast.error('Error' + '. Please try again.'),
   })
 
   const deleteMut = useMutation({
     mutationFn: suppliersApi.delete,
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['suppliers'] }); setDeleteTarget(null); toast.success('Deleted') },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete supplier'),
+    onError: (e: any) => toast.error('Failed to delete supplier' + '. Please try again.'),
   })
 
   const paymentMut = useMutation({
@@ -77,7 +77,7 @@ export function Suppliers() {
       setPaymentForm({ amount: '', paymentMethod: '', accountId: '', reference: '', paidAt: dhakaTodayString(), notes: '' })
       toast.success('Payment recorded')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error recording payment'),
+    onError: (e: any) => toast.error('Error recording payment' + '. Please try again.'),
   })
 
   const openEdit = (supplier: SupplierResponse) => {
@@ -108,7 +108,7 @@ export function Suppliers() {
         </div>
 
         {isError && !!suppliers && (
-          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <div className='flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
             <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>
@@ -137,7 +137,10 @@ export function Suppliers() {
                 <TableBody>
                   {allSuppliers.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className='text-center py-12 text-muted-foreground'>No suppliers found</TableCell>
+                      <TableCell colSpan={7} className='text-center py-6 text-muted-foreground'>
+                        <p className='text-sm'>No suppliers yet.</p>
+                        <Button variant='outline' size='sm' className='mt-2 h-8 text-xs' onClick={() => setShowCreate(true)}>Add supplier</Button>
+                      </TableCell>
                     </TableRow>
                   ) : (
                     allSuppliers.map((supplier: SupplierResponse) => (
@@ -252,7 +255,7 @@ export function Suppliers() {
             <div className='grid gap-2'>
               <Label>Notes</Label>
               <textarea
-                className='flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+                className='flex min-h-[80px] w-full rounded-[4px] border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
                 value={form.notes}
                 onChange={e => setForm(f => ({ ...f, notes: e.target.value }))}
                 placeholder='Additional notes...'
@@ -320,7 +323,7 @@ export function Suppliers() {
             <div className='grid gap-2'>
               <Label>Notes</Label>
               <textarea
-                className='flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+                className='flex min-h-[60px] w-full rounded-[4px] border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
                 value={paymentForm.notes}
                 onChange={e => setPaymentForm(f => ({ ...f, notes: e.target.value }))}
                 placeholder='Optional notes...'
@@ -374,7 +377,7 @@ export function Suppliers() {
           <div className='space-y-3 py-2 max-h-[50vh] overflow-y-auto'>
             {viewingPayments?.payments && viewingPayments.payments.length > 0 ? (
               viewingPayments.payments.map((pmt: SupplierPaymentResponse) => (
-                <div key={pmt.id} className='rounded-lg border p-3 space-y-1'>
+                <div key={pmt.id} className='rounded-[4px] border p-3 space-y-1'>
                   <div className='flex items-center justify-between'>
                     <span className='font-semibold text-green-600'>+৳{fmt(pmt.amount)}</span>
                     <Badge variant='outline' className='text-xs'>{pmt.paymentMethod || 'N/A'}</Badge>

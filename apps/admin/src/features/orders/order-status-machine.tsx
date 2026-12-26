@@ -53,7 +53,7 @@ export function OrderStatusMachine({ currentStatusName, statusList, allowedNextI
   const svgH = PADDING * 2 + (Math.max(...layout.map((n) => n.row)) + 1) * (NODE_H + ROW_GAP)
 
   return (
-    <div className='w-full overflow-auto rounded-md border bg-card p-4'>
+    <div className='w-full overflow-auto rounded-[4px] border bg-card p-4'>
       <svg width={svgW} height={svgH} className='min-w-full'>
         <defs>
           {layout.map((node) => (

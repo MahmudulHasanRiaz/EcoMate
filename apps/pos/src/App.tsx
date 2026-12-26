@@ -97,7 +97,13 @@ function PosApp() {
     setPage('login')
   }
 
-  const showGateScreen = signedIn && (gate === 'checking' || gate === 'error')
+  // Session restore is part of the gate: rendering LoginPage while
+  // useSession() is pending flashed a fresh login (then a blank tab)
+  // at staff who already hold an admin session on this origin — the
+  // BA cookie is the SSO handoff, it just had not resolved yet
+  // (audit 2026-12-26). Loader until the session is known either way.
+  const showGateScreen =
+    sessionPending || (signedIn && (gate === 'checking' || gate === 'error'))
 
   return (
     <>
@@ -105,7 +111,7 @@ function PosApp() {
       <LanguageSwitch />
       {showGateScreen ? (
         <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-950 p-6 text-center text-white">
-          {gate === 'checking' ? (
+          {sessionPending || gate === 'checking' ? (
             <>
               <EcoMateLoader size="lg" />
               <p className="text-sm text-slate-300">Checking POS access…</p>

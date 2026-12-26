@@ -79,7 +79,7 @@ export function ProductAvailability() {
     {
       accessorKey: 'kind',
       header: 'Type',
-      cell: ({ row }) => <Badge className="rounded-[2px]" variant='outline'>{row.original.kind}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant='outline'>{{ NATIVE: 'Own storefront', WOOCOMMERCE: 'WooCommerce', SHOPIFY: 'Shopify', CUSTOM: 'Custom store' }[row.original.kind] ?? row.original.kind}</Badge>,
     },
     {
       id: 'source',
@@ -237,7 +237,10 @@ export function ProductAvailability() {
                   </button>
                 ))}
                 {!searching && (products?.data ?? []).length === 0 && (
-                  <div className='p-3 text-sm text-muted-foreground'>No products found.</div>
+                  <div className='p-3 text-sm text-muted-foreground'>
+                    No products match your search.{' '}
+                    <button type='button' className='font-medium text-primary underline' onClick={() => setSearch('')}>Clear search</button>
+                  </div>
                 )}
               </div>
             )}
@@ -295,8 +298,9 @@ export function ProductAvailability() {
                       ))
                     ) : (
                       <TableRow>
-                        <TableCell colSpan={7} className='h-24 text-center text-muted-foreground'>
-                          No stores yet.
+                        <TableCell colSpan={7} className='py-6 text-center text-muted-foreground'>
+                          <p className='text-sm'>No stores yet — connect a store to control where this product is available.</p>
+                          <a href='/admin/op/channels/website' className='mt-1 inline-block text-sm font-medium text-primary underline'>Connect a store</a>
                         </TableCell>
                       </TableRow>
                     )}

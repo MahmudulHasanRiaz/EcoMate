@@ -175,22 +175,22 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
               {/* Summary & Cost */}
               <TabsContent value="summary" className="space-y-4 pt-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                  <div className="rounded-lg border bg-card p-3">
+                  <div className="rounded-[4px] border bg-card p-3">
                     <div className="text-xs font-medium text-muted-foreground">Available</div>
                     <div className="text-xl font-bold mt-1">{available === null ? '∞' : available}</div>
                   </div>
-                  <div className="rounded-lg border bg-card p-3">
+                  <div className="rounded-[4px] border bg-card p-3">
                     <div className="text-xs font-medium text-muted-foreground">Reserved</div>
                     <div className="text-xl font-bold mt-1 text-orange-600">{reserved}</div>
                   </div>
-                  <div className="rounded-lg border bg-card p-3">
+                  <div className="rounded-[4px] border bg-card p-3">
                     <div className="text-xs font-medium text-muted-foreground">Total On Hand</div>
                     <div className="text-xl font-bold mt-1">{onHand}</div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="rounded-lg border bg-card p-4 space-y-2">
+                  <div className="rounded-[4px] border bg-card p-4 space-y-2">
                     <h4 className="text-sm font-semibold flex items-center gap-2"><DollarSign className="h-4 w-4" /> Cost Information</h4>
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">Unit Cost (Avg)</span>
@@ -201,7 +201,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                       <span className="font-medium">{cost != null ? `৳${(onHand * Number(cost)).toLocaleString()}` : '—'}</span>
                     </div>
                   </div>
-                  <div className="rounded-lg border bg-card p-4 space-y-2">
+                  <div className="rounded-[4px] border bg-card p-4 space-y-2">
                     <h4 className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> Health & Rules</h4>
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">Low Stock Threshold</span>
@@ -220,7 +220,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
               {/* Locations / Lots */}
               {imEnabled && (
               <TabsContent value="locations" className="space-y-4 pt-4">
-                <div className="rounded-md border bg-card">
+                <div className="rounded-[4px] border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -288,7 +288,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                   </Select>
                 </div>
                 
-                <div className="rounded-md border bg-card">
+                <div className="rounded-[4px] border bg-card">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -374,12 +374,12 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                     <EcoMateLoader size="md" />
                   </div>
                 ) : reservationsError ? (
-                  <div className="rounded-md border bg-card p-8 text-center">
+                  <div className="rounded-[4px] border bg-card p-8 text-center">
                     <p className="text-sm text-destructive mb-2">Failed to load reservations.</p>
                     <Button variant="outline" size="sm" onClick={() => refetchReservations()}>Retry</Button>
                   </div>
                 ) : reservations.length > 0 ? (
-                  <div className="rounded-md border bg-card">
+                  <div className="rounded-[4px] border bg-card">
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -411,7 +411,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                     </Table>
                   </div>
                 ) : (
-                  <div className="rounded-md border bg-card p-8 text-center">
+                  <div className="rounded-[4px] border bg-card p-8 text-center">
                     <p className="text-sm text-muted-foreground">No pending reservations or allocations for this item.</p>
                   </div>
                 )}

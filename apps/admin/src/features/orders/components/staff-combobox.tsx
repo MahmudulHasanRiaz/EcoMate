@@ -89,7 +89,7 @@ export function StaffCombobox({
           variant='outline'
           role='combobox'
           className={cn(
-            'w-full justify-between shadow-sm bg-background/50 font-normal h-8 text-sm border border-input rounded-md px-3',
+            'w-full justify-between shadow-sm bg-background/50 font-normal h-8 text-sm border border-input rounded-[4px] px-3',
             disabled && 'opacity-50 cursor-not-allowed'
           )}
           disabled={disabled}

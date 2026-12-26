@@ -48,8 +48,8 @@ export function productsColumns(
       cell: ({ row }) => {
         const img = Array.isArray(row.original.images) ? row.original.images[0] : null
         return img
-          ? <SafeImage src={imgUrl(img)} alt='' className='w-9.5 h-9.5 rounded-lg border border-border/70 object-cover shadow-2xs shrink-0' thumbWidth={40} thumbHeight={40} />
-          : <div className='w-9.5 h-9.5 rounded-lg border border-border/70 bg-muted/40 dark:bg-muted/20 flex items-center justify-center shadow-2xs shrink-0'><Package className='h-4 w-4 text-muted-foreground/60' /></div>
+          ? <SafeImage src={imgUrl(img)} alt='' className='w-9.5 h-9.5 rounded-[4px] border border-border/70 object-cover shadow-2xs shrink-0' thumbWidth={40} thumbHeight={40} />
+          : <div className='w-9.5 h-9.5 rounded-[4px] border border-border/70 bg-muted/40 dark:bg-muted/20 flex items-center justify-center shadow-2xs shrink-0'><Package className='h-4 w-4 text-muted-foreground/60' /></div>
       },
       enableSorting: false,
     },
@@ -96,7 +96,7 @@ export function productsColumns(
       id: 'type',
       header: 'Type',
       accessorFn: (row) => row.type,
-      cell: ({ getValue }) => <Badge variant='outline' className='capitalize text-xs rounded-md border-border/70 shadow-2xs font-medium bg-muted/20'>{getValue<string>()}</Badge>,
+      cell: ({ getValue }) => <Badge variant='outline' className='capitalize text-xs rounded-[4px] border-border/70 shadow-2xs font-medium bg-muted/20'>{getValue<string>()}</Badge>,
     },
     {
       id: 'price',
@@ -138,19 +138,21 @@ export function productsColumns(
       accessorFn: (row) => row.type === 'variable' ? row.variants.reduce((s, v) => s + v.managedStockQuantity, 0) : row.managedStockQuantity,
       cell: ({ row, getValue }) => {
         if (imEnabled && row.original.availabilityMode === 'INVENTORY_CONTROLLED') {
-          return <Badge variant="secondary" className="text-xs rounded-md font-medium">PI Controlled</Badge>
+          return <Badge variant="secondary" className="text-xs rounded-[4px] font-medium">Inventory controlled</Badge>
         }
         const s = getValue<number>()
         const stockStatus = row.original.seoMeta?.stockStatus as string | undefined
         const showNumeric = row.original.type === 'variable' || row.original.manageStock
-        const label = showNumeric ? `${s}` : stockStatus === 'instock' ? 'In Stock' : 'Out of Stock'
+        // Unmanaged stock defaults to available ("always in stock"):
+        // only an explicit outofstock/onbackorder status may say Out.
+        const label = showNumeric ? `${s}` : stockStatus === 'outofstock' ? 'Out of Stock' : stockStatus === 'onbackorder' ? 'On Backorder' : 'In Stock'
         const variant = showNumeric
           ? s <= 0 ? 'destructive' : s <= (row.original.lowStockQty || 5) ? 'default' : 'outline'
-          : stockStatus === 'instock' ? 'outline' : 'destructive'
+          : stockStatus === 'outofstock' ? 'destructive' : 'outline'
         return (
           <Badge
             variant={variant as 'destructive' | 'default' | 'outline'}
-            className={`text-xs rounded-md font-semibold font-mono ${
+            className={`text-xs rounded-[4px] font-semibold font-mono ${
               variant === 'outline' ? 'border-border/70 bg-muted/20 text-foreground' : ''
             }`}
           >
@@ -181,26 +183,26 @@ export function productsColumns(
       header: '',
       cell: ({ row }) => (
         <div className='flex gap-1 justify-end items-center'>
-          <Button variant='ghost' size='icon' className='h-8 w-8 rounded-lg hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onEdit(row.original)} title='Edit product'>
+          <Button variant='ghost' size='icon' className='h-8 w-8 rounded-[4px] hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onEdit(row.original)} title='Edit product'>
             <Pencil className='h-3.5 w-3.5 text-muted-foreground hover:text-foreground' />
           </Button>
           {row.original.status === 'draft'
             ? onPublish && (
-              <Button variant='ghost' size='sm' className='h-8 text-xs rounded-lg text-primary hover:bg-primary/10' onClick={() => onPublish(row.original)} title='Publish draft'>
+              <Button variant='ghost' size='sm' className='h-8 text-xs rounded-[4px] text-primary hover:bg-primary/10' onClick={() => onPublish(row.original)} title='Publish draft'>
                 <Rocket className='h-3.5 w-3.5 mr-1 text-primary' /> Publish
               </Button>
             )
             : onDuplicate && (
-              <Button variant='ghost' size='icon' className='h-8 w-8 rounded-lg hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onDuplicate(row.original)} title='Duplicate product'>
+              <Button variant='ghost' size='icon' className='h-8 w-8 rounded-[4px] hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onDuplicate(row.original)} title='Duplicate product'>
                 <Copy className='h-3.5 w-3.5 text-muted-foreground hover:text-foreground' />
               </Button>
             )}
           {row.original.status !== 'draft' && onPush && (
-            <Button variant='ghost' size='icon' className='h-8 w-8 rounded-lg hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onPush(row.original)} title='Push to store'>
+            <Button variant='ghost' size='icon' className='h-8 w-8 rounded-[4px] hover:bg-muted/60 dark:hover:bg-muted/30' onClick={() => onPush(row.original)} title='Push to store'>
               <Send className='h-3.5 w-3.5 text-muted-foreground hover:text-foreground' />
             </Button>
           )}
-          <Button variant='ghost' size='icon' className='h-8 w-8 rounded-lg hover:bg-destructive/10 text-destructive' onClick={() => onDelete(row.original)} title='Delete product'>
+          <Button variant='ghost' size='icon' className='h-8 w-8 rounded-[4px] hover:bg-destructive/10 text-destructive' onClick={() => onDelete(row.original)} title='Delete product'>
             <Trash2 className='h-3.5 w-3.5' />
           </Button>
         </div>

@@ -49,7 +49,7 @@ function MarketingAdAccountsPage() {
   }
   const perPage = 10
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['marketing-ad-accounts', page, showDisconnected],
     queryFn: () =>
       marketingApi.adAccounts.list({ page, perPage, includeDisconnected: showDisconnected }).then(r => r.data),
@@ -180,7 +180,13 @@ function MarketingAdAccountsPage() {
                 </TableHeader>
                 <TableBody>
                   {isLoading && <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">Loading…</TableCell></TableRow>}
-                  {!isLoading && accounts.length === 0 && (
+                  {isError && !data && (
+                    <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
+                      Could not load ad accounts.{' '}
+                      <button type="button" className="text-primary underline" onClick={() => refetch()}>Retry</button>
+                    </TableCell></TableRow>
+                  )}
+                  {!isLoading && !isError && accounts.length === 0 && (
                     <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
                       {showDisconnected
                         ? 'No ad accounts yet. Add manually or click Discover on a connection.'
@@ -279,7 +285,7 @@ function MarketingAdAccountsPage() {
                 <h3 className="font-medium">Connections ({connections?.length ?? 0})</h3>
                 <div className="mt-2 space-y-2">
                   {(connections ?? []).map((c) => (
-                    <div key={c.id} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                    <div key={c.id} className="flex items-center justify-between gap-2 rounded-[4px] border px-3 py-2 text-sm">
                       <span className="min-w-0">
                         <span className="block truncate">{c.name || c.platform.name}</span>
                         <Badge

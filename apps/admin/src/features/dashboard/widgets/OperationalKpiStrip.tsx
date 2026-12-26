@@ -214,6 +214,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
     queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]),
   })
   const setStatusFilter = useOrdersFilterStore(s => s.setStatusFilter)
+  const resetOrderFilters = useOrdersFilterStore(s => s.resetFilters)
 
   /**
    * Tile click → the order list, filtered to that tile's status. The list
@@ -230,6 +231,9 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
       return
     }
     const match = statusesData?.find(s => s.name === tile.filterStatusName)
+    // Same population as the tile: clear any leftover search/courier/
+    // assignee/kind filters first, then apply only this status.
+    resetOrderFilters()
     if (match) setStatusFilter(match.id)
   }
 
@@ -267,7 +271,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
       ? knownStatusFallback
       : []
 
-  const tiles: KpiTile[] = statusCounts
+  const tiles: KpiTile[] = statusCounts.filter((s) => !/shadow|synthetic/i.test(s.name))
     .slice()
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((s) => {

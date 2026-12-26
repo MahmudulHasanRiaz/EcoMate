@@ -8,6 +8,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageInfo } from '@/components/page-info'
+import { QueryError } from '@/components/query-error'
 import { useDispatchList, useDispatchMutations, useDispatchSync } from './hooks'
 import { DispatchMetrics } from './dispatch-metrics'
 import { DispatchTable } from './dispatch-table'
@@ -45,7 +46,7 @@ export function DispatchPage() {
     null,
   )
 
-  const { data, isLoading } = useDispatchList({
+  const { data, isLoading, isError, refetch } = useDispatchList({
     page: pagination.pageIndex + 1,
     perPage: pagination.pageSize,
     search: debouncedSearch || undefined,
@@ -93,6 +94,9 @@ export function DispatchPage() {
           </Button>
         </div>
 
+        {isError && !data && (
+          <QueryError message='Could not load dispatches. Please try again.' onRetry={() => refetch()} />
+        )}
         <DispatchMetrics
           params={filterParams}
           filtered={activeFilterCount > 0 || !!debouncedSearch}

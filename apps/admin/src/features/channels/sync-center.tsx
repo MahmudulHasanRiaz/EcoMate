@@ -72,9 +72,9 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
   const [runPage,setRunPage]=useState(1)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [syncAllScope, setSyncAllScope] = useState<'PRODUCT' | 'ORDERS'>('PRODUCT')
-  const { data: runs, refetch } = useSyncRuns()
+  const { data: runs, refetch, isError: runsError } = useSyncRuns()
   const { data: stores } = useStores()
-  const { data: issues } = useSyncIssues('OPEN')
+  const { data: issues, isError: issuesError, refetch: refetchIssues } = useSyncIssues('OPEN')
   const { data: overrides } = useSyncOverrides()
   const dedupedIssues = (() => {
     const seen = new Map<string, SyncIssueResponse>()
@@ -146,6 +146,12 @@ export function SyncCenter({ embedded = false, initialTab = 'history' }: { embed
             <TabsTrigger className="rounded-[2px]" value="audit">Audit</TabsTrigger>
           </TabsList>
 
+          {(runsError || issuesError) && (
+            <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-[4px] border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              <span>Could not load sync data — counts below may be incomplete.</span>
+              <Button variant="outline" size="sm" className="h-8 rounded-[4px]" onClick={() => { void refetch(); void refetchIssues() }}>Retry</Button>
+            </div>
+          )}
           <TabsContent value="overview">
             <div className="grid gap-4 md:grid-cols-3">
               <Card className="rounded-[4px] shadow-none">

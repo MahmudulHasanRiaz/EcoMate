@@ -248,6 +248,11 @@ export function FeedsPage() {
           const feed = feeds.find((f) => f.platform === platform);
           const feedUrl = feed ? getFeedUrl(feed.secureToken, feed.platform) : null;
           const included = platformIncluded(platform);
+          // Disabled (or not in plan) = fully inert: URL/Copy/token/
+          // config/Preview/Regenerate do nothing until re-enabled.
+          // Only the Active switch stays live (turning it back on,
+          // or off when not included, must remain possible).
+          const inert = !feed?.isActive || !included;
 
           if (!feed && !included) return null;
 
@@ -300,7 +305,7 @@ export function FeedsPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 truncate rounded bg-muted p-2 text-xs font-mono">
+                  <code className={cn('flex-1 truncate rounded bg-muted p-2 text-xs font-mono', inert && 'opacity-50 select-none')}>
                     {showTokens[feed.platform]
                       ? feedUrl
                       : feedUrl?.replace(feed.secureToken, '\u2022\u2022\u2022\u2022' + feed.secureToken.slice(-8))}
@@ -308,6 +313,7 @@ export function FeedsPage() {
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={inert}
                     onClick={() => copyUrl(feed.secureToken, feed.platform)}
                   >
                     <Copy className="h-3 w-3 mr-1" />
@@ -316,6 +322,7 @@ export function FeedsPage() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    disabled={inert}
                     onClick={() =>
                       setShowTokens((s) => ({ ...s, [feed.platform]: !s[feed.platform] }))
                     }
@@ -327,15 +334,25 @@ export function FeedsPage() {
                       <Eye className="h-3 w-3" />
                     )}
                   </Button>
-                  <a
-                    href={feedUrl!}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 rounded p-1.5 hover:bg-muted"
-                    title="Open feed"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
+                  {inert ? (
+                    <span
+                      aria-disabled="true"
+                      className="shrink-0 rounded p-1.5 opacity-40"
+                      title="Open feed"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </span>
+                  ) : (
+                    <a
+                      href={feedUrl!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 rounded p-1.5 hover:bg-muted"
+                      title="Open feed"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -346,6 +363,7 @@ export function FeedsPage() {
                     variant="ghost"
                     size="sm"
                     className="text-xs ml-2"
+                    disabled={inert}
                     onClick={() =>
                       setExpandedPlatform(
                         expandedPlatform === feed.platform ? null : feed.platform,
@@ -358,9 +376,10 @@ export function FeedsPage() {
 
                 <div className="flex items-center justify-between pt-2 border-t flex-wrap gap-2">
                   <div className="flex gap-4 items-center flex-wrap">
-                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <label className={cn('flex items-center gap-2 text-sm', inert ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
                       <input
                         type="checkbox"
+                        disabled={inert}
                         checked={feed.excludeOutOfStock}
                         onChange={(e) =>
                           updateMut.mutate({ id: feed.id, excludeOutOfStock: e.target.checked })
@@ -373,6 +392,7 @@ export function FeedsPage() {
                       <Label className="text-xs whitespace-nowrap">Min Price:</Label>
                       <Input
                         type="number"
+                        disabled={inert}
                         className="w-20 h-7 text-xs"
                         placeholder="0"
                         defaultValue={feed.minPriceFilter ?? ''}
@@ -391,6 +411,7 @@ export function FeedsPage() {
                           <Button
                             variant="outline"
                             role="combobox"
+                            disabled={inert}
                             className="w-52 h-7 justify-between text-xs font-normal"
                           >
                             {feed.googleProductCategory
@@ -439,7 +460,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!included}
+                      disabled={inert}
                       onClick={() => setPreviewFeedId(feed.id)}
                     >
                       <FileText className="h-3 w-3 mr-1" />
@@ -448,7 +469,7 @@ export function FeedsPage() {
                     <Button
                       size="sm"
                       variant="destructive"
-                      disabled={!included}
+                      disabled={inert}
                       onClick={() => setConfirmRegen(feed.id)}
                     >
                       <RefreshCw className="h-3 w-3 mr-1" />

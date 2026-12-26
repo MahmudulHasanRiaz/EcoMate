@@ -32,7 +32,7 @@ export function HoldModal({ orderId, onClose, onSubmit, isSubmitting }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 bg-black/60 backdrop-blur-xs" onClick={onClose}>
       <div
-        className="w-full max-w-lg rounded-md border bg-white p-4 shadow-2xl dark:bg-zinc-900 dark:border-zinc-800 transition-all"
+        className="w-full max-w-lg rounded-[4px] border bg-white p-4 shadow-2xl dark:bg-zinc-900 dark:border-zinc-800 transition-all"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between border-b pb-2.5 dark:border-zinc-800">

@@ -164,7 +164,7 @@ function TemplateRow({
 }
 
 function BalanceStrip() {
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['sms-balance'],
     queryFn: smsApi.balance,
     staleTime: 30_000,
@@ -177,8 +177,16 @@ function BalanceStrip() {
   }
   if (isError || !data || data.balance === null) {
     return (
-      <p className="text-xs text-muted-foreground">
-        SMS balance is unavailable right now.
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        SMS balance could not be loaded.
+        <button
+          type="button"
+          className="font-medium text-primary hover:underline disabled:opacity-50"
+          disabled={isFetching}
+          onClick={() => void refetch()}
+        >
+          Retry
+        </button>
       </p>
     )
   }

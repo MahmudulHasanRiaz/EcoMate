@@ -85,13 +85,22 @@ function formatDate(value?: string | null): string {
   }).format(date)
 }
 
+/** Active longer than this with no completion = stale/stuck (audit: "Running 7%" for days). */
+const STALE_AFTER_MS = 30 * 60 * 1000
+
+function isStaleBackup(backup: TenantBackup, now: number): boolean {
+  if (!isActiveBackup(backup)) return false
+  const started = new Date(backup.createdAt).getTime()
+  return Number.isFinite(started) && now - started > STALE_AFTER_MS
+}
+
 function scopeLabel(scope: string): string {
   if (scope === 'db_only') return 'Database only'
   if (scope === 'db_files') return 'Database + files'
   return scope
 }
 
-function statusBadge(status: string) {
+function statusBadge(status: string, stale = false) {
   const normalized = status.toLowerCase()
   const variant =
     normalized === 'completed'
@@ -103,10 +112,12 @@ function statusBadge(status: string) {
           : normalized === 'pending'
             ? 'warning'
             : 'muted'
-  const label = normalized
-    ? normalized.charAt(0).toUpperCase() + normalized.slice(1)
-    : 'Unknown'
-  return <Badge variant={variant}>{label}</Badge>
+  const label = stale
+    ? 'Stale — not progressing'
+    : normalized
+      ? normalized.charAt(0).toUpperCase() + normalized.slice(1)
+      : 'Unknown'
+  return <Badge variant={stale ? 'danger' : variant}>{label}</Badge>
 }
 
 /** Progress arrives as a percent; tolerate a 0–1 fraction too. */
@@ -142,9 +153,12 @@ export function BackupSettings() {
     queryKey: ['tenant-backups'],
     queryFn: tenantBackupApi.list,
     enabled: !featuresLoading && hasBackup,
-    // Poll only while something is in flight; stop once all settle.
+    // Poll only while something is genuinely in flight; a stale row
+    // (stuck for days) must not keep the page polling forever.
     refetchInterval: (query) =>
-      query.state.data?.some(isActiveBackup) ? 3_000 : false,
+      query.state.data?.some((b) => isActiveBackup(b) && !isStaleBackup(b, Date.now()))
+        ? 3_000
+        : false,
   })
 
   const invalidate = () =>
@@ -244,9 +258,6 @@ export function BackupSettings() {
       <div className='flex flex-wrap items-end justify-between gap-3'>
         <div>
           <h2 className='text-2xl font-bold tracking-tight'>Backup</h2>
-          <p className='text-sm text-muted-foreground'>
-            Create, download and restore backups of your store data.
-          </p>
         </div>
         <div className='flex items-center gap-2'>
           <Select
@@ -338,6 +349,7 @@ export function BackupSettings() {
                 const active = isActiveBackup(backup)
                 const completed = status === 'completed'
                 const percent = progressPercent(backup.progress)
+                const stale = isStaleBackup(backup, Date.now())
                 const busy = busyId === backup.id
                 return (
                   <TableRow key={backup.id}>
@@ -364,7 +376,7 @@ export function BackupSettings() {
                     <TableCell>{formatSize(backup.fileSize)}</TableCell>
                     <TableCell className='whitespace-normal'>
                       <div className='flex items-center gap-1.5'>
-                        {statusBadge(backup.status)}
+                        {statusBadge(backup.status, stale)}
                         {backup.locked && (
                           <Lock
                             className='h-3.5 w-3.5 text-muted-foreground'
@@ -372,7 +384,15 @@ export function BackupSettings() {
                           />
                         )}
                       </div>
-                      {active && (
+                      {stale && (
+                        <p className='mt-1 max-w-64 text-xs text-destructive'>
+                          This backup has not progressed since{' '}
+                          {formatDate(backup.createdAt)}. It does not block
+                          sign-in or orders — retry with a new backup, or
+                          delete this one.
+                        </p>
+                      )}
+                      {active && !stale && (
                         <div className='mt-1.5 w-36 space-y-1'>
                           <div
                             className='h-1.5 overflow-hidden rounded-full bg-muted'
@@ -401,6 +421,23 @@ export function BackupSettings() {
                     </TableCell>
                     <TableCell>
                       <div className='flex items-center justify-end gap-0.5'>
+                        {(stale || status === 'failed' || status === 'error') && (
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            className='h-8 px-2 text-xs'
+                            disabled={createMut.isPending}
+                            onClick={() =>
+                              createMut.mutate(
+                                backup.scope === 'db_files'
+                                  ? 'db_files'
+                                  : 'db_only',
+                              )
+                            }
+                          >
+                            Retry backup
+                          </Button>
+                        )}
                         <Button
                           size='sm'
                           variant='ghost'
@@ -420,7 +457,7 @@ export function BackupSettings() {
                           aria-label={
                             backup.locked ? 'Unlock backup' : 'Lock backup'
                           }
-                          disabled={active || busy}
+                          disabled={(active && !stale) || busy}
                           onClick={() =>
                             lockMut.mutate({
                               id: backup.id,
@@ -458,7 +495,7 @@ export function BackupSettings() {
                               : 'Delete'
                           }
                           aria-label='Delete backup'
-                          disabled={active || backup.locked || busy}
+                          disabled={(active && !stale) || backup.locked || busy}
                           onClick={() => setDeleteTarget(backup)}
                         >
                           <Trash2 className='h-4 w-4' />

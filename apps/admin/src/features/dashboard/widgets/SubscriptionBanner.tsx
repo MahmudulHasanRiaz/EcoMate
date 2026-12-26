@@ -40,8 +40,8 @@ export function SubscriptionBanner() {
     <div
       className={
         degraded
-          ? 'mb-4 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100'
-          : 'mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100'
+          ? 'mb-4 flex items-start gap-3 rounded-[4px] border border-red-200 bg-red-50 p-4 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100'
+          : 'mb-4 flex items-start gap-3 rounded-[4px] border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100'
       }
     >
       {degraded ? (

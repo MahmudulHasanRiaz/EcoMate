@@ -121,13 +121,13 @@ describe('KpiCard states', () => {
     await expect.element(getByTestId('kpi-meta-detail')).toMatchTextContent(/Not counted in the total/)
   })
 
-  it('renders unavailable as words — never ৳0', async () => {
-    const { getByText } = await renderWithClient(
+  it('hides an unavailable card entirely — absent = hidden, never ৳0', async () => {
+    const { container, getByText } = await renderWithClient(
       <KpiCard title="Marketing" kpi={{ value: 5000, state: 'unavailable', reason: '2 consumption(s) missing spendDate' }} />,
     )
-    await expect.element(getByText('Unavailable', { exact: true })).toBeInTheDocument()
-    await expect.element(getByText('৳0', { exact: true })).not.toBeInTheDocument()
-    await expect.element(getByText('৳5,000', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Unavailable', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Marketing', { exact: true })).not.toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/৳0|৳5,000/)
   })
 
   it('renders not_applicable as "—", distinct from unavailable', async () => {

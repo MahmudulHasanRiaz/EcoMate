@@ -60,7 +60,7 @@ function StatCard({
             {value}
           </p>
           {sub ? (
-            <p className="mt-1 text-xs text-muted-foreground truncate">{sub}</p>
+            <p className="mt-1 text-xs leading-snug text-muted-foreground" title={sub}>{sub}</p>
           ) : null}
         </div>
         <span className="kpi-icon-badge shrink-0" aria-hidden>

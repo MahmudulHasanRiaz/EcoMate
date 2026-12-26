@@ -364,7 +364,7 @@ export function Discounts() {
         </Button>
       </div>
       {isError && !!discounts && (
-        <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+        <div className='flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
           <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
           <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
         </div>
@@ -482,7 +482,7 @@ export function Discounts() {
               <div className='space-y-3'>
                 <div>
                   <Label>Products</Label>
-                  <div className='border rounded-md p-2 focus-within:ring-2 focus-within:ring-ring'>
+                  <div className='border rounded-[4px] p-2 focus-within:ring-2 focus-within:ring-ring'>
                     {selectedProducts.length > 0 && (
                       <div className='flex flex-wrap gap-1 mb-2'>
                         {selectedProducts.map((p) => (
@@ -501,7 +501,7 @@ export function Discounts() {
                     />
                   </div>
                   {productSearch.trim().length >= 2 && (
-                    <div className='border rounded-md mt-1 max-h-72 overflow-y-auto'>
+                    <div className='border rounded-[4px] mt-1 max-h-72 overflow-y-auto'>
                       <div className='px-3 py-2 bg-muted/40 border-b text-xs text-muted-foreground'>
                         {productSearching
                           ? 'Searching…'
@@ -516,9 +516,9 @@ export function Discounts() {
                         return (
                           <div key={p.id} className='w-full px-3 py-2.5 hover:bg-accent flex items-center gap-3'>
                             {p.images && Array.isArray(p.images) && p.images[0] ? (
-                              <SafeImage src={mediaUrl(p.images[0])} alt='' className='h-11 w-11 rounded-lg border object-cover shrink-0' thumbWidth={48} thumbHeight={48} />
+                              <SafeImage src={mediaUrl(p.images[0])} alt='' className='h-11 w-11 rounded-[4px] border object-cover shrink-0' thumbWidth={48} thumbHeight={48} />
                             ) : (
-                              <div className='h-11 w-11 rounded-lg border bg-muted flex items-center justify-center shrink-0'>
+                              <div className='h-11 w-11 rounded-[4px] border bg-muted flex items-center justify-center shrink-0'>
                                 <Package className='h-5 w-5 text-muted-foreground' />
                               </div>
                             )}

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -22,6 +23,7 @@ import {
   daysLeftLabel,
   formatDate,
   money,
+  groupFeatures,
   prettyFeature,
 } from './lib'
 
@@ -49,6 +51,18 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
     queryFn: getTrialReview,
     staleTime: 60_000,
   })
+
+  // Usage must never sit on "Loading usage…" forever: after 10s show
+  // an honest retry instead of a stuck spinner.
+  const [usageTimedOut, setUsageTimedOut] = useState(false)
+  useEffect(() => {
+    if (!usageQuery.isLoading) {
+      setUsageTimedOut(false)
+      return
+    }
+    const timer = window.setTimeout(() => setUsageTimedOut(true), 10_000)
+    return () => window.clearTimeout(timer)
+  }, [usageQuery.isLoading, usageQuery.fetchStatus])
 
   const snapshot = snapshotQuery.data
   const trustedPostpaid = snapshot?.trustedPostpaid
@@ -264,9 +278,30 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
         </CardHeader>
         <CardContent className='space-y-4'>
           {usageRows.length === 0 ? (
-            <p className='text-sm text-muted-foreground'>
-              {usageQuery.isLoading ? 'Loading usage…' : 'No usage limits on this plan.'}
-            </p>
+            usageQuery.isError || usageTimedOut ? (
+              <div className='flex flex-wrap items-center gap-3'>
+                <p className='text-sm text-muted-foreground'>
+                  Usage could not be loaded.
+                </p>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={usageQuery.isFetching}
+                  onClick={() => {
+                    setUsageTimedOut(false)
+                    void usageQuery.refetch()
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <p className='text-sm text-muted-foreground'>
+                {usageQuery.isLoading
+                  ? 'Loading usage…'
+                  : 'No usage limits on this plan.'}
+              </p>
+            )
           ) : (
             usageRows.map((row) => (
               <div key={row.key} className='space-y-1.5'>
@@ -339,20 +374,31 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
             <p className='text-sm text-muted-foreground'>
               No features are enabled for this workspace.
             </p>
+          ) : hasWildcard ? (
+            <Badge className='gap-1'>
+              <CheckCircle2 className='h-3 w-3' />
+              All features
+            </Badge>
           ) : (
-            <div className='flex flex-wrap gap-2'>
-              {features.map((feature) =>
-                feature === '*' ? (
-                  <Badge key={feature} className='gap-1'>
-                    <CheckCircle2 className='h-3 w-3' />
-                    All features
-                  </Badge>
-                ) : (
-                  <Badge key={feature} variant='secondary' className='font-normal'>
-                    {prettyFeature(feature)}
-                  </Badge>
-                ),
-              )}
+            <div className='space-y-3'>
+              {groupFeatures(features).map((group) => (
+                <div key={group.label}>
+                  <p className='mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase'>
+                    {group.label} · {group.features.length}
+                  </p>
+                  <div className='flex flex-wrap gap-1.5'>
+                    {group.features.map((feature) => (
+                      <Badge
+                        key={feature}
+                        variant='secondary'
+                        className='rounded-[4px] font-normal'
+                      >
+                        {prettyFeature(feature)}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </CardContent>

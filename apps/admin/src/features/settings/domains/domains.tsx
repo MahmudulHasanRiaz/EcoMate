@@ -224,12 +224,15 @@ export function DomainsSettings() {
     }
   }
 
+  const normalizedHost = normalizeHostnameInput(hostInput)
+  const hostError =
+    hostInput.trim() && !isValidHostname(normalizedHost)
+      ? 'Enter a valid domain name, e.g. shop.yourstore.com'
+      : null
+
   const handleAdd = async () => {
-    const host = normalizeHostnameInput(hostInput)
-    if (!isValidHostname(host)) {
-      toast.error('Enter a valid domain name, e.g. shop.example.com')
-      return
-    }
+    const host = normalizedHost
+    if (!isValidHostname(host)) return
     setIsAdding(true)
     try {
       const { data } = await apiClient.post<AddDomainResult>(
@@ -380,7 +383,9 @@ export function DomainsSettings() {
                   autoCapitalize='none'
                   autoCorrect='off'
                   spellCheck={false}
-                  placeholder='shop.example.com'
+                  placeholder='shop.yourstore.com'
+                  aria-invalid={hostError ? true : undefined}
+                  aria-describedby={hostError ? 'domain-host-error' : undefined}
                   value={hostInput}
                   onChange={(e) => setHostInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -390,6 +395,11 @@ export function DomainsSettings() {
                     }
                   }}
                 />
+                {hostError ? (
+                  <p id='domain-host-error' className='text-xs text-destructive'>
+                    {hostError}
+                  </p>
+                ) : null}
               </div>
               <div className='space-y-1.5'>
                 <Label htmlFor='domain-purpose'>Use as</Label>
@@ -406,7 +416,7 @@ export function DomainsSettings() {
               </div>
               <Button
                 onClick={() => void handleAdd()}
-                disabled={isAdding || featuresLoading}
+                disabled={isAdding || featuresLoading || !hostInput.trim() || !!hostError}
               >
                 {isAdding ? (
                   <>

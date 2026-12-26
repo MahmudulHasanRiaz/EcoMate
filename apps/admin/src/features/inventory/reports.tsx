@@ -115,7 +115,7 @@ function formatMoney(value: number | null | undefined): string {
 function ProductCell({ name, sku, image }: { name: string; sku: string | null; image: string | null }) {
   return (
     <div className="flex items-center gap-3">
-      <div className="h-10 w-10 shrink-0 rounded-md border bg-muted flex items-center justify-center overflow-hidden">
+      <div className="h-10 w-10 shrink-0 rounded-[4px] border bg-muted flex items-center justify-center overflow-hidden">
         {image ? (
           <SafeImage src={image} alt={name} className="h-full w-full object-cover" />
         ) : (
@@ -393,7 +393,7 @@ export function Reports() {
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-md border">
+                    <div className="rounded-[4px] border">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -461,7 +461,7 @@ export function Reports() {
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-md border">
+                    <div className="rounded-[4px] border">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -527,7 +527,7 @@ export function Reports() {
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-md border">
+                    <div className="rounded-[4px] border">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -606,7 +606,7 @@ export function Reports() {
                   </div>
                 ) : (
                   <>
-                    <div className="rounded-md border">
+                    <div className="rounded-[4px] border">
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -667,7 +667,7 @@ export function Reports() {
               <CardContent>
                 {physValuation?.items?.length ? (
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between p-3 bg-primary/5 rounded-lg">
+                    <div className="flex items-center justify-between p-3 bg-primary/5 rounded-[4px]">
                       <span className="text-sm font-medium">Total Inventory Value</span>
                       <span className="text-lg font-bold text-primary">৳{physValuation.totalValue?.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                     </div>

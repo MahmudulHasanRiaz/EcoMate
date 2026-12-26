@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { RotateCcw, LogIn, LogOut, Coffee, CircleAlert } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -15,6 +15,7 @@ import {
   ATTENDANCE_STATUS_LABELS,
   dhakaTodayDate,
   formatDuration,
+  liveDayMinutes,
   formatTime,
   toDateKey,
   type AttendanceMethod,
@@ -63,7 +64,21 @@ export function TodayState({
     queryFn: () => employeesApi.listAll(),
   })
 
-  const selected = (employees || []).find((e: EmployeeResponse) => e.id === employeeId)
+  const realEmployees = (employees || []).filter(
+    (e: EmployeeResponse) =>
+      !/shadow|synthetic|synth/i.test(
+        `${e.employeeId} ${e.betterAuthUser?.name ?? ''}`,
+      ),
+  )
+  // Default the picker to the first employee instead of an empty state.
+  useEffect(() => {
+    if (!employeeId && !hideEmployeeSelect && realEmployees.length > 0) {
+      onEmployeeIdChange(realEmployees[0].id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employeeId, hideEmployeeSelect, employees])
+
+  const selected = realEmployees.find((e: EmployeeResponse) => e.id === employeeId)
 
   const today = useTodayStateQuery(employeeId, dateKey)
   const { data: history } = useAttendanceHistoryQuery(employeeId, dateKey, dateKey)
@@ -75,6 +90,16 @@ export function TodayState({
   const checkOutMut = useCheckOutMutation()
 
   const state: DayStateValue = today.data?.state ?? 'none'
+
+  // Re-render each minute so Working elapsed counts up from the
+  // clock-in timestamp instead of sitting on stale server totals
+  // (HR showed 0m worked while Working — audit 2026-12-26).
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    if (state !== 'working' && state !== 'on_break') return
+    const id = setInterval(() => setNow(new Date()), 30_000)
+    return () => clearInterval(id)
+  }, [state])
 
   function renderBody() {
     if (!employeeId) {
@@ -102,8 +127,10 @@ export function TodayState({
       )
     }
 
-    const worked = today.data?.workedMinutes ?? 0
-    const broken = today.data?.breakMinutes ?? 0
+    const { workedMinutes: worked, breakMinutes: broken } = liveDayMinutes(
+      today.data,
+      now,
+    )
     const missing = today.data?.missingCheckout ?? false
 
     switch (state) {
@@ -222,7 +249,7 @@ export function TodayState({
               <SearchableSelect
                 value={employeeId || undefined}
                 onChange={onEmployeeIdChange}
-                options={(employees || []).map((e: EmployeeResponse) => ({
+                options={realEmployees.map((e: EmployeeResponse) => ({
                   id: e.id,
                   label: `${e.employeeId} · ${e.betterAuthUser?.name || '—'}`,
                 }))}

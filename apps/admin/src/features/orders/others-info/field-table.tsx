@@ -132,7 +132,7 @@ export function FieldTable({
         </Button>
       </div>
 
-      <div className='min-h-0 flex-1 overflow-auto rounded-md border'>
+      <div className='min-h-0 flex-1 overflow-auto rounded-[4px] border'>
         <table className='w-full table-fixed border-separate border-spacing-0 text-xs'>
           <colgroup>
             {/* Fixed side columns; the value column takes the remainder. Using

@@ -42,12 +42,25 @@ macro_rules! q {
             .map_err(repo::db_err)?
     }};
 }
+
+fn validate_dates(q: &DispatchQuery) -> Result<(), ApiError> {
+    for (name, v) in [("startDate", &q.start_date), ("endDate", &q.end_date)] {
+        if let Some(v) = v
+            && !repo::valid_filter_date(v)
+        {
+            return Err(ApiError::bad(format!("{name} must be an ISO date")));
+        }
+    }
+    Ok(())
+}
+
 pub async fn list(
     State(s): State<DispatchState>,
     ctx: Option<Extension<TenantContext>>,
     Query(q): Query<DispatchQuery>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    validate_dates(&q)?;
     let pg = q
         .page
         .as_deref()
@@ -116,6 +129,7 @@ pub async fn metrics(
     Query(q): Query<DispatchQuery>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    validate_dates(&q)?;
     let out=with_tenant(&s.db,t,ro(),|conn|Box::pin(async move{
   let fc=format!(r#"SELECT d.courier::text,count(*)::bigint FROM "Dispatch" d {} WHERE {} GROUP BY d.courier"#,repo::JOINS,repo::WHERE);
   let by_courier:Vec<(String,i64)>=q!(conn,fc.as_str(),t,repo::binds(&q,false));

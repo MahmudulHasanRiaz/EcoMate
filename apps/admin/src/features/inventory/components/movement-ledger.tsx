@@ -162,7 +162,7 @@ export function MovementLedger({ productId, variantId }: MovementLedgerProps) {
         </Button>
       </div>
 
-      <div className="rounded-md border bg-card">
+      <div className="rounded-[4px] border bg-card">
         <Table>
           <TableHeader>
             <TableRow>

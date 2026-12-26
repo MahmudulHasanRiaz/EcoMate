@@ -243,7 +243,39 @@ function ConversationList({
   })
 
   const overview = overviewQuery.data
-  const conversations = conversationsQuery.data?.pages.flatMap((p) => p.data) ?? []
+  const rawConversations =
+    conversationsQuery.data?.pages.flatMap((p) => p.data) ?? []
+  // Freeze row order for the current filter set: selecting/marking a
+  // conversation read must not reshuffle the list under the user.
+  // New conversations still appear (at the top); a filter change
+  // resets the frozen order.
+  const orderRef = useRef<{ key: string; ids: string[] }>({
+    key: '',
+    ids: [],
+  })
+  const filterKey = JSON.stringify(filters)
+  const conversations = useMemo(() => {
+    if (orderRef.current.key !== filterKey) {
+      orderRef.current = {
+        key: filterKey,
+        ids: rawConversations.map((c) => c.id),
+      }
+      return rawConversations
+    }
+    const known = new Set(orderRef.current.ids)
+    const fresh = rawConversations.filter((c) => !known.has(c.id))
+    if (fresh.length > 0) {
+      orderRef.current.ids = [
+        ...fresh.map((c) => c.id),
+        ...orderRef.current.ids,
+      ]
+    }
+    const byId = new Map(rawConversations.map((c) => [c.id, c]))
+    return orderRef.current.ids
+      .map((id) => byId.get(id))
+      .filter((c): c is NonNullable<typeof c> => !!c)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawConversations, filterKey])
   const total = conversationsQuery.data?.pages[0]?.total
   const staff = staffQuery.data ?? []
   const tags = tagsQuery.data ?? []

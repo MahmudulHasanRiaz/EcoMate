@@ -23,7 +23,6 @@ import {
   folderChildren,
   folderCrumbs,
   normalizeFolderPath,
-  storageDisplayPath,
   type MediaFolderNode,
 } from './folders'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
@@ -447,7 +446,7 @@ export function Media() {
     return folderChildren(folders, parent).map((f) => (
       <div key={f.path}>
         <div
-          className={`group flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm cursor-pointer ${folder === f.path ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'}`}
+          className={`group flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-sm cursor-pointer ${folder === f.path ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'}`}
           style={{ paddingLeft: `${8 + depth * 12}px` }}
           onClick={() => goToFolder(f.path)}
         >
@@ -506,21 +505,21 @@ export function Media() {
             <p className='text-muted-foreground'>{totalCount} files{folder ? ` in ${folder}` : category ? ` in ${MEDIA_CATEGORIES.find(c => c.id === category)?.label ?? category}` : ''}</p>
           </div>
           <div className='flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin'>
-            <div className='flex gap-1 border rounded-md p-0.5 shrink-0'>
+            <div className='flex gap-1 border rounded-[4px] p-0.5 shrink-0'>
               {[{ label: 'All', value: '' }, { label: 'Images', value: 'image' }, { label: 'Videos', value: 'video' }, { label: 'Audio', value: 'audio' }].map(f => (
                 <Button key={f.value} variant={typeFilter === f.value ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => { setTypeFilter(f.value); setLastClickedIndex(null); }}>
                   {f.label}
                 </Button>
               ))}
             </div>
-            <div className='flex gap-1 border rounded-md p-0.5 shrink-0'>
+            <div className='flex gap-1 border rounded-[4px] p-0.5 shrink-0'>
               {[{ label: 'All', value: '' }, { label: 'Attached', value: 'yes' }, { label: 'Unattached', value: 'no' }].map(f => (
                 <Button key={f.value} variant={attachFilter === f.value ? 'default' : 'ghost'} size='sm' className='h-7 text-xs' onClick={() => { setAttachFilter(f.value); setLastClickedIndex(null); }}>
                   {f.label}
                 </Button>
               ))}
             </div>
-            <div className='flex gap-1 border rounded-md p-0.5 shrink-0' title='Grid or list view'>
+            <div className='flex gap-1 border rounded-[4px] p-0.5 shrink-0' title='Grid or list view'>
               <Button variant={view === 'grid' ? 'default' : 'ghost'} size='sm' className='h-7 w-7 p-0' onClick={() => setView('grid')}>
                 <LayoutGrid className='h-3.5 w-3.5' />
               </Button>
@@ -634,7 +633,7 @@ export function Media() {
 
         {/* Mobile folder picker (the tree below is desktop only). */}
         <select
-          className='lg:hidden h-9 rounded-md border bg-background px-2 text-sm'
+          className='lg:hidden h-9 rounded-[4px] border bg-background px-2 text-sm'
           value={folder}
           onChange={(e) => goToFolder(e.target.value)}
           aria-label='Folder'
@@ -648,7 +647,7 @@ export function Media() {
         </select>
 
         {selectedIds.size > 0 && (
-          <div className='flex items-center justify-between bg-primary/5 rounded-lg border px-3 sm:px-4 py-2 sm:py-2.5'>
+          <div className='flex items-center justify-between bg-primary/5 rounded-[4px] border px-3 sm:px-4 py-2 sm:py-2.5'>
             <span className='text-sm font-medium'>{selectedIds.size} file{selectedIds.size === 1 ? '' : 's'} selected</span>
             <div className='flex items-center gap-2'>
               <Button variant='ghost' size='sm' onClick={() => { setSelectedIds(new Set()); setLastClickedIndex(null); }}>
@@ -667,7 +666,7 @@ export function Media() {
         <div className='flex gap-4 flex-1 min-h-0'>
           {/* Folder tree (desktop). */}
           <aside className='hidden lg:block w-56 shrink-0'>
-            <div className='sticky top-0 rounded-lg border p-2'>
+            <div className='sticky top-0 rounded-[4px] border p-2'>
               <div className='flex items-center justify-between px-2 py-1'>
                 <span className='text-xs font-medium text-muted-foreground'>FOLDERS</span>
                 {canEdit && (
@@ -680,7 +679,7 @@ export function Media() {
                 )}
               </div>
               <div
-                className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm cursor-pointer ${!folder && !category ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'}`}
+                className={`flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-sm cursor-pointer ${!folder && !category ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'}`}
                 onClick={() => { setFolder(''); setCategory(''); setPage(1) }}
               >
                 <Folder className='h-4 w-4 shrink-0' />
@@ -690,9 +689,6 @@ export function Media() {
                 )}
               </div>
               {renderFolderTree('', 0)}
-              <p className='px-2 pt-2 text-[11px] leading-4 text-muted-foreground'>
-                Files live under tenants/…/products, branding or inbox — or a folder you create.
-              </p>
             </div>
           </aside>
 
@@ -701,12 +697,12 @@ export function Media() {
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            className={`relative flex-1 min-w-0 rounded-lg border-2 border-dashed transition-colors ${
+            className={`relative flex-1 min-w-0 rounded-[4px] border-2 border-dashed transition-colors ${
               dragActive ? 'border-primary bg-primary/5' : 'border-transparent'
             }`}
           >
             {dragActive && (
-              <div className='pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-primary/10 text-primary rounded-lg'>
+              <div className='pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-primary/10 text-primary rounded-[4px]'>
                 <Upload className='h-10 w-10 mb-2' />
                 <p className='font-medium'>Drop files to add{folder ? ` to ${folder}` : ' to library'}</p>
               </div>
@@ -756,7 +752,7 @@ export function Media() {
                     {pending.map((p) => (
                       <div
                         key={p.id}
-                        className='relative aspect-square rounded-lg border bg-muted/30 flex flex-col items-center justify-center text-xs gap-1 p-2 text-center'
+                        className='relative aspect-square rounded-[4px] border bg-muted/30 flex flex-col items-center justify-center text-xs gap-1 p-2 text-center'
                       >
                         {p.status === 'uploading' ? (
                           <EcoMateLoader size="md" />
@@ -799,7 +795,7 @@ export function Media() {
                               return (
                                 <div
                                   key={m.id}
-                                  className={`relative w-full min-w-0 aspect-square rounded-lg border-2 overflow-hidden bg-muted/30 cursor-pointer transition-all group ${selectedIds.has(m.id) ? 'border-primary ring-2 ring-primary/30' : selected?.id === m.id ? 'border-primary ring-2 ring-primary/20' : 'hover:border-primary/50'}`}
+                                  className={`relative w-full min-w-0 aspect-square rounded-[4px] border-2 overflow-hidden bg-muted/30 cursor-pointer transition-all group ${selectedIds.has(m.id) ? 'border-primary ring-2 ring-primary/30' : selected?.id === m.id ? 'border-primary ring-2 ring-primary/20' : 'hover:border-primary/50'}`}
                                   onClick={(e) => {
                                     if (e.shiftKey) {
                                       e.preventDefault()
@@ -945,8 +941,8 @@ export function Media() {
                 )}
               </div>
             ) : (
-              <div className='flex flex-col items-center justify-center py-16 border-2 border-dashed rounded-lg'>
-                <ImageIcon className='h-12 w-12 text-muted-foreground mb-3' />
+              <div className='flex flex-col items-center justify-center py-8 border-2 border-dashed rounded-[4px]'>
+                <ImageIcon className='h-8 w-8 text-muted-foreground mb-2' />
                 <p className='text-muted-foreground'>No media files yet</p>
                 <p className='text-xs text-muted-foreground mt-1'>Drop files, paste from clipboard, or fetch a URL{folder ? ` — uploads go to ${folder}` : ''}</p>
                 {canEdit && (
@@ -975,11 +971,11 @@ export function Media() {
 
                 <div className='shrink-0'>
                   {selected.mimeType.startsWith('image/') ? (
-                    <SafeImage src={mediaUrl(selected.url)} variant='small' derivativeManifest={selected.derivativeManifest} blurUrl={selected.blurUrl} alt={mediaDisplayName(selected)} className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg object-cover border' />
+                    <SafeImage src={mediaUrl(selected.url)} variant='small' derivativeManifest={selected.derivativeManifest} blurUrl={selected.blurUrl} alt={mediaDisplayName(selected)} className='h-14 w-14 sm:h-20 sm:w-20 rounded-[4px] object-cover border' />
                   ) : selected.mimeType.startsWith('audio/') ? (
-                    <div className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg border bg-muted flex items-center justify-center'><Music className='h-6 w-6 sm:h-8 sm:w-8 text-muted-foreground' /></div>
+                    <div className='h-14 w-14 sm:h-20 sm:w-20 rounded-[4px] border bg-muted flex items-center justify-center'><Music className='h-6 w-6 sm:h-8 sm:w-8 text-muted-foreground' /></div>
                   ) : (
-                    <div className='h-14 w-14 sm:h-20 sm:w-20 rounded-lg border bg-muted flex items-center justify-center'><Film className='h-6 w-6 sm:h-8 sm:w-8 text-muted-foreground' /></div>
+                    <div className='h-14 w-14 sm:h-20 sm:w-20 rounded-[4px] border bg-muted flex items-center justify-center'><Film className='h-6 w-6 sm:h-8 sm:w-8 text-muted-foreground' /></div>
                   )}
                 </div>
 
@@ -988,8 +984,8 @@ export function Media() {
                     <div className='min-w-0'>
                       <h3 className='font-medium truncate' title={mediaDisplayName(selected)}>{mediaDisplayName(selected)}</h3>
                       <p className='text-xs text-muted-foreground'>{formatSize(selected.size)} · {selected.mimeType} · {selected.createdAt ? new Date(selected.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : ''}</p>
-                      <p className='text-xs text-muted-foreground truncate' title={storageDisplayPath(selected.url)}>
-                        {selected.folder || 'Library root'} · {storageDisplayPath(selected.url)}
+                      <p className='text-xs text-muted-foreground truncate'>
+                        {selected.folder || 'Library root'}
                       </p>
                     </div>
                     <div className='flex gap-1.5 sm:ml-auto flex-wrap'>
@@ -1070,7 +1066,7 @@ export function Media() {
       />
 
       <Dialog open={createFolderOpen} onOpenChange={setCreateFolderOpen}>
-        <DialogContent className='max-w-sm rounded-lg'>
+        <DialogContent className='max-w-sm rounded-[4px]'>
           <DialogHeader>
             <DialogTitle>New folder{folder ? ` in ${folder}` : ''}</DialogTitle>
           </DialogHeader>
@@ -1091,7 +1087,7 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!renameFolderTarget} onOpenChange={(o) => { if (!o) setRenameFolderTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-lg'>
+        <DialogContent className='max-w-sm rounded-[4px]'>
           <DialogHeader>
             <DialogTitle>Rename folder</DialogTitle>
           </DialogHeader>
@@ -1113,13 +1109,13 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!moveTarget} onOpenChange={(o) => { if (!o) setMoveTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-lg'>
+        <DialogContent className='max-w-sm rounded-[4px]'>
           <DialogHeader>
             <DialogTitle>Move “{moveTarget ? mediaDisplayName(moveTarget) : ''}”</DialogTitle>
           </DialogHeader>
           <div className='flex flex-col gap-1 max-h-64 overflow-y-auto'>
             <button
-              className={`text-left rounded-md px-2 py-1.5 text-sm hover:bg-muted/60 ${!moveTarget?.folder ? 'bg-primary/10 text-primary font-medium' : ''}`}
+              className={`text-left rounded-[4px] px-2 py-1.5 text-sm hover:bg-muted/60 ${!moveTarget?.folder ? 'bg-primary/10 text-primary font-medium' : ''}`}
               onClick={() => moveTarget && moveMut.mutate({ id: moveTarget.id, to: '' })}
             >
               Library root
@@ -1127,7 +1123,7 @@ export function Media() {
             {folders.map((f) => (
               <button
                 key={f.path}
-                className={`text-left rounded-md px-2 py-1.5 text-sm hover:bg-muted/60 ${moveTarget?.folder === f.path ? 'bg-primary/10 text-primary font-medium' : ''}`}
+                className={`text-left rounded-[4px] px-2 py-1.5 text-sm hover:bg-muted/60 ${moveTarget?.folder === f.path ? 'bg-primary/10 text-primary font-medium' : ''}`}
                 style={{ paddingLeft: `${8 + (f.depth - 1) * 12}px` }}
                 disabled={moveMut.isPending}
                 onClick={() => moveTarget && moveMut.mutate({ id: moveTarget.id, to: f.path })}
@@ -1142,7 +1138,7 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!renameTarget} onOpenChange={(o) => { if (!o) setRenameTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-lg'>
+        <DialogContent className='max-w-sm rounded-[4px]'>
           <DialogHeader>
             <DialogTitle>Rename file</DialogTitle>
           </DialogHeader>

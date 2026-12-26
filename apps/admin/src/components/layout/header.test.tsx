@@ -10,6 +10,9 @@ vi.mock('@/components/layout/org-switcher', () => ({
 vi.mock('@/components/layout/header-user-menu', () => ({
   HeaderUserMenu: () => <button type='button'>Account menu</button>,
 }))
+vi.mock('@/components/layout/header-notifications', () => ({
+  HeaderNotifications: () => <button type='button'>Notifications</button>,
+}))
 
 import { Header } from './header'
 
@@ -35,6 +38,12 @@ describe('Header', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
     expect(attendanceSlot!.nextElementSibling).toBe(account.element())
+    // Notification bell sits in the same right cluster, before the clock.
+    const bell = screen.getByRole('button', { name: 'Notifications' })
+    expect(
+      bell.element().compareDocumentPosition(attendanceSlot!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
 
     // No standalone theme toggle in the header.
     expect(screen.container.textContent).not.toContain('Toggle theme')

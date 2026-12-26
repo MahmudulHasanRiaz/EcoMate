@@ -175,6 +175,13 @@ export const sidebarData: SidebarData = {
         // Absolute POS origin (pos.xyz.com/pos), never a same-origin /pos:
         // on the admin host a relative link would 404 inside the admin app.
         // Opens in a new tab (external-link rendering in nav-group).
+        // SSO: POS shares the Better Auth session cookie, so on the
+        // tenant host (…/pos) staff land signed in — POS shows a loader
+        // while the session resolves, never a login flash. A cross-
+        // subdomain VITE_POS_URL (pos.*) cannot see the host-only cookie
+        // and would need a backend one-time handoff endpoint (only
+        // social/impersonation handoffs exist today) — do not point
+        // VITE_POS_URL at another host until that lands.
         inSection({ title: 'POS Terminal', url: getPosUrl(), icon: Store, feature: 'pos_system' }, 'Tools'),
         inSection({ title: 'Tasks', url: '/op/tasks', icon: ListTodo, feature: 'admin_tasks' }, 'Tools'),
         inSection({ title: 'Blocked', url: '/op/blocked', icon: ShieldCheck, feature: 'admin_blocking' }, 'Tools'),

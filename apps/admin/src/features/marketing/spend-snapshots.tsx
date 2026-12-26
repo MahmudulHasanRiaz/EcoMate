@@ -90,7 +90,7 @@ export function SpendSnapshots() {
                 type="date"
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
-                className="mt-1 block h-9 rounded-md border bg-background px-3 text-sm"
+                className="mt-1 block h-9 rounded-[4px] border bg-background px-3 text-sm"
               />
             </label>
             <label className="text-xs text-muted-foreground">
@@ -99,7 +99,7 @@ export function SpendSnapshots() {
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
-                className="mt-1 block h-9 rounded-md border bg-background px-3 text-sm"
+                className="mt-1 block h-9 rounded-[4px] border bg-background px-3 text-sm"
               />
             </label>
             <p className="text-xs text-muted-foreground">

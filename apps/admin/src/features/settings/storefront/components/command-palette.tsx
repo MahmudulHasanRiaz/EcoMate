@@ -96,7 +96,8 @@ export function useCommandPalette() {
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey) && !isInputElement(e.target as HTMLElement)) {
+      // ⌘K is the global search; the section palette is ⌘⇧K so the two never fight.
+      if (e.key.toLowerCase() === 'k' && e.shiftKey && (e.metaKey || e.ctrlKey) && !isInputElement(e.target as HTMLElement)) {
         e.preventDefault()
         setOpen(prev => !prev)
       }

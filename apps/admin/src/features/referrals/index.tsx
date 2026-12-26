@@ -53,7 +53,7 @@ export function Referrals() {
           <h2 className='text-2xl font-bold tracking-tight'>Referrals</h2>
         </div>
         {isError && !!data && (
-          <div className='flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2'>
+          <div className='flex items-center justify-between gap-3 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2'>
             <p className='text-sm text-destructive'>{classifyApiError(error).message} Showing stale data.</p>
             <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
           </div>
@@ -219,6 +219,10 @@ function ReferralSettingsCard() {
     onError: () => toast.error('Could not save referral settings'),
   })
   if (!form) return null
+  const savedForm = data ? toForm(data) : null
+  const isDirty = !!savedForm && JSON.stringify(form) !== JSON.stringify(savedForm)
+  const amountInvalid = (key: 'reward' | 'friendReward' | 'minOrder', maxBdt: number) =>
+    takaToPoisha(form[key], maxBdt) === null
   const handleSave = () => {
     const rewardAmountPoisha = takaToPoisha(form.reward, MAX_REWARD_BDT)
     const friendRewardAmountPoisha = takaToPoisha(form.friendReward, MAX_REWARD_BDT)
@@ -249,8 +253,12 @@ function ReferralSettingsCard() {
         max={maxBdt}
         step='0.01'
         value={form[key]}
+        aria-invalid={amountInvalid(key, maxBdt)}
         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
       />
+      {amountInvalid(key, maxBdt) && (
+        <p className='text-xs text-destructive'>Enter an amount between 0 and {maxBdt.toLocaleString()}.</p>
+      )}
     </div>
   )
   return (
@@ -281,7 +289,7 @@ function ReferralSettingsCard() {
         </Select>
         <p className='text-xs text-muted-foreground'>Delivered is safer for cash on delivery: a placed order can still be refused or returned unpaid.</p>
       </div>
-      <Button size='sm' disabled={save.isPending} onClick={handleSave}>Save settings</Button>
+      <Button size='sm' disabled={save.isPending || !isDirty} onClick={handleSave}>Save settings</Button>
     </CardContent></Card>
   )
 }

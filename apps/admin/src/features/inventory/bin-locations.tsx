@@ -275,7 +275,7 @@ export function BinLocations() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-4 bg-muted/30 p-2 rounded-lg border">
+        <div className="flex items-center gap-4 bg-muted/30 p-2 rounded-[4px] border">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input placeholder="Search bins..." className="pl-9 bg-background" value={search} onChange={e => setSearch(e.target.value)} />

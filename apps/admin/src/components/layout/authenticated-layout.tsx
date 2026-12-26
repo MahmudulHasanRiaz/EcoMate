@@ -12,6 +12,8 @@ import { SearchProvider } from '@/context/search-provider'
 import { PanelProvider } from '@/context/panel-provider'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
+import { ShellHeaderFallback } from '@/components/layout/header'
+import { dismissQueryErrorToasts } from '@/lib/query-error-handler'
 import { useBrandAccent } from '@/components/layout/brand-accent'
 import { ImpersonationBanner } from '@/components/layout/impersonation-banner'
 import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
@@ -346,6 +348,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     }
   }, [user, location.pathname, navigate, paymentPending])
 
+  // Error/plan toasts belong to the page that raised them: navigation
+  // dismisses them so they never persist over the next page.
+  useEffect(() => {
+    dismissQueryErrorToasts()
+  }, [location.pathname])
+
   useEffect(() => {
     if (!isSignedIn || access !== 'allowed') return
 
@@ -617,6 +625,9 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             <div className="px-3 pt-2 empty:hidden">
               <ImpersonationBanner />
             </div>
+            {/* One shell on every page: renders the standard header
+                only when the page itself renders none. */}
+            {!showPaymentPendingScreen && <ShellHeaderFallback />}
             {showPaymentPendingScreen ? (
               <PaymentPendingScreen onRecheck={recheckEntitlements} />
             ) : (

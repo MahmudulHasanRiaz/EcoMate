@@ -59,7 +59,7 @@ export function ExchangePaidConfirm({
   const due = (Number(exchangeTotal) || 0) - (Number(paid) || 0)
 
   return (
-    <div className='rounded-lg border border-border p-3.5 space-y-3'>
+    <div className='rounded-[4px] border border-border p-3.5 space-y-3'>
       <div className='text-xs font-semibold text-foreground'>Already paid on the original</div>
       <p className='text-[11px] text-muted-foreground -mt-1.5'>
         Recorded: <span className='font-semibold text-foreground'>{fmt(recordedPaid)}</span>
@@ -108,7 +108,7 @@ export function ExchangePaidConfirm({
       </div>
 
       {!hideSummary && (
-      <div className='bg-muted/50 rounded-lg p-3 space-y-1.5 text-sm border border-border/40'>
+      <div className='bg-muted/50 rounded-[4px] p-3 space-y-1.5 text-sm border border-border/40'>
         <div className='flex justify-between items-center text-xs'>
           <span className='text-muted-foreground'>Original paid</span>
           <span className='font-medium'>{fmt(recordedPaid)}</span>
@@ -144,7 +144,7 @@ export function ExchangePaidConfirm({
       </div>
       )}
 
-      <label htmlFor='ex-paid-confirm' className='flex items-start gap-2.5 cursor-pointer select-none rounded-lg border border-border p-3 hover:bg-muted/40'>
+      <label htmlFor='ex-paid-confirm' className='flex items-start gap-2.5 cursor-pointer select-none rounded-[4px] border border-border p-3 hover:bg-muted/40'>
         <Checkbox
           id='ex-paid-confirm'
           checked={confirmed}

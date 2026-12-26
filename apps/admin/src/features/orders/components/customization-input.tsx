@@ -43,7 +43,7 @@ export function CustomizationInput({
   if (groups.length === 0) return null
 
   return (
-    <div className='space-y-3 rounded-md border border-dashed p-3 bg-muted/20'>
+    <div className='space-y-3 rounded-[4px] border border-dashed p-3 bg-muted/20'>
       {groups.map((g) => {
         const ans = answerOf(g.key)
         return (

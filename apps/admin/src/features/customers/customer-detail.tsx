@@ -82,13 +82,13 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
           <ProfileDropdown />
         </Header>
         <Main className='flex flex-1 flex-col gap-4'>
-          <div className='h-28 rounded-lg border bg-card animate-pulse' />
+          <div className='h-28 rounded-[4px] border bg-card animate-pulse' />
           <div className='grid grid-cols-2 lg:grid-cols-5 gap-3'>
             {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className='h-20 rounded-lg border bg-card animate-pulse' />
+              <div key={i} className='h-20 rounded-[4px] border bg-card animate-pulse' />
             ))}
           </div>
-          <div className='h-64 rounded-lg border bg-card animate-pulse' />
+          <div className='h-64 rounded-[4px] border bg-card animate-pulse' />
         </Main>
       </>
     )
@@ -162,8 +162,8 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
                 name={fullName}
                 email={customer.email}
                 gravatarSize={112}
-                className='size-14 rounded-lg hidden sm:flex shrink-0'
-                fallbackClassName='rounded-lg bg-primary/10 text-primary text-xl font-bold'
+                className='size-14 rounded-[4px] hidden sm:flex shrink-0'
+                fallbackClassName='rounded-[4px] bg-primary/10 text-primary text-xl font-bold'
                 fallback={initials(customer.firstName, customer.lastName)}
               />
               <div className='min-w-0 flex-1 space-y-1.5'>
@@ -238,7 +238,7 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
                 <p className='text-sm text-muted-foreground text-center py-4'>No phone numbers on record.</p>
               )}
               {phones?.map((p) => (
-                <div key={p.phone} className='flex items-center gap-2.5 rounded-lg border bg-muted/20 px-3 py-2'>
+                <div key={p.phone} className='flex items-center gap-2.5 rounded-[4px] border bg-muted/20 px-3 py-2'>
                   <div className='min-w-0 flex-1'>
                     <div className='flex items-center gap-1.5 flex-wrap'>
                       <span className='font-mono text-sm font-semibold'>{p.phone}</span>
@@ -292,11 +292,11 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
                   Shipping Addresses ({addresses?.shipping?.length ?? 0})
                 </p>
                 {(addresses?.shipping?.length ?? 0) === 0 ? (
-                  <p className='text-sm text-muted-foreground rounded-lg border border-dashed px-3 py-3 text-center'>No saved shipping address.</p>
+                  <p className='text-sm text-muted-foreground rounded-[4px] border border-dashed px-3 py-3 text-center'>No saved shipping address.</p>
                 ) : (
                   <div className='space-y-2'>
                     {addresses!.shipping.map((a, i) => (
-                      <div key={a.id} className='flex gap-2.5 rounded-lg border bg-muted/20 px-3 py-2.5'>
+                      <div key={a.id} className='flex gap-2.5 rounded-[4px] border bg-muted/20 px-3 py-2.5'>
                         <span className='size-6 rounded-full bg-primary/10 text-primary text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5'>
                           {i + 1}
                         </span>
@@ -317,11 +317,11 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
                   {(addresses?.billing?.length ?? 0) === 1 ? 'Billing Address' : `Billing Addresses (${addresses?.billing?.length ?? 0})`}
                 </p>
                 {(addresses?.billing?.length ?? 0) === 0 ? (
-                  <p className='text-sm text-muted-foreground rounded-lg border border-dashed px-3 py-3 text-center'>Same as shipping.</p>
+                  <p className='text-sm text-muted-foreground rounded-[4px] border border-dashed px-3 py-3 text-center'>Same as shipping.</p>
                 ) : (
                   <div className='space-y-2'>
                     {addresses!.billing.map((a) => (
-                      <div key={a.id} className='flex gap-2.5 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2.5'>
+                      <div key={a.id} className='flex gap-2.5 rounded-[4px] border border-amber-500/25 bg-amber-500/5 px-3 py-2.5'>
                         <MapPin className='h-4 w-4 text-amber-600 shrink-0 mt-0.5' />
                         <div className='min-w-0 text-xs sm:text-sm'>
                           <p className='font-semibold'>{a.fullName} <span className='font-mono font-normal text-muted-foreground'>· {a.phone}</span></p>
@@ -361,7 +361,7 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
             {(ips?.length ?? 0) === 0 ? (
               <p className='text-sm text-muted-foreground text-center py-4'>No IPs recorded for this customer yet.</p>
             ) : (
-              <div className='overflow-x-auto rounded-lg border'>
+              <div className='overflow-x-auto rounded-[4px] border'>
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -432,7 +432,7 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
                 <p className='text-sm'>No orders yet.</p>
               </div>
             ) : (
-              <div className='overflow-x-auto rounded-lg border'>
+              <div className='overflow-x-auto rounded-[4px] border'>
                 <Table>
                   <TableHeader>
                     <TableRow>

@@ -95,14 +95,15 @@ describe('SpendDateBasisBanner', () => {
 // ─── KpiValue states on the cost line ────────────────────────────────────────
 
 describe('marketing cost KpiValue states', () => {
-  it('renders unavailable with words, never ৳0, when undated rows exist', async () => {
+  it('hides the card when unavailable (undated rows), never ৳0', async () => {
     const { container, getByText } = await renderWithClient(
       <KpiCard
         title="Marketing Cost"
         kpi={{ value: 500, state: 'unavailable', reason: '1 consumption(s) missing spendDate (৳200)', dateBasis: 'spendDate only' }}
       />,
     )
-    await expect.element(getByText('Unavailable', { exact: true })).toBeInTheDocument()
+    await expect.element(getByText('Unavailable', { exact: true })).not.toBeInTheDocument()
+    await expect.element(getByText('Marketing Cost', { exact: true })).not.toBeInTheDocument()
     expect(container.textContent).not.toMatch(/৳500/)
   })
 

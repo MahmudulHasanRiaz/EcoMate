@@ -344,8 +344,8 @@ export function LoginPage({ onSuccess, initialError = '' }: Props) {
         {stage === 'otp-email' ? (
           <div className="space-y-4">
             <p className="text-sm text-slate-400">
-              Apnar email-e ekta 6-digit code pathano hobe. Code diye sign in
-              korun — password lagbe na.
+              A 6-digit code will be sent to your email. Sign in with the
+              code — no password needed.
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Email Address</label>
@@ -390,8 +390,8 @@ export function LoginPage({ onSuccess, initialError = '' }: Props) {
         ) : stage === 'otp-code' ? (
           <div className="space-y-4">
             <p className="text-sm text-slate-400">
-              {otpEmail} — ei email-e 6-digit code pathano hoyeche. Code-ti 15
-              minute porjonto valid.
+              {otpEmail} — a 6-digit code was sent to this email. The code
+              is valid for 15 minutes.
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Login code</label>
@@ -586,7 +586,7 @@ export function LoginPage({ onSuccess, initialError = '' }: Props) {
               }}
               className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900/50 py-3.5 text-sm font-bold text-slate-200 transition hover:border-emerald-500/50 hover:text-white disabled:opacity-50 cursor-pointer"
             >
-              OTP diye login
+              Sign in with OTP
             </button>
 
             {configuredProviders.length > 0 && (

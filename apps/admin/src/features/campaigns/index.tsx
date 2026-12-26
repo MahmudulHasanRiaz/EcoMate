@@ -54,7 +54,7 @@ function TemplatesTab() {
       resetForm()
       toast.success('Template created')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error creating template'),
+    onError: (e: any) => toast.error('Error creating template' + '. Please try again.'),
   })
 
   const updateMut = useMutation({
@@ -66,7 +66,7 @@ function TemplatesTab() {
       resetForm()
       toast.success('Template updated')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error updating template'),
+    onError: (e: any) => toast.error('Error updating template' + '. Please try again.'),
   })
 
   const deleteMut = useMutation({
@@ -76,7 +76,7 @@ function TemplatesTab() {
       setDeleteTarget(null)
       toast.success('Template deleted')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error deleting template'),
+    onError: (e: any) => toast.error('Error deleting template' + '. Please try again.'),
   })
 
   function resetForm() {
@@ -135,7 +135,10 @@ function TemplatesTab() {
             {isLoading ? (
               <TableRow><TableCell colSpan={4} className='text-center py-8'><EcoMateLoader size='md' className='mx-auto' /></TableCell></TableRow>
             ) : list.length === 0 ? (
-              <TableRow><TableCell colSpan={4} className='text-center py-8 text-muted-foreground'>No templates yet</TableCell></TableRow>
+              <TableRow><TableCell colSpan={4} className='text-center py-6 text-muted-foreground'>
+                <p className='text-sm'>No templates yet.</p>
+                <Button variant='outline' size='sm' className='mt-2 h-8 text-xs' onClick={openCreate}>Create template</Button>
+              </TableCell></TableRow>
             ) : list.map(t => (
               <TableRow key={t.id}>
                 <TableCell className='font-medium'>{t.name}</TableCell>
@@ -246,7 +249,7 @@ function CampaignsTab() {
       resetForm()
       toast.success('Campaign created')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error creating campaign'),
+    onError: (e: any) => toast.error('Error creating campaign' + '. Please try again.'),
   })
 
   const updateMut = useMutation({
@@ -258,7 +261,7 @@ function CampaignsTab() {
       resetForm()
       toast.success('Campaign updated')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error updating campaign'),
+    onError: (e: any) => toast.error('Error updating campaign' + '. Please try again.'),
   })
 
   const deleteMut = useMutation({
@@ -268,7 +271,7 @@ function CampaignsTab() {
       setDeleteTarget(null)
       toast.success('Campaign deleted')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error deleting campaign'),
+    onError: (e: any) => toast.error('Error deleting campaign' + '. Please try again.'),
   })
 
   const sendMut = useMutation({
@@ -278,7 +281,7 @@ function CampaignsTab() {
       setSendTarget(null)
       toast.success('Campaign sending started')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error sending campaign'),
+    onError: (e: any) => toast.error('Error sending campaign' + '. Please try again.'),
   })
 
   const sendTestMut = useMutation({
@@ -288,7 +291,7 @@ function CampaignsTab() {
       setTestCampaignId(null)
       setTestEmailInput('')
     },
-    onError: (e: any) => toast.error(e.response?.data?.message || 'Error sending test'),
+    onError: (e: any) => toast.error('Error sending test' + '. Please try again.'),
   })
 
   function resetForm() {

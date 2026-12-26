@@ -44,11 +44,11 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
         <DataTableColumnHeader column={column} title='Name' />
       ),
       cell: ({ row }) => {
-        const { firstName, lastName } = row.original
+        const { firstName, lastName, phoneNumber, email, id } = row.original
+        const name = `${firstName ?? ''} ${lastName ?? ''}`.trim()
+        const fallback = phoneNumber || email || `Customer ${String(id).slice(0, 8)}`
         return (
-          <span className='font-medium'>
-            {firstName} {lastName}
-          </span>
+          <span className='font-medium'>{name || fallback}</span>
         )
       },
     },
@@ -57,12 +57,15 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title='Phone' />
       ),
-      cell: ({ row }) => (
-        <span className='text-nowrap inline-flex items-center gap-1'>
-          {row.getValue('phoneNumber')}
-          <CopyButton text={row.getValue('phoneNumber')} label='Phone' />
-        </span>
-      ),
+      cell: ({ row }) => {
+        const phone = row.getValue('phoneNumber') as string
+        return phone ? (
+          <span className='text-nowrap inline-flex items-center gap-1'>
+            {phone}
+            <CopyButton text={phone} label='Phone' />
+          </span>
+        ) : <span className='text-muted-foreground'>—</span>
+      },
       enableSorting: false,
     },
     {
@@ -71,7 +74,7 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
         <DataTableColumnHeader column={column} title='Email' />
       ),
       cell: ({ row }) => (
-        <span className='text-nowrap'>{row.getValue('email')}</span>
+        <span className='text-nowrap'>{(row.getValue('email') as string) || '—'}</span>
       ),
     },
     {
@@ -96,17 +99,6 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
       cell: ({ row }) => {
         return (
           <div className='flex items-center gap-1'>
-            <Button
-              variant='ghost'
-              size='sm'
-              className='h-8 px-2 text-muted-foreground'
-              onClick={(e) => {
-                e.stopPropagation()
-                row.toggleExpanded()
-              }}
-            >
-              <ChevronDown className='h-4 w-4' />
-            </Button>
             <Button
               variant='outline'
               size='sm'
@@ -222,7 +214,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
             <CardTitle className='text-sm font-medium'>Recent Orders</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className='overflow-hidden rounded-md border'>
+            <div className='overflow-hidden rounded-[4px] border'>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -331,7 +323,7 @@ export function Customers() {
           </div>
 
         <div className='flex flex-1 flex-col gap-4'>
-          <div className='overflow-hidden rounded-md border'>
+          <div className='overflow-hidden rounded-[4px] border'>
             <Table>
               <TableHeader>
                 {table.getHeaderGroups().map((headerGroup) => (
@@ -405,9 +397,14 @@ export function Customers() {
                   <TableRow>
                     <TableCell
                       colSpan={columns.length}
-                      className='h-24 text-center'
+                      className='h-16 text-center'
                     >
-                      No results.
+                      <p className='text-sm text-muted-foreground'>{search ? 'No customers match your search.' : 'No customers yet — they appear here after their first order.'}</p>
+                      {!search && (
+                        <Button variant='outline' size='sm' className='mt-2 h-8 text-xs' onClick={() => navigate({ to: '/op/orders/create' as any })}>
+                          Create an order
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 )}

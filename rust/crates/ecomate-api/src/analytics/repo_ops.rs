@@ -425,7 +425,7 @@ pub async fn activity_log(
         .iter()
         .map(|r| {
             json!({
-                "id": r.try_get::<Uuid, _>("id").map(|u| u.to_string()).unwrap_or_default(),
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
                 "displayId": r.try_get::<Option<String>, _>("displayId").ok().flatten(),
                 "status": r.try_get::<String, _>("statusName").unwrap_or_default(),
                 "customerName": r.try_get::<Option<String>, _>("customerName").ok().flatten()

@@ -33,7 +33,7 @@ export function ReturnItemPicker({
     return typeof cap === 'number' ? Math.max(0, Math.min(cap, item.quantity)) : item.quantity
   }
   return (
-    <div className='rounded-lg border border-border overflow-hidden'>
+    <div className='rounded-[4px] border border-border overflow-hidden'>
       <Table>
         <TableHeader>
           <TableRow>

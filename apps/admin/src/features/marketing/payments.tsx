@@ -395,7 +395,7 @@ function ReconcileDialog({
           <DialogTitle>Reconcile payment</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
-          <div className="rounded-md bg-muted/50 p-3 space-y-1 text-sm">
+          <div className="rounded-[4px] bg-muted/50 p-3 space-y-1 text-sm">
             <div className="flex justify-between"><span className="text-muted-foreground">Ad Account</span><span className="font-medium">{payment.adAccount?.name}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Platform amount</span><span className="font-medium tabular-nums">{Number(payment.platformAmount).toFixed(2)} {payment.platformCurrency}</span></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Payment date</span><span className="font-medium">{fmtDate(payment.paymentDate)}</span></div>

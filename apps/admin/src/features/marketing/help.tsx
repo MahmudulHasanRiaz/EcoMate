@@ -22,7 +22,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
 
 function ConfigRow({ label, desc, example }: { label: string; desc: string; example?: string }) {
   return (
-    <div className="rounded-md border px-3 py-2">
+    <div className="rounded-[4px] border px-3 py-2">
       <div className="flex items-center gap-2">
         <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded">{label}</code>
       </div>
@@ -34,7 +34,7 @@ function ConfigRow({ label, desc, example }: { label: string; desc: string; exam
 
 function TokenGuide({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return (
-    <div className="rounded-lg border bg-muted/30">
+    <div className="rounded-[4px] border bg-muted/30">
       <button
         onClick={onToggle}
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-muted/60 transition-colors"
@@ -71,7 +71,7 @@ function TokenGuide({ open, onToggle }: { open: boolean; onToggle: () => void })
           <Step n={6} title="Copy the token into the Connections page">
             <p>Copy the generated token (a long string such as <code className="font-mono text-xs bg-muted px-1 rounded">EAAGm0P...</code>).</p>
             <p>Now open the <strong className="text-foreground">Connections</strong> page in EcoMate and paste this token into "Add connection".</p>
-            <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft p-2 text-xs text-warning">
+            <div className="flex items-start gap-2 rounded-[4px] border border-warning/30 bg-warning-soft p-2 text-xs text-warning">
               <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <div>
                 <p><strong>Important:</strong> The token expires by default in 1–2 days. To get a long-lived token:</p>
@@ -224,35 +224,35 @@ export function MarketingHelp() {
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <div className="grid gap-2 sm:grid-cols-2">
-                <Link to="/op/marketing" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Dashboard</p>
                   <p className="text-xs text-muted-foreground">Verdict, break-even CPA, gross margin, financial position — a summary of everything</p>
                 </Link>
-                <Link to="/op/marketing/connections" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/connections" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Connections</p>
                   <p className="text-xs text-muted-foreground">Connect an ad platform (Meta token)</p>
                 </Link>
-                <Link to="/op/marketing/ad-accounts" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/ad-accounts" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Ad Accounts</p>
                   <p className="text-xs text-muted-foreground">View synced ad accounts and add new ones</p>
                 </Link>
-                <Link to="/op/marketing/campaigns" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/campaigns" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Campaigns</p>
                   <p className="text-xs text-muted-foreground">All campaigns — status, spend, attributed orders</p>
                 </Link>
-                <Link to="/op/marketing/funding" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/funding" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Funding</p>
                   <p className="text-xs text-muted-foreground">Record how much money you put into each ad account</p>
                 </Link>
-                <Link to="/op/marketing/attribution" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/attribution" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Attribution</p>
                   <p className="text-xs text-muted-foreground">Which order came from which campaign</p>
                 </Link>
-                <Link to="/op/marketing/reports" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/reports" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Reports</p>
                   <p className="text-xs text-muted-foreground">ROI, CAC, CPP — analytics and summaries</p>
                 </Link>
-                <Link to="/op/marketing/spend-snapshots" className="rounded-md border px-3 py-2 hover:bg-muted transition-colors">
+                <Link to="/op/marketing/spend-snapshots" className="rounded-[4px] border px-3 py-2 hover:bg-muted transition-colors">
                   <p className="font-medium">Spend Snapshots</p>
                   <p className="text-xs text-muted-foreground">Daily product-level cost breakdown</p>
                 </Link>

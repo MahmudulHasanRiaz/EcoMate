@@ -17,6 +17,10 @@ export function BlockSettingsPage() {
   const { data: settings, isLoading } = useBlockSettings()
   const updateMut = useUpdateBlockSettings()
   const [form, setForm] = useState<any>(null)
+  const [initialForm, setInitialForm] = useState<string | null>(null)
+  useEffect(() => {
+    if (form && initialForm === null) setInitialForm(JSON.stringify(form))
+  }, [form, initialForm])
 
   useEffect(() => {
     if (settings && !form) {
@@ -52,9 +56,26 @@ export function BlockSettingsPage() {
     setForm(copy)
   }
 
+  const isDirty = initialForm !== null && JSON.stringify(form) !== initialForm
+  const numericError = (() => {
+    const checks: [string, unknown][] = [
+      ['Phone max orders', form.phoneOrderRestriction?.maxOrders],
+      ['Phone time window', form.phoneOrderRestriction?.timeWindowMinutes],
+      ['IP max orders', form.ipOrderRestriction?.maxOrders],
+      ['IP time window', form.ipOrderRestriction?.timeWindowMinutes],
+      ['Failed login threshold', form.autoBlock?.failedLoginThreshold],
+    ]
+    const bad = checks.find(([, v]) => typeof v !== 'number' || !Number.isFinite(v) || v < 1)
+    return bad ? `${bad[0]} must be at least 1.` : null
+  })()
+
   const handleSave = () => {
+    if (!isDirty || numericError) return
     updateMut.mutate(form, {
-      onSuccess: () => toast.success('Settings saved'),
+      onSuccess: () => {
+        setInitialForm(JSON.stringify(form))
+        toast.success('Settings saved')
+      },
       onError: () => toast.error('Failed to save settings'),
     })
   }
@@ -65,7 +86,7 @@ export function BlockSettingsPage() {
     <>
       <Header fixed>
         <div className='me-auto'><h1 className='text-lg font-semibold'>Blocking Settings</h1></div>
-        <Button size='sm' onClick={handleSave} disabled={updateMut.isPending}>
+        <Button size='sm' onClick={handleSave} disabled={updateMut.isPending || !isDirty || !!numericError}>
           {updateMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-1' />}
           Save
         </Button>
@@ -73,6 +94,9 @@ export function BlockSettingsPage() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {numericError && (
+          <p className='text-sm text-destructive' role='alert'>{numericError}</p>
+        )}
         <Card>
           <CardHeader><CardTitle className='text-sm font-medium'>Phone Order Restriction</CardTitle></CardHeader>
           <CardContent className='grid grid-cols-3 gap-4'>

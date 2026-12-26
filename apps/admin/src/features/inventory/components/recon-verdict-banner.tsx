@@ -17,7 +17,7 @@ export function ReconVerdictBanner({ report }: { report: ReconReport | null }) {
     return (
       <div
         role='status'
-        className='flex items-center gap-2 rounded-md border px-4 py-3 text-sm text-muted-foreground'
+        className='flex items-center gap-2 rounded-[4px] border px-4 py-3 text-sm text-muted-foreground'
       >
         <Info className='h-5 w-5 shrink-0' />
         <span>Not checked yet — check your stock with the button below.</span>
@@ -29,7 +29,7 @@ export function ReconVerdictBanner({ report }: { report: ReconReport | null }) {
     return (
       <div
         role='status'
-        className='flex items-center gap-2 rounded-md border border-green-600/30 bg-green-50 px-4 py-3 text-sm font-medium text-green-800 dark:bg-green-950 dark:text-green-200'
+        className='flex items-center gap-2 rounded-[4px] border border-green-600/30 bg-green-50 px-4 py-3 text-sm font-medium text-green-800 dark:bg-green-950 dark:text-green-200'
       >
         <CheckCircle2 className='h-5 w-5 shrink-0' />
         <span>All good — no problems found.</span>
@@ -40,7 +40,7 @@ export function ReconVerdictBanner({ report }: { report: ReconReport | null }) {
   return (
     <div
       role='status'
-      className='flex items-center gap-2 rounded-md border border-amber-600/30 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200'
+      className='flex items-center gap-2 rounded-[4px] border border-amber-600/30 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200'
     >
       <AlertTriangle className='h-5 w-5 shrink-0' />
       <span>{verdict.problemCount} problems found — fix them with the button below.</span>

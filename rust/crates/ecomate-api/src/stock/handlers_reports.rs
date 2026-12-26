@@ -87,8 +87,38 @@ pub async fn valuation(
                     v
                 })
                 .collect();
+            // Total inventory value must cover managed-stock products
+            // too: physical FIFO alone read ৳150 beside 20 products
+            // (most managed). Managed leg mirrors managed_valuation
+            // (variant stock x variant-or-product standardCost),
+            // same category/search scope.
+            let managed: Vec<(Option<String>,)> = sqlx::query_as(
+                r#"SELECT COALESCE(SUM(x.qty * x.cost),0)::text FROM (
+                     SELECT CASE WHEN v.id IS NOT NULL THEN v.stock ELSE p.stock END AS qty,
+                            COALESCE(v."standardCost", p."standardCost", 0) AS cost
+                     FROM "Product" p
+                     LEFT JOIN "ProductVariant" v
+                       ON v.tenant_id=$1::uuid AND v."productId"=p.id
+                     WHERE p.tenant_id=$1::uuid AND p."isActive"=true
+                       AND p."availabilityMode"='MANAGED_STOCK'
+                       AND ($2::text IS NULL OR p."categoryId"=$2)
+                       AND ($3::text IS NULL OR p.name ILIKE $3 ESCAPE '\'
+                            OR p.sku ILIKE $3 ESCAPE '\')) x"#,
+            )
+            .bind(t)
+            .bind(&cat)
+            .bind(&search)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let managed_value = repo::dec(
+                managed.first().and_then(|r| r.0.as_deref()),
+            );
             Ok::<_, ApiError>(json!({
-                "items": items.clone(), "totalValue": repo::dec_num(total_value),
+                "items": items.clone(),
+                "totalValue": repo::dec_num(total_value + managed_value),
+                "physicalValue": repo::dec_num(total_value),
+                "managedValue": repo::dec_num(managed_value),
                 "totalPhysicalQty": total_phys, "totalLotQty": total_lot,
                 "count": items.len(), "type": "physical_inventory_valuation",
             }))

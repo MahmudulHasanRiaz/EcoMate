@@ -89,4 +89,32 @@ describe('handleServerError', () => {
 
     log.mockRestore()
   })
+  it('dedupes plan-excluded errors under one navigation-dismissed toast id', () => {
+    const error = new AxiosError('Forbidden')
+    error.response = {
+      status: 403,
+      data: { code: 'FEATURE_NOT_INCLUDED', message: 'Internal Server Error' },
+    } as AxiosError['response']
+
+    handleServerError(error)
+
+    expect(toastError).toHaveBeenCalledWith(
+      'This feature is not included in your plan.',
+      { id: 'plan-excluded', duration: 5000 },
+    )
+  })
+
+  it('never surfaces a raw Internal Server Error title on a 500', () => {
+    const error = new AxiosError('Request failed with status code 500')
+    error.response = {
+      status: 500,
+      data: { title: 'Internal Server Error', message: '/sync/issues 500' },
+    } as AxiosError['response']
+
+    handleServerError(error)
+
+    expect(toastError).toHaveBeenCalledWith(
+      'Service temporarily unavailable. Try again in a moment.',
+    )
+  })
 })

@@ -52,19 +52,23 @@ pub(super) async fn one(
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
+        // Entity ids are TEXT in DDL (only tenant_id is uuid):
+        // `t.id = $2` with a Uuid bind is text=uuid -> 500.
+        // ::text comparison works for text and uuid columns alike.
         r#"SELECT row_to_json(t) AS j FROM "{table}" t
-           WHERE t.tenant_id = $1::uuid AND t.id = $2"#
+           WHERE t.tenant_id = $1::uuid AND t.id::text = $2"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;
     Ok(row.map(|r| r.0))
 }
 
-/// Whitelisted statement with ($1 tenant, $2 id); rows affected.
+/// Whitelisted statement with ($1 tenant, $2 id as TEXT — callers
+/// compare `id::text = $2`); rows affected.
 pub(super) async fn exec(
     conn: &mut PgConnection,
     sql: &str,
@@ -73,7 +77,7 @@ pub(super) async fn exec(
 ) -> Result<u64, ApiError> {
     let r = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(tenant_id)
-        .bind(id)
+        .bind(id.to_string())
         .execute(conn)
         .await
         .map_err(db_err)?;

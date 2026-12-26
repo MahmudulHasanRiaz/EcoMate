@@ -3,18 +3,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Copy, Check, Eye, EyeOff } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { Header } from '@/components/layout/header'
-import { Main } from '@/components/layout/main'
-import { ProfileDropdown } from '@/components/profile-dropdown'
-import { GlobalSearchBar } from '@/components/global-search-bar'
-import { ThemeSwitch } from '@/components/theme-switch'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
 import { authSettingsApi, type AuthProviderResponse } from './api'
-import { PageInfo } from '@/components/page-info'
 import { systemSettingsApi } from '@/features/settings/storage-api'
 import {
   normalizeLoginMethods,
@@ -136,15 +130,11 @@ export default function AuthSettingsPage() {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  // Rendered inside the Settings shell, which already provides the
+  // page Header + Main — nesting a second pair squeezed this page
+  // into the right column (audit 2026-12-26).
   return (
-    <>
-      <Header fixed>
-        <GlobalSearchBar className='me-auto' />
-        <ThemeSwitch />
-        <ProfileDropdown />
-      </Header>
-
-      <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+    <div className='flex w-full min-w-0 flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Auth & Integrations</h2>
@@ -185,6 +175,7 @@ export default function AuthSettingsPage() {
                       onCheckedChange={(checked) => handleToggle(key, checked)}
                     />
                   </CardHeader>
+                  {s?.isEnabled ? (
                   <CardContent className='space-y-4'>
                     <div className='space-y-2'>
                       <Label>Redirect URI</Label>
@@ -228,12 +219,12 @@ export default function AuthSettingsPage() {
                       </div>
                     </div>
                   </CardContent>
+                  ) : null}
                 </Card>
               )
             })}
           </div>
         )}
-      </Main>
-    </>
+    </div>
   )
 }
