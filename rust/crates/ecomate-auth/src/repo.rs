@@ -152,6 +152,22 @@ pub async fn delete_session_by_token(pool: &PgPool, token: &str) -> sqlx::Result
     Ok(r.rows_affected())
 }
 
+/// Delete one session by id, scoped to its owner. The console
+/// lists sessions without tokens, so single-session revoke must
+/// work by id — a token must never round-trip to the client.
+pub async fn delete_session_by_id_for_user(
+    pool: &PgPool,
+    session_id: &str,
+    user_id: &str,
+) -> sqlx::Result<u64> {
+    let r = sqlx::query("DELETE FROM session WHERE id = $1 AND \"userId\" = $2")
+        .bind(session_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected())
+}
+
 /// Delete all sessions of a user (reset / revoke-sessions).
 pub async fn delete_user_sessions(pool: &PgPool, user_id: &str) -> sqlx::Result<u64> {
     let r = sqlx::query("DELETE FROM session WHERE \"userId\" = $1")

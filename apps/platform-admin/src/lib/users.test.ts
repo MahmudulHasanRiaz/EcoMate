@@ -76,3 +76,32 @@ describe('users normalisation', () => {
     expect(roleLabel('UNKNOWN_ROLE')).toBe('Unknown Role');
   });
 });
+
+describe('own sessions (current never revocable)', () => {
+  it('normalizes current/isCurrent flags from the own-sessions payload', async () => {
+    const { normalizePlatformSessions } = await import('./users');
+    const rows = normalizePlatformSessions({
+      sessions: [
+        { id: 'cur', current: true, userAgent: 'Chrome' },
+        { id: 'old', isCurrent: false },
+        { id: 'gone', revoked: true },
+      ],
+    });
+    expect(rows.find((r) => r.id === 'cur')?.current).toBe(true);
+    expect(rows.find((r) => r.id === 'old')?.current).toBeUndefined();
+  });
+
+  it('otherActiveSessions excludes current and revoked rows', async () => {
+    const { canRevokeOtherSessions, otherActiveSessions } = await import('./users');
+    const rows = [
+      { id: 'cur', revoked: false, current: true },
+      { id: 'a', revoked: false },
+      { id: 'b', revoked: true },
+    ];
+    expect(otherActiveSessions(rows).map((r) => r.id)).toEqual(['a']);
+    expect(canRevokeOtherSessions(rows)).toBe(true);
+    expect(canRevokeOtherSessions([rows[0]])).toBe(false);
+    expect(canRevokeOtherSessions(null)).toBe(false);
+    expect(canRevokeOtherSessions([])).toBe(false);
+  });
+});

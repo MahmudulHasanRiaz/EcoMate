@@ -630,27 +630,34 @@ pub async fn preview_change_plan(
     dto: &ChangePlan,
     now: i64,
 ) -> Result<Value, ApiError> {
-    let tenant: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT slug, status::text FROM "Tenant" WHERE id = $1 LIMIT 1"#,
-    )
-    .bind(tenant_id.to_string())
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(db_err)?;
+    let tenant: Option<(String, String)> =
+        sqlx::query_as(r#"SELECT slug, status::text FROM "Tenant" WHERE id = $1 LIMIT 1"#)
+            .bind(tenant_id.to_string())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
     let (slug, tenant_status) = tenant.ok_or_else(tenant_not_found)?;
-    let version: Option<(String, String, String, String, Option<i64>, Option<i64>, String)> =
-        sqlx::query_as(
-            r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
+    type PreviewVersion = (
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        String,
+    );
+    let version: Option<PreviewVersion> = sqlx::query_as(
+        r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
                  pv."intervalDays",
                  (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
                  p.name
                FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
                WHERE pv.id = $1 LIMIT 1"#,
-        )
-        .bind(dto.plan_version_id.to_string())
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    )
+    .bind(dto.plan_version_id.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     let (pv_id, _plan_id, price_text, interval, interval_days, archived, plan_name) =
         version.ok_or_else(|| ApiError::not_found("Plan version"))?;
     if archived.is_some() {
@@ -676,8 +683,7 @@ pub async fn preview_change_plan(
             && parse_poisha(&sub.old_price_text).unwrap_or(0) > 0
             && sub.period_end_ms > now
         {
-            let total_days =
-                whole_days_between(sub.period_start_ms, sub.period_end_ms).max(1);
+            let total_days = whole_days_between(sub.period_start_ms, sub.period_end_ms).max(1);
             let unused_days = whole_days_between(now, sub.period_end_ms);
             proration = proration_poisha(&sub.old_price_text, unused_days, total_days);
         }

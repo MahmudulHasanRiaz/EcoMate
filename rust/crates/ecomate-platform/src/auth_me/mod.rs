@@ -18,6 +18,10 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/auth/me", get(handlers::me).patch(handlers::update_me))
         .route("/api/auth/me/sessions", get(handlers::my_sessions))
         .route(
+            "/api/auth/me/sessions/revoke",
+            post(handlers::revoke_session),
+        )
+        .route(
             "/api/auth/me/sessions/revoke-others",
             post(handlers::revoke_other_sessions),
         )

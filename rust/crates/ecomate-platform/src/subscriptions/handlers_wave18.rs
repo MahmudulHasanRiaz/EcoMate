@@ -391,7 +391,10 @@ pub async fn record_payment(
     let reference = body_str(&body, "reference")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
-    if reference.as_deref().is_some_and(|v| v.chars().count() > 200) {
+    if reference
+        .as_deref()
+        .is_some_and(|v| v.chars().count() > 200)
+    {
         return Err(bad("reference must be at most 200 characters"));
     }
     let received_at = date_field(&body, "receivedAt")?;
@@ -496,7 +499,13 @@ async fn invoice_with(
             obj.entry(k.clone()).or_insert_with(|| v.clone());
         }
         // Op fields that must reflect post-op state.
-        for key in ["status", "effectiveStatus", "remaining", "paidAmount", "creditAmount"] {
+        for key in [
+            "status",
+            "effectiveStatus",
+            "remaining",
+            "paidAmount",
+            "creditAmount",
+        ] {
             if let Some(v) = extra.get(key) {
                 obj.insert(key.into(), v.clone());
             }

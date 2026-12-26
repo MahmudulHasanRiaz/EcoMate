@@ -385,9 +385,8 @@ pub async fn detach_add_on(
             &op,
             "pricing.tenant.add-on.detach",
             crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
-            |conn| {
-            Box::pin(async move { repo_write::detach_add_on(conn, &id, &add_on_id).await })
-        })
+            |conn| Box::pin(async move { repo_write::detach_add_on(conn, &id, &add_on_id).await }),
+        )
         .await?;
     Ok(Json(out))
 }
@@ -407,8 +406,11 @@ pub async fn attach_add_on(
             "pricing.tenant.add-on.attach",
             crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| {
-            Box::pin(async move { repo_write::attach_add_on(conn, &id, &add_on_id, &body).await })
-        })
+                Box::pin(
+                    async move { repo_write::attach_add_on(conn, &id, &add_on_id, &body).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -427,9 +429,8 @@ pub async fn confirm_add_on(
             &op,
             "pricing.tenant.add-on.confirm",
             crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
-            |conn| {
-            Box::pin(async move { repo_write::confirm_add_on(conn, &id, &add_on_id).await })
-        })
+            |conn| Box::pin(async move { repo_write::confirm_add_on(conn, &id, &add_on_id).await }),
+        )
         .await?;
     Ok(Json(out))
 }
@@ -448,10 +449,11 @@ pub async fn patch_attached_pricing(
             "pricing.tenant.add-on.pricing",
             crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| {
-            Box::pin(async move {
-                repo_write::patch_attached_pricing(conn, &id, &add_on_id, &body).await
-            })
-        })
+                Box::pin(async move {
+                    repo_write::patch_attached_pricing(conn, &id, &add_on_id, &body).await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }

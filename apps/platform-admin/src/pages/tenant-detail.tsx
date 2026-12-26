@@ -53,6 +53,7 @@ import {
   ConfirmDialog,
   ErrorNote,
   InfoTip,
+  ScrollableTabs,
   SearchableSelect,
   Skeleton,
   StatusBadge,
@@ -1367,7 +1368,8 @@ export function TenantDetailPage() {
             ) : null}
           </div>
         </div>
-        <nav className="tabs td-tabs" style={{ overflowX: 'auto', maxWidth: '100%' }} aria-label="Tenant sections">
+        <div className="td-tabs">
+        <ScrollableTabs label="Tenant sections">
           {tabs.map(([key, label]) => (
             <button
               key={key}
@@ -1401,7 +1403,8 @@ export function TenantDetailPage() {
               ) : null}
             </button>
           ))}
-        </nav>
+        </ScrollableTabs>
+        </div>
       </div>
 
       {derived.kind ? (

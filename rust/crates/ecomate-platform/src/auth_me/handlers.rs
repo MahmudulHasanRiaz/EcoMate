@@ -15,7 +15,8 @@ use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 
 use ecomate_core::mfa_policy::{
-    MfaPolicy, PlatformMfaPolicy, effective_platform_policy, setup_prompt, superadmin_env_required,
+    MfaPolicy, PlatformMfaPolicy, effective_platform_policy, gate_blocks, setup_prompt,
+    superadmin_env_required,
 };
 
 use super::dto::{parse_change_password, parse_me_patch};
@@ -42,7 +43,35 @@ fn seam(what: &str) -> ApiError {
 /// is the compat bool (effective == required); `mfaSetupPrompt`
 /// follows the prompt matrix (required always, optional for
 /// platform roles, disabled never, env-off SUPERADMIN never).
+#[cfg(test)]
 fn mfa_fields(policy: &PlatformMfaPolicy, role: &str, enrolled: bool) -> Value {
+    mfa_fields_at(policy, role, enrolled, false, now_unix())
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Gate semantics (Boss no-lockout rule): required + not
+/// enrolled = enrolment prompt immediately; hard gate only
+/// after an explicit policy write + graceDays, and even then
+/// me/logout/sessions/policy stay reachable (gate allowlist).
+/// Env kill switch softens SUPERADMIN to optional with NO
+/// prompt. Fields report stored (Settings truth) and effective
+/// (gate truth) separately so profile never contradicts
+/// Settings; `mfaSetupPrompt` follows the effective matrix
+/// only — a stored-required/env-suppressed superadmin is
+/// neither prompted nor blocked.
+fn mfa_fields_at(
+    policy: &PlatformMfaPolicy,
+    role: &str,
+    enrolled: bool,
+    impersonated: bool,
+    now: i64,
+) -> Value {
     // Role casing must never silently downgrade the policy
     // (unknown role -> optional in for_platform_role).
     let role = role.trim().to_ascii_uppercase();
@@ -54,15 +83,9 @@ fn mfa_fields(policy: &PlatformMfaPolicy, role: &str, enrolled: bool) -> Value {
     let stored = policy.for_platform_role(&role);
     let effective = effective_platform_policy(policy, &role, env_required);
     let env_suppressed = role == "SUPERADMIN" && !env_required;
-    // Boss constraint: never hard-block the existing superadmin.
-    // Reporting is truthful in layers — stored policy (what
-    // Settings shows), effective policy (env kill switch may
-    // soften SUPERADMIN to optional), and a non-blocking
-    // enrolment prompt whenever stored policy is required and
-    // the operator is not enrolled. mfaPolicy reports the
-    // STORED policy so profile and Settings never contradict
-    // ("Required" vs "Disabled"); mfaRequired stays the
-    // effective gate truth.
+    let grace_ends_at = policy
+        .updated_at
+        .map(|ts| ts.saturating_add(policy.grace_days.max(0).saturating_mul(86_400)));
     json!({
         "mfaPolicy": stored.as_str(),
         "mfaPolicyStored": stored.as_str(),
@@ -71,8 +94,17 @@ fn mfa_fields(policy: &PlatformMfaPolicy, role: &str, enrolled: bool) -> Value {
         "mfaRequired": effective == MfaPolicy::Required,
         "mfaEnabled": enrolled,
         "twoFactorEnabled": enrolled,
-        "mfaSetupPrompt": setup_prompt(effective, enrolled, true, env_suppressed)
-            || (stored == MfaPolicy::Required && !enrolled),
+        "mfaSetupPrompt": setup_prompt(effective, enrolled, true, env_suppressed),
+        "mfaGraceDays": policy.grace_days,
+        "mfaGraceEndsAt": grace_ends_at,
+        "mfaGateBlocks": gate_blocks(
+            effective,
+            enrolled,
+            policy.updated_at,
+            policy.grace_days,
+            now,
+            impersonated,
+        ),
     })
 }
 
@@ -259,7 +291,16 @@ pub async fn me(
     let policy = crate::settings::mfa::load_policy(&state, &op).await?;
     if let Some(mut row) = row {
         if let Some(map) = row.as_object_mut() {
-            insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
+            insert_mfa_fields(
+                map,
+                mfa_fields_at(
+                    &policy,
+                    &op.role,
+                    op.two_factor_enabled,
+                    op.impersonated,
+                    now_unix(),
+                ),
+            );
             // Shell renders initials/avatar from name/email:
             // never null (session values are the fallback).
             for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
@@ -292,7 +333,16 @@ pub async fn me(
         "lastLoginAt": null, "createdAt": null, "updatedAt": null,
     });
     if let Some(map) = shape.as_object_mut() {
-        insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
+        insert_mfa_fields(
+            map,
+            mfa_fields_at(
+                &policy,
+                &op.role,
+                op.two_factor_enabled,
+                op.impersonated,
+                now_unix(),
+            ),
+        );
     }
     Ok(Json(shape))
 }
@@ -336,7 +386,16 @@ pub async fn update_me(
             // Same console contract as GET /auth/me: profile
             // dialog replaces its user with this response.
             if let Some(map) = row.as_object_mut() {
-                insert_mfa_fields(map, mfa_fields(&policy, &op.role, op.two_factor_enabled));
+                insert_mfa_fields(
+                    map,
+                    mfa_fields_at(
+                        &policy,
+                        &op.role,
+                        op.two_factor_enabled,
+                        op.impersonated,
+                        now_unix(),
+                    ),
+                );
                 map.insert("platformRole".into(), json!(op.role));
                 for (key, fallback) in [("name", &op.name), ("email", &op.email)] {
                     if !matches!(map.get(key), Some(Value::String(v)) if !v.is_empty()) {
@@ -393,19 +452,23 @@ pub async fn my_sessions(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let _op = operator(&ctx)?;
-    let (status, body, _cookies) =
-        central_get("/api/better-auth/list-sessions", &headers).await?;
+    let (status, body, _cookies) = central_get("/api/better-auth/list-sessions", &headers).await?;
     if !(200..300).contains(&status) {
         return Err(ApiError(HttpError::new(
             if status >= 500 { 503 } else { status },
             "Could not load sessions",
         )));
     }
-    let sessions = if body.is_array() {
-        body
-    } else {
-        json!([])
-    };
+    // Defence in depth: strip tokens here too, so a central
+    // regression can never leak a session token to the console.
+    let mut sessions = if body.is_array() { body } else { json!([]) };
+    if let Some(rows) = sessions.as_array_mut() {
+        for row in rows {
+            if let Some(obj) = row.as_object_mut() {
+                obj.remove("token");
+            }
+        }
+    }
     Ok(Json(json!({ "sessions": sessions })))
 }
 
@@ -416,18 +479,62 @@ pub async fn revoke_other_sessions(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let _op = operator(&ctx)?;
-    let (status, body, cookies) =
-        central_post("/api/better-auth/revoke-other-sessions", &headers, json!({})).await?;
+    let (status, body, cookies) = central_post(
+        "/api/better-auth/revoke-other-sessions",
+        &headers,
+        json!({}),
+    )
+    .await?;
     let response = central_response("revoke-other-sessions", status, body, cookies)?;
-    Ok(Json(json!({ "revoked": true, "status": response.status().as_u16() })))
+    Ok(Json(
+        json!({ "revoked": true, "status": response.status().as_u16() }),
+    ))
+}
+
+/// POST /api/auth/me/sessions/revoke — revoke ONE central
+/// session by id: `{sessionId}`. The id comes from GET sessions
+/// (tokens are stripped there and never accepted or returned
+/// here); central enforces ownership in SQL.
+pub async fn revoke_session(
+    headers: HeaderMap,
+    ctx: Option<Extension<OperatorContext>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let _op = operator(&ctx)?;
+    let session_id = body
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 128)
+        .ok_or_else(|| ApiError(HttpError::bad_request("sessionId is required")))?;
+    let (status, body, cookies) = central_post(
+        "/api/better-auth/revoke-session",
+        &headers,
+        json!({ "sessionId": session_id }),
+    )
+    .await?;
+    let response = central_response("revoke-session", status, body, cookies)?;
+    Ok(Json(
+        json!({ "revoked": true, "status": response.status().as_u16() }),
+    ))
 }
 
 /// GET /api/auth/me/notifications — no notification table exists
-/// in the platform DB; report that honestly instead of faking
-/// rows. `supported:false` lets the account page hide the panel.
-pub async fn my_notifications(
-    ctx: Option<Extension<OperatorContext>>,
-) -> HandlerResult {
+/// in the platform DB and Rust runs no platform migrations (the
+/// DB is pre-existing; DDL ships with the Node/Prisma side), so
+/// inventing a table here would break deploy. A derived feed
+/// (AuditLog/leads/jobs) was rejected: no per-operator read
+/// state exists, so unreadCount could never clear, and AuditLog
+/// rows are operator data a READONLY profile must not receive.
+/// Design when DDL lands: `PlatformNotification(id, operatorId,
+/// kind, title, body, entity, entityId, readAt, createdAt)` +
+/// index (operatorId, readAt, createdAt); producers = audit
+/// same-tx writer (tenant/billing events), lead capture, job
+/// failure; endpoints GET (this contract), POST /{id}/read,
+/// POST /read-all; only then flip `supported:true`.
+/// `supported:false` lets the bell/panel hide (absent = hidden)
+/// instead of faking rows.
+pub async fn my_notifications(ctx: Option<Extension<OperatorContext>>) -> HandlerResult {
     let _op = operator(&ctx)?;
     Ok(Json(json!({
         "notifications": [],
@@ -452,6 +559,35 @@ mod tests {
         let enrolled = mfa_fields(&PlatformMfaPolicy::default(), "BILLING", true);
         assert_eq!(enrolled["mfaSetupPrompt"], false);
         assert_eq!(enrolled["twoFactorEnabled"], true);
+    }
+
+    #[test]
+    fn mfa_fields_unwritten_default_prompts_never_blocks() {
+        // Default policy: required, never written (updated_at
+        // None) -> prompt, but the gate must not block a current
+        // operator. BILLING is env-switch independent.
+        let fields = mfa_fields_at(
+            &PlatformMfaPolicy::default(),
+            "BILLING",
+            false,
+            false,
+            1_800_000_000,
+        );
+        assert_eq!(fields["mfaSetupPrompt"], true);
+        assert_eq!(fields["mfaGateBlocks"], false);
+        assert_eq!(fields["mfaGraceEndsAt"], Value::Null);
+        // Explicit write + grace expiry is the only blocking path.
+        let mut written = PlatformMfaPolicy {
+            updated_at: Some(1_800_000_000 - 8 * 86_400),
+            ..Default::default()
+        };
+        let fields = mfa_fields_at(&written, "BILLING", false, false, 1_800_000_000);
+        assert_eq!(fields["mfaGateBlocks"], true);
+        // Within grace: prompt only.
+        written.updated_at = Some(1_800_000_000);
+        let fields = mfa_fields_at(&written, "BILLING", false, false, 1_800_000_000);
+        assert_eq!(fields["mfaGateBlocks"], false);
+        assert_eq!(fields["mfaSetupPrompt"], true);
     }
 
     #[test]

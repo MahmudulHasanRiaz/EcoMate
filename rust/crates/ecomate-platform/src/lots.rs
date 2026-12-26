@@ -47,10 +47,7 @@ pub fn plan_consumption(lots: &[LotSlice], units: i64) -> Option<Vec<(String, i6
 
 /// Plan reversal of a consumption: reverse allocation order.
 /// `units` caps a partial reversal (None = full).
-pub fn plan_reversal(
-    allocations: &[(String, i64)],
-    units: Option<i64>,
-) -> Vec<(String, i64)> {
+pub fn plan_reversal(allocations: &[(String, i64)], units: Option<i64>) -> Vec<(String, i64)> {
     let mut left = units.unwrap_or(i64::MAX);
     let mut plan = Vec::new();
     for (lot_id, take) in allocations.iter().rev() {

@@ -862,10 +862,7 @@ fn wall_ms_of(wall: &str) -> Option<i64> {
     } else {
         format!("{text}Z")
     };
-    time::OffsetDateTime::parse(
-        &candidate,
-        &time::format_description::well_known::Rfc3339,
-    )
-    .ok()
-    .map(|t| t.unix_timestamp() * 1000)
+    time::OffsetDateTime::parse(&candidate, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp() * 1000)
 }

@@ -28,12 +28,18 @@ pub async fn create_quote(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let actor_id = op.id.clone();
+    let audit_tenant = tenant_id.clone();
     let out = state
-        .write(&op, "billing.quote.create", |conn| {
-            Box::pin(
-                async move { repo_write::create_quote(conn, &tenant_id, &actor_id, &body).await },
-            )
-        })
+        .write_audited(
+            &op,
+            "billing.quote.create",
+            crate::audit::record::AuditEvent::tenant(audit_tenant, "Quote", tenant_id.clone()),
+            |conn| {
+                Box::pin(async move {
+                    repo_write::create_quote(conn, &tenant_id, &actor_id, &body).await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -74,12 +80,19 @@ pub async fn accept_quote(
             .await?,
         )
     };
+    let audit_tenant = pre.tenant_id.clone();
+    let audit_id = id.clone();
     let out = state
-        .write(&op, "billing.quote.accepted", |conn| {
-            Box::pin(
-                async move { repo_write::accept_quote(conn, &id, &body, prepared.as_ref()).await },
-            )
-        })
+        .write_audited(
+            &op,
+            "billing.quote.accepted",
+            crate::audit::record::AuditEvent::tenant(audit_tenant, "Quote", audit_id),
+            |conn| {
+                Box::pin(async move {
+                    repo_write::accept_quote(conn, &id, &body, prepared.as_ref()).await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -126,12 +139,19 @@ pub async fn apply_request(
         },
     )
     .await?;
+    let audit_tenant = pre.tenant_id.clone();
+    let audit_id = id.clone();
     let out = state
-        .write(&op, "plan-change-request.applied", |conn| {
-            Box::pin(async move {
-                repo_write::apply_request(conn, &id, &actor_id, &body, &prepared).await
-            })
-        })
+        .write_audited(
+            &op,
+            "plan-change-request.applied",
+            crate::audit::record::AuditEvent::tenant(audit_tenant, "PlanChangeRequest", audit_id),
+            |conn| {
+                Box::pin(async move {
+                    repo_write::apply_request(conn, &id, &actor_id, &body, &prepared).await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -146,10 +166,26 @@ pub async fn approve_payment(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let actor_id = op.id.clone();
     let body = body_or_empty(body);
+    let pre_id = id.clone();
+    let audit_tenant = state
+        .read(
+            &op,
+            "plan-change-request.payment-approved.prepare",
+            |conn| Box::pin(async move { repo_write::request_tenant_id(conn, &pre_id).await }),
+        )
+        .await?;
+    let audit_id = id.clone();
     let out = state
-        .write(&op, "plan-change-request.payment-approved", |conn| {
-            Box::pin(async move { repo_write::approve_payment(conn, &id, &actor_id, &body).await })
-        })
+        .write_audited(
+            &op,
+            "plan-change-request.payment-approved",
+            crate::audit::record::AuditEvent::tenant(audit_tenant, "PlanChangeRequest", audit_id),
+            |conn| {
+                Box::pin(
+                    async move { repo_write::approve_payment(conn, &id, &actor_id, &body).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(out))
 }

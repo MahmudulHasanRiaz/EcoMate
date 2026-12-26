@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ecomate_db::{AuditPhase, DbPool, PlatformMeta, TxFuture, TxOptions, with_platform};
+use ecomate_db::{AuditPhase, DbPool, PlatformMeta, TxFuture, TxOptions, with_platform_audited};
 use sqlx::PgConnection;
 
 use crate::audit::record::{self as audit_record, AuditEvent};
@@ -41,7 +41,8 @@ impl PlatformState {
         f: F,
     ) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run_audited(operator_id, purpose, read_only, None, f)
             .await
@@ -56,11 +57,10 @@ impl PlatformState {
         f: F,
     ) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
-        let record_audit = !read_only
-            && operator_id != "internal-service"
-            && audit_record::is_auditable(purpose);
+        let record_audit = should_record_audit(read_only, &operator_id, purpose);
         let purpose_owned = purpose.to_string();
         let actor_owned = operator_id.clone();
         let meta = PlatformMeta {
@@ -75,46 +75,25 @@ impl PlatformState {
                 async move { sink(phase).await }
             }
         });
-        let out = with_platform(&self.db, meta, sink, f).await?;
-        // Central AuditLog row for operator writes (console
-        // audit/Activity freeze root fix), inserted immediately
-        // after the mutation commits. Same-tx insertion is not
-        // possible through the TxFuture closure contract (the
-        // connection is consumed by the mutation future), so a
-        // failed audit insert is logged loudly and never turns a
-        // committed mutation into a reported failure. System
-        // writes keep their explicit in-tx audit rows.
-        if record_audit {
-            let event = event.unwrap_or_default();
-            let audit_meta = PlatformMeta {
-                operator_id: "internal-service".to_string(),
-                purpose: "audit.record".to_string(),
-                read_only: false,
-                opts: TxOptions::default(),
-            };
-            let sink = self.audit.clone().map(|sink| {
-                move |phase: AuditPhase| {
-                    let sink = sink.clone();
-                    async move { sink(phase).await }
-                }
-            });
-            let inserted = with_platform(&self.db, audit_meta, sink, move |conn| {
-                Box::pin(async move {
-                    audit_record::record(conn, &actor_owned, &purpose_owned, &event).await
-                })
-            })
-            .await;
-            if let Err(err) = inserted {
-                eprintln!("AUDIT INSERT FAILED purpose={}: {:?}", purpose, err);
-            }
-        }
-        Ok(out)
+        // Same-tx AuditLog: the audit row inserts on the SAME
+        // connection, after the mutation and before COMMIT
+        // (`with_platform_audited` hook in ecomate-db). An audit
+        // failure rolls the mutation back — a committed mutation
+        // without its audit row is impossible. Reads,
+        // system/internal writes and non-auditable purposes
+        // (`.read`/`.guard`/`.prepare`/dry-run/heartbeat) pass
+        // no hook: unchanged (system writes keep their explicit
+        // in-tx audit rows).
+        let event = event.unwrap_or_default();
+        let audit_row = record_audit.then(|| audit_hook(actor_owned, purpose_owned, event));
+        with_platform_audited(&self.db, meta, sink, f, audit_row).await
     }
 
     /// Operator read tx (READ ONLY).
     pub async fn read<T, F>(&self, op: &OperatorContext, purpose: &str, f: F) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run(op.id.clone(), purpose, true, f).await
     }
@@ -127,7 +106,8 @@ impl PlatformState {
         f: F,
     ) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run(op.id.clone(), purpose, false, f).await
     }
@@ -142,7 +122,8 @@ impl PlatformState {
         f: F,
     ) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run_audited(op.id.clone(), purpose, false, Some(event), f)
             .await
@@ -151,7 +132,8 @@ impl PlatformState {
     /// Internal-service write tx (public capture, system identity).
     pub async fn system_write<T, F>(&self, purpose: &str, f: F) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run("internal-service".to_string(), purpose, false, f)
             .await
@@ -160,11 +142,28 @@ impl PlatformState {
     /// Internal-service read tx (system identity, no operator).
     pub async fn system_read<T, F>(&self, purpose: &str, f: F) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
+        T: Send,
     {
         self.run("internal-service".to_string(), purpose, true, f)
             .await
     }
+}
+
+/// In-tx audit hook for `with_platform_audited`.
+fn audit_hook(
+    actor: String,
+    purpose: String,
+    event: AuditEvent,
+) -> impl for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, (), ApiError> + Send {
+    move |conn| Box::pin(async move { audit_record::record(conn, &actor, &purpose, &event).await })
+}
+
+/// Central AuditLog row decision: operator writes only.
+/// Reads, the internal-service identity and non-auditable
+/// purposes never get a central row.
+pub fn should_record_audit(read_only: bool, operator_id: &str, purpose: &str) -> bool {
+    !read_only && operator_id != "internal-service" && audit_record::is_auditable(purpose)
 }
 
 /// Timing-safe equality for the internal service token.
@@ -187,6 +186,30 @@ pub fn token_matches(provided: Option<&str>, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_row_decision_matrix() {
+        // Operator write: same-tx audit row.
+        assert!(should_record_audit(false, "op-1", "tenants.status.update"));
+        // Reads / system / guard purposes: unchanged, no row.
+        assert!(!should_record_audit(true, "op-1", "tenants.status.update"));
+        assert!(!should_record_audit(
+            false,
+            "internal-service",
+            "tenants.status.update"
+        ));
+        assert!(!should_record_audit(false, "op-1", "auth.me.read"));
+        assert!(!should_record_audit(
+            false,
+            "op-1",
+            "tenants.impersonate.guard"
+        ));
+        assert!(!should_record_audit(
+            false,
+            "op-1",
+            "billing.quote.accept.prepare"
+        ));
+    }
 
     #[test]
     fn token_fail_closed() {

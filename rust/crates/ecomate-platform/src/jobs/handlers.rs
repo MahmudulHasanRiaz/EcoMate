@@ -73,7 +73,12 @@ pub async fn list_jobs(
             job["lastError"] = if errs.is_empty() {
                 Value::Null
             } else {
-                json!(errs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))
+                json!(
+                    errs.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
             };
         }
     }

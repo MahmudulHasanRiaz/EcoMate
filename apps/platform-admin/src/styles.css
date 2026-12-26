@@ -5775,3 +5775,126 @@ input::placeholder, textarea::placeholder {
 }
 .searchable-clear:hover { background: var(--em-surface-muted); color: var(--em-text); }
 .searchable-options { z-index: var(--em-z-dropdown); }
+
+/* ---------- notifications bell + MFA banner (config-gated) ---------- */
+.notif-bell { position: relative; flex: none; }
+.notif-bell-btn {
+  width: 36px; padding: 0; justify-content: center; position: relative;
+}
+.notif-bell-badge {
+  position: absolute; top: -4px; right: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; background: var(--em-danger, #dc2626);
+  color: #fff; font-size: 10px; font-weight: 700; line-height: 1;
+}
+.notif-panel {
+  position: absolute; right: 0; top: calc(100% + 8px);
+  width: min(360px, calc(100vw - 16px));
+  max-height: min(480px, calc(100dvh - var(--em-topbar-height) - 16px));
+  overflow-y: auto; z-index: var(--em-z-dropdown);
+  background: var(--em-surface-raised, var(--em-surface));
+  border: 1px solid var(--em-border); border-radius: var(--em-radius-md);
+  box-shadow: var(--em-shadow-lg); padding: 8px;
+}
+.notif-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 4px 8px 8px; font-size: 13px;
+}
+.notif-empty { margin: 0; padding: 12px 8px; color: var(--em-text-muted); font-size: 13px; }
+.notif-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.notif-row {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 8px; border-radius: 4px; color: var(--em-text);
+  text-decoration: none; font-size: 13px; line-height: 18px;
+}
+a.notif-row:hover { background: var(--em-surface-hover); }
+.notif-dot {
+  flex: none; width: 8px; height: 8px; margin-top: 5px;
+  border-radius: 999px; background: var(--em-accent);
+}
+.notif-dot--read { background: transparent; }
+.notif-row-main { display: grid; gap: 1px; min-width: 0; }
+.notif-row-title { font-weight: 600; overflow-wrap: anywhere; }
+.notif-row-body { color: var(--em-text-muted); overflow-wrap: anywhere; }
+.notif-row-time { color: var(--em-text-muted); font-size: 11.5px; }
+
+.mfa-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--em-warning-border, var(--em-border));
+  background: var(--em-warning-bg, var(--em-surface-muted));
+  border-radius: 4px; padding: 8px 12px; margin-bottom: 14px;
+  font-size: 13px; color: var(--em-text);
+}
+.mfa-banner-text { font-weight: 600; margin-right: auto; }
+.mfa-banner-dismiss {
+  display: inline-grid; place-items: center; width: 28px; height: 28px;
+  border: 0; border-radius: 4px; background: transparent;
+  color: var(--em-text-muted); cursor: pointer; flex: none;
+}
+.mfa-banner-dismiss:hover { background: var(--em-surface-hover); color: var(--em-text); }
+
+/* ---------- narrow / mobile responsive layer ----------
+   Responsive only, no redesign: tables keep horizontal scroll but
+   gain a sticky first column + edge-shadow affordance, tab strips
+   tighten, kanban snap-scrolls with a peek of the next column,
+   dialogs/panels fit small screens, header never overflows. */
+.td-tabs .tabs { margin-bottom: 0; }
+@media (max-width: 900px) {
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    /* Scroll affordance: edge shadows that appear only while more
+       table is hidden on that side (local vs scroll attachment). */
+    background:
+      linear-gradient(to right, var(--em-surface) 30%, transparent) left center / 32px 100% no-repeat local,
+      linear-gradient(to left, var(--em-surface) 30%, transparent) right center / 32px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.16), transparent) left center / 14px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.16), transparent) right center / 14px 100% no-repeat scroll;
+  }
+  /* Sticky first column: row identity stays visible while scrolling. */
+  .table-wrap th:first-child,
+  .table-wrap td:first-child {
+    position: sticky; left: 0; z-index: 2;
+    background: var(--em-surface);
+    box-shadow: 1px 0 0 var(--em-border);
+    max-width: 46vw;
+  }
+  .table-wrap thead th:first-child { z-index: 3; }
+  .table-wrap tbody tr:hover td:first-child { background: var(--em-surface-muted); }
+  .tabs { gap: 16px; }
+  .kanban {
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    padding-right: 24px;
+  }
+  .kanban-column { scroll-snap-align: start; }
+}
+@media (max-width: 640px) {
+  .topbar { padding: 0 10px; gap: 8px; }
+  .brand--topbar { min-width: 0; }
+  .brand--topbar strong {
+    display: block; max-width: 34vw; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  .topbar-right { gap: 4px; }
+  .dialog-backdrop { padding: 8px; align-items: flex-end; }
+  .dialog {
+    width: 100%; max-height: calc(100dvh - 16px);
+    padding: 16px; border-radius: var(--em-radius-dialog);
+  }
+  .dialog-actions { justify-content: stretch; }
+  .dialog-actions .button { flex: 1 1 auto; justify-content: center; }
+  .page-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+  .toolbar-search { min-width: 0; width: 100%; }
+  .reject-box { min-width: 0; flex-wrap: wrap; }
+  .pager { justify-content: flex-start; }
+  .kanban-column {
+    flex-basis: min(260px, 84vw); min-width: min(260px, 84vw);
+  }
+  .notif-panel { position: fixed; right: 8px; top: calc(var(--em-topbar-height) + 4px); }
+  .mfa-banner-text { margin-right: 0; flex: 1 1 100%; }
+  .tabs-scroll-btn { width: 28px; }
+  .tabs-scroll .tabs { scroll-padding: 0 32px; }
+}

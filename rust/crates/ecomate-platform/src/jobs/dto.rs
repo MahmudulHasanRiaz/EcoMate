@@ -141,8 +141,7 @@ pub fn run_counts_errors(result: &Value) -> (Value, Vec<String>) {
                             Value::String(text) => errors.push(text.clone()),
                             other => {
                                 let tenant = other["tenantId"].as_str().unwrap_or("");
-                                let error =
-                                    other["error"].as_str().unwrap_or("failed");
+                                let error = other["error"].as_str().unwrap_or("failed");
                                 errors.push(if tenant.is_empty() {
                                     error.to_string()
                                 } else {
@@ -151,10 +150,7 @@ pub fn run_counts_errors(result: &Value) -> (Value, Vec<String>) {
                             }
                         }
                     }
-                    counts.insert(
-                        format!("{key}Count"),
-                        json!(items.len()),
-                    );
+                    counts.insert(format!("{key}Count"), json!(items.len()));
                 }
                 Value::Array(items) => {
                     counts.insert(format!("{key}Count"), json!(items.len()));

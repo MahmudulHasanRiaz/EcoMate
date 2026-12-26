@@ -76,9 +76,8 @@ pub async fn put_tenant_features(
             "tenants.features.write",
             crate::audit::record::AuditEvent::tenant(id.clone(), "Tenant", id.clone())
                 .with_after(serde_json::json!({ "detail": detail })),
-            |conn| {
-            Box::pin(async move { repo::put(conn, &id, &put).await })
-        })
+            |conn| Box::pin(async move { repo::put(conn, &id, &put).await }),
+        )
         .await?;
     // Best-effort immediate convergence (registry poll fallback).
     out["refresh"] = crate::proxy::push_entitlement_refresh().await;

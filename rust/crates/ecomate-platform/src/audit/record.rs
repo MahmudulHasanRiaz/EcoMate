@@ -23,7 +23,11 @@ pub struct AuditEvent {
 }
 
 impl AuditEvent {
-    pub fn tenant(tenant_id: impl Into<String>, entity: &str, entity_id: impl Into<String>) -> Self {
+    pub fn tenant(
+        tenant_id: impl Into<String>,
+        entity: &str,
+        entity_id: impl Into<String>,
+    ) -> Self {
         Self {
             tenant_id: Some(tenant_id.into()),
             entity: Some(entity.to_string()),
@@ -94,9 +98,7 @@ pub fn action_label(action: &str) -> String {
                 _ => {
                     let mut chars = lower.chars();
                     match chars.next() {
-                        Some(first) => {
-                            first.to_ascii_uppercase().to_string() + chars.as_str()
-                        }
+                        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
                         None => String::new(),
                     }
                 }
@@ -135,12 +137,19 @@ pub async fn record(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-    let actor_type = ["PLATFORM_USER", "OPERATOR", "PLATFORM", "USER", "ADMIN", "SYSTEM"]
-        .iter()
-        .find(|want| labels.iter().any(|l| l == *want))
-        .map(|s| s.to_string())
-        .or_else(|| labels.first().cloned())
-        .unwrap_or_else(|| "SYSTEM".to_string());
+    let actor_type = [
+        "PLATFORM_USER",
+        "OPERATOR",
+        "PLATFORM",
+        "USER",
+        "ADMIN",
+        "SYSTEM",
+    ]
+    .iter()
+    .find(|want| labels.iter().any(|l| l == *want))
+    .map(|s| s.to_string())
+    .or_else(|| labels.first().cloned())
+    .unwrap_or_else(|| "SYSTEM".to_string());
     let entity = event
         .entity
         .clone()
@@ -175,9 +184,15 @@ mod tests {
 
     #[test]
     fn label_never_chops_status() {
-        assert_eq!(action_label("tenants.status.update"), "Tenant Status Update");
+        assert_eq!(
+            action_label("tenants.status.update"),
+            "Tenant Status Update"
+        );
         assert_eq!(action_label("tenant.status"), "Tenant Status");
-        assert_eq!(action_label("billing.credit_note.create"), "Billing Credit Note Create");
+        assert_eq!(
+            action_label("billing.credit_note.create"),
+            "Billing Credit Note Create"
+        );
         assert!(!action_label("tenants.status.update").contains("Statu "));
     }
 

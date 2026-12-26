@@ -95,8 +95,13 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
     // Fewer required fields: slug derives from name, name
     // derives from slug; only one of the two is required.
     // ownerEmail stays required (owner identity; never faked).
-    let name_raw = str_field(body, "name").map(str::trim).filter(|v| !v.is_empty());
-    let slug_owned: String = match str_field(body, "slug").map(str::trim).filter(|v| !v.is_empty()) {
+    let name_raw = str_field(body, "name")
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let slug_owned: String = match str_field(body, "slug")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
         Some(slug) => slug.to_string(),
         None => {
             let Some(name) = name_raw else {
@@ -140,9 +145,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
             .map(|part| {
                 let mut chars = part.chars();
                 match chars.next() {
-                    Some(first) => {
-                        first.to_ascii_uppercase().to_string() + chars.as_str()
-                    }
+                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
                     None => String::new(),
                 }
             })

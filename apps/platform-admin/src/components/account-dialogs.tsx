@@ -8,7 +8,12 @@ import { formatDateTime, formatStatus } from '../lib/format';
 import { useLanguage } from '../lib/i18n';
 import { userAvatarUrl, type MediaAsset } from '../lib/media';
 import { profileMfaState } from '../lib/mfa';
-import { normalizePlatformSessions, roleLabel } from '../lib/users';
+import {
+  canRevokeOtherSessions,
+  normalizePlatformSessions,
+  roleLabel,
+  sessionDeviceLabel,
+} from '../lib/users';
 import { Avatar } from './avatar';
 // Lazy: the media picker must not ride in the shell bundle for an
 // avatar upload most operators never open.
@@ -29,8 +34,10 @@ import type { PlatformSession, PlatformUser } from '../types';
  * password entry, 2FA state derived from the SAME policy derivation
  * as sign-in (profileMfaState — Required never reads Disabled/
  * optional) with a non-blocking setup/manage action to /account,
- * and own sessions/devices when the sessions API answers for self
- * (absent = hidden). Last login renders only when the backend
+ * and own sessions/devices from GET /auth/me/sessions (absent =
+ * hidden; current session marked, never revocable; revoke-others
+ * via POST /auth/me/sessions/revoke-others). Last login renders
+ * only when the backend
  * reports a real timestamp. No notifications prefs: no such API.
  */
 export function ProfileDialog({
@@ -49,6 +56,8 @@ export function ProfileDialog({
   const [profile, setProfile] = useState<PlatformUser | null>(null);
   const [sessions, setSessions] = useState<PlatformSession[] | null>(null);
   const [revokeId, setRevokeId] = useState<string | null>(null);
+  const [revokeOthersArmed, setRevokeOthersArmed] = useState(false);
+  const [revokeOthersBusy, setRevokeOthersBusy] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [nameSaving, setNameSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,18 +68,20 @@ export function ProfileDialog({
     if (!open) return;
     let cancelled = false;
     setError(null);
-    setProfile(null);
-    setSessions(null);
+    // Repeat opens keep the previous paint (no Loading flash) while
+    // /auth/me refetches in the background.
     setRevokeId(null);
+    setRevokeOthersArmed(false);
     api('/auth/me')
       .then((r) => readJson<PlatformUser>(r))
       .then((nextProfile) => {
         if (cancelled) return;
         setProfile(nextProfile);
         setNameDraft(nextProfile.name);
-        // Own sessions/devices: shown only when the API answers for
-        // self; any failure hides the section (absent = hidden).
-        api(`/users/${nextProfile.id}/sessions`)
+        // Own sessions/devices: the self endpoint, not the admin
+        // /users/:id/sessions route. Shown only when it answers;
+        // any failure hides the section (absent = hidden).
+        api('/auth/me/sessions')
           .then((r) => readJson<unknown>(r))
           .then((payload) => {
             if (!cancelled) setSessions(normalizePlatformSessions(payload));
@@ -149,6 +160,30 @@ export function ProfileDialog({
       pushToast('Session revoked. The device is signed out.', 'success');
     } catch (err) {
       setError(errorMessage(err));
+    }
+  };
+
+  const revokeOtherSessions = async () => {
+    setError(null);
+    setRevokeOthersBusy(true);
+    try {
+      await api('/auth/me/sessions/revoke-others', { method: 'POST' }).then(
+        (r) => readJson(r),
+      );
+      // Keep only the current session locally; refetch for truth.
+      setSessions((rows) =>
+        rows ? rows.filter((row) => row.current && !row.revoked) : rows,
+      );
+      setRevokeOthersArmed(false);
+      pushToast('Other sessions revoked. Those devices are signed out.', 'success');
+      api('/auth/me/sessions')
+        .then((r) => readJson<unknown>(r))
+        .then((payload) => setSessions(normalizePlatformSessions(payload)))
+        .catch(() => undefined);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRevokeOthersBusy(false);
     }
   };
 
@@ -243,15 +278,44 @@ export function ProfileDialog({
         {sessions && sessions.length > 0 ? (
           <>
             <h3>{t('Sessions & devices')}</h3>
+            {canRevokeOtherSessions(sessions) ? (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 4 }}>
+                {revokeOthersArmed ? (
+                  <>
+                    <button
+                      type="button"
+                      className="button button--sm button--danger"
+                      disabled={revokeOthersBusy}
+                      onClick={() => void revokeOtherSessions()}
+                    >
+                      {t('Revoke other sessions')}
+                    </button>
+                    <button type="button" className="button button--sm button--ghost" onClick={() => setRevokeOthersArmed(false)}>
+                      {t('Cancel')}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="button button--sm button--ghost" onClick={() => setRevokeOthersArmed(true)}>
+                    {t('Revoke other sessions')}
+                  </button>
+                )}
+              </div>
+            ) : null}
             <ul className="detail-list" style={{ listStyle: 'none', padding: 0 }}>
               {sessions.filter((row) => !row.revoked).map((row) => (
                 <li key={row.id} style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
                   <span>
-                    {row.userAgent ?? t('Unknown device')}
+                    {row.userAgent ? sessionDeviceLabel(row.userAgent) : t('Unknown device')}
+                    {row.current ? (
+                      <>
+                        {' '}
+                        <span className="badge badge--accent">{t('This device')}</span>
+                      </>
+                    ) : null}
                     {row.ipAddress ? ` · ${row.ipAddress}` : ''}
                     {row.lastUsedAt ? ` · ${formatDateTime(row.lastUsedAt)}` : ''}
                   </span>
-                  {revokeId === row.id ? (
+                  {row.current ? null : revokeId === row.id ? (
                     <span style={{ display: 'inline-flex', gap: 6 }}>
                       <button type="button" className="button button--sm button--danger" onClick={() => void revokeSession(row.id)}>
                         {t('Revoke')}

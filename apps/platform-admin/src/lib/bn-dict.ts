@@ -5026,4 +5026,10 @@ export const BN_DICT: Record<string, string> = {
   "Required for your role — set it up now.": "আপনার রোলের জন্য বাধ্যতামূলক — এখনই চালু করুন।",
   "Required for your role.": "আপনার রোলের জন্য বাধ্যতামূলক।",
   "Name updated.": "নাম আপডেট হয়েছে।",
+  "Notifications": "নোটিফিকেশন",
+  "No notifications": "কোনো নোটিফিকেশন নেই",
+  "This device": "এই ডিভাইস",
+  "Revoke other sessions": "অন্য সেশন বাতিল করুন",
+  "Other sessions revoked. Those devices are signed out.": "অন্য সেশন বাতিল হয়েছে। ওই ডিভাইসগুলো সাইন আউট হয়ে গেছে।",
+  "Two-factor auth is off": "টু-ফ্যাক্টর অথ বন্ধ আছে",
 };

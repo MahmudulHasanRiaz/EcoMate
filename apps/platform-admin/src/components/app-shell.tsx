@@ -33,6 +33,8 @@ import { useAuth } from '../auth';
 import { useBranding } from '../lib/branding';
 import { readNavCollapsed, writeNavCollapsed } from '../lib/nav-collapse';
 import { AccountMenu } from './account-menu';
+import { MfaSetupBanner } from './mfa-setup-banner';
+import { NotificationsBell } from './notifications-bell';
 import { useLanguage } from '../lib/i18n';
 import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
@@ -466,16 +468,23 @@ export function AppShell({
             >
               <HelpCircle size={16} strokeWidth={2} aria-hidden="true" />
             </Link>
+            <NotificationsBell />
             <AccountMenu />
           </div>
         </div>
         {secondaryNav ? (
           <div className="shell-body">
             {secondaryNav}
-            <main className="main" id="main-content" tabIndex={-1}>{children}</main>
+            <main className="main" id="main-content" tabIndex={-1}>
+              <MfaSetupBanner />
+              {children}
+            </main>
           </div>
         ) : (
-          <main className="main" id="main-content" tabIndex={-1}>{children}</main>
+          <main className="main" id="main-content" tabIndex={-1}>
+            <MfaSetupBanner />
+            {children}
+          </main>
         )}
         <footer className="shell-footer">
           <span>

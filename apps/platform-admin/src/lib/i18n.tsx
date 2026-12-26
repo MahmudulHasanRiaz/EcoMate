@@ -39,6 +39,11 @@ const SHELL_BN: Record<string, string> = {
   'Unknown device': 'অজানা ডিভাইস', 'Maintenance mode is ON': 'মেইনটেন্যান্স মোড চালু',
   General: 'সাধারণ', Auth: 'অথ', Support: 'সাপোর্ট',
   Email: 'ইমেইল', SMS: 'SMS',
+  Notifications: 'নোটিফিকেশন', 'No notifications': 'কোনো নোটিফিকেশন নেই',
+  unread: 'অপঠিত', 'This device': 'এই ডিভাইস',
+  'Revoke other sessions': 'অন্য সেশন বাতিল করুন',
+  'Two-factor auth is off': 'টু-ফ্যাক্টর অথ বন্ধ আছে',
+  Dismiss: 'বন্ধ করুন',
 };
 
 const MONTHS: Record<string, string> = {

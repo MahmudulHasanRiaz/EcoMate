@@ -2,8 +2,8 @@
 //! `export` registered before `{id}` so it is never read as an id.
 
 pub(crate) mod dto;
-pub(crate) mod record;
 mod handlers;
+pub(crate) mod record;
 mod repo;
 
 use axum::Router;

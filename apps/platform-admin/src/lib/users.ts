@@ -149,7 +149,25 @@ export function normalizePlatformSessions(
       lastUsedAt: asNullableString(pick(row, ['lastUsedAt', 'updatedAt'])),
       expiresAt: asNullableString(row.expiresAt),
       revoked: asBoolean(row.revoked),
+      current:
+        asBoolean(pick(row, ['current', 'isCurrent', 'currentSession'])) ||
+        undefined,
     }))
     .filter((row) => row.id.length > 0);
 }
 
+
+/** Active own sessions other than the current one — the only rows
+ *  "revoke other sessions" may touch. The current session is never
+ *  in this list, so it can never be revoked from the UI. */
+export function otherActiveSessions(
+  sessions: PlatformSession[] | null | undefined,
+): PlatformSession[] {
+  return (sessions ?? []).filter((row) => !row.revoked && !row.current);
+}
+
+export function canRevokeOtherSessions(
+  sessions: PlatformSession[] | null | undefined,
+): boolean {
+  return otherActiveSessions(sessions).length > 0;
+}

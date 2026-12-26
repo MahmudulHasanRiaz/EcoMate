@@ -135,7 +135,10 @@ pub(crate) async fn update_row(
     let mut binds: Binds = Vec::new();
     for (name, value) in fields {
         binds.push(bind_value(value));
-        sets.push(format!("\"{name}\" = {}", placeholder_for(name, binds.len())));
+        sets.push(format!(
+            "\"{name}\" = {}",
+            placeholder_for(name, binds.len())
+        ));
     }
     binds.push(some(&wall_now()));
     sets.push(format!("\"updatedAt\" = ${}::timestamp", binds.len()));

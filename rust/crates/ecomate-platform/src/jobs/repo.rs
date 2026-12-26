@@ -324,10 +324,7 @@ pub async fn probe_host(host: &str, port: u16, timeout: Duration) -> Value {
 
 /// Job run history rows from AuditLog (action jobs.run, entity
 /// Job, entityId = job name; after = {counts, errors, result}).
-pub async fn job_history(
-    conn: &mut PgConnection,
-    limit: i64,
-) -> Result<Vec<Value>, ApiError> {
+pub async fn job_history(conn: &mut PgConnection, limit: i64) -> Result<Vec<Value>, ApiError> {
     fetch_json(
         conn,
         "SELECT jsonb_build_object('id', id, 'job', \"entityId\", 'name', \"entityId\", 'status', CASE WHEN jsonb_array_length(COALESCE(after -> 'errors', '[]'::jsonb)) > 0 THEN 'failed' ELSE 'succeeded' END, \

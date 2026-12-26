@@ -413,6 +413,9 @@ export interface PlatformSession {
   lastUsedAt?: string | null;
   expiresAt?: string | null;
   revoked: boolean;
+  /** The session making the request (own-sessions endpoint marks it;
+   *  it is never revocable from the sessions UI). */
+  current?: boolean;
 }
 
 export interface PlatformUserInvite {

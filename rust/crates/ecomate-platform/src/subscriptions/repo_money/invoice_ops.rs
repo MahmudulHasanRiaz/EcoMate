@@ -21,9 +21,7 @@ pub fn validate_applied_credit(
     }
     let remaining = total_poisha - paid_poisha - prior_credit_poisha;
     if remaining <= 0 {
-        return Err(
-            "This invoice has no remaining balance to apply credit to".to_string(),
-        );
+        return Err("This invoice has no remaining balance to apply credit to".to_string());
     }
     if amount_poisha > remaining {
         return Err(format!(
@@ -69,12 +67,7 @@ pub fn effective_status(
         "VOID" => "VOID",
         "DRAFT" => "DRAFT",
         "UNCOLLECTIBLE" => "UNCOLLECTIBLE",
-        _ if total_poisha > 0
-            && paid_poisha == 0
-            && credit_poisha >= total_poisha =>
-        {
-            "CREDITED"
-        }
+        _ if total_poisha > 0 && paid_poisha == 0 && credit_poisha >= total_poisha => "CREDITED",
         "PAID" => "PAID",
         _ => "OPEN",
     }
@@ -88,20 +81,44 @@ pub fn can_void(status: &str, paid_poisha: i128, credit_poisha: i128) -> Result<
         "DRAFT" | "OPEN" => {}
         "VOID" => return Err("This invoice is already void".to_string()),
         "PAID" => {
-            return Err(
-                "A paid invoice cannot be voided; issue a credit note instead"
-                    .to_string(),
-            );
+            return Err("A paid invoice cannot be voided; issue a credit note instead".to_string());
         }
         other => return Err(format!("A {other} invoice cannot be voided")),
     }
     if paid_poisha > 0 || credit_poisha > 0 {
         return Err(
-            "This invoice already has payments or applied credit and cannot be voided"
-                .to_string(),
+            "This invoice already has payments or applied credit and cannot be voided".to_string(),
         );
     }
     Ok(())
+}
+
+/// Applied credit may only settle an OPEN invoice. DRAFT must be
+/// issued first (same rule as record-payment): crediting a draft
+/// would strand it — settle only transitions OPEN -> PAID, while
+/// void/delete/payment all reject once credit exists.
+pub fn can_apply_credit(status: &str) -> Result<(), String> {
+    match status {
+        "OPEN" => Ok(()),
+        "DRAFT" => Err("Issue this draft invoice before applying credit".to_string()),
+        "PAID" => {
+            Err("This invoice is already paid; issue an open credit note instead".to_string())
+        }
+        "VOID" => Err("This invoice is void".to_string()),
+        _ => Err("Credit cannot be applied to this invoice".to_string()),
+    }
+}
+
+/// Proof approval may settle OPEN, or PAID (whole amount becomes
+/// overpayment credit — existing Node behaviour). VOID/DRAFT/
+/// UNCOLLECTIBLE must never take a payment row.
+pub fn can_approve_proof(status: &str) -> Result<(), String> {
+    match status {
+        "OPEN" | "PAID" => Ok(()),
+        "VOID" => Err("This invoice is void".to_string()),
+        "DRAFT" => Err("Issue this draft invoice before approving a payment".to_string()),
+        _ => Err("A payment cannot be approved for this invoice".to_string()),
+    }
 }
 
 pub fn can_delete(status: &str, paid_poisha: i128, credit_poisha: i128) -> Result<(), String> {
@@ -110,8 +127,7 @@ pub fn can_delete(status: &str, paid_poisha: i128, credit_poisha: i128) -> Resul
     }
     if paid_poisha > 0 || credit_poisha > 0 {
         return Err(
-            "This draft already has payments or applied credit and cannot be deleted"
-                .to_string(),
+            "This draft already has payments or applied credit and cannot be deleted".to_string(),
         );
     }
     Ok(())
@@ -149,7 +165,11 @@ pub async fn record_payment(
                 "Issue this draft invoice before recording a payment",
             ));
         }
-        other => return Err(conflict(format!("Cannot record a payment on a {other} invoice"))),
+        other => {
+            return Err(conflict(format!(
+                "Cannot record a payment on a {other} invoice"
+            )));
+        }
     }
     let (total, _paid_before, credit, remaining) = invoice_balance(conn, invoice_id).await?;
     validate_recorded_payment(amount_poisha, remaining).map_err(bad)?;
@@ -222,7 +242,9 @@ pub async fn void_invoice(conn: &mut PgConnection, invoice_id: &str) -> Result<V
     )
     .await?;
     if claimed.is_none() {
-        return Err(conflict("This invoice changed while voiding — please retry"));
+        return Err(conflict(
+            "This invoice changed while voiding — please retry",
+        ));
     }
     Ok(json!({
         "id": invoice_id,
@@ -259,7 +281,9 @@ pub async fn delete_invoice(conn: &mut PgConnection, invoice_id: &str) -> Result
     )
     .await?;
     if deleted.is_none() {
-        return Err(conflict("This invoice changed while deleting — please retry"));
+        return Err(conflict(
+            "This invoice changed while deleting — please retry",
+        ));
     }
     Ok(json!({
         "id": invoice_id,
@@ -278,7 +302,10 @@ mod tests {
     fn over_credit_rejected() {
         // Audit case: total 2.00, prior credit 1.00, new 5.00.
         let err = validate_applied_credit(500, 200, 0, 100).unwrap_err();
-        assert!(err.contains("exceeds the invoice remaining balance 1.00"), "{err}");
+        assert!(
+            err.contains("exceeds the invoice remaining balance 1.00"),
+            "{err}"
+        );
         assert_eq!(validate_applied_credit(100, 200, 0, 100).unwrap(), 0);
         assert!(validate_applied_credit(1, 200, 200, 0).is_err());
         assert!(validate_applied_credit(0, 200, 0, 0).is_err());
@@ -301,5 +328,34 @@ mod tests {
         assert!(can_void("OPEN", 1, 0).is_err());
         assert!(can_delete("DRAFT", 0, 0).is_ok());
         assert!(can_delete("OPEN", 0, 0).is_err());
+    }
+
+    #[test]
+    fn money_lifecycle_edges() {
+        // Partial payment leaves the remainder open.
+        assert_eq!(validate_recorded_payment(40, 100).unwrap(), 60);
+        // Credit + payment mix may not exceed the total, either order.
+        assert_eq!(validate_applied_credit(60, 100, 40, 0).unwrap(), 0);
+        assert!(validate_applied_credit(61, 100, 40, 0).is_err());
+        assert!(validate_recorded_payment(61, 100 - 40).is_err());
+        // Negative / zero amounts never move money.
+        assert!(validate_recorded_payment(0, 100).is_err());
+        assert!(validate_recorded_payment(-50, 100).is_err());
+        assert!(validate_applied_credit(-1, 100, 0, 0).is_err());
+        // Void after payment, after credit, and double void reject.
+        assert!(can_void("OPEN", 1, 0).is_err());
+        assert!(can_void("OPEN", 0, 1).is_err());
+        assert!(can_void("VOID", 0, 0).is_err());
+        // Fully credited invoice is PAID/CREDITED: void + payment reject.
+        assert!(can_void("PAID", 0, 100).is_err());
+        assert!(can_apply_credit("PAID").is_err());
+        assert!(can_apply_credit("VOID").is_err());
+        assert!(can_apply_credit("DRAFT").is_err());
+        assert!(can_apply_credit("OPEN").is_ok());
+        // Proof approval never lands on void/draft invoices.
+        assert!(can_approve_proof("VOID").is_err());
+        assert!(can_approve_proof("DRAFT").is_err());
+        assert!(can_approve_proof("OPEN").is_ok());
+        assert!(can_approve_proof("PAID").is_ok());
     }
 }

@@ -756,18 +756,19 @@ pub async fn create_credit_note(
                 applied.clone().unwrap_or_default(),
             ),
             |conn| {
-            Box::pin(async move {
-                repo_money::create_credit_note(
-                    conn,
-                    &tenant_id,
-                    amount,
-                    &currency,
-                    &reason,
-                    applied.as_deref(),
-                )
-                .await
-            })
-        })
+                Box::pin(async move {
+                    repo_money::create_credit_note(
+                        conn,
+                        &tenant_id,
+                        amount,
+                        &currency,
+                        &reason,
+                        applied.as_deref(),
+                    )
+                    .await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }

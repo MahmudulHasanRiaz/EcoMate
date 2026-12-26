@@ -225,8 +225,15 @@ async fn revoke_other_sessions(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RevokeSession {
-    token: String,
+    /// Better Auth contract field. Optional here: the console
+    /// never receives tokens (list-sessions strips them), so it
+    /// revokes by `sessionId` instead.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 async fn revoke_session(
@@ -235,10 +242,28 @@ async fn revoke_session(
     Json(body): Json<RevokeSession>,
 ) -> AuthResult<Response> {
     let (_s, user) = service::require_session(&state, &cookie_header(&headers)).await?;
-    if let Some(target) = repo::session_by_token(&state.pool, &body.token).await?
-        && target.user_id == user.id
-    {
-        repo::delete_session_by_token(&state.pool, &body.token).await?;
+    // Exactly one selector; both/neither is a client error, never
+    // a silent no-op success. Ownership is enforced in SQL /
+    // by the token row's userId, so another user's session can
+    // never be revoked here. Token values are never logged or
+    // returned.
+    match (body.session_id.as_deref(), body.token.as_deref()) {
+        (Some(session_id), None) if !session_id.trim().is_empty() => {
+            repo::delete_session_by_id_for_user(&state.pool, session_id, &user.id).await?;
+        }
+        (None, Some(token)) if !token.is_empty() => {
+            if let Some(target) = repo::session_by_token(&state.pool, token).await?
+                && target.user_id == user.id
+            {
+                repo::delete_session_by_token(&state.pool, token).await?;
+            }
+        }
+        _ => {
+            return Err(AuthError::bad_request(
+                "SESSION_SELECTOR_REQUIRED",
+                "Provide exactly one of sessionId or token",
+            ));
+        }
     }
     Ok(Json(json!({ "status": true })).into_response())
 }

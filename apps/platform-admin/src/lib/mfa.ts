@@ -253,3 +253,25 @@ export function extractTotpSecret(totpUri: string): string {
 export function groupSecret(secret: string): string {
   return secret.replace(/(.{4})(?=.)/g, '$1 ');
 }
+
+/**
+ * In-console MFA setup prompt (never a blocking overlay/lockout):
+ * shown only when the profile/API explicitly prompts
+ * (`mfaSetupPrompt === true`), the operator is not enrolled, and the
+ * policy is not disabled. Required-policy operators are gated at
+ * sign-in by the auth bridge, so a published session reaching the
+ * shell with a prompt is the optional/skipped case — a dismissible
+ * banner, nothing more. Missing flag = no banner (absent = hidden).
+ */
+export function shouldShowMfaSetupBanner(me: {
+  mfaEnabled?: boolean;
+  mfaPolicy?: string;
+  mfaSetupPrompt?: boolean;
+} | null | undefined): boolean {
+  if (!me) return false;
+  return (
+    me.mfaSetupPrompt === true &&
+    me.mfaEnabled !== true &&
+    me.mfaPolicy !== 'disabled'
+  );
+}

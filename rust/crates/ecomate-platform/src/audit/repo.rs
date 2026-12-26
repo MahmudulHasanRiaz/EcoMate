@@ -75,7 +75,13 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     if let Some(v) = q.tenant_uuid()? {
         add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
     }
-    if let Some(v) = q.search.as_deref().or(q.q.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(v) = q
+        .search
+        .as_deref()
+        .or(q.q.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let mut pattern = String::with_capacity(v.len() + 2);
         pattern.push('%');
         for c in v.chars() {

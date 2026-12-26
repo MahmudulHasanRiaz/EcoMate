@@ -59,10 +59,7 @@ impl ApiError {
                 .split_once(": ")
                 .map(|(head, _)| head)
                 .filter(|head| {
-                    head.len() >= 3
-                        && head
-                            .bytes()
-                            .all(|b| b.is_ascii_uppercase() || b == b'_')
+                    head.len() >= 3 && head.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
                 })
                 .map(str::to_string)
                 .unwrap_or_else(|| match self.0.status {

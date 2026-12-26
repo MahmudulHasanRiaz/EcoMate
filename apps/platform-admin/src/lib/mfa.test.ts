@@ -214,3 +214,16 @@ describe('normalizePlatformMfaPolicy', () => {
     });
   });
 });
+
+describe('shouldShowMfaSetupBanner (dismissible, never blocking)', () => {
+  it('shows only on explicit prompt + not enrolled + not disabled', async () => {
+    const { shouldShowMfaSetupBanner } = await import('./mfa');
+    expect(shouldShowMfaSetupBanner({ mfaSetupPrompt: true, mfaEnabled: false, mfaPolicy: 'optional' })).toBe(true);
+    expect(shouldShowMfaSetupBanner({ mfaSetupPrompt: false, mfaEnabled: false, mfaPolicy: 'optional' })).toBe(false);
+    expect(shouldShowMfaSetupBanner({ mfaEnabled: false, mfaPolicy: 'optional' })).toBe(false);
+    expect(shouldShowMfaSetupBanner({ mfaSetupPrompt: true, mfaEnabled: true, mfaPolicy: 'optional' })).toBe(false);
+    expect(shouldShowMfaSetupBanner({ mfaSetupPrompt: true, mfaEnabled: false, mfaPolicy: 'disabled' })).toBe(false);
+    expect(shouldShowMfaSetupBanner(null)).toBe(false);
+    expect(shouldShowMfaSetupBanner(undefined)).toBe(false);
+  });
+});

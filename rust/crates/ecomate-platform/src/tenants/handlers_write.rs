@@ -28,6 +28,18 @@ use crate::state::PlatformState;
 
 const SUPPORT_WRITE: [&str; 2] = ["SUPERADMIN", "SUPPORT"];
 
+/// An impersonated session must never mint another impersonation,
+/// reset an owner password, create a tenant or change a plan
+/// (same bar as MFA policy/reset). Real operator sessions only.
+fn reject_impersonated(op: &OperatorContext, what: &str) -> Result<(), ApiError> {
+    if op.impersonated {
+        return Err(ApiError(HttpError::forbidden(format!(
+            "{what} is not allowed during an impersonated session"
+        ))));
+    }
+    Ok(())
+}
+
 fn bad(msg: String) -> ApiError {
     ApiError(HttpError::bad_request(msg))
 }
@@ -48,6 +60,7 @@ pub async fn create_tenant(
     body: Bytes,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &READ_ROLES)?;
+    reject_impersonated(&op, "Tenant creation")?;
     let dto = validate_create(&parse_body(&body).map_err(bad)?).map_err(bad)?;
     if RESERVED_SLUGS.contains(&dto.slug.as_str()) {
         return Err(bad("This slug is reserved".to_string()));
@@ -70,25 +83,25 @@ pub async fn create_tenant(
                 tenant_id.to_string(),
             ),
             |conn| {
-            Box::pin(async move {
-                let stored = setting_value(conn, "domains").await?;
-                let config = DomainConfig::load(Some(&stored));
-                repo_lifecycle::create_tenant(
-                    conn,
-                    &CreateInput {
-                        id: tenant_id,
-                        slug: dto.slug,
-                        name: dto.name,
-                        owner_email: dto.owner_email,
-                        owner_phone: dto.owner_phone,
-                        plan_version_id: dto.plan_version_id,
-                        trial_days_override: dto.trial_days,
-                        primary_domain: config.primary_domain,
-                        now_ms: now_ms(),
-                    },
-                )
-                .await
-            })
+                Box::pin(async move {
+                    let stored = setting_value(conn, "domains").await?;
+                    let config = DomainConfig::load(Some(&stored));
+                    repo_lifecycle::create_tenant(
+                        conn,
+                        &CreateInput {
+                            id: tenant_id,
+                            slug: dto.slug,
+                            name: dto.name,
+                            owner_email: dto.owner_email,
+                            owner_phone: dto.owner_phone,
+                            plan_version_id: dto.plan_version_id,
+                            trial_days_override: dto.trial_days,
+                            primary_domain: config.primary_domain,
+                            now_ms: now_ms(),
+                        },
+                    )
+                    .await
+                })
             },
         )
         .await?;
@@ -99,8 +112,7 @@ pub async fn create_tenant(
     // Retry provisioning re-runs the same idempotent leg.
     let mut tenant = tenant;
     if let Some(password) = &owner_password {
-        let owner_created =
-            external::ensure_central_owner(&owner_email, &name, password).await?;
+        let owner_created = external::ensure_central_owner(&owner_email, &name, password).await?;
         let host = tenant["domains"][0]["host"].as_str().map(str::to_string);
         let provisioned = external::provision_tenant(
             tenant_id,
@@ -236,6 +248,7 @@ pub async fn impersonate(
     headers: HeaderMap,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &SUPPORT_WRITE)?;
+    reject_impersonated(&op, "Impersonation")?;
     let id = parse_id(&id)?;
     let guard = state
         .read(&op, "tenants.impersonate.guard", |conn| {
@@ -266,15 +279,22 @@ pub async fn impersonate(
         .get("expiresInSeconds")
         .and_then(Value::as_i64)
         .unwrap_or(ttl);
-    // Audit-touch write tx (Node audit.record post-issue).
-    let _ = state
-        .write(&op, "tenants.impersonate", |conn| {
-            Box::pin(async move {
-                repo_lifecycle::tenant_guard(conn, id).await?;
-                Ok::<_, ApiError>(())
-            })
-        })
-        .await;
+    // Tenant-scoped audit row, fail-closed: if the audit write
+    // fails the one-time URL is never handed out (it expires
+    // unused) instead of an unaudited impersonation.
+    state
+        .write_audited(
+            &op,
+            "tenants.impersonate",
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_lifecycle::tenant_guard(conn, id).await?;
+                    Ok::<_, ApiError>(())
+                })
+            },
+        )
+        .await?;
     tracing::info!(slug = %guard.0, "impersonation handoff issued");
     Ok(Json(json!({
         "url": issued.get("url").cloned().unwrap_or(Value::Null),
@@ -290,6 +310,7 @@ pub async fn reset_owner_password(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &SUPPORT_WRITE)?;
+    reject_impersonated(&op, "Owner password reset")?;
     let id = parse_id(&id)?;
     let guard = state
         .read(&op, "tenants.reset_owner_password.guard", |conn| {
@@ -298,14 +319,19 @@ pub async fn reset_owner_password(
         .await?
         .ok_or_else(repo_lifecycle::tenant_not_found)?;
     external::reset_owner_password(id, &guard.0, &guard.2).await?;
-    let _ = state
-        .write(&op, "tenants.reset_owner_password", |conn| {
-            Box::pin(async move {
-                repo_lifecycle::tenant_guard(conn, id).await?;
-                Ok::<_, ApiError>(())
-            })
-        })
-        .await;
+    state
+        .write_audited(
+            &op,
+            "tenants.reset_owner_password",
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_lifecycle::tenant_guard(conn, id).await?;
+                    Ok::<_, ApiError>(())
+                })
+            },
+        )
+        .await?;
     Ok(Json(json!({"sent": true, "email": guard.2})))
 }
 
@@ -339,18 +365,10 @@ pub async fn retry_provisioning(
         _ => {
             // Re-run the idempotent bootstrap leg (no password:
             // hash is dropped there; central owner links by email).
-            let (slug, _status, email) = tenant.expect("guard checked");
-            let result = external::provision_tenant(
-                id,
-                &slug,
-                &slug,
-                &email,
-                None,
-                None,
-                None,
-            )
-            .await?;
-            let _ = state
+            let (slug, _status, email) = tenant.ok_or_else(repo_lifecycle::tenant_not_found)?;
+            let result =
+                external::provision_tenant(id, &slug, &slug, &email, None, None, None).await?;
+            state
                 .write_audited(
                     &op,
                     "tenants.provisioning.retry",
@@ -366,7 +384,7 @@ pub async fn retry_provisioning(
                         })
                     },
                 )
-                .await;
+                .await?;
             Ok(Json(json!({
                 "tenantId": id, "slug": slug,
                 "status": "SUCCEEDED", "result": result,
@@ -420,16 +438,13 @@ pub async fn update_status(
         .write_audited(
             &op,
             "tenants.status.update",
-            crate::audit::record::AuditEvent::tenant(
-                id.to_string(),
-                "Tenant",
-                id.to_string(),
-            ),
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
             |conn| {
-            Box::pin(async move {
-                repo_lifecycle::update_status(conn, id, &status_for_tx, now_ms()).await
-            })
-        })
+                Box::pin(async move {
+                    repo_lifecycle::update_status(conn, id, &status_for_tx, now_ms()).await
+                })
+            },
+        )
         .await?;
     // Post-commit side effects (Node statusSideEffects): mail is a
     // named seam (best-effort in Node), refresh push is real.
@@ -474,14 +489,13 @@ pub async fn extend_trial(
         .write_audited(
             &op,
             "tenants.trial.extend",
-            crate::audit::record::AuditEvent::tenant(
-                id.to_string(),
-                "Tenant",
-                id.to_string(),
-            ),
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
             |conn| {
-            Box::pin(async move { repo_lifecycle::extend_trial(conn, id, days, now_ms()).await })
-        })
+                Box::pin(
+                    async move { repo_lifecycle::extend_trial(conn, id, days, now_ms()).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(tenant))
 }
@@ -494,6 +508,7 @@ pub async fn change_plan(
     body: Bytes,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
+    reject_impersonated(&op, "Plan change")?;
     let id = parse_id(&id)?;
     let dto = validate_change_plan(&parse_body(&body).map_err(bad)?).map_err(bad)?;
     // Node prepareChangePlan: metered close-out + tax snapshot
@@ -512,14 +527,11 @@ pub async fn change_plan(
         .write_audited(
             &op,
             "tenants.plan.change",
-            crate::audit::record::AuditEvent::tenant(
-                id.to_string(),
-                "Tenant",
-                id.to_string(),
-            ),
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
             |conn| {
-            Box::pin(async move { repo_money::change_plan(conn, id, &dto, &prepared).await })
-        })
+                Box::pin(async move { repo_money::change_plan(conn, id, &dto, &prepared).await })
+            },
+        )
         .await?;
     if immediate {
         external::push_refresh(&slug).await;
@@ -541,14 +553,13 @@ pub async fn cancel(
         .write_audited(
             &op,
             "tenants.cancel",
-            crate::audit::record::AuditEvent::tenant(
-                id.to_string(),
-                "Tenant",
-                id.to_string(),
-            ),
+            crate::audit::record::AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
             |conn| {
-            Box::pin(async move { repo_lifecycle::cancel(conn, id, at_period_end, now_ms()).await })
-        })
+                Box::pin(
+                    async move { repo_lifecycle::cancel(conn, id, at_period_end, now_ms()).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -622,9 +633,7 @@ pub async fn change_plan_preview(
     let dto = validate_change_plan(&parse_body(&body).map_err(bad)?).map_err(bad)?;
     let out = state
         .read(&op, "tenants.plan.change.preview", |conn| {
-            Box::pin(async move {
-                repo_money::preview_change_plan(conn, id, &dto, now_ms()).await
-            })
+            Box::pin(async move { repo_money::preview_change_plan(conn, id, &dto, now_ms()).await })
         })
         .await?;
     Ok(Json(out))

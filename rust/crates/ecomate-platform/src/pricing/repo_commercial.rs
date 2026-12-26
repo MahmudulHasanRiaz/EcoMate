@@ -110,8 +110,8 @@ pub async fn propose_config(
         Some(raw) => {
             let wall =
                 parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            let effective_ms = wall_ms(&wall)
-                .ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
+            let effective_ms =
+                wall_ms(&wall).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
             validate_rate_notice(effective_ms, now_ms).map_err(bad)?;
             wall
         }
@@ -470,8 +470,8 @@ pub async fn create_rate_card(
         Some(raw) => {
             let wall =
                 parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            let effective_ms = wall_ms(&wall)
-                .ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
+            let effective_ms =
+                wall_ms(&wall).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
             validate_rate_notice(effective_ms, now_ms).map_err(bad)?;
             wall
         }
