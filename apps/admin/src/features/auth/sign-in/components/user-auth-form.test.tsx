@@ -113,7 +113,7 @@ async function fillAndSubmit(email: string, password: string): Promise<RenderRes
   const screen = await render(<UserAuthForm />)
   await userEvent.fill(screen.getByLabelText('Email address'), email)
   await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
-  await userEvent.fill(screen.getByLabelText('Password'), password)
+  await userEvent.fill(screen.getByLabelText('Password', { exact: true }), password)
   await userEvent.click(screen.getByRole('button', { name: 'Sign in', exact: true }))
   return screen
 }
@@ -159,7 +159,7 @@ describe('UserAuthForm (Phase 3)', () => {
 
     await expect.element(screen.getByLabelText('Email address')).toBeInTheDocument()
     await expect.element(screen.getByRole('button', { name: 'Continue', exact: true })).toBeInTheDocument()
-    const passwords = await screen.getByLabelText('Password').all()
+    const passwords = await screen.getByLabelText('Password', { exact: true }).all()
     expect(passwords.length).toBe(0)
     // No method tabs — the choice lives on step 2 as a switcher link.
     const tablists = await screen.getByRole('tablist').all()
@@ -190,7 +190,7 @@ describe('UserAuthForm (Phase 3)', () => {
     const screen = await render(<UserAuthForm />)
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
-    await userEvent.fill(screen.getByLabelText('Password'), 'abc')
+    await userEvent.fill(screen.getByLabelText('Password', { exact: true }), 'abc')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in', exact: true }))
 
     await expect
@@ -232,7 +232,7 @@ describe('UserAuthForm (Phase 3)', () => {
     const screen = await render(<UserAuthForm redirectTo='/op/orders' />)
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
-    await userEvent.fill(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.fill(screen.getByLabelText('Password', { exact: true }), 'correct horse battery')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in', exact: true }))
 
     expect(navigate).toHaveBeenCalledWith({ to: '/op/orders', replace: true })
@@ -387,7 +387,7 @@ describe('UserAuthForm (Phase 3)', () => {
     const screen = await goToOtpCodeStep('admin@example.com')
 
     await userEvent.click(screen.getByText('Use password instead'))
-    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Password', { exact: true })).toBeInTheDocument()
     await expect.element(screen.getByText('Email me a sign-in code instead')).toBeInTheDocument()
   })
 
@@ -399,7 +399,7 @@ describe('UserAuthForm (Phase 3)', () => {
 
     await userEvent.click(screen.getByText('Change'))
     await expect.element(screen.getByLabelText('Email address')).toBeInTheDocument()
-    const passwords = await screen.getByLabelText('Password').all()
+    const passwords = await screen.getByLabelText('Password', { exact: true }).all()
     expect(passwords.length).toBe(0)
   })
 
@@ -425,7 +425,7 @@ describe('UserAuthForm (Phase 3)', () => {
       'input[autocomplete="one-time-code"]',
     )
     expect(otpInput).not.toBeNull()
-    const passwords = await screen.getByLabelText('Password').all()
+    const passwords = await screen.getByLabelText('Password', { exact: true }).all()
     expect(passwords.length).toBe(0)
   })
 
@@ -440,7 +440,7 @@ describe('UserAuthForm (Phase 3)', () => {
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
 
-    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Password', { exact: true })).toBeInTheDocument()
     const switchers = await screen
       .getByText('Email me a sign-in code instead')
       .all()
@@ -483,7 +483,7 @@ describe('UserAuthForm (Phase 3)', () => {
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
 
-    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Password', { exact: true })).toBeInTheDocument()
     expect(toastError).toHaveBeenCalledWith('Mail service down')
     expect(toastError).toHaveBeenCalledTimes(1)
   })
@@ -515,7 +515,7 @@ describe('UserAuthForm (Phase 3)', () => {
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
 
-    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Password', { exact: true })).toBeInTheDocument()
     expect(sendVerificationOtp).not.toHaveBeenCalled()
   })
 
@@ -538,7 +538,7 @@ describe('UserAuthForm (Phase 3)', () => {
     await expect.element(screen.getByText('+880')).toBeInTheDocument()
     const emails = await screen.getByLabelText('Email address').all()
     expect(emails.length).toBe(0)
-    const passwords = await screen.getByLabelText('Password').all()
+    const passwords = await screen.getByLabelText('Password', { exact: true }).all()
     expect(passwords.length).toBe(0)
   })
 
@@ -639,7 +639,7 @@ describe('UserAuthForm (Phase 3)', () => {
     await userEvent.fill(screen.getByLabelText('Email address'), 'admin@example.com')
     await userEvent.click(screen.getByRole('button', { name: 'Continue', exact: true }))
 
-    await expect.element(screen.getByLabelText('Password')).toBeInTheDocument()
+    await expect.element(screen.getByLabelText('Password', { exact: true })).toBeInTheDocument()
     expect(
       await screen.getByText('Use phone sign-in code instead').all(),
     ).toHaveLength(0)

@@ -105,7 +105,7 @@ describe('DomainsSettings', () => {
     renderPage()
 
     // The add form renders immediately; wait for the list query.
-    expect(screen.getByPlaceholderText('shop.example.com')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('shop.yourstore.com')).toBeInTheDocument()
     expect(await screen.findByText('mystore.ecomate.bd')).toBeInTheDocument()
     // The host appears twice: the list row and the CNAME record name.
     expect(screen.getAllByText('shop.example.com').length).toBeGreaterThan(0)
@@ -159,7 +159,7 @@ describe('DomainsSettings', () => {
 
     renderPage()
 
-    const input = await screen.findByPlaceholderText('shop.example.com')
+    const input = await screen.findByPlaceholderText('shop.yourstore.com')
     fireEvent.change(input, { target: { value: 'https://SHOP.example.com/' } })
     fireEvent.click(screen.getByRole('button', { name: /add domain/i }))
 
@@ -180,7 +180,7 @@ describe('DomainsSettings', () => {
 
     renderPage()
 
-    const input = await screen.findByPlaceholderText('shop.example.com')
+    const input = await screen.findByPlaceholderText('shop.yourstore.com')
     fireEvent.change(input, { target: { value: 'not a domain' } })
     fireEvent.click(screen.getByRole('button', { name: /add domain/i }))
 
@@ -200,7 +200,7 @@ describe('DomainsSettings', () => {
 
     renderPage()
 
-    const input = await screen.findByPlaceholderText('shop.example.com')
+    const input = await screen.findByPlaceholderText('shop.yourstore.com')
     fireEvent.change(input, { target: { value: 'shop.example.com' } })
     fireEvent.click(screen.getByRole('button', { name: /add domain/i }))
 

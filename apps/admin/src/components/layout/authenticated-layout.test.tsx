@@ -88,9 +88,10 @@ vi.mock('@/lib/api-client', () => ({
 
 vi.mock('@/stores/entitlements-store', () => ({
   useEntitlementsStore: Object.assign(
-    (selector: (s: any) => unknown) => selector({ features: ['*'], setFeatures: vi.fn(), getState: () => ({ setFeatures: vi.fn() }) }),
+    (selector: (s: any) => unknown) => selector({ features: ['*'], accessState: null, setFeatures: vi.fn(), getState: () => ({ setFeatures: vi.fn() }) }),
     { getState: () => ({ setFeatures: vi.fn() }) }
   ),
+  entitlementsCacheKey: () => 'entitlements-test',
 }))
 
 // Layout chrome is irrelevant to these assertions and pulls in the whole shell.
@@ -111,7 +112,7 @@ vi.mock('@/features/hr-attendance/components/attendance-clock', () => ({ Attenda
 // test does not provide; the button itself is covered by its own tests.
 vi.mock('@/features/cache-purge/components/purge-all-cache-button', () => ({ PurgeAllCacheButton: () => null, PurgeCacheDialogs: () => null }))
 vi.mock('@/components/skip-to-main', () => ({ SkipToMain: () => null }))
-vi.mock('@/components/layout/header', () => ({ Header: () => null }))
+vi.mock('@/components/layout/header', () => ({ Header: () => null, ShellHeaderFallback: () => null }))
 vi.mock('@/components/layout/main', () => ({ Main: ({ children }: any) => children }))
 vi.mock('@/components/layout/profile-dropdown', () => ({ ProfileDropdown: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
@@ -134,7 +135,7 @@ vi.mock('@tanstack/react-router', () => ({
   useLocation: () => location,
 }))
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }))
 vi.mock('@/lib/cookies', () => ({ getCookie: () => 'true', setCookie: vi.fn(), removeCookie: vi.fn() }))
 
 import { AuthenticatedLayout } from './authenticated-layout'

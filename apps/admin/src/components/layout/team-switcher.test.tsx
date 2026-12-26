@@ -9,6 +9,10 @@ const gate = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: (opts?: any) => {
+    const location = { pathname: '/op/overview' }
+    return opts?.select ? opts.select(location) : location
+  },
 }))
 vi.mock('@/context/panel-provider', () => ({
   usePanel: () => ({ activePanel: 'operational', setActivePanel: vi.fn() }),

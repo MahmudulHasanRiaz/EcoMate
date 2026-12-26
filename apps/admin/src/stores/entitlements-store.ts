@@ -113,14 +113,21 @@ interface EntitlementsStore {
  * entitlements landed after mount, so locked providers / plan-excluded
  * entries stayed visible until some unrelated render (audit 2026-12-26).
  */
-function makeHasFeature(features: string[]): (key: string) => boolean {
-  return (key) =>
-    features.includes(EVERYTHING_FEATURE) || features.includes(key)
+function makeHasFeature(
+  getFeatures: () => string[],
+): (key: string) => boolean {
+  // Reads the live list, never a captured snapshot: a stale closure
+  // over the previous array made requireFeature bounce entitled
+  // tenants whenever features were replaced outside setFeatures.
+  return (key) => {
+    const features = getFeatures()
+    return features.includes(EVERYTHING_FEATURE) || features.includes(key)
+  }
 }
 
 export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
   features: initialCache.features,
-  hasFeature: makeHasFeature(initialCache.features),
+  hasFeature: makeHasFeature(() => get().features),
   previousFeatures:
     initialPrevious.tenantId === initialCache.tenantId
       ? initialPrevious.features
@@ -168,7 +175,7 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     })
     set({
       features,
-      hasFeature: makeHasFeature(features),
+      hasFeature: makeHasFeature(() => get().features),
       previousFeatures: features,
       tenantId: nextTenantId,
       accessState: nextAccessState,
@@ -192,7 +199,7 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     dropLegacyKeys()
     set({
       features: [],
-      hasFeature: makeHasFeature([]),
+      hasFeature: makeHasFeature(() => get().features),
       previousFeatures: [],
       tenantId: null,
       accessState: null,

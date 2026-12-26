@@ -8,8 +8,9 @@ import { TasksMutateDrawer } from './tasks-mutate-drawer'
 
 vi.mock('../hooks', () => ({
   useTaskMutations: () => ({
-    createTask: { mutate: vi.fn() },
-    updateTask: { mutate: vi.fn() },
+    // Close-on-success contract: mutate invokes onSuccess like react-query.
+    createTask: { isPending: false, mutate: (_d: unknown, o?: any) => o?.onSuccess?.() },
+    updateTask: { isPending: false, mutate: (_d: unknown, o?: any) => o?.onSuccess?.() },
     deleteTask: { mutate: vi.fn() },
     bulkDeleteTasks: { mutate: vi.fn() },
     bulkUpdateTasks: { mutate: vi.fn() },
@@ -34,7 +35,7 @@ const MOCK_TASK = {
 describe('TasksMutateDrawer', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('renders create title and description', async () => {
+  it('renders create title, text-less (no description)', async () => {
     const { getByRole, getByText } = await wrap(
       <TasksMutateDrawer open onOpenChange={vi.fn()} />
     )
@@ -43,13 +44,11 @@ describe('TasksMutateDrawer', () => {
       level: 2,
       name: /Create Task/i,
     })
-    const desc = getByText(/Add a new task/i)
-
     await expect.element(title).toBeInTheDocument()
-    await expect.element(desc).toBeInTheDocument()
+    expect(getByText(/Add a new task/i).query()).toBeNull()
   })
 
-  it('renders edit title, description, and prefilled title', async () => {
+  it('renders edit title and prefilled title, text-less', async () => {
     const { getByRole, getByText } = await wrap(
       <TasksMutateDrawer open onOpenChange={vi.fn()} currentRow={MOCK_TASK} />
     )
@@ -58,15 +57,13 @@ describe('TasksMutateDrawer', () => {
       level: 2,
       name: /Update Task/i,
     })
-    const desc = getByText(/Update the task/i)
-
     const titleInput = getByRole('textbox', { name: /Title/i })
     const statusSelect = getByRole('combobox')
     const labelRadio = getByRole('radio', { name: MOCK_TASK.label })
     const priorityRadio = getByRole('radio', { name: MOCK_TASK.priority })
 
     await expect.element(title).toBeInTheDocument()
-    await expect.element(desc).toBeInTheDocument()
+    expect(getByText(/Update the task by/i).query()).toBeNull()
     await expect.element(titleInput).toHaveValue(MOCK_TASK.title)
     await expect
       .element(statusSelect)

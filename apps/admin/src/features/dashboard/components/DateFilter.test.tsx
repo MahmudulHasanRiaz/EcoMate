@@ -42,13 +42,18 @@ describe('DateFilter', () => {
         .toBeInTheDocument()
     }
 
-    // Date lives inside the active button ("Today · 6 Dec"), not as
-    // loose text outside the filter box. Vitest 5 toHaveTextContent is
-    // exact-match only (see vite.config.ts) — partial/regex assertions
-    // use toMatchTextContent.
+    // Date lives inside the active button ("Today · 27 Dec"), not as
+    // loose text outside the filter box. Preset ranges resolve from
+    // the real Dhaka today, so derive the expected label dynamically
+    // (a hardcoded day made this fail the next morning).
+    const todayLabel = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      day: 'numeric',
+      month: 'short',
+    }).format(new Date())
     const today = view.getByRole('button', { name: /Today/ })
-    await expect.element(today).toMatchTextContent(/6 Dec/)
-    expect(view.container.textContent).not.toContain('2026-12-06')
+    await expect.element(today).toMatchTextContent(todayLabel)
+    expect(view.container.textContent).not.toContain(dhakaDate.format(new Date()))
   })
 
   it('is one horizontally scrollable row: pills + Custom + date, no second row', async () => {

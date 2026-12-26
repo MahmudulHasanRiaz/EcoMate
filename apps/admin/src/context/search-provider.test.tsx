@@ -70,8 +70,8 @@ describe('SearchProvider and CommandPalette', () => {
     await expect
       .element(screen.getByPlaceholder(COMMAND_PALETTE_PLACEHOLDER))
       .toBeInTheDocument()
-    await expect.element(screen.getByText('Theme')).toBeInTheDocument()
-    await expect.element(screen.getByText('Light')).toBeInTheDocument()
+    await expect.element(screen.getByText('Theme', { exact: true })).toBeInTheDocument()
+    await expect.element(screen.getByText('Light theme', { exact: true })).toBeInTheDocument()
   })
 
   it('does not show the dialog content when search is closed', async () => {
@@ -101,7 +101,7 @@ describe('SearchProvider and CommandPalette', () => {
   it('applies theme on theme command select', async () => {
     const screen = await renderWithSearchProvider()
     await openCommandPalette(screen)
-    await userEvent.click(screen.getByText('Dark'))
+    await userEvent.click(screen.getByText('Dark theme', { exact: true }))
     expect(mocks.setTheme).toHaveBeenCalledWith('dark')
     await expect
       .element(screen.getByPlaceholder(COMMAND_PALETTE_PLACEHOLDER))

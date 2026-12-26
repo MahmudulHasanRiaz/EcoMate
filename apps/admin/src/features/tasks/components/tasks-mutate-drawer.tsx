@@ -17,7 +17,6 @@ import {
   Sheet,
   SheetClose,
   SheetContent,
-  SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
@@ -57,13 +56,17 @@ export function TasksMutateDrawer({
     },
   })
 
+  const pending = createTask.isPending || updateTask.isPending
   const onSubmit = (data: TaskForm) => {
+    // Double-submit created duplicate tasks (cycle-2 explore): guard
+    // while pending and close only on success, never optimistically.
+    if (pending) return
+    const close = { onSuccess: () => onOpenChange(false) }
     if (isUpdate && currentRow) {
-      updateTask.mutate({ id: currentRow.id, data })
+      updateTask.mutate({ id: currentRow.id, data }, close)
     } else {
-      createTask.mutate(data)
+      createTask.mutate(data, close)
     }
-    onOpenChange(false)
   }
 
   return (
@@ -77,12 +80,6 @@ export function TasksMutateDrawer({
       <SheetContent className='flex flex-col'>
         <SheetHeader className='text-start'>
           <SheetTitle>{isUpdate ? 'Update' : 'Create'} Task</SheetTitle>
-          <SheetDescription>
-            {isUpdate
-              ? 'Update the task by providing necessary info.'
-              : 'Add a new task by providing necessary info.'}
-            Click save when you&apos;re done.
-          </SheetDescription>
         </SheetHeader>
         <Form {...form}>
           <form
@@ -205,8 +202,8 @@ export function TasksMutateDrawer({
           <SheetClose asChild>
             <Button variant='outline'>Close</Button>
           </SheetClose>
-          <Button form='tasks-form' type='submit'>
-            Save changes
+          <Button form='tasks-form' type='submit' disabled={pending}>
+            {pending ? 'Saving…' : 'Save changes'}
           </Button>
         </SheetFooter>
       </SheetContent>

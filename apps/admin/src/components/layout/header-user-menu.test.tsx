@@ -5,7 +5,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
-  useLocation: () => ({ href: "/admin/op/overview", pathname: "/op/overview" }),
+  useLocation: (opts?: any) => {
+    const location = { href: "/admin/op/overview", pathname: "/op/overview" };
+    return opts?.select ? opts.select(location) : location;
+  },
   Link: ({ to, search, children, ...rest }: any) => (
     <a
       href={`${to}${search?.section ? `?section=${search.section}` : ""}`}

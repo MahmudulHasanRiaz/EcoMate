@@ -4,7 +4,10 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { requireAnyFeature, requireFeature } from './require-feature'
 
 function setEntitlements(features: string[], loaded: boolean) {
-  useEntitlementsStore.setState({ features, previousFeatures: features, loaded })
+  // Go through setFeatures (the production path) so hasFeature is
+  // rebuilt, then pin `loaded` to the scenario under test.
+  useEntitlementsStore.getState().setFeatures(features)
+  useEntitlementsStore.setState({ loaded })
 }
 
 function redirectOptions(fn: () => unknown) {

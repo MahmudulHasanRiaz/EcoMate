@@ -9,6 +9,8 @@ vi.mock('@/components/global-search-bar', () => ({ GlobalSearchBar: () => null }
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))
 vi.mock('@/components/ui/sidebar', () => ({ SidebarTrigger: () => null, Separator: () => null }))
+vi.mock('@/components/layout/header', () => ({ Header: ({ children }: any) => children, ShellHeaderFallback: () => null }))
+vi.mock('@/components/layout/main', () => ({ Main: ({ children }: any) => children }))
 
 const mockGet = vi.hoisted(() => vi.fn())
 const mockPost = vi.hoisted(() => vi.fn())
