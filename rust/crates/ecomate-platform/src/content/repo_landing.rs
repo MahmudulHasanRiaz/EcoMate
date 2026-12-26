@@ -338,31 +338,6 @@ pub fn shape_health(rows: &[Value]) -> Value {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod health_tests {
-    use super::*;
-
-    #[test]
-    fn health_shape() {
-        let rows = vec![
-            json!({"section": "hero", "key": "title", "locale": "en",
-                   "isActive": true, "status": "published"}),
-            json!({"section": "hero", "key": "title", "locale": "bn",
-                   "isActive": false, "status": "published"}),
-            json!({"section": "hero", "key": "sub", "locale": "en",
-                   "isActive": true, "status": "draft"}),
-        ];
-        let out = shape_health(&rows);
-        assert_eq!(out["sections"][0]["section"], json!("hero"));
-        assert_eq!(out["sections"][0]["total"], json!(3));
-        // published requires isActive: bn title excluded.
-        assert_eq!(out["sections"][0]["published"], json!(1));
-        assert_eq!(out["sections"][0]["draft"], json!(1));
-        assert_eq!(out["sections"][0]["missingEn"], json!(0));
-        assert_eq!(out["sections"][0]["missingBn"], json!(1));
-        assert_eq!(out["totals"]["total"], json!(3));
-        assert_eq!(shape_health(&[])["sections"], json!([]));
-    }
-}
 
 pub async fn revisions(conn: &mut PgConnection, id: &str) -> Result<Option<Vec<Value>>, ApiError> {
     if landing_by_id(conn, id).await?.is_none() {
@@ -416,4 +391,30 @@ pub async fn revision_by_id(
         obj_json("", REVISION)
     );
     fetch_json_one(conn, &sql, &[some(revision_id), some(landing_id)]).await
+}
+
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn health_shape() {
+        let rows = vec![
+            json!({"section": "hero", "key": "title", "locale": "en",
+                   "isActive": true, "status": "published"}),
+            json!({"section": "hero", "key": "title", "locale": "bn",
+                   "isActive": false, "status": "published"}),
+            json!({"section": "hero", "key": "sub", "locale": "en",
+                   "isActive": true, "status": "draft"}),
+        ];
+        let out = shape_health(&rows);
+        assert_eq!(out["sections"][0]["section"], json!("hero"));
+        assert_eq!(out["sections"][0]["total"], json!(3));
+        // published requires isActive: bn title excluded.
+        assert_eq!(out["sections"][0]["published"], json!(1));
+        assert_eq!(out["sections"][0]["draft"], json!(1));
+        assert_eq!(out["sections"][0]["missingEn"], json!(0));
+        assert_eq!(out["sections"][0]["missingBn"], json!(1));
+        assert_eq!(out["totals"]["total"], json!(3));
+        assert_eq!(shape_health(&[])["sections"], json!([]));
+    }
 }

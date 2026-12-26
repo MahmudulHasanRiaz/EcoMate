@@ -610,10 +610,8 @@ async fn overview_contract(
                 series_churned[i] += 1;
             }
         }
-        if let Some(s) = started {
-            if let Some(i) = month_pos(&dhaka_month(s)) {
-                series_new_subs[i] += 1;
-            }
+        if let Some(i) = started.and_then(|s| month_pos(&dhaka_month(s))) {
+            series_new_subs[i] += 1;
         }
     }
     churn_tenants.sort_by(|a, b| a.0.cmp(&b.0));
@@ -714,10 +712,12 @@ async fn overview_contract(
     }
     let mut series_new_tenants = [0i64; 6];
     for row in &tenant_days {
-        if let Some(ms) = row["day"].as_str().and_then(iso_ms) {
-            if let Some(i) = month_pos(&dhaka_month(ms + 12 * 3_600_000)) {
-                series_new_tenants[i] += row["n"].as_i64().unwrap_or(0);
-            }
+        if let Some(i) = row["day"]
+            .as_str()
+            .and_then(iso_ms)
+            .and_then(|ms| month_pos(&dhaka_month(ms + 12 * 3_600_000)))
+        {
+            series_new_tenants[i] += row["n"].as_i64().unwrap_or(0);
         }
     }
     let months: Vec<Value> = month_keys
