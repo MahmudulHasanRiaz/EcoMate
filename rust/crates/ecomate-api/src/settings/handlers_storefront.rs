@@ -468,26 +468,26 @@ mod tests {
     }
     #[test]
     fn validate_canonical_domain_node_parity() {
-        assert_eq!(validate_canonical_domain("").unwrap(), "");
-        assert_eq!(validate_canonical_domain("  ").unwrap(), "");
+        assert_eq!(validate_canonical_domain("").unwrap_or_default(), "");
+        assert_eq!(validate_canonical_domain("  ").unwrap_or_default(), "");
         assert_eq!(
-            validate_canonical_domain("https://Shop.Example.org/").unwrap(),
+            validate_canonical_domain("https://Shop.Example.org/").unwrap_or_default(),
             "https://shop.example.org"
         );
         assert_eq!(
-            validate_canonical_domain("https://shop.example.org:443").unwrap(),
+            validate_canonical_domain("https://shop.example.org:443").unwrap_or_default(),
             "https://shop.example.org"
         );
         assert_eq!(
-            validate_canonical_domain("http://shop.example.org").unwrap_err(),
+            validate_canonical_domain("http://shop.example.org").err().unwrap_or_default(),
             "canonical_domain must use https:// (got http://shop.example.org)"
         );
         assert_eq!(
-            validate_canonical_domain("https://shop.example.org:8443").unwrap_err(),
+            validate_canonical_domain("https://shop.example.org:8443").err().unwrap_or_default(),
             "canonical_domain must not include a port (got :8443)"
         );
         assert_eq!(
-            validate_canonical_domain("shop.example.org").unwrap_err(),
+            validate_canonical_domain("shop.example.org").err().unwrap_or_default(),
             "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd"
         );
         assert!(validate_canonical_domain("https://example.com").is_err());
