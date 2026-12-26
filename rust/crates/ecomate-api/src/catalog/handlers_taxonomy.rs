@@ -30,11 +30,8 @@ const CATEGORY_COLS: &[(&str, &str, Col)] = &[
 const BRAND_COLS: &[(&str, &str, Col)] = &[
     ("name", "name", Col::Text),
     ("slug", "slug", Col::Text),
-    ("image", "image", Col::Text),
     ("logo", "logo", Col::Text),
-    ("description", "description", Col::Text),
     ("isActive", "isActive", Col::Bool),
-    ("sortOrder", "sortOrder", Col::Int),
 ];
 const TAG_COLS: &[(&str, &str, Col)] = &[("name", "name", Col::Text), ("slug", "slug", Col::Text)];
 const ATTRIBUTE_COLS: &[(&str, &str, Col)] = &[
@@ -59,13 +56,13 @@ const COMBO_COLS: &[(&str, &str, Col)] = &[
     ("name", "name", Col::Text),
     ("slug", "slug", Col::Text),
     ("description", "description", Col::Text),
-    ("price", "price", Col::Money),
+    ("price", "basePrice", Col::Money),
     ("salePrice", "salePrice", Col::Money),
     ("image", "image", Col::Text),
     ("images", "images", Col::Json),
     ("isActive", "isActive", Col::Bool),
-    ("startsAt", "startsAt", Col::Ts),
-    ("endsAt", "endsAt", Col::Ts),
+    ("startsAt", "startDate", Col::Ts),
+    ("endsAt", "endDate", Col::Ts),
 ];
 
 /// Entity ids are TEXT (only tenant_id is uuid): take the inserted

@@ -23,7 +23,8 @@ pub enum Col {
     Int,
     /// boolean
     Bool,
-    /// uuid
+    /// uuid (no current allowlist uses it; kept for parity)
+    #[allow(dead_code)]
     Uuid,
     /// jsonb
     Json,
@@ -88,6 +89,13 @@ macro_rules! bind_col {
     }};
 }
 
+/// RETURNING whole-row JSON. `table` arrives quoted (e.g. "\"Coupon\"")
+/// and must stay quoted: row_to_json(Coupon) folds to lowercase and
+/// Postgres errors column "coupon" does not exist (42703).
+fn returning_row_json(table: &str) -> String {
+    format!("RETURNING row_to_json({table})")
+}
+
 fn db_err(e: sqlx::Error) -> ApiErr {
     if let sqlx::Error::Database(db) = &e
         && db.code().as_deref() == Some("23505")
@@ -127,11 +135,12 @@ pub async fn patch_row(
         .enumerate()
         .map(|(i, (_, col, kind))| format!("\"{col}\" = ${}{}", i + 3, kind.cast()))
         .collect();
+    // Whole-row ref must stay quoted: row_to_json(Coupon) folds to
+    // lowercase `coupon` -> column "coupon" does not exist (42703).
     let sql = format!(
-        "UPDATE {table} SET {}, \"updatedAt\" = now() WHERE tenant_id=$1::uuid AND id=$2 \
-         RETURNING row_to_json({})",
+        "UPDATE {table} SET {}, \"updatedAt\" = now() WHERE tenant_id=$1::uuid AND id=$2 {}",
         sets.join(", "),
-        table.trim_matches('"')
+        returning_row_json(table)
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -166,10 +175,10 @@ pub async fn insert_row(
     vals.push("now()".into());
     vals.push("now()".into());
     let sql = format!(
-        "INSERT INTO {table} ({}) VALUES ({}) RETURNING row_to_json({})",
+        "INSERT INTO {table} ({}) VALUES ({}) {}",
         names.join(", "),
         vals.join(", "),
-        table.trim_matches('"')
+        returning_row_json(table)
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant_id);
     for (key, _, kind) in &present {
@@ -607,7 +616,7 @@ pub async fn bulk_patch_leads(
 
 #[cfg(test)]
 mod tests {
-    use super::ts_value;
+    use super::{returning_row_json, ts_value};
     use serde_json::json;
 
     #[test]
@@ -617,6 +626,16 @@ mod tests {
         assert_eq!(ts_value(&json!("")), None);
         assert_eq!(ts_value(&json!("   ")), None);
         assert_eq!(ts_value(&json!(null)), None);
+    }
+
+    #[test]
+    fn returning_row_json_keeps_table_quoted() {
+        // Regression: unquoted row_to_json(Coupon) -> column "coupon"
+        // does not exist on every coupon create/patch.
+        assert_eq!(
+            returning_row_json("\"Coupon\""),
+            "RETURNING row_to_json(\"Coupon\")"
+        );
     }
 
     #[test]

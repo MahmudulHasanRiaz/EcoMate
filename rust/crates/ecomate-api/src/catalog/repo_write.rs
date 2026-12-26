@@ -101,11 +101,11 @@ pub async fn patch_row(
         .enumerate()
         .map(|(i, (_, col, kind))| format!("\"{col}\" = ${}{}", i + 3, kind.cast()))
         .collect();
+    // Quoted whole-row ref required (see orders::repo_write).
     let sql = format!(
         "UPDATE {table} SET {}, \"updatedAt\" = now() \
-         WHERE tenant_id = $1::uuid AND id = $2 RETURNING row_to_json({})",
-        sets.join(", "),
-        table.trim_matches('"')
+         WHERE tenant_id = $1::uuid AND id = $2 RETURNING row_to_json({table})",
+        sets.join(", ")
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -144,10 +144,9 @@ pub async fn insert_row(
         vals.push("now()".into());
     }
     let sql = format!(
-        "INSERT INTO {table} ({}) VALUES ({}) RETURNING row_to_json({})",
+        "INSERT INTO {table} ({}) VALUES ({}) RETURNING row_to_json({table})",
         names.join(", "),
-        vals.join(", "),
-        table.trim_matches('"')
+        vals.join(", ")
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant_id);
     for (key, _, kind) in &present {

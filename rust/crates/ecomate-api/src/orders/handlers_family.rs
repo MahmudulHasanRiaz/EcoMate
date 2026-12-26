@@ -16,18 +16,21 @@ use super::handlers_write::{ids_from, parse_id, run};
 use super::repo_write::{self as rw, Col};
 use crate::tenant_middleware::TenantContext;
 
+// Real Address columns only (schema.prisma model Address / Node
+// CreateAddressDto): label, fullName, phoneNumber, street, city,
+// state, zipCode, country. Phantom type/name/phone/address/area/
+// district/division/postalCode/customerId 500d any create sending them.
 const ADDRESS_COLS: &[(&str, &str, Col)] = &[
     ("userId", "userId", Col::Text),
-    ("customerId", "customerId", Col::Uuid),
-    ("type", "type", Col::Text),
-    ("name", "name", Col::Text),
-    ("phone", "phone", Col::Text),
-    ("address", "address", Col::Text),
-    ("area", "area", Col::Text),
+    ("customerProfileId", "customerProfileId", Col::Text),
+    ("label", "label", Col::Text),
+    ("fullName", "fullName", Col::Text),
+    ("phoneNumber", "phoneNumber", Col::Text),
+    ("street", "street", Col::Text),
     ("city", "city", Col::Text),
-    ("district", "district", Col::Text),
-    ("division", "division", Col::Text),
-    ("postalCode", "postalCode", Col::Text),
+    ("state", "state", Col::Text),
+    ("zipCode", "zipCode", Col::Text),
+    ("country", "country", Col::Text),
     ("isDefault", "isDefault", Col::Bool),
 ];
 
@@ -205,10 +208,7 @@ const LEAD_COLS: &[(&str, &str, Col)] = &[
     ("email", "email", Col::Text),
     ("status", "status", Col::Text),
     ("assignedToId", "assignedToId", Col::Text),
-    ("source", "source", Col::Text),
-    ("note", "note", Col::Text),
     ("items", "items", Col::Json),
-    ("total", "total", Col::Money),
     ("address", "address", Col::Json),
 ];
 

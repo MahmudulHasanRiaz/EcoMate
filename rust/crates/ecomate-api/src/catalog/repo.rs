@@ -663,7 +663,7 @@ pub async fn insert_named(
            VALUES (gen_random_uuid(), $1::uuid, $2, $3, now(), now())
            RETURNING row_to_json({})"#,
         table.name(),
-        table.name().trim_matches('"')
+        table.name()
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
