@@ -227,6 +227,18 @@ jobs:
       DISPLAY: ${{ matrix.display }}
       # Push = staging always; dispatch may deliberately choose prod.
       APP_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.app_env || 'staging' }}
+      # Boss rule: every build installs as UPDATE over the previous,
+      # never uninstall-first. Android refuses same/lower versionCode,
+      # and pubspec version (1.0.9+15) is static, so versionCode comes
+      # from the workflow run: run_number*100 + run_attempt is
+      # monotonic across builds AND re-runs (run 64 -> 6401, next
+      # build 6501...), always > the old static 15. versionName stays
+      # pubspec's (bump there for a user-visible version change).
+      # NOTE: versionCode alone is not enough — the APK must also be
+      # signed with the SAME key every build (ANDROID_KEYSTORE_*
+      # secrets below); debug-signed CI APKs use a fresh runner key
+      # each time and Android rejects them as updates.
+      BUILD_NUMBER: ${{ github.run_number * 100 + github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
       # flutter-action's setup.sh shells out to `unzip`, which the
@@ -323,7 +335,7 @@ jobs:
             # obfuscate + split debug info (symbols stay out of the
             # APK; keep build/debug-info from the run if a crash ever
             # needs symbolication), explicit icon tree-shaking.
-            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --split-per-abi --obfuscate --split-debug-info=build/debug-info/android --tree-shake-icons
+            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER --split-per-abi --obfuscate --split-debug-info=build/debug-info/android --tree-shake-icons
             # Split APK names self-explain (Boss): -arm64 = most
             # phones (main), -armeabi-v7a = old 32-bit, -x86_64 =
             # emulator. Artifact contains all three.
@@ -331,7 +343,7 @@ jobs:
             cp "build/app/outputs/flutter-apk/app-armeabi-v7a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-armeabi-v7a.apk"
             cp "build/app/outputs/flutter-apk/app-x86_64-$APP-release.apk" "../../mobile-builds/$ARTIFACT-x86_64.apk"
           else
-            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
             cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
           fi
           ls -lh ../../mobile-builds/
@@ -340,9 +352,9 @@ jobs:
         if: matrix.platform == 'ios'
         run: |
           if [ "$IOS_CODESIGN" = "true" ]; then
-            flutter build ios --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+            flutter build ios --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
           else
-            flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+            flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
           fi
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent build/ios/iphoneos/Runner.app "../../mobile-builds/$ARTIFACT-iOS.zip"
@@ -350,7 +362,7 @@ jobs:
       - name: Build macOS app
         if: matrix.platform == 'macos'
         run: |
-          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent "build/macos/Build/Products/Release-$APP/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
 
@@ -364,9 +376,9 @@ jobs:
           if ($env:APP -eq "inbox") {
             # Phase 4: obfuscate + split debug info (symbols outside
             # the shipped zip), explicit icon tree-shaking.
-            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV --obfuscate --split-debug-info=build/debug-info/windows --tree-shake-icons
+            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV --build-number=$env:BUILD_NUMBER --obfuscate --split-debug-info=build/debug-info/windows --tree-shake-icons
           } else {
-            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV
+            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV --build-number=$env:BUILD_NUMBER
           }
           New-Item -ItemType Directory -Force ../../mobile-builds | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../../mobile-builds/$env:ARTIFACT-Windows.zip" -Force
