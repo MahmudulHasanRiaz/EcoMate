@@ -8,6 +8,7 @@ import {
   orderTotal,
   cashierDisplayName,
   isStaleSession,
+  shouldBlockStaleResume,
   sessionAgeLabel,
 } from '../pos-contract'
 import { formatTaka, formatTakaAmount } from '../money'
@@ -110,6 +111,13 @@ describe('session staleness + cashier label', () => {
     expect(isStaleSession('2026-12-26T23:00:00+06:00', now)).toBe(true)
     expect(isStaleSession(null, now)).toBe(true)
     expect(isStaleSession('garbage', now)).toBe(true)
+  })
+  it('explicit Resume enters terminal; cold-start stale still blocked', () => {
+    const old = '2026-12-06T20:00:00+06:00'
+    expect(shouldBlockStaleResume(old, 's1', null, now)).toBe(true)
+    expect(shouldBlockStaleResume(old, 's1', 's1', now)).toBe(false)
+    expect(shouldBlockStaleResume(old, 's1', 'other', now)).toBe(true)
+    expect(shouldBlockStaleResume('2026-12-27T09:00:00+06:00', 's1', null, now)).toBe(false)
   })
   it('cashier falls back to identity, never ?', () => {
     expect(cashierDisplayName('', 'Owner Name')).toBe('Owner Name')

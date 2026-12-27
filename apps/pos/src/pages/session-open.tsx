@@ -22,13 +22,14 @@ export function SessionOpenPage({ onOpened }: Props) {
   const [staleSession, setStaleSession] = useState<any | null>(null)
   const { showroomId, showroomName, identityName, setSession, clearSession } = useSessionStore()
 
-  const adopt = (session: any) => {
+  const adopt = (session: any, explicitResume = false) => {
     setSession({
       id: session.id,
       showroomId: session.showroomId,
       showroomName: session.showroom?.name || showroomName || '',
       cashierName: cashierDisplayName(session.cashierName, identityName),
       openedAt: session.openedAt || session.createdAt,
+      explicitResume,
     })
     localStorage.setItem('pos_session_id', session.id)
     onOpened()
@@ -154,7 +155,7 @@ export function SessionOpenPage({ onOpened }: Props) {
             <button
               type="button"
               disabled={loading}
-              onClick={() => adopt(staleSession)}
+              onClick={() => adopt(staleSession, true)}
               className="flex w-full items-center justify-center rounded bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
               Resume this session

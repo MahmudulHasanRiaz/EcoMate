@@ -17,9 +17,12 @@ interface SessionState {
   // payload carries no cashierName, so this is the cashier label
   // fallback — never '?'.
   identityName: string | null;
+  // In-memory only (never persisted): session id the cashier explicitly
+  // resumed this visit, so the stale cold-start guard lets it through.
+  explicitResumeId: string | null;
   setAccess: (access: { role: string | null; permissions: string[]; identityName?: string | null }) => void;
   clearAccess: () => void;
-  setSession: (session: { id: string; showroomId: string; showroomName: string; cashierName: string; openedAt?: string }) => void;
+  setSession: (session: { id: string; showroomId: string; showroomName: string; cashierName: string; openedAt?: string; explicitResume?: boolean }) => void;
   clearSession: () => void;
 }
 
@@ -34,6 +37,7 @@ export const useSessionStore = create<SessionState>()(
       role: null,
       permissions: [],
       identityName: null,
+      explicitResumeId: null,
       setAccess: (access) => set({ role: access.role, permissions: access.permissions, identityName: access.identityName ?? null }),
       clearAccess: () => set({ role: null, permissions: [], identityName: null }),
       setSession: (session) => {
@@ -47,6 +51,7 @@ export const useSessionStore = create<SessionState>()(
           showroomName: session.showroomName,
           cashierName: session.cashierName,
           openedAt: session.openedAt || new Date().toISOString(),
+          explicitResumeId: session.explicitResume ? session.id : null,
         });
         if (prevId !== session.id) {
           useCartStore.getState().clearCart();
@@ -59,10 +64,11 @@ export const useSessionStore = create<SessionState>()(
           showroomName: null,
           cashierName: null,
           openedAt: null,
+          explicitResumeId: null,
         });
         useCartStore.getState().clearCart();
       },
     }),
-    { name: 'pos-session' },
+    { name: 'pos-session', partialize: (s) => ({ ...s, explicitResumeId: null }) },
   ),
 );

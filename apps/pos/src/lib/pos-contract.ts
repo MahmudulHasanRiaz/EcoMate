@@ -220,6 +220,23 @@ export function isStaleSession(openedAt: string | null | undefined, now = new Da
   return dhakaDay(opened) !== dhakaDay(now)
 }
 
+/**
+ * Cold-start guard: a persisted stale drawer must not silently resume.
+ * An explicit Resume click in THIS visit (explicitResumeId matches)
+ * is the cashier's decision and must enter the terminal — blocking it
+ * too looped Resume back to Select Showroom (2026-12-27 live proof).
+ */
+export function shouldBlockStaleResume(
+  openedAt: string | null | undefined,
+  sessionId: string | null | undefined,
+  explicitResumeId: string | null | undefined,
+  now = new Date(),
+): boolean {
+  if (!sessionId) return false
+  if (explicitResumeId && explicitResumeId === sessionId) return false
+  return isStaleSession(openedAt, now)
+}
+
 export function sessionAgeLabel(openedAt: string | null | undefined, now = new Date()): string {
   if (!openedAt) return ''
   const ms = now.getTime() - new Date(openedAt).getTime()
