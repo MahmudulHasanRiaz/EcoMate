@@ -101,6 +101,7 @@ class EnStrings extends AppStrings {
   String get diagnosticLabel => 'Diagnostic';
   @override
   String get switchOrganization => 'Switch organization';
+  @override
   String get organizationLabel => 'Organization';
   @override
   String get signOut => 'Sign out';

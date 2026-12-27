@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
@@ -1530,7 +1529,7 @@ class _InboxPageState extends State<InboxPage> {
                                   .host
                               : null;
                           await auth.setActiveOrganization(org, host: host);
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           Navigator.of(context).pushNamedAndRemoveUntil(
                             '/app',
                             (_) => false,
