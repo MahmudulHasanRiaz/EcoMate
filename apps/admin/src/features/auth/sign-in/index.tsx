@@ -10,7 +10,7 @@ import { AuthCardFooter } from '../auth-card-footer'
 import { UserAuthForm } from './components/user-auth-form'
 import { apiClient } from '@/lib/api-client'
 import { deriveMfaSetupState, type MfaPolicy } from '@/lib/mfa-policy'
-import { claimAutoRedirect } from '@/lib/auth-loop-guard'
+import { claimAutoRedirect, safeRedirectTarget } from '@/lib/auth-loop-guard'
 
 /**
  * Tenant admin sign-in (login redesign Step 1, polished to
@@ -83,11 +83,11 @@ export function SignIn() {
             setInitialMfaSetup({ policy: setup.policy, canSkip: setup.canSkip })
             setBootPhase('form')
           } else {
-            claimAutoRedirect() ? navigate({ to: redirect && !redirect.includes('/sign-in') ? redirect : '/', replace: true }) : setBootPhase('form')
+            claimAutoRedirect() ? navigate({ to: safeRedirectTarget(redirect) ?? '/', replace: true }) : setBootPhase('form')
           }
         })
         .catch(() => {
-          if (!cancelled) claimAutoRedirect() ? navigate({ to: redirect && !redirect.includes('/sign-in') ? redirect : '/', replace: true }) : setBootPhase('form')
+          if (!cancelled) claimAutoRedirect() ? navigate({ to: safeRedirectTarget(redirect) ?? '/', replace: true }) : setBootPhase('form')
         })
       return () => {
         cancelled = true
@@ -201,7 +201,7 @@ export function SignIn() {
               </span>
             </div>
           )}
-          <UserAuthForm redirectTo={redirect} onBlockedChange={setBlocked} initialMfaSetup={initialMfaSetup} />
+          <UserAuthForm redirectTo={safeRedirectTarget(redirect)} onBlockedChange={setBlocked} initialMfaSetup={initialMfaSetup} />
         </CardContent>
         <AuthCardFooter showSignUp />
       </Card>

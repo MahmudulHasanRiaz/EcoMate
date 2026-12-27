@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from '@/lib/better-auth-client'
 import { apiClient } from '@/lib/api-client'
+import { safeRedirectTarget } from '@/lib/auth-loop-guard'
 import { useTenantRealtime, SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { useEntitlementsStore, entitlementsCacheKey } from '@/stores/entitlements-store'
 import { LayoutProvider } from '@/context/layout-provider'
@@ -140,7 +141,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     navigate({
       to: '/sign-in',
       search: {
-        redirect: location.href ?? location.pathname,
+        redirect: safeRedirectTarget(location.href ?? location.pathname),
         ...(bounce
           ? { customer: '1' as const }
           : wasSignedIn

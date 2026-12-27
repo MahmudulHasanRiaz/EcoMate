@@ -2,6 +2,7 @@ import axios from 'axios'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from './better-auth-client'
 import { sessionRedirect } from './session-redirect'
+import { safeRedirectTarget } from './auth-loop-guard'
 
 export { sessionRedirect } from './session-redirect'
 
@@ -53,8 +54,9 @@ export function buildSessionExpiredRedirect(
   if (returnPath.startsWith('/admin/')) {
     returnPath = '/' + returnPath.slice(7)
   }
-  const returnUrl = encodeURIComponent(returnPath)
-  return `/admin/sign-in?redirect=${returnUrl}${hadPriorAuth ? '&expired=1' : ''}`
+  const safe = safeRedirectTarget(returnPath)
+  if (!safe) return `/admin/sign-in${hadPriorAuth ? '?expired=1' : ''}`
+  return `/admin/sign-in?redirect=${encodeURIComponent(safe)}${hadPriorAuth ? '&expired=1' : ''}`
 }
 
 /**
