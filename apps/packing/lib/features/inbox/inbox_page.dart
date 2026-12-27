@@ -4548,7 +4548,7 @@ class _InboxPageState extends State<InboxPage> {
   // ---- Shared bits -------------------------------------------------------
 
   Widget _avatar(InboxConversation c, {required double radius}) =>
-      CustomerAvatar(c, radius: radius);
+      CustomerAvatar(conversation: c, radius: radius);
 
   String _waitingLabel(AppStrings strings, int minutes) {
     if (minutes <= 0) return '';

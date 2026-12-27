@@ -280,9 +280,9 @@ class _GeneratedAvatarPainter extends CustomPainter {
 }
 
 class CustomerAvatar extends StatelessWidget {
-  const CustomerAvatar(
-    [this.conversation], {
+  const CustomerAvatar({
     super.key,
+    this.conversation,
     required this.radius,
     this.name,
     this.avatarSeed,
