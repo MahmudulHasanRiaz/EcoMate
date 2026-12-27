@@ -1,15 +1,16 @@
 import { useState } from 'react'
+import { EcoMateLogo } from './ecomate-logo'
 
 interface BrandMarkProps {
   /** Store/showroom name shown beside POS. Falls back to EcoMate. */
   name?: string | null
-  /** Resolved favicon URL. When absent (or broken) the initial letter shows. */
+  /** Resolved favicon URL. When absent (or broken) the EcoMate logo shows. */
   faviconUrl?: string
 }
 
 /**
  * POS header brand: store favicon (when configured) + "<Store> POS".
- * Falls back to the store-name initial so the badge never renders empty.
+ * Falls back to the EcoMate logo — never a generic store icon or initial.
  */
 export function BrandMark({ name, faviconUrl }: BrandMarkProps) {
   const [imgOk, setImgOk] = useState(true)
@@ -27,7 +28,7 @@ export function BrandMark({ name, faviconUrl }: BrandMarkProps) {
             onError={() => setImgOk(false)}
           />
         ) : (
-          label.charAt(0).toUpperCase()
+          <EcoMateLogo className='size-6 text-white' />
         )}
       </span>
       <span className="truncate text-sm font-extrabold sm:text-base tracking-tight text-slate-900" data-no-translate>

@@ -22,7 +22,7 @@ pub async fn products_list(
         .search
         .as_ref()
         .map(|x| format!("%{}%", repo::escape_like(x)));
-    let (cat, barcode, showroom) = (
+    let (cat, barcode, _showroom) = (
         q.category_id.clone(),
         q.barcode.clone(),
         q.showroom_id.clone(),
@@ -56,7 +56,7 @@ pub async fn products_list(
                    FROM \"ProductVariant\" v WHERE v.\"productId\"=p.id AND v.tenant_id=p.tenant_id),'[]'::jsonb),\
                  'showroomStock',COALESCE((SELECT sum(pi.quantity-pi.\"reservedQuantity\") \
                    FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid \
-                     AND pi.\"productId\"=p.id AND ($5::text IS NULL OR pi.\"warehouseId\"=$5)),0))) AS j, \
+                     AND pi.\"productId\"=p.id),0))) AS j, \
                  count(*) OVER() AS total \
                  FROM \"Product\" p WHERE p.tenant_id=$1::uuid \
                  AND p.\"isActive\"=true AND p.status<>'draft' \
@@ -64,7 +64,7 @@ pub async fn products_list(
                  AND ($3::text IS NULL OR p.\"categoryId\"=$3) \
                  AND ($4::text IS NULL OR p.sku=$4 OR EXISTS(SELECT 1 FROM \"ProductVariant\" v \
                    WHERE v.tenant_id=p.tenant_id AND v.\"productId\"=p.id AND v.sku=$4)) \
-                 ORDER BY p.name ASC, p.id ASC LIMIT $6 OFFSET $7",
+                 ORDER BY p.name ASC, p.id ASC LIMIT $5 OFFSET $6",
                 repo::jrow("p")
             );
             let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -72,7 +72,6 @@ pub async fn products_list(
                 .bind(pat)
                 .bind(cat)
                 .bind(barcode)
-                .bind(showroom)
                 .bind(per)
                 .bind((pg - 1) * per)
                 .fetch_all(&mut *conn)
@@ -129,11 +128,10 @@ async fn availability(
                 "SELECT COALESCE(sum(quantity),0)::bigint, \
                  COALESCE(sum(\"reservedQuantity\"),0)::bigint \
                  FROM \"PhysicalInventory\" WHERE tenant_id=$1::uuid AND \"productId\"=$2 \
-                 AND \"warehouseId\"=$3 AND ($4::text IS NULL OR \"variantId\"=$4)",
+                 AND ($3::text IS NULL OR \"variantId\"=$3)",
             )
             .bind(t)
             .bind(product_id)
-            .bind(showroom_id)
             .bind(variant_id)
             .fetch_one(&mut *conn)
             .await
@@ -143,15 +141,7 @@ async fn availability(
     };
     let network: Vec<Value> = if mode == "INVENTORY_CONTROLLED" {
         let rows: Vec<(Value,)> = sqlx::query_as(
-            "SELECT jsonb_build_object('warehouseId',pi.\"warehouseId\",'warehouseName',w.name,\
-             'stock',sum(pi.quantity),'reserved',sum(pi.\"reservedQuantity\"),\
-             'available',sum(pi.quantity-pi.\"reservedQuantity\")) AS j \
-             FROM \"PhysicalInventory\" pi LEFT JOIN \"Warehouse\" w \
-               ON w.id=pi.\"warehouseId\" AND w.tenant_id=$1::uuid \
-             WHERE pi.tenant_id=$1::uuid AND pi.\"productId\"=$2 \
-               AND pi.\"warehouseId\"<>$3 AND ($4::text IS NULL OR pi.\"variantId\"=$4) \
-             GROUP BY pi.\"warehouseId\",w.name \
-             HAVING sum(pi.quantity-pi.\"reservedQuantity\")>0",
+            "SELECT jsonb_build_object('warehouseId',NULL,'warehouseName',NULL,'stock',sum(pi.quantity),'reserved',sum(pi.\"reservedQuantity\"),'available',sum(pi.quantity-pi.\"reservedQuantity\")) AS j FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid AND pi.\"productId\"=$2 AND ($3::text IS NULL OR pi.\"variantId\"=$3) HAVING sum(pi.quantity-pi.\"reservedQuantity\")>0",
         )
         .bind(t)
         .bind(product_id)

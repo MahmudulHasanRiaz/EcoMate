@@ -487,13 +487,13 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   )
 }
 
-/** Always-reachable EN/বাংলা toggle, bottom-left, above every screen. */
+/** EN/বাংলা toggle — lives in the user widget, never floating on the terminal. */
 export function LanguageSwitch() {
   const { language, setLanguage } = usePosLanguage()
   return (
     <div
       data-no-translate
-      className="fixed bottom-3 left-3 z-[60] flex overflow-hidden rounded border border-slate-300 bg-white/95 text-xs font-bold shadow-lg backdrop-blur"
+      className="flex w-full overflow-hidden rounded border border-slate-300 bg-white text-xs font-bold"
       role="group"
       aria-label="Language / ভাষা"
     >
@@ -501,7 +501,7 @@ export function LanguageSwitch() {
         type="button"
         onClick={() => setLanguage('en')}
         aria-pressed={language === 'en'}
-        className={`px-3 py-2 cursor-pointer ${language === 'en' ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 hover:bg-slate-100'}`}
+        className={`flex-1 px-3 py-2 cursor-pointer ${language === 'en' ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 hover:bg-slate-100'}`}
       >
         English
       </button>
@@ -509,7 +509,7 @@ export function LanguageSwitch() {
         type="button"
         onClick={() => setLanguage('bn')}
         aria-pressed={language === 'bn'}
-        className={`px-3 py-2 cursor-pointer ${language === 'bn' ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 hover:bg-slate-100'}`}
+        className={`flex-1 px-3 py-2 cursor-pointer ${language === 'bn' ? 'bg-emerald-500 text-slate-950' : 'text-slate-600 hover:bg-slate-100'}`}
       >
         বাংলা
       </button>

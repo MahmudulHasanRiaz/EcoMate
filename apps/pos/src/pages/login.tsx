@@ -12,7 +12,8 @@ import {
   type SocialProviderId,
 } from '../lib/ba-auth-errors'
 import { sessionRedirect } from '../lib/session-redirect'
-import { Store, KeyRound, Mail, ShieldCheck } from 'lucide-react'
+import { KeyRound, Mail, ShieldCheck } from 'lucide-react'
+import { EcoMateLogo } from '../components/ecomate-logo'
 import { SafeImage } from '../components/safe-image'
 import { EcoMateLoader } from '../components/ecomate-loader'
 import { apiUrl } from '../lib/api-base'
@@ -320,7 +321,7 @@ export function LoginPage({ onSuccess, initialError = '' }: Props) {
             />
           ) : (
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30">
-              <Store size={28} />
+              <EcoMateLogo className='size-9 text-[#5B8CFF]' />
             </div>
           )}
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-100">EcoMate POS</h1>

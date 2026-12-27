@@ -8,7 +8,7 @@ import { SessionClosePage } from './pages/session-close'
 import { useSessionStore } from './stores/session-store'
 import { authClient } from './lib/better-auth-client'
 import { checkPosAccess } from './lib/pos-access'
-import { LanguageProvider, LanguageSwitch } from './lib/language'
+import { LanguageProvider } from './lib/language'
 import { EcoMateLoader } from './components/ecomate-loader'
 import { shouldBlockStaleResume } from './lib/pos-contract'
 
@@ -119,7 +119,6 @@ function PosApp() {
   return (
     <>
       <Toaster position="top-center" />
-      <LanguageSwitch />
       {showGateScreen ? (
         <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-950 p-6 text-center text-white">
           {sessionPending || gate === 'checking' ? (

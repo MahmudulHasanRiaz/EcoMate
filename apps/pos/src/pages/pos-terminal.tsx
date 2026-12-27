@@ -10,6 +10,7 @@ import { useCartStore } from '../stores/cart-store'
 import { getPosProducts, getPosBranding } from '../api/client'
 import { VariantModal } from '../components/variant-modal'
 import { BrandMark } from '../components/brand-mark'
+import { LanguageSwitch } from '../lib/language'
 import { toast } from 'sonner'
 import { LogOut, ShoppingCart, User, Wifi, Menu, X, BarChart3, ChevronRight, Store, PieChart } from 'lucide-react'
 import { productImageUrl, variantImageUrl, resolveImageUrl } from '../lib/media'
@@ -295,6 +296,7 @@ export function PosTerminalPage({ onCloseSession }: Props) {
                     <span className="flex items-center gap-2"><BarChart3 size={14} className="text-emerald-500" /> Session Dashboard</span>
                     <ChevronRight size={13} className="text-slate-300" />
                   </button>
+                  <div className="px-1 py-1"><LanguageSwitch /></div>
                   <div className="my-1 border-t border-slate-100" />
                   <button
                     onClick={() => { setIsProfileOpen(false); onCloseSession() }}
