@@ -84,10 +84,6 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
           <OrgSwitcher />
         </div>
         <MobileCenterBrand />
-        {/* No absolute centre brand: at 360px it sat on top of the
-            search/org switcher and the right cluster (visual overlap,
-            pointer-events-none so it also masked nothing). Store
-            identity is the org switcher + sidebar drawer brand. */}
         {/* Right-hand cluster, outermost right: attendance (employees only,
             portalled into the slot) immediately left of the single account
             entry point. No standalone theme toggle — theme lives inside

@@ -19,6 +19,11 @@ vi.mock('@/components/layout/header-user-menu', () => ({
 vi.mock('@/components/global-search-bar', () => ({
   GlobalSearchBar: () => <input aria-label='Search' />,
 }))
+// Header's MobileCenterBrand reads branding via useQuery; no
+// QueryClientProvider in this suite, so stub the hook.
+vi.mock('@/features/auth/use-public-branding', () => ({
+  usePublicBranding: () => ({ branding: null, isLoading: false }),
+}))
 vi.mock('@/components/layout/header-actions', () => ({ HeaderActions: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))

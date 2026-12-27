@@ -17,6 +17,11 @@ vi.mock('@/components/layout/header-user-menu', () => ({
 vi.mock('@/components/layout/header-notifications', () => ({
   HeaderNotifications: () => <button type='button'>Notifications</button>,
 }))
+// MobileCenterBrand reads tenant branding via useQuery; this suite
+// renders Header without a QueryClientProvider, so stub the hook.
+vi.mock('@/features/auth/use-public-branding', () => ({
+  usePublicBranding: () => ({ branding: null, isLoading: false }),
+}))
 vi.mock('@/components/layout/header-actions', () => ({
   HeaderActions: () => (
     <div>
@@ -61,13 +66,15 @@ describe('Header', () => {
     // Utility cluster (language pill, theme, help) sits in the same
     // right cluster, before the bell — visible, not buried in the
     // account submenu (cycle-7 lane A).
-    // 360px: 40px sidebar touch target, no absolute centre brand
-    // overlaying search/org/right cluster.
+    // 360px: 40px sidebar touch target; centre brand is mobile-only
+    // (sm:hidden) and pointer-events-none so it never blocks the row.
     expect(
       screen.getByRole('button', { name: 'Toggle sidebar' }).element()
         .className
     ).toContain('size-10')
-    expect(screen.container.querySelector('header .absolute')).toBeNull()
+    const centreBrand = screen.container.querySelector('header .absolute')
+    expect(centreBrand?.className).toContain('sm:hidden')
+    expect(centreBrand?.className).toContain('pointer-events-none')
 
     for (const name of ['EN', 'Dark theme', 'Help']) {
       const el = screen.getByRole('button', { name, exact: true })
