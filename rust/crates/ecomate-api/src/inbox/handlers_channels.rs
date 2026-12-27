@@ -421,8 +421,47 @@ pub async fn start_conversation(
     Json(json!({"conversationId": conversation_id, "message": wire})).into_response()
 }
 
-/// GET /api/inbox/staff-candidates — central-auth seam absent =
-/// Node `!centralAuth` behaviour (empty list).
-pub async fn staff_candidates() -> Response {
-    Json(json!([])).into_response()
+/// GET /api/inbox/staff-candidates — assignable tenant staff
+/// (non-suspended User rows). Guard chain (feature/roles) runs in
+/// middleware; when the actor carries permissions, assign/edit
+/// inbox permission is required to enumerate staff.
+pub async fn staff_candidates(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<InboxActor>>,
+) -> Response {
+    let path = "/api/inbox/staff-candidates";
+    if let Some(Extension(actor)) = &actor
+        && !actor.permissions.is_empty()
+        && !actor
+            .permissions
+            .iter()
+            .any(|p| p == "assign_inbox" || p == "edit_inbox")
+    {
+        return err_response(
+            &HttpError::forbidden("Missing assign_inbox permission"),
+            path,
+        );
+    }
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, path),
+    };
+    let tenant_id = tid.to_string();
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            repo::staff_candidates(conn, &tenant_id)
+                .await
+                .map_err(ApiErr)
+        })
+    })
+    .await;
+    match result {
+        Ok(staff) => Json(json!(staff)).into_response(),
+        Err(ApiErr(e)) => err_response(&e, path),
+    }
 }

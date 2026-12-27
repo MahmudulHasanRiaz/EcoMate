@@ -824,6 +824,9 @@ pub async fn ingest_message(
                THEN "unreadCount" + 1 ELSE "unreadCount" END,
              status = CASE WHEN $4 = 'INBOUND' AND status = 'RESOLVED'
                THEN 'OPEN' ELSE status END,
+             "resolvedAt" = CASE WHEN $4 = 'INBOUND'
+               AND status = 'RESOLVED' THEN NULL
+               ELSE "resolvedAt" END,
              "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND id = $2"#
     );

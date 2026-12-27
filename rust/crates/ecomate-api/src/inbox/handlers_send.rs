@@ -46,8 +46,8 @@ pub async fn post_message(
     } else {
         Direction::Outbound
     };
-    // Catalog snapshot resolution is a catalog-lane read; presence
-    // only here, snapshot stored when the seam lands (coverage doc).
+    // Catalog snapshot is resolved inside the send transaction
+    // below and stored as metadata.catalog (Node parity).
     let has_catalog = dto
         .catalog_product_ids
         .as_ref()
@@ -81,14 +81,7 @@ pub async fn post_message(
         dto.catalog_product_ids.as_ref().map(|v| v.len()),
         content.template.as_ref(),
     );
-    let metadata = content_metadata(
-        client_message_id.as_deref(),
-        content.attachment.as_ref(),
-        None,
-        content.quick_replies.as_deref(),
-        content.template.as_ref(),
-        None,
-    );
+    let catalog_ids = dto.catalog_product_ids.clone();
     let id_in = id.clone();
     let entitled = entitled_channel_values(&ctx);
     let outbound = direction == Direction::Outbound;
@@ -160,6 +153,22 @@ pub async fn post_message(
                 }
                 None => None,
             };
+            let catalog = match &catalog_ids {
+                Some(ids) if !ids.is_empty() => Some(
+                    repo::resolve_catalog_snapshot(conn, &tenant_id, ids)
+                        .await
+                        .map_err(ApiErr)?,
+                ),
+                _ => None,
+            };
+            let metadata = content_metadata(
+                client_message_id.as_deref(),
+                content.attachment.as_ref(),
+                catalog.as_ref(),
+                content.quick_replies.as_deref(),
+                content.template.as_ref(),
+                None,
+            );
             let message = repo_write::insert_message(
                 conn,
                 &tenant_id,

@@ -370,6 +370,7 @@ func (s *PostgresStore) ingestOnce(ctx context.Context, in IngestParams) (Ingest
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'OPEN', CASE WHEN $10 THEN 0 ELSE 1 END, $8, $9, $8, $8)
 		ON CONFLICT (tenant_id, "connectionId", "externalThreadId") DO UPDATE SET
 			status = CASE WHEN $10 THEN "InboxConversation".status ELSE 'OPEN' END,
+			"resolvedAt" = CASE WHEN $10 THEN "InboxConversation"."resolvedAt" ELSE NULL END,
 			"unreadCount" = "InboxConversation"."unreadCount" + CASE WHEN $10 THEN 0 ELSE 1 END,
 			"lastMessageAt" = EXCLUDED."lastMessageAt",
 			"lastMessagePreview" = EXCLUDED."lastMessagePreview",

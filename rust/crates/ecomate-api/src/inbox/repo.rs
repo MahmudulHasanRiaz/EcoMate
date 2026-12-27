@@ -414,3 +414,215 @@ pub async fn active_user_exists(
     .map_err(db_err)?;
     Ok(row.is_some())
 }
+
+/// Clean catalog ids (Node/Go CleanCatalogIDs): trim, drop empties,
+/// dedupe keeping first occurrence, cap 20.
+pub fn clean_catalog_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id.trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        out.push(id.to_string());
+        if out.len() == 20 {
+            break;
+        }
+    }
+    out
+}
+
+/// Catalog snapshot stored as metadata.catalog (Node
+/// resolveCatalogProducts / Go ResolveCatalog parity): active
+/// products only, input order preserved, name / price
+/// (salePrice ?? effectivePrice ?? basePrice) / first image /
+/// /product/<slug> URL / active variants capped 20 (salePrice ??
+/// price ?? product salePrice ?? basePrice, names "Red / L").
+/// Errors mirror Node BadRequest texts verbatim.
+pub async fn resolve_catalog_snapshot(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    product_ids: &[String],
+) -> RepoResult<Value> {
+    let ids = clean_catalog_ids(product_ids);
+    if ids.is_empty() {
+        return Err(HttpError::bad_request("catalogProductIds is empty"));
+    }
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        r#"SELECT p.id, jsonb_build_object(
+             'productId', p.id,
+             'variantId', v0."variantId",
+             'variantName', v0."variantName",
+             'name', p.name,
+             'price', COALESCE(p."salePrice", p."effectivePrice",
+                               p."basePrice", 0)::float8,
+             'imageUrl', CASE
+               WHEN jsonb_typeof(p.images->0) = 'string'
+                 THEN NULLIF(p.images->>0, '')
+               WHEN jsonb_typeof(p.images->0) = 'object'
+                 THEN NULLIF(p.images->0->>'url', '')
+               ELSE NULL END,
+             'url', '/product/' || p.slug,
+             'variants', v0.variants)
+           FROM "Product" p
+           LEFT JOIN LATERAL (
+             SELECT (array_agg(v.id ORDER BY v."sortOrder"))[1] AS "variantId",
+                    (array_agg(v.vname ORDER BY v."sortOrder"))[1] AS "variantName",
+                    COALESCE(jsonb_agg(jsonb_build_object(
+                      'variantId', v.id, 'variantName', v.vname,
+                      'price', COALESCE(v."salePrice", v.price,
+                                        p."salePrice", p."basePrice", 0)::float8)
+                      ORDER BY v."sortOrder"), 'null'::jsonb) AS variants
+             FROM (
+               SELECT pv.id, pv.price, pv."salePrice", pv."sortOrder",
+                      COALESCE(string_agg(av.value, ' / ')
+                        FILTER (WHERE av.value <> ''), '') AS vname
+               FROM "ProductVariant" pv
+               LEFT JOIN "ProductVariantAttributeValue" pvav
+                 ON pvav.tenant_id = pv.tenant_id
+                AND pvav."variantId" = pv.id
+               LEFT JOIN "AttributeValue" av
+                 ON av.tenant_id = pvav.tenant_id
+                AND av.id = pvav."attributeValueId"
+               WHERE pv.tenant_id = $1::uuid AND pv."productId" = p.id
+                 AND pv."isActive" = true
+               GROUP BY pv.id, pv.price, pv."salePrice", pv."sortOrder"
+               ORDER BY pv."sortOrder" ASC LIMIT 20
+             ) v
+           ) v0 ON true
+           WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[])
+             AND p."isActive" = true"#,
+    )
+    .bind(tenant_id)
+    .bind(&ids)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    let by_id: std::collections::HashMap<String, Value> = rows.into_iter().collect();
+    let products: Vec<Value> = ids.iter().filter_map(|id| by_id.get(id).cloned()).collect();
+    if products.is_empty() {
+        return Err(HttpError::bad_request("No active products found"));
+    }
+    Ok(json!({ "products": products }))
+}
+
+/// Customer order summary for the thread detail (admin
+/// CustomerPanelData contract): matched by linked customerId,
+/// else by phone digits on Order."customerPhone"/"guestPhone".
+/// Null when the conversation has neither identity; zeroed
+/// summary (not null) when identity exists but no orders.
+/// Delivered/returned read the tenant OrderStatus name
+/// (deliver/return/cancel/fail substrings, case-insensitive);
+/// RETURN-kind and trashed orders are excluded from totals.
+pub async fn customer_summary(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    customer_id: Option<&str>,
+    customer_phone: Option<&str>,
+) -> RepoResult<Value> {
+    let digits: String = customer_phone
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    // BD numbers: compare on the last 10 digits (01XXXXXXXXX core)
+    // so +880 / 880 / 0 prefixes all match.
+    let phone_core: Option<String> = if digits.len() >= 10 {
+        Some(digits[digits.len() - 10..].to_string())
+    } else {
+        None
+    };
+    if customer_id.is_none() && phone_core.is_none() {
+        return Ok(Value::Null);
+    }
+    let sql = format!(
+        r#"WITH matched AS (
+             SELECT o.id, o."displayId", o.total::float8 AS total,
+                    o."createdAt", COALESCE(st.name, '') AS status_name
+             FROM "Order" o
+             LEFT JOIN "OrderStatus" st
+               ON st.tenant_id = o.tenant_id AND st.id = o."statusId"
+             WHERE o.tenant_id = $1::uuid
+               AND o."trashedAt" IS NULL
+               AND o.kind <> 'RETURN'::"OrderKind"
+               AND (($2::text IS NOT NULL AND o."customerId" = $2)
+                 OR ($2::text IS NULL AND $3::text IS NOT NULL AND (
+                      right(regexp_replace(COALESCE(o."customerPhone", ''),
+                            '[^0-9]', '', 'g'), 10) = $3
+                   OR right(regexp_replace(COALESCE(o."guestPhone", ''),
+                            '[^0-9]', '', 'g'), 10) = $3)))
+           )
+           SELECT jsonb_build_object(
+             'totalOrders', (SELECT count(*) FROM matched),
+             'deliveredOrders', (SELECT count(*) FROM matched
+               WHERE status_name ILIKE '%deliver%'),
+             'returnedCancelledFailed', (SELECT count(*) FROM matched
+               WHERE status_name ILIKE '%return%'
+                  OR status_name ILIKE '%cancel%'
+                  OR status_name ILIKE '%fail%'),
+             'totalSpent', (SELECT COALESCE(sum(total), 0) FROM matched
+               WHERE status_name NOT ILIKE '%cancel%'
+                 AND status_name NOT ILIKE '%fail%'),
+             'firstOrderAt', (SELECT to_char(min("createdAt")
+               AT TIME ZONE 'UTC', {TS}) FROM matched),
+             'lastOrderAt', (SELECT to_char(max("createdAt")
+               AT TIME ZONE 'UTC', {TS}) FROM matched),
+             'recentOrders', COALESCE((SELECT jsonb_agg(r ORDER BY r."createdAt" DESC)
+               FROM (SELECT jsonb_build_object(
+                       'id', id, 'displayId', "displayId",
+                       'status', NULLIF(status_name, ''),
+                       'total', total,
+                       'createdAt', to_char("createdAt"
+                         AT TIME ZONE 'UTC', {TS})) AS r,
+                     "createdAt"
+                     FROM matched ORDER BY "createdAt" DESC LIMIT 5) s),
+               '[]'::jsonb))"#
+    );
+    let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(phone_core.as_deref())
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(row.0)
+}
+
+/// Assignable staff for the assign picker: tenant users who are
+/// not suspended (User.status), name + email, name order.
+pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Vec<Value>> {
+    let rows: Vec<(Value,)> = sqlx::query_as(
+        r#"SELECT jsonb_build_object(
+             'id', u.id,
+             'name', trim(concat_ws(' ', u."firstName", u."lastName")),
+             'email', u.email)
+           FROM "User" u
+           WHERE u.tenant_id = $1::uuid
+             AND COALESCE(u.status::text, '') <> 'suspended'
+           ORDER BY u."firstName" ASC, u."lastName" ASC
+           LIMIT 200"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(rows.into_iter().map(|(v,)| v).collect())
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::clean_catalog_ids;
+
+    #[test]
+    fn catalog_ids_trim_dedupe_cap() {
+        let ids: Vec<String> = (0..25)
+            .map(|i| format!(" p{} ", i % 22))
+            .chain(["".into(), "  ".into()])
+            .collect();
+        let cleaned = clean_catalog_ids(&ids);
+        assert_eq!(cleaned.len(), 20);
+        assert_eq!(cleaned[0], "p0");
+        assert_eq!(cleaned[19], "p19");
+    }
+}

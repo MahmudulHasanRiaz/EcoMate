@@ -337,11 +337,18 @@ pub async fn get_conversation(
             let count = repo::message_count(conn, &tenant_id, &id).await?;
             let customer = conversation["customerName"].as_str().map(str::to_string);
             let enriched = enrich_messages(conn, &tenant_id, messages, customer.as_deref()).await?;
-            Ok::<_, ApiErr>((conversation, enriched, count))
+            let summary = repo::customer_summary(
+                conn,
+                &tenant_id,
+                conversation["customerId"].as_str(),
+                conversation["customerPhone"].as_str(),
+            )
+            .await?;
+            Ok::<_, ApiErr>((conversation, enriched, count, summary))
         })
     })
     .await;
-    let (conversation, messages, count) = match result {
+    let (conversation, messages, count, summary) = match result {
         Ok(v) => v,
         Err(ApiErr(e)) => return err_response(&e, path),
     };
@@ -371,8 +378,7 @@ pub async fn get_conversation(
     let mut view = conversation_view(conversation);
     view["messages"] = json!(messages.iter().map(realtime_message).collect::<Vec<_>>());
     view["messageCount"] = json!(count);
-    // customerSummary (order history by phone) not yet ported.
-    view["customerSummary"] = Value::Null;
+    view["customerSummary"] = summary;
     view["responseTime"] = match stats {
         Some(s) => json!({
             "count": s.count, "averageMs": s.average_ms,

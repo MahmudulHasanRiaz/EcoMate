@@ -46,8 +46,8 @@ create/reopen + template QUEUED).
 - POST channels/whatsapp/embedded-signup (OAuth lane)
 - POST conversations/:id/upload (chat-media upload pipeline)
 - POST conversations/:id/collect (customer-profile collect)
-- GET staff-candidates returns [] (Node `!centralAuth` behaviour;
-  central-auth seam not wired)
+- GET staff-candidates: tenant User rows (non-suspended),
+  assign/edit permission-gated when actor permissions present
 
 ## Not in this lane (43 routes)
 
@@ -66,9 +66,10 @@ visitors not yet implemented).
    against Postgres. Column shapes from Node drizzle repo.
 2. List `responseTime` per row = null (SQL aggregate not ported);
    detail computes it in Rust. `viewer` = null (presence state
-   lives in realtime lane). `customerSummary` = null.
-3. Catalog snapshot on postMessage: presence validated, snapshot
-   resolution (products read) not ported — metadata.catalog absent.
+   lives in realtime lane). `customerSummary` = real order
+   aggregate by customerId/phone (null only without identity).
+3. Catalog snapshot on postMessage: resolved in-tx and stored
+   as metadata.catalog (Node/Go parity).
 4. Provider seams absent: reactions/typing/handover external legs
    local-only with honest flags; channel-feature micro add-on
    assert (assertChannelFeature) not ported; websiteChatEnabled
