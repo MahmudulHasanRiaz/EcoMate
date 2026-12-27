@@ -323,6 +323,8 @@ pub const KNOWN_TABLES: &[&str] = &[
     "Warehouse",
     "WebhookAttempt",
     "WeeklyOff",
+    "Website",
+    "WebsiteSetting",
     "Zone",
     "access_presets",
     "account",
