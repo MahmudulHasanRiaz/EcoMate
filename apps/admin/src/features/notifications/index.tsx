@@ -232,7 +232,7 @@ export function Notifications() {
                           </TableCell>
                           <TableCell className='text-right'>
                             <div className='flex justify-end gap-1'>
-                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(s)}>
+                              <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(s)} aria-label='Edit'>
                                 <Pencil className='h-3.5 w-3.5' />
                               </Button>
                               <Button variant='ghost' size='icon' className='h-7 w-7' aria-label={`Delete ${s.type.replace(/_/g, ' ')} ${s.channel} setting`} onClick={() => setDeleteTarget(s)}>

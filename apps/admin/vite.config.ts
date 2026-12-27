@@ -97,6 +97,17 @@ export default defineConfig(({ mode }) => {
   })()
 
   return {
+    // Build stamp (§1-43 P0): bake the commit + build time into the bundle
+    // so the running admin can identify itself (lib/build-stamp.ts). CI /
+    // Docker pass the SHA via VITE_BUILD_SHA (GITHUB_SHA / BUILD_SHA also
+    // honoured); local builds stamp 'dev' + timestamp.
+    define: {
+      __ADMIN_BUILD__: JSON.stringify({
+        sha:
+          env.VITE_BUILD_SHA || process.env.GITHUB_SHA || process.env.BUILD_SHA || 'dev',
+        builtAt: new Date().toISOString(),
+      }),
+    },
     base: process.env.VITE_BASE || '/admin/',
     // Test runs (vitest browser mode) intentionally have no backend behind
     // the /api proxy — every such request fails ECONNREFUSED by design (tests

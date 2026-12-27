@@ -200,10 +200,10 @@ export function WarehouseHierarchy() {
                         </Badge>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0" onClick={e => e.stopPropagation()}>
-                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('zone', zone.id, zone.name, zone.isActive)}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('zone', zone.id, zone.name, zone.isActive)} aria-label='Edit'>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'zone', id: zone.id, name: zone.name })}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'zone', id: zone.id, name: zone.name })} aria-label='Delete'>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -248,10 +248,10 @@ export function WarehouseHierarchy() {
                         </Badge>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0" onClick={e => e.stopPropagation()}>
-                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('rack', rack.id, rack.name, rack.isActive)}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('rack', rack.id, rack.name, rack.isActive)} aria-label='Edit'>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'rack', id: rack.id, name: rack.name })}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'rack', id: rack.id, name: rack.name })} aria-label='Delete'>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -291,10 +291,10 @@ export function WarehouseHierarchy() {
                         </Badge>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('shelf', shelf.id, shelf.name, shelf.isActive)}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit('shelf', shelf.id, shelf.name, shelf.isActive)} aria-label='Edit'>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'shelf', id: shelf.id, name: shelf.name })}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget({ type: 'shelf', id: shelf.id, name: shelf.name })} aria-label='Delete'>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>

@@ -146,10 +146,10 @@ function TemplatesTab() {
                 <TableCell><Badge className={t.isActive ? 'bg-green-500' : ''}>{t.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
                 <TableCell>
                   <div className='flex gap-1'>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(t)}>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(t)} aria-label='Edit'>
                       <Pencil className='h-3.5 w-3.5' />
                     </Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(t)}>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(t)} aria-label='Delete'>
                       <Trash2 className='h-3.5 w-3.5 text-destructive' />
                     </Button>
                   </div>
@@ -405,10 +405,10 @@ function CampaignsTab() {
                           <Button variant='outline' size='icon' className='h-7 w-7' title='Send' onClick={() => handleSendNow(c)}>
                             <Send className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c)} aria-label='Edit'>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c)} aria-label='Delete'>
                             <Trash2 className='h-3.5 w-3.5 text-destructive' />
                           </Button>
                         </>

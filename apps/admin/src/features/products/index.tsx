@@ -454,7 +454,7 @@ export function Products() {
         {/* Floating Bulk Action Bar */}
         {selectedIds.length > 0 && (
           <div className='fixed bottom-5 left-1/2 -translate-x-1/2 bg-popover/95 dark:bg-card/95 backdrop-blur-md border border-border/80 dark:border-border shadow-2xl rounded-[4px] px-3.5 py-2 flex items-center gap-2.5 z-50 animate-in fade-in slide-in-from-bottom-3 duration-200'>
-            <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground' onClick={() => setSelectedIds([])} disabled={isBulkPending}>
+            <Button variant='ghost' size='icon' className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground' onClick={() => setSelectedIds([])} disabled={isBulkPending} aria-label='Remove'>
               <X className='h-3.5 w-3.5' />
             </Button>
             <span className='inline-flex items-center rounded-full bg-primary/15 text-primary border border-primary/20 px-2.5 py-0.5 text-xs font-bold whitespace-nowrap shadow-2xs'>

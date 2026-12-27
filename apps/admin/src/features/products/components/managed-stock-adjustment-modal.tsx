@@ -259,7 +259,7 @@ export function ManagedStockAdjustmentModal({ open, onOpenChange, initialProduct
                   </div>
                 </div>
                 {!initialProductId && (
-                  <Button variant='ghost' size='icon' className='h-8 w-8 shrink-0' onClick={clearProduct}>
+                  <Button variant='ghost' size='icon' className='h-8 w-8 shrink-0' onClick={clearProduct} aria-label='Remove'>
                     <X className='h-4 w-4' />
                   </Button>
                 )}

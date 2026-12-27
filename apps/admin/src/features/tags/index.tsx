@@ -260,10 +260,10 @@ export function Tags() {
                   </TableCell>
                   <TableCell>
                     <div className='flex gap-1'>
-                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(t)}>
+                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(t)} aria-label='Edit'>
                         <Pencil className='h-3.5 w-3.5' />
                       </Button>
-                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(t)}>
+                      <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(t)} aria-label='Delete'>
                         <Trash2 className='h-3.5 w-3.5 text-destructive' />
                       </Button>
                     </div>

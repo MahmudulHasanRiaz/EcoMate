@@ -878,7 +878,7 @@ export function IncompleteLeads() {
                                   variant='ghost'
                                   size='icon'
                                   className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground'
-                                >
+                                 aria-label='More actions'>
                                   <MoreHorizontal className='h-4 w-4' />
                                 </Button>
                               </DropdownMenuTrigger>
@@ -1211,7 +1211,7 @@ export function IncompleteLeads() {
               size='icon'
               className='h-7 w-7 rounded-[4px] text-muted-foreground hover:text-foreground'
               onClick={() => setSelected([])}
-            >
+             aria-label='Close'>
               <X className='h-3.5 w-3.5' />
             </Button>
             <span className='inline-flex items-center rounded-full bg-primary/15 text-primary border border-primary/20 px-2 py-0.5 text-xs font-bold whitespace-nowrap shadow-2xs'>

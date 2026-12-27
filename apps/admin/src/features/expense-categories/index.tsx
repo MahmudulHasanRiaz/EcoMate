@@ -187,10 +187,10 @@ export function ExpenseCategories() {
                       </TableCell>
                       <TableCell>
                         <div className='flex gap-1'>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)} aria-label='Edit'>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)} aria-label='Delete'>
                             <Trash2 className='h-3.5 w-3.5 text-destructive' />
                           </Button>
                         </div>

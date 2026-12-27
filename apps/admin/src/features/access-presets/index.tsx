@@ -126,7 +126,7 @@ export default function AccessPresetsPage() {
                       <TableCell className='text-center'>{preset.permissions.length}</TableCell>
                       <TableCell>
                         <div className='flex gap-1'>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(preset)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(preset)} aria-label='Edit'>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
                           {!preset.isSystem && !preset.isBuiltIn && (
@@ -154,7 +154,7 @@ export default function AccessPresetsPage() {
                   className='h-8 w-8'
                   disabled={page <= 1}
                   onClick={() => setPage(p => Math.max(1, p - 1))}
-                >
+                 aria-label='Previous page'>
                   <ChevronLeft className='h-4 w-4' />
                 </Button>
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
@@ -174,7 +174,7 @@ export default function AccessPresetsPage() {
                   className='h-8 w-8'
                   disabled={page >= totalPages}
                   onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                >
+                 aria-label='Next page'>
                   <ChevronRight className='h-4 w-4' />
                 </Button>
               </div>

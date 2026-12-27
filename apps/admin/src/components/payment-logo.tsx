@@ -5,6 +5,7 @@ import rocketLogo from '@/assets/payment-logos/rocket.svg'
 import upayLogo from '@/assets/payment-logos/upay.svg'
 import cellfinLogo from '@/assets/payment-logos/cellfin.png'
 import { Badge } from '@/components/ui/badge'
+import { Banknote } from 'lucide-react'
 
 const logoMap: Record<string, string> = {
   bkash: bkashManualLogo,
@@ -37,7 +38,7 @@ export function PaymentLogo({ method, size = 'md', showName = true }: { method: 
     if (key === 'cod') {
       return (
         <Badge variant='outline' className='flex items-center gap-1 font-normal'>
-          <span className='text-xs'>💰</span>
+          <Banknote className='h-3.5 w-3.5' aria-hidden />
           {showName && <span style={{ fontSize: size === 'sm' ? '0.65rem' : '0.75rem' }}>COD</span>}
         </Badge>
       )

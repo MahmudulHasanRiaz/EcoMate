@@ -255,10 +255,10 @@ export function Warehouses() {
                           <Button variant='ghost' size='sm' onClick={() => openWorkspace(w)}>
                             <Eye className='h-3.5 w-3.5 mr-1' /> View Workspace
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(w)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(w)} aria-label='Edit'>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(w.id)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteConfirm(w.id)} aria-label='Delete'>
                             <Trash2 className='h-3.5 w-3.5 text-destructive' />
                           </Button>
                         </div>

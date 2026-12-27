@@ -173,7 +173,7 @@ export function OrderSummaryCard({
                     <span className='font-medium'>৳{fmt(shippingCharge)}</span>
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditShipping(true)}>
+                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditShipping(true)} aria-label='Edit'>
                           <Pencil className='h-3 w-3' />
                         </Button>
                       </TooltipTrigger>
@@ -255,7 +255,7 @@ export function OrderSummaryCard({
                     </span>
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditFulfillmentCost(true)}>
+                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditFulfillmentCost(true)} aria-label='Edit'>
                           <Pencil className='h-3 w-3' />
                         </Button>
                       </TooltipTrigger>
@@ -295,7 +295,7 @@ export function OrderSummaryCard({
                     </span>
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditDiscount(true)}>
+                        <Button variant='ghost' size='icon' className='h-6 w-6 text-muted-foreground hover:text-foreground' onClick={() => setEditDiscount(true)} aria-label='Edit'>
                           <Pencil className='h-3 w-3' />
                         </Button>
                       </TooltipTrigger>

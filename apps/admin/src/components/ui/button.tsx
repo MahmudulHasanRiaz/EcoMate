@@ -47,12 +47,28 @@ function Button({
     asChild?: boolean
   }) {
   const Comp = asChild ? Slot : 'button'
+  // Icon-only buttons (§1-43 P0): an accessible name and a hover tooltip
+  // are the same label — mirror whichever one the caller supplied so no
+  // icon button is nameless to screen readers or unexplained on hover.
+  // (Call sites with neither get an explicit aria-label; the language
+  // layer translates both attributes in Bangla mode.)
+  // Only defined keys: spreading aria-label={undefined} through Slot
+  // would wipe an asChild link's own accessible name.
+  const iconLabel: Record<string, string> = {}
+  if (size === 'icon') {
+    const label = props['aria-label'] ?? props.title
+    if (label) {
+      iconLabel['aria-label'] = label
+      iconLabel.title = props.title ?? label
+    }
+  }
 
   return (
     <Comp
       data-slot='button'
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
+      {...iconLabel}
     />
   )
 }

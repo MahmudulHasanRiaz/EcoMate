@@ -331,7 +331,7 @@ export function Employees() {
                   variant='outline' size='icon' className='h-8 w-8'
                   disabled={page <= 1}
                   onClick={() => setPage(p => Math.max(1, p - 1))}
-                ><ChevronLeft className='h-4 w-4' /></Button>
+                 aria-label='Previous page'><ChevronLeft className='h-4 w-4' /></Button>
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
                   <Button
                     key={p}
@@ -344,7 +344,7 @@ export function Employees() {
                   variant='outline' size='icon' className='h-8 w-8'
                   disabled={page >= totalPages}
                   onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                ><ChevronRight className='h-4 w-4' /></Button>
+                 aria-label='Next page'><ChevronRight className='h-4 w-4' /></Button>
               </div>
             </div>
           )}

@@ -1858,18 +1858,18 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                               </TableCell>
                               <TableCell className='text-right'>
                                 <div className='flex items-center justify-end gap-1'>
-                                  <Button variant='outline' size='icon' className='h-7 w-7' onClick={() => bumpCartQty(index, -1)}>
+                                  <Button variant='outline' size='icon' className='h-7 w-7' onClick={() => bumpCartQty(index, -1)} aria-label='Decrease quantity'>
                                     <Minus className='h-3 w-3' />
                                   </Button>
                                   <span className='w-8 text-center text-sm font-bold'>{item.quantity}</span>
-                                  <Button variant='outline' size='icon' className='h-7 w-7' onClick={() => bumpCartQty(index, +1)}>
+                                  <Button variant='outline' size='icon' className='h-7 w-7' onClick={() => bumpCartQty(index, +1)} aria-label='Increase quantity'>
                                     <Plus className='h-3 w-3' />
                                   </Button>
                                 </div>
                               </TableCell>
                               <TableCell className='text-right text-sm font-bold text-foreground'>৳{fmt(nn(item.price) * item.quantity + itemAddon(item))}</TableCell>
                               <TableCell>
-                                <Button variant='ghost' size='icon' className='h-8 w-8 text-destructive hover:bg-destructive/10' onClick={() => removeFromCart(index)}>
+                                <Button variant='ghost' size='icon' className='h-8 w-8 text-destructive hover:bg-destructive/10' onClick={() => removeFromCart(index)} aria-label='Delete'>
                                   <Trash2 className='h-4 w-4' />
                                 </Button>
                               </TableCell>
@@ -1914,7 +1914,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                               size='icon'
                               className='h-8 w-8 text-destructive hover:bg-destructive/10 shrink-0'
                               onClick={() => removeFromCart(index)}
-                            >
+                             aria-label='Delete'>
                               <Trash2 className='h-4 w-4' />
                             </Button>
                           </div>
@@ -1946,7 +1946,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                                 size='icon'
                                 className='h-8 w-8'
                                 onClick={() => bumpCartQty(index, -1)}
-                              >
+                               aria-label='Decrease quantity'>
                                 <Minus className='h-3.5 w-3.5' />
                               </Button>
                               <span className='w-7 text-center text-xs font-bold'>{item.quantity}</span>
@@ -1955,7 +1955,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                                 size='icon'
                                 className='h-8 w-8'
                                 onClick={() => bumpCartQty(index, +1)}
-                              >
+                               aria-label='Increase quantity'>
                                 <Plus className='h-3.5 w-3.5' />
                               </Button>
                             </div>

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { AlertCircle, RefreshCw } from 'lucide-react'
+import { AlertCircle, Info, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { classifyApiError } from '@/lib/api-error'
@@ -51,7 +51,6 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
       <Card className={cn('flex h-auto flex-col md:h-full', className)}>
         <CardHeader className="pb-3">
           <Skeleton className="h-4 w-32" />
-          {description && <Skeleton className="h-3 w-48 mt-1" />}
         </CardHeader>
         <CardContent>
           <Skeleton className="min-h-[72px] w-full rounded-[4px]" />
@@ -66,8 +65,16 @@ export function WidgetShell({ title, description, isLoading, error, hasData, onR
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           {icon ? <span className={cn('chart-card-header-icon shrink-0 border', TONE_SOFT_BADGE[iconTone])}>{icon}</span> : null}
           <div className="min-w-0">
-            <CardTitle className="text-sm font-medium leading-tight">{title}</CardTitle>
-            {description && <CardDescription className="mt-0.5 line-clamp-1 text-xs leading-snug">{description}</CardDescription>}
+            <CardTitle className="flex items-center gap-1 text-sm font-medium leading-tight">
+              {title}
+              {/* Text-less panels (Boss): no description line — guidance
+                  lives behind the info icon's hover tooltip only. */}
+              {description ? (
+                <span title={description} aria-label={description} className="shrink-0 text-muted-foreground">
+                  <Info className="h-3.5 w-3.5" aria-hidden />
+                </span>
+              ) : null}
+            </CardTitle>
           </div>
         </div>
         {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}

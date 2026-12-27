@@ -310,7 +310,7 @@ export function ComboForm({ open, onOpenChange, currentRow, mode }: Props) {
                     {image ? 'Change' : 'Choose'} image
                   </Button>
                   {image && (
-                    <Button type='button' variant='ghost' size='icon' className='h-8 w-8' onClick={() => setImage('')}>
+                    <Button type='button' variant='ghost' size='icon' className='h-8 w-8' onClick={() => setImage('')} aria-label='Remove'>
                       <X className='h-4 w-4' />
                     </Button>
                   )}
@@ -407,7 +407,7 @@ export function ComboForm({ open, onOpenChange, currentRow, mode }: Props) {
                             : <>৳{price.toFixed(2)}</>
                           }
                         </span>
-                        <Button type='button' variant='ghost' size='icon' className='h-7 w-7 shrink-0'>
+                        <Button type='button' variant='ghost' size='icon' className='h-7 w-7 shrink-0' aria-label='Add'>
                           <Plus className='h-4 w-4' />
                         </Button>
                       </div>
@@ -445,15 +445,15 @@ export function ComboForm({ open, onOpenChange, currentRow, mode }: Props) {
                         </div>
                         <div className='flex items-center gap-2 shrink-0'>
                           <div className='flex items-center gap-1 border rounded-md'>
-                            <Button type='button' variant='ghost' size='icon' className='h-8 w-8 rounded-none' onClick={() => updateItemQty(index, item.quantity - 1)} disabled={item.quantity <= 1}>−</Button>
+                            <Button type='button' variant='ghost' size='icon' className='h-8 w-8 rounded-none' onClick={() => updateItemQty(index, item.quantity - 1)} disabled={item.quantity <= 1} aria-label='Decrease quantity'>−</Button>
                             <span className='w-8 text-center text-sm tabular-nums'>{item.quantity}</span>
-                            <Button type='button' variant='ghost' size='icon' className='h-8 w-8 rounded-none' onClick={() => updateItemQty(index, item.quantity + 1)}>+</Button>
+                            <Button type='button' variant='ghost' size='icon' className='h-8 w-8 rounded-none' onClick={() => updateItemQty(index, item.quantity + 1)} aria-label='Increase quantity'>+</Button>
                           </div>
                           <div className='flex items-center gap-1'>
                             <span className='text-xs text-muted-foreground'>৳</span>
                             <Input type='number' className='w-20 h-8 text-xs' value={item.price ?? ''} onChange={e => updateItemPrice(index, parseFloat(e.target.value) || 0)} placeholder='0' />
                           </div>
-                          <Button type='button' variant='ghost' size='icon' className='h-8 w-8 text-muted-foreground hover:text-destructive' onClick={() => removeItem(index)}>
+                          <Button type='button' variant='ghost' size='icon' className='h-8 w-8 text-muted-foreground hover:text-destructive' onClick={() => removeItem(index)} aria-label='Remove'>
                             <X className='h-4 w-4' />
                           </Button>
                         </div>

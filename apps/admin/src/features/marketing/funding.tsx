@@ -24,6 +24,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 const STATUS_BADGE: Record<string, 'default' | 'secondary' | 'outline' | 'destructive'> = {
@@ -41,6 +42,7 @@ export function MarketingFunding() {
   const perPage = 10
   const [dialogOpen, setDialogOpen] = useState(false)
   const [postTarget, setPostTarget] = useState<{ id: string } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string } | null>(null)
   const [fundingAccountId, setFundingAccountId] = useState('')
   const [form, setForm] = useState({
     adAccountId: '',
@@ -126,7 +128,7 @@ export function MarketingFunding() {
 
   const removeMut = useMutation({
     mutationFn: (id: string) => marketingApi.funding.remove(id),
-    onSuccess: () => { toast.success('Draft funding deleted'); invalidate() },
+    onSuccess: () => { toast.success('Draft funding deleted'); setDeleteTarget(null); invalidate() },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Delete failed'),
   })
 
@@ -194,7 +196,7 @@ export function MarketingFunding() {
                           <Button variant="ghost" size="sm" onClick={() => archiveMut.mutate(f.id)}>Archive</Button>
                         )}
                         {f.status === 'draft' && (
-                          <Button variant="ghost" size="sm" onClick={() => removeMut.mutate(f.id)}>Delete</Button>
+                          <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(f)}>Delete</Button>
                         )}
                       </div>
                     </TableCell>
@@ -310,6 +312,16 @@ export function MarketingFunding() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(v) => { if (!v) setDeleteTarget(null) }}
+        title='Delete Draft Funding'
+        desc='Delete this draft funding entry? This cannot be undone.'
+        destructive
+        confirmText='Delete'
+        isLoading={removeMut.isPending}
+        handleConfirm={() => deleteTarget && removeMut.mutate(deleteTarget.id)}
+      />
     </>
   )
 }

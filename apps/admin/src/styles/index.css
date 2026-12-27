@@ -268,10 +268,15 @@
 
 /* Anek Bangla is the admin typeface in both languages (self-hosted). */
 body {
-  font-family: "Anek Bangla", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Symbol fallbacks last: Anek Bangla has no glyphs for → ✓ ⌘ ⚠ etc.
+     (outside its unicode-ranges) — without a symbol font in the stack
+     those render as tofu boxes on systems whose default sans lacks them. */
+  font-family: "Anek Bangla", system-ui, -apple-system, "Segoe UI", Roboto,
+    "Segoe UI Symbol", "Noto Sans Symbols 2", "Apple Symbols", sans-serif;
 }
 html.admin-lang-bn body {
-  font-family: "Anek Bangla", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: "Anek Bangla", system-ui, -apple-system, "Segoe UI", Roboto,
+    "Segoe UI Symbol", "Noto Sans Symbols 2", "Apple Symbols", sans-serif;
 }
 /* One Bangla font everywhere in বাংলা mode — Inter/Manrope utilities
    must not mix a second typeface into headings/cards. */

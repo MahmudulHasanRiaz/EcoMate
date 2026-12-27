@@ -1263,7 +1263,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                         newItems[index].quantity = Math.max(1, (newItems[index].quantity || 1) - 1)
                                         setOrderItems(newItems)
                                       }}
-                                    >
+                                     aria-label='Decrease quantity'>
                                       <Minus className='h-3 w-3' />
                                     </Button>
                                     <span className='text-xs font-semibold w-7 text-center'>{item.quantity}</span>
@@ -1276,7 +1276,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                         newItems[index].quantity = (newItems[index].quantity || 1) + 1
                                         setOrderItems(newItems)
                                       }}
-                                    >
+                                     aria-label='Increase quantity'>
                                       <Plus className='h-3 w-3' />
                                     </Button>
                                   </div>
@@ -1300,7 +1300,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                     size='icon'
                                     className='h-7 w-7 text-destructive hover:bg-destructive/10'
                                     onClick={() => setOrderItems(orderItems.filter((_, i) => i !== index))}
-                                  >
+                                   aria-label='Remove'>
                                     <X className='h-3.5 w-3.5' />
                                   </Button>
                                 </TableCell>
@@ -1371,7 +1371,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                 size='icon'
                                 className='h-8 w-8 text-destructive hover:bg-destructive/10 shrink-0'
                                 onClick={() => setOrderItems(orderItems.filter((_, i) => i !== index))}
-                              >
+                               aria-label='Remove'>
                                 <X className='h-4 w-4' />
                               </Button>
                             )}
@@ -1415,7 +1415,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                       newItems[index].quantity = Math.max(1, (newItems[index].quantity || 1) - 1)
                                       setOrderItems(newItems)
                                     }}
-                                  >
+                                   aria-label='Decrease quantity'>
                                     <Minus className='h-3 w-3' />
                                   </Button>
                                   <span className='text-xs font-semibold w-7 text-center'>{item.quantity}</span>
@@ -1428,7 +1428,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                       newItems[index].quantity = (newItems[index].quantity || 1) + 1
                                       setOrderItems(newItems)
                                     }}
-                                  >
+                                   aria-label='Increase quantity'>
                                     <Plus className='h-3 w-3' />
                                   </Button>
                                 </div>

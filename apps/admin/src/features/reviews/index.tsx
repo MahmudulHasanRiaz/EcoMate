@@ -206,7 +206,7 @@ export function Reviews() {
                           Approve
                         </Button>
                       )}
-                      <Button variant='ghost' size='icon' className='h-8 w-8' onClick={() => setDeleteConfirm(r.id)}>
+                      <Button variant='ghost' size='icon' className='h-8 w-8' onClick={() => setDeleteConfirm(r.id)} aria-label='Delete'>
                         <Trash2 className='h-3.5 w-3.5 text-destructive' />
                       </Button>
                     </div>

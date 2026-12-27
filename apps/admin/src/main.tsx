@@ -15,6 +15,7 @@ import { queryRetryDelay, shouldRetryQuery } from '@/lib/api-error'
 import { APP_BASEPATH } from '@/lib/app-href'
 import { initPwaInstallCapture, registerAdminPwa } from '@/lib/pwa'
 import { initCacheVersionCheck } from '@/lib/cache-version'
+import { applyBuildStamp } from '@/lib/build-stamp'
 import { LanguageProvider } from '@/lib/language'
 import { ThemeProvider } from './context/theme-provider'
 import { FeaturesProvider } from './context/features-provider'
@@ -44,6 +45,7 @@ void registerAdminPwa()
 // when the backend's cache_version changes (see lib/cache-version).
 // The SW-fix builder on this branch reuses the same mechanism.
 initCacheVersionCheck()
+applyBuildStamp()
 
 const queryClient = new QueryClient({  defaultOptions: {
     queries: {

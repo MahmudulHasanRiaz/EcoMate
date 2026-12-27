@@ -157,7 +157,7 @@ export function Categories() {
               size='icon'
               className='h-6 w-6 p-0 hover:bg-muted shrink-0 text-muted-foreground'
               onClick={(e) => toggleExpand(cat.id, e)}
-            >
+             aria-label='Expand'>
               <ChevronRight className={`h-4 w-4 transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`} />
             </Button>
           ) : (
@@ -194,10 +194,10 @@ export function Categories() {
             <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => copyCategoryLink(cat.slug, cat.id)} title='Copy link'>
               {copiedId === cat.id ? <Check className='h-3.5 w-3.5 text-emerald-500' /> : <Copy className='h-3.5 w-3.5' />}
             </Button>
-            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)}>
+            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)} aria-label='Edit'>
               <Pencil className='h-3.5 w-3.5' />
             </Button>
-            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)}>
+            <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)} aria-label='Delete'>
               <Trash2 className='h-3.5 w-3.5 text-destructive' />
             </Button>
           </div>
@@ -249,10 +249,10 @@ export function Categories() {
           <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => copyCategoryLink(cat.slug, cat.id)} title='Copy link'>
             {copiedId === cat.id ? <Check className='h-3.5 w-3.5 text-emerald-500' /> : <Copy className='h-3.5 w-3.5' />}
           </Button>
-          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)}>
+          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(cat)} aria-label='Edit'>
             <Pencil className='h-3.5 w-3.5' />
           </Button>
-          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)}>
+          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(cat)} aria-label='Delete'>
             <Trash2 className='h-3.5 w-3.5 text-destructive' />
           </Button>
         </div>
@@ -284,7 +284,7 @@ export function Categories() {
             className='pl-9 h-9 text-sm shadow-sm'
           />
           {searchTerm && (
-            <Button variant='ghost' size='icon' onClick={() => setSearchTerm('')} className='absolute right-1.5 h-6 w-6 text-muted-foreground hover:text-foreground'>
+            <Button variant='ghost' size='icon' onClick={() => setSearchTerm('')} className='absolute right-1.5 h-6 w-6 text-muted-foreground hover:text-foreground' aria-label='Clear search'>
               <X className='h-3.5 w-3.5' />
             </Button>
           )}
@@ -344,7 +344,7 @@ export function Categories() {
                     {form.image ? 'Change' : 'Choose'} image
                   </Button>
                   {form.image && (
-                    <Button type='button' variant='ghost' size='icon' className='h-8 w-8 text-muted-foreground hover:text-foreground' onClick={() => setForm({ ...form, image: '' })}>
+                    <Button type='button' variant='ghost' size='icon' className='h-8 w-8 text-muted-foreground hover:text-foreground' onClick={() => setForm({ ...form, image: '' })} aria-label='Remove'>
                       <X className='h-4 w-4' />
                     </Button>
                   )}

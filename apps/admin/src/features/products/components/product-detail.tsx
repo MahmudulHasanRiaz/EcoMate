@@ -120,7 +120,7 @@ export function ProductDetail() {
       </Header>
       <Main>
         <div className='mb-4 sm:mb-6 flex flex-wrap items-center gap-3 sm:gap-4'>
-          <Button variant='ghost' size='icon' className='shrink-0' onClick={() => navigate({ to: '/op/products' })}>
+          <Button variant='ghost' size='icon' className='shrink-0' onClick={() => navigate({ to: '/op/products' })} aria-label='Back'>
             <ArrowLeft className='h-5 w-5' />
           </Button>
           <div className='flex-1 min-w-[200px]'>

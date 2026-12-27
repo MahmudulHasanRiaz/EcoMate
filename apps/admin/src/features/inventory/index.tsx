@@ -615,7 +615,7 @@ export function Inventory() {
                                 size="icon"
                                 className="h-7 w-7 shrink-0 text-muted-foreground hover:bg-muted"
                                 onClick={(e) => toggleRow(p.id, e)}
-                              >
+                               aria-label='Expand'>
                                 {expandedRows[p.id] ? (
                                   <ChevronDown className="h-3.5 w-3.5" />
                                 ) : (

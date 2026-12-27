@@ -381,10 +381,10 @@ export function Expenses() {
                       </TableCell>
                       <TableCell>
                         <div className='flex gap-1'>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(expense)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(expense)} aria-label='Edit'>
                             <Pencil className='h-3.5 w-3.5' />
                           </Button>
-                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(expense)}>
+                          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(expense)} aria-label='Delete'>
                             <Trash2 className='h-3.5 w-3.5 text-destructive' />
                           </Button>
                         </div>
@@ -407,7 +407,7 @@ export function Expenses() {
                   className='h-8 w-8'
                   disabled={page <= 1}
                   onClick={() => setPage(p => Math.max(1, p - 1))}
-                >
+                 aria-label='Previous page'>
                   <ChevronLeft className='h-4 w-4' />
                 </Button>
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
@@ -427,7 +427,7 @@ export function Expenses() {
                   className='h-8 w-8'
                   disabled={page >= totalPages}
                   onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                >
+                 aria-label='Next page'>
                   <ChevronRight className='h-4 w-4' />
                 </Button>
               </div>

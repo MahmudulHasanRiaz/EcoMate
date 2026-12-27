@@ -218,7 +218,7 @@ export function Attributes() {
                     variant='ghost'
                     size='icon'
                     onClick={(e) => { e.stopPropagation(); setDeleteTarget(attr) }}
-                  >
+                   aria-label='Delete'>
                     <Trash2 className='h-4 w-4 text-muted-foreground hover:text-destructive' />
                   </Button>
                 </CardHeader>
@@ -308,7 +308,7 @@ export function Attributes() {
                           variant='ghost'
                           size='icon'
                           onClick={() => setValueTarget({ attr: editingAttr, valueId: v.id, valueName: v.value })}
-                        >
+                         aria-label='Delete'>
                           <Trash2 className='h-3 w-3 text-muted-foreground hover:text-destructive' />
                         </Button>
                       </div>

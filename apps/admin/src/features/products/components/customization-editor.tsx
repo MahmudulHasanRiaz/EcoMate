@@ -128,7 +128,7 @@ export function CustomizationEditor({
                 />
               </div>
             </div>
-            <Button type='button' variant='ghost' size='icon' onClick={() => removeGroup(gi)}>
+            <Button type='button' variant='ghost' size='icon' onClick={() => removeGroup(gi)} aria-label='Delete'>
               <Trash2 className='h-4 w-4 text-destructive' />
             </Button>
           </div>
@@ -235,7 +235,7 @@ export function CustomizationEditor({
                       <SelectItem value='per_line'>Per order line</SelectItem>
                     </SelectContent>
                   </Select>
-                  <Button type='button' variant='ghost' size='icon' onClick={() => removeOption(gi, oi)}>
+                  <Button type='button' variant='ghost' size='icon' onClick={() => removeOption(gi, oi)} aria-label='Delete'>
                     <Trash2 className='h-4 w-4 text-destructive' />
                   </Button>
                 </div>

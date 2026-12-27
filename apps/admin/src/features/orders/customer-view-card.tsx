@@ -62,7 +62,7 @@ export function CustomerViewCard({ order }: CustomerViewCardProps) {
             <div className='flex items-center gap-1'>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={handleCopy}>
+                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={handleCopy} aria-label='Copy'>
                     {copied ? <Check className='h-3.5 w-3.5 text-green-500' /> : <Copy className='h-3.5 w-3.5' />}
                   </Button>
                 </TooltipTrigger>
@@ -70,7 +70,7 @@ export function CustomerViewCard({ order }: CustomerViewCardProps) {
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={handleOpen}>
+                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={handleOpen} aria-label='Open link'>
                     <ExternalLink className='h-3.5 w-3.5' />
                   </Button>
                 </TooltipTrigger>
@@ -78,7 +78,7 @@ export function CustomerViewCard({ order }: CustomerViewCardProps) {
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={() => setConfirmRotate(true)}>
+                  <Button type='button' variant='ghost' size='icon' className='h-7 w-7' onClick={() => setConfirmRotate(true)} aria-label='Refresh'>
                     <RotateCw className='h-3.5 w-3.5' />
                   </Button>
                 </TooltipTrigger>

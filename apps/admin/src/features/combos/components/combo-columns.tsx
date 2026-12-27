@@ -84,10 +84,10 @@ export function combosColumns(
       header: '',
       cell: ({ row }) => (
         <div className='flex gap-1 justify-end'>
-          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onEdit(row.original)}>
+          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onEdit(row.original)} aria-label='Edit'>
             <Pencil className='h-3.5 w-3.5' />
           </Button>
-          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onDelete(row.original)}>
+          <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => onDelete(row.original)} aria-label='Delete'>
             <Trash2 className='h-3.5 w-3.5 text-destructive' />
           </Button>
         </div>

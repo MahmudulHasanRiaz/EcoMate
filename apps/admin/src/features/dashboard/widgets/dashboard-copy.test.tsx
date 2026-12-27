@@ -71,8 +71,10 @@ describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () =>
             <PendingOrders dateRange={RANGE_TODAY} preset='today' userRole='admin' isLoading={false} view={view} />
           </QueryClientProvider>,
         )
+        // Text-less panels (Boss): the basis disclosure lives behind the
+        // widget's info-icon tooltip, not a visible description line.
         await expect
-          .element(rendered.getByText('Awaiting processing now · First 20 shown'))
+          .element(rendered.getByTitle('Awaiting processing now · First 20 shown'))
           .toBeInTheDocument()
         // Backlog truth: never period-scoped, so it cannot contradict Pipeline.
         expect(dashboardApi.getPendingOrders).toHaveBeenCalledWith()

@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Plus, Pencil, Trash2, Ruler, X, Image as ImageIcon, Columns } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { MediaPicker } from '@/components/media-picker'
@@ -41,6 +42,7 @@ export function SizeCharts() {
   const [columns, setColumns] = useState<string[]>(['Size', 'Chest', 'Length'])
   const [rows, setRows] = useState<TableRowData[]>([{ Size: 'S', Chest: '36"', Length: '28"' }])
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
 
   const { data: sizeCharts, isLoading } = useQuery({ queryKey: ['size-charts'], queryFn: () => sizeChartsApi.list().then(r => r.data) })
 
@@ -51,7 +53,7 @@ export function SizeCharts() {
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => sizeChartsApi.delete(id),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['size-charts'] }); toast.success('Deleted') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['size-charts'] }); setDeleteTarget(null); toast.success('Deleted') },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete size chart'),
   })
 
@@ -168,8 +170,8 @@ export function SizeCharts() {
                   </TableCell>
                   <TableCell><Badge className={c['isActive'] ? 'bg-green-500' : ''}>{c['isActive'] ? 'Active' : 'Inactive'}</Badge></TableCell>
                   <TableCell className='flex gap-1'>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)}><Pencil className='h-3.5 w-3.5' /></Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => deleteMut.mutate(c['id'] as string)}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)} aria-label='Edit'><Pencil className='h-3.5 w-3.5' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' aria-label='Delete' onClick={() => setDeleteTarget({ id: c['id'] as string, name: String(c['name'] ?? '') })}><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
                )) : <TableRow><TableCell colSpan={5} className='text-center py-8 text-muted-foreground'>No size charts yet</TableCell></TableRow>}
@@ -178,6 +180,16 @@ export function SizeCharts() {
         </CardContent></Card>
       </Main>
 
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(v) => { if (!v) setDeleteTarget(null) }}
+        title='Delete Size Chart'
+        desc={deleteTarget ? `Delete "${deleteTarget.name}"? This cannot be undone.` : ''}
+        destructive
+        confirmText='Delete'
+        isLoading={deleteMut.isPending}
+        handleConfirm={() => deleteTarget && deleteMut.mutate(deleteTarget.id)}
+      />
       <Dialog open={open && !pickerOpen} onOpenChange={v => { if (!v && !pickerOpen) { setOpen(false); setEditing(null) } }}>
         <DialogContent className='max-w-3xl max-h-[90vh] overflow-y-auto'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Size Chart' : 'New Size Chart'}</DialogTitle></DialogHeader>
@@ -283,7 +295,7 @@ export function SizeCharts() {
                   {form.image ? 'Change' : 'Choose'} image
                 </Button>
                 {form.image && (
-                  <Button type='button' variant='ghost' size='icon' onClick={() => setForm({ ...form, image: '' })}>
+                  <Button type='button' variant='ghost' size='icon' onClick={() => setForm({ ...form, image: '' })} aria-label='Remove'>
                     <X className='h-4 w-4' />
                   </Button>
                 )}

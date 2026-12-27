@@ -182,7 +182,7 @@ function PurchaseForm({
                       <p className='text-[11px] text-amber-600 mt-1'>Simple product — quantity below applies to the product itself.</p>
                     )}
                   </div>
-                  <Button variant='ghost' size='icon' className='h-8 w-8 shrink-0 mt-0.5' onClick={() => removeItem(idx)}>
+                  <Button variant='ghost' size='icon' className='h-8 w-8 shrink-0 mt-0.5' onClick={() => removeItem(idx)} aria-label='Remove'>
                     <X className='h-4 w-4' />
                   </Button>
                 </div>

@@ -134,7 +134,7 @@ export function CustomerDetailPage({ customerId }: { customerId: string }) {
     <>
       <Header fixed>
         <div className='me-auto flex items-center gap-2 sm:gap-3 min-w-0'>
-          <Button variant='ghost' size='icon' className='shrink-0' onClick={() => navigate({ to: '/op/customers' })}>
+          <Button variant='ghost' size='icon' className='shrink-0' onClick={() => navigate({ to: '/op/customers' })} aria-label='Back'>
             <ArrowLeft className='h-5 w-5' />
           </Button>
           <PersonAvatar

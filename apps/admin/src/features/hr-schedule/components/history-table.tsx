@@ -99,12 +99,12 @@ export function HistoryTable({ data, meta, isLoading, isError, onRetry, onPageCh
               variant='outline' size='icon' className='h-8 w-8'
               disabled={meta.page <= 1}
               onClick={() => onPageChange(Math.max(1, meta.page - 1))}
-            ><ChevronLeft className='h-4 w-4' /></Button>
+             aria-label='Previous page'><ChevronLeft className='h-4 w-4' /></Button>
             <Button
               variant='outline' size='icon' className='h-8 w-8'
               disabled={meta.page >= meta.totalPages}
               onClick={() => onPageChange(Math.min(meta.totalPages, meta.page + 1))}
-            ><ChevronRight className='h-4 w-4' /></Button>
+             aria-label='Next page'><ChevronRight className='h-4 w-4' /></Button>
           </div>
         </div>
       )}
