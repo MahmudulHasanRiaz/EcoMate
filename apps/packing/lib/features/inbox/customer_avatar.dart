@@ -62,20 +62,256 @@ abstract final class GeneratedAvatar {
   static int patternFor(InboxConversation c) => (hashFor(c) >> 3) % 4;
 }
 
-class CustomerAvatar extends StatelessWidget {
-  const CustomerAvatar(this.conversation, {super.key, required this.radius});
+/// Shared generated-avatar traits (Flutter = web = console).
+/// Algorithm: FNV-1a 32-bit over UTF-8 seed, then mulberry32;
+/// draws in order style%8, background%8, skin%6, hair%6,
+/// shirt%8, accessory%4. Golden vectors in
+/// test/unit/inbox/customer_avatar_test.dart.
+class CustomerAvatarTraits {
+  const CustomerAvatarTraits({
+    required this.style,
+    required this.background,
+    required this.skin,
+    required this.hair,
+    required this.shirt,
+    required this.accessory,
+  });
 
-  final InboxConversation conversation;
+  final int style;
+  final int background;
+  final int skin;
+  final int hair;
+  final int shirt;
+  final int accessory;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CustomerAvatarTraits &&
+      style == other.style &&
+      background == other.background &&
+      skin == other.skin &&
+      hair == other.hair &&
+      shirt == other.shirt &&
+      accessory == other.accessory;
+
+  @override
+  int get hashCode =>
+      Object.hash(style, background, skin, hair, shirt, accessory);
+}
+
+CustomerAvatarTraits customerAvatarTraits(String seed) {
+  var state = GeneratedAvatar.fnv1a(seed);
+  double next() {
+    state = (state + 0x6D2B79F5) & 0xFFFFFFFF;
+    var t = state;
+    t = ((t ^ (t >> 15)) * (t | 1)) & 0xFFFFFFFF;
+    t ^= (t + (((t ^ (t >> 7)) * (t | 61)) & 0xFFFFFFFF)) & 0xFFFFFFFF;
+    return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296;
+  }
+
+  int pick(int range) => (next() * range).floor();
+  return CustomerAvatarTraits(
+    style: pick(8),
+    background: pick(8),
+    skin: pick(6),
+    hair: pick(6),
+    shirt: pick(8),
+    accessory: pick(4),
+  );
+}
+
+/// Human-feeling generated avatar (never a fake photo): varied
+/// background/skin/hair/shirt/accessory from the deterministic
+/// seed, so different customers never look like one person.
+class GeneratedCustomerAvatar extends StatelessWidget {
+  const GeneratedCustomerAvatar({
+    super.key,
+    required this.seed,
+    required this.radius,
+  });
+
+  final String seed;
   final double radius;
+
+  static const List<Color> _skins = <Color>[
+    Color(0xFFFFDFC4), Color(0xFFF0C8A0), Color(0xFFD9A066),
+    Color(0xFFB07B4F), Color(0xFF8D5524), Color(0xFF5C3A21),
+  ];
+  static const List<Color> _hairs = <Color>[
+    Color(0xFF2B2118), Color(0xFF4A3220), Color(0xFF7A4A21),
+    Color(0xFFB07B4F), Color(0xFF3A3A3A), Color(0xFF8E8E93),
+  ];
+  static const List<Color> _shirts = <Color>[
+    Color(0xFF5B8CFF), Color(0xFF8B7CF6), Color(0xFF2FBF9B),
+    Color(0xFFF2A65A), Color(0xFFF2789F), Color(0xFF4FC3D9),
+    Color(0xFF7ED957), Color(0xFFFFC24B),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final traits = customerAvatarTraits(seed);
+    return SizedBox(
+      width: radius * 2,
+      height: radius * 2,
+      child: ClipOval(
+        child: CustomPaint(
+          painter: _GeneratedAvatarPainter(
+            traits: traits,
+            skin: _skins[traits.skin],
+            hair: _hairs[traits.hair],
+            shirt: _shirts[traits.shirt],
+            background: GeneratedAvatar.palettes[traits.background],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GeneratedAvatarPainter extends CustomPainter {
+  const _GeneratedAvatarPainter({
+    required this.traits,
+    required this.skin,
+    required this.hair,
+    required this.shirt,
+    required this.background,
+  });
+
+  final CustomerAvatarTraits traits;
+  final Color skin;
+  final Color hair;
+  final Color shirt;
+  final List<Color> background;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: background,
+        ).createShader(Offset.zero & size),
+    );
+    // Shirt / shoulders.
+    canvas.drawOval(
+      Rect.fromLTWH(w * 0.14, h * 0.72, w * 0.72, h * 0.55),
+      Paint()..color = shirt,
+    );
+    // Neck + face.
+    canvas.drawRect(
+      Rect.fromLTWH(w * 0.44, h * 0.58, w * 0.12, h * 0.18),
+      Paint()..color = skin,
+    );
+    canvas.drawOval(
+      Rect.fromLTWH(w * 0.30, h * 0.18, w * 0.40, h * 0.48),
+      Paint()..color = skin,
+    );
+    // Hair variants by style.
+    final hairPaint = Paint()..color = hair;
+    switch (traits.style % 4) {
+      case 0: // cap
+        canvas.drawArc(
+          Rect.fromLTWH(w * 0.28, h * 0.12, w * 0.44, h * 0.42),
+          3.14, 3.14, true, hairPaint,
+        );
+      case 1: // long sides
+        canvas.drawOval(
+          Rect.fromLTWH(w * 0.24, h * 0.12, w * 0.52, h * 0.62),
+          hairPaint,
+        );
+        canvas.drawOval(
+          Rect.fromLTWH(w * 0.32, h * 0.22, w * 0.36, h * 0.44),
+          Paint()..color = skin,
+        );
+      case 2: // bun
+        canvas.drawCircle(Offset(w * 0.5, h * 0.14), w * 0.11, hairPaint);
+        canvas.drawArc(
+          Rect.fromLTWH(w * 0.28, h * 0.14, w * 0.44, h * 0.40),
+          3.14, 3.14, true, hairPaint,
+        );
+      default: // short / bald-ish fringe
+        canvas.drawArc(
+          Rect.fromLTWH(w * 0.30, h * 0.16, w * 0.40, h * 0.30),
+          3.14, 3.14, true, hairPaint,
+        );
+    }
+    // Eyes + smile.
+    final eye = Paint()..color = const Color(0xFF2B2118);
+    canvas.drawCircle(Offset(w * 0.42, h * 0.42), w * 0.025, eye);
+    canvas.drawCircle(Offset(w * 0.58, h * 0.42), w * 0.025, eye);
+    canvas.drawArc(
+      Rect.fromLTWH(w * 0.42, h * 0.46, w * 0.16, h * 0.12),
+      0.3, 2.5, false,
+      Paint()
+        ..color = const Color(0xFF2B2118)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = w * 0.02,
+    );
+    // Accessory: 1 glasses, 2 earrings, 3 cap brim.
+    switch (traits.accessory) {
+      case 1:
+        final g = Paint()
+          ..color = const Color(0xFF2B2118)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = w * 0.018;
+        canvas.drawCircle(Offset(w * 0.42, h * 0.42), w * 0.075, g);
+        canvas.drawCircle(Offset(w * 0.58, h * 0.42), w * 0.075, g);
+        canvas.drawLine(Offset(w * 0.495, h * 0.42), Offset(w * 0.505, h * 0.42), g);
+      case 2:
+        final e = Paint()..color = const Color(0xFFFFC24B);
+        canvas.drawCircle(Offset(w * 0.29, h * 0.50), w * 0.03, e);
+        canvas.drawCircle(Offset(w * 0.71, h * 0.50), w * 0.03, e);
+      case 3:
+        canvas.drawOval(
+          Rect.fromLTWH(w * 0.26, h * 0.20, w * 0.48, h * 0.10),
+          Paint()..color = shirt,
+        );
+      default:
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GeneratedAvatarPainter old) => old.traits != traits;
+}
+
+class CustomerAvatar extends StatelessWidget {
+  const CustomerAvatar(
+    [this.conversation], {
+    super.key,
+    required this.radius,
+    this.name,
+    this.avatarSeed,
+    this.profilePictureUrl,
+  });
+
+  final InboxConversation? conversation;
+  final double radius;
+  final String? name;
+  final String? avatarSeed;
+  final String? profilePictureUrl;
 
   @override
   Widget build(BuildContext context) {
     final c = conversation;
     final theme = Theme.of(context);
-    final hash = GeneratedAvatar.hashFor(c);
+    final seed = avatarSeed ??
+        c?.customerAvatarSeed ??
+        (c == null ? (name ?? '') : GeneratedAvatar.seedKey(c));
+    if (c == null) {
+      final url = profilePictureUrl;
+      if (url == null || url.isEmpty) {
+        return GeneratedCustomerAvatar(seed: seed, radius: radius);
+      }
+    }
+    final hash = GeneratedAvatar.fnv1a(seed);
     final colors = GeneratedAvatar.palettes[hash % 8];
     final angle = ((hash >> 5) % 8) * 0.7853981633974483;
-    final name = c.customerName.trim();
+    final name = (this.name ?? c?.customerName ?? '').trim();
     final initials = name
         .split(RegExp(r'\s+'))
         .where((w) => w.isNotEmpty)
@@ -97,7 +333,7 @@ class CustomerAvatar extends StatelessWidget {
         ),
         CustomPaint(
           painter: _PatternPainter(
-            pattern: GeneratedAvatar.patternFor(c),
+            pattern: (hash >> 3) % 4,
             seed: hash,
           ),
         ),
@@ -115,7 +351,7 @@ class CustomerAvatar extends StatelessWidget {
         ),
       ],
     );
-    final url = c.avatarUrl;
+    final url = profilePictureUrl ?? c?.customerProfilePictureUrl ?? c?.avatarUrl;
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
@@ -132,15 +368,17 @@ class CustomerAvatar extends StatelessWidget {
                     // Decode cap: never decode full-size photos
                     // for a list avatar (perf budget).
                     cacheWidth: (radius * 4).round(),
-                    errorBuilder: (context, error, stack) => generated(),
+                    errorBuilder: (context, error, stack) =>
+                        GeneratedCustomerAvatar(seed: seed, radius: radius),
                     loadingBuilder: (context, child, progress) =>
                         progress == null ? child : generated(),
                   ),
                 )
-              : generated(),
+              : GeneratedCustomerAvatar(seed: seed, radius: radius),
         ),
-        Positioned(
-          right: -2,
+        if (c != null)
+          Positioned(
+            right: -2,
           bottom: -2,
           child: Container(
             width: 18,

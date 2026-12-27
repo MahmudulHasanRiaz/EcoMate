@@ -435,7 +435,12 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     // Real profile picture, first present key wins. Backend lane
     // is landing profile_pic storage (Messenger/Instagram/TikTok/
     // Live Chat); UI shows it the moment the field arrives.
+    customerProfilePictureUrl: _string(
+      json['customerProfilePictureUrl'],
+    ),
+    customerAvatarSeed: _string(json['customerAvatarSeed']),
     avatarUrl:
+        _string(json['customerProfilePictureUrl']) ??
         _string(json['customerAvatarUrl']) ??
         _string(json['avatarUrl']) ??
         _string(json['profilePicUrl']) ??

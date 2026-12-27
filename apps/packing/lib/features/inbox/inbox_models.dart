@@ -106,6 +106,8 @@ class InboxConversation {
     this.entityUsername = '',
     this.entityPhone = '',
     this.avatarUrl,
+    this.customerProfilePictureUrl,
+    this.customerAvatarSeed,
   });
 
   final String id;
@@ -163,6 +165,14 @@ class InboxConversation {
   /// (WhatsApp API gives none) = gradient initials fallback.
   final String? avatarUrl;
 
+  /// Backend canonical real-picture field (`customerProfilePictureUrl`);
+  /// null on WhatsApp (API gives no photo).
+  final String? customerProfilePictureUrl;
+
+  /// Backend deterministic avatar seed (`customerAvatarSeed`) —
+  /// same seed web/console use for the generated fallback avatar.
+  final String? customerAvatarSeed;
+
   bool get isMine => assigneeName == InboxMe.name;
 
   bool isMineId(String? userId) =>
@@ -206,6 +216,8 @@ class InboxConversation {
       entityUsername: entityUsername,
       entityPhone: entityPhone,
       avatarUrl: avatarUrl,
+      customerProfilePictureUrl: customerProfilePictureUrl,
+      customerAvatarSeed: customerAvatarSeed,
       phone: phone,
       orderCount: orderCount,
       totalSpent: totalSpent,
