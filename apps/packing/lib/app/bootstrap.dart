@@ -41,6 +41,11 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // of a blank grey screen.
   installGlobalErrorHandling();
   WidgetsFlutterBinding.ensureInitialized();
+  // Phase 4: cap decoded-image memory (default 100MB/1000 images is
+  // wasteful on low-end phones; chat media decodes at display size).
+  PaintingBinding.instance.imageCache
+    ..maximumSizeBytes = 64 << 20
+    ..maximumSize = 200;
   // Persisted manual language wins over the device-locale default.
   // Bounded: a hung secure-storage read must never block startup.
   await LocaleController.instance.loadPersisted().timeout(
@@ -101,8 +106,14 @@ Future<void> bootstrap(AppFlavor flavor) async {
     apiClient: apiClient,
     sessionStore: sessionStore,
   );
-  final printerService = PrinterService();
-  final printerSettingsStore = PrinterSettingsStore();
+  // Phase 4 cold start: the packing stack (printer transports,
+  // Drift outbox/cache, sync service + its connectivity subscription)
+  // is only constructed for flavours that register the packing
+  // module. EcoMate Inbox / Orders / POS never touch it; the shell
+  // already null-guards every packing service lookup.
+  final hasPacking = flavor.moduleIds.contains('packing');
+  final printerService = hasPacking ? PrinterService() : null;
+  final printerSettingsStore = hasPacking ? PrinterSettingsStore() : null;
 
   // Online-first offline fallback: tenant-scoped outbox + read cache.
   // Native/desktop share one Drift database; web uses in-memory
@@ -110,24 +121,31 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // stated in ARCHITECTURE.md and the sync banner copy stays honest:
   // web is not the offline packing surface).
   final connectivity = ConnectivityService();
-  final AppDatabase? database = kIsWeb ? null : AppDatabase();
-  final outbox = database == null
-      ? OutboxStore.memory(connectivity: connectivity)
-      : OutboxStore(DriftOutboxBackend(database), connectivity: connectivity);
-  final queueCache = database == null
-      ? InMemoryQueueCache()
-      : DriftQueueCache(database);
-  final packingSync = PackingSyncService(
-    outbox: outbox,
-    api: packingApi,
-    tenantIdProvider: () async => (await sessionStore.getActiveOrg())?.id,
-    connectivity: connectivity,
-  );
-  final packingRepository = PackingRepository(
-    packingApi,
-    syncService: packingSync,
-    cache: queueCache,
-  );
+  final AppDatabase? database = !hasPacking || kIsWeb ? null : AppDatabase();
+  final PackingSyncService? packingSync;
+  final PackingRepository? packingRepository;
+  if (hasPacking) {
+    final outbox = database == null
+        ? OutboxStore.memory(connectivity: connectivity)
+        : OutboxStore(DriftOutboxBackend(database), connectivity: connectivity);
+    final queueCache = database == null
+        ? InMemoryQueueCache()
+        : DriftQueueCache(database);
+    packingSync = PackingSyncService(
+      outbox: outbox,
+      api: packingApi,
+      tenantIdProvider: () async => (await sessionStore.getActiveOrg())?.id,
+      connectivity: connectivity,
+    );
+    packingRepository = PackingRepository(
+      packingApi,
+      syncService: packingSync,
+      cache: queueCache,
+    );
+  } else {
+    packingSync = null;
+    packingRepository = null;
+  }
 
   final getIt = GetIt.instance;
   getIt.registerSingleton<AppFlavor>(flavor);
@@ -141,12 +159,14 @@ Future<void> bootstrap(AppFlavor flavor) async {
   getIt.registerSingleton<PackingApi>(packingApi);
   // Tenant realtime (/tenant Socket.IO): registered, not connected —
   // QueuePage acquires/releases it with its lifecycle (refcounted).
-  getIt.registerSingleton<TenantRealtimeSource>(
-    TenantRealtimeClient(
-      originProvider: packingApi.tenantOrigin,
-      ticketFetcher: packingApi.fetchRealtimeTicket,
-    ),
-  );
+  if (hasPacking) {
+    getIt.registerSingleton<TenantRealtimeSource>(
+      TenantRealtimeClient(
+        originProvider: packingApi.tenantOrigin,
+        ticketFetcher: packingApi.fetchRealtimeTicket,
+      ),
+    );
+  }
   getIt.registerSingleton<ModuleAccessApi>(moduleAccessApi);
   // Unified Inbox (Phase 2): staging API + Socket.IO /inbox,
   // registered, not connected — InboxPage acquires/releases the
@@ -159,19 +179,23 @@ Future<void> bootstrap(AppFlavor flavor) async {
       ticketFetcher: inboxApi.fetchRealtimeTicket,
     ),
   );
-  getIt.registerSingleton<PrinterService>(printerService);
-  getIt.registerSingleton<StickerPrinter>(printerService);
-  getIt.registerSingleton<PrinterSettingsStore>(printerSettingsStore);
   getIt.registerSingleton<ConnectivityService>(connectivity);
-  getIt.registerSingleton<PackingSyncService>(packingSync);
-  getIt.registerSingleton<PackingRepository>(packingRepository);
-
-  // Desktop: warn before closing with unsynced work (native runners
-  // ask over the ecomate/window channel; no-op on mobile/web).
-  DesktopCloseGuard(
-    syncService: packingSync,
-    navigatorKey: rootNavigatorKey,
-  ).install();
+  if (printerService != null && printerSettingsStore != null) {
+    getIt.registerSingleton<PrinterService>(printerService);
+    getIt.registerSingleton<StickerPrinter>(printerService);
+    getIt.registerSingleton<PrinterSettingsStore>(printerSettingsStore);
+  }
+  if (packingSync != null && packingRepository != null) {
+    getIt.registerSingleton<PackingSyncService>(packingSync);
+    getIt.registerSingleton<PackingRepository>(packingRepository);
+    // Desktop: warn before closing with unsynced work (native
+    // runners ask over the ecomate/window channel; no-op on
+    // mobile/web). Packing flavours only — Inbox has no outbox.
+    DesktopCloseGuard(
+      syncService: packingSync,
+      navigatorKey: rootNavigatorKey,
+    ).install();
+  }
 
   final router = AppRouter(
     flavor: flavor,

@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/api/packing_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/printing/printer_service.dart';
@@ -170,9 +169,8 @@ class NoAccessPage extends StatelessWidget {
                             : () async {
                                 await authRepository!.signOut();
                                 if (context.mounted) {
-                                  Navigator.of(
-                                    context,
-                                  ).pushReplacementNamed('/login');
+                                  Navigator.of(context)
+                                      .pushReplacementNamed('/login');
                                 }
                               },
                         child: Text(strings.signOut),
@@ -310,10 +308,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   PackingSyncService? get _syncService =>
       widget.repository?.syncService ?? _tryGet<PackingSyncService>();
 
-  PackingRepository get _repository =>
-      widget.repository ??
-      _tryGet<PackingRepository>() ??
-      PackingRepository(GetIt.instance<PackingApi>());
+  /// Null in flavours without the packing module (Phase 4: the
+  /// packing stack is not constructed there). Packing sections are
+  /// unreachable in those flavours, so [_ModuleBody] only force-
+  /// unwraps inside its packing branch.
+  PackingRepository? get _repository =>
+      widget.repository ?? _tryGet<PackingRepository>();
 
   StickerPrinter? get _printer => widget.printer ?? _tryGet<StickerPrinter>();
 
@@ -412,10 +412,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final bindings = <ShortcutActivator, VoidCallback>{};
     for (var i = 0; i < sections.length && i < _digitKeys.length; i++) {
       final index = i;
-      bindings[LogicalKeySet(LogicalKeyboardKey.control, _digitKeys[i])] =
-          () => unawaited(_selectSection(index));
-      bindings[LogicalKeySet(LogicalKeyboardKey.meta, _digitKeys[i])] =
-          () => unawaited(_selectSection(index));
+      bindings[LogicalKeySet(LogicalKeyboardKey.control, _digitKeys[i])] = () =>
+          unawaited(_selectSection(index));
+      bindings[LogicalKeySet(LogicalKeyboardKey.meta, _digitKeys[i])] = () =>
+          unawaited(_selectSection(index));
     }
     return bindings;
   }
@@ -456,29 +456,29 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       child: Focus(
         autofocus: true,
         child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide =
-                  constraints.maxWidth >= DesignTokens.desktopRailMinWidth;
-              return Scaffold(
-                body: wide
-                    ? _wideBody(module, sections, currentNavIndex)
-                    : _narrowBody(module, sections, currentNavIndex),
-                bottomNavigationBar: wide
-                    ? null
-                    : SafeArea(
-                        top: false,
-                        child: SizedBox(
-                          height: DesignTokens.tabBarHeight,
-                          child: BottomNavigationBar(
-                            type: BottomNavigationBarType.fixed,
-                            currentIndex: currentNavIndex,
-                            onTap: _selectSection,
-                            items: navItems,
-                          ),
+          builder: (context, constraints) {
+            final wide =
+                constraints.maxWidth >= DesignTokens.desktopRailMinWidth;
+            return Scaffold(
+              body: wide
+                  ? _wideBody(module, sections, currentNavIndex)
+                  : _narrowBody(module, sections, currentNavIndex),
+              bottomNavigationBar: wide
+                  ? null
+                  : SafeArea(
+                      top: false,
+                      child: SizedBox(
+                        height: DesignTokens.tabBarHeight,
+                        child: BottomNavigationBar(
+                          type: BottomNavigationBarType.fixed,
+                          currentIndex: currentNavIndex,
+                          onTap: _selectSection,
+                          items: navItems,
                         ),
                       ),
-              );
-            },
+                    ),
+            );
+          },
         ),
       ),
     );
@@ -501,7 +501,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
                     avatar: Icon(item.icon, size: 16),
-                    label: Text(context.strings.moduleTitle(item.id, item.title)),
+                    label: Text(
+                      context.strings.moduleTitle(item.id, item.title),
+                    ),
                     selected: item.id == module.id,
                     onSelected: (_) => unawaited(_selectModule(item.id)),
                   ),
@@ -533,7 +535,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       children: [
         _moduleChipsRow(),
         Expanded(
-          child: _moduleBody(module, sections, currentNavIndex, openInPane: false),
+          child: _moduleBody(
+            module,
+            sections,
+            currentNavIndex,
+            openInPane: false,
+          ),
         ),
       ],
     );
@@ -544,7 +551,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return OrderPage(
       key: _paneKey,
       order: paneOrder,
-      repository: _repository,
+      repository: _repository!,
       printer: _printer,
       enableCamera: widget.enableCamera,
       embedded: true,
@@ -641,7 +648,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                     : constraints.maxWidth,
                 child: isQueue
                     ? QueuePage(
-                        repository: _repository,
+                        repository: _repository!,
                         printer: _printer,
                         enableCamera: widget.enableCamera,
                         embedded: true,
@@ -756,7 +763,7 @@ class _ModuleBody extends StatelessWidget {
 
   /// Active section id, or null for a module with no sections.
   final String? sectionId;
-  final PackingRepository repository;
+  final PackingRepository? repository;
   final StickerPrinter? printer;
   final PrinterService? printerService;
   final PrinterSettingsStore? settingsStore;
@@ -778,18 +785,17 @@ class _ModuleBody extends StatelessWidget {
     // Pane hosting only at/above the desktop breakpoint; below it
     // Home/My Hold keep the mobile full-screen push.
     final openInPane =
-        MediaQuery.sizeOf(context).width >=
-        DesignTokens.desktopRailMinWidth;
+        MediaQuery.sizeOf(context).width >= DesignTokens.desktopRailMinWidth;
     if (module.id == 'packing') {
       return switch (sectionId) {
         'queue' => QueuePage(
-          repository: repository,
+          repository: repository!,
           printer: printer,
           enableCamera: enableCamera,
           embedded: true,
         ),
         'my-hold' => HistoryPage(
-          repository: repository,
+          repository: repository!,
           printer: printer,
           enableCamera: enableCamera,
           embedded: true,
@@ -800,7 +806,7 @@ class _ModuleBody extends StatelessWidget {
           activeOrderId: activeOrderId,
         ),
         'done' => HistoryPage(
-          repository: repository,
+          repository: repository!,
           printer: printer,
           enableCamera: enableCamera,
           embedded: true,
@@ -810,10 +816,10 @@ class _ModuleBody extends StatelessWidget {
           printerService: printerService,
           settingsStore: settingsStore,
           authRepository: authRepository,
-          syncService: repository.syncService,
+          syncService: repository!.syncService,
         ),
         _ => HomePage(
-          repository: repository,
+          repository: repository!,
           printer: printer,
           printerService: printerService,
           settingsStore: settingsStore,

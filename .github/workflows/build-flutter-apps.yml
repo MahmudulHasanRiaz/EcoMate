@@ -315,9 +315,25 @@ jobs:
       - name: Build Android APK
         if: matrix.platform == 'android'
         run: |
-          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
           mkdir -p ../../mobile-builds
-          cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
+          if [ "$APP" = "inbox" ]; then
+            # Phase 4 size pass (Boss perf budget: arm64 split < 25MB;
+            # universal prod APK was 37.86 MiB). Inbox-only so other
+            # flavours keep their exact artifact shape: split per ABI,
+            # obfuscate + split debug info (symbols stay out of the
+            # APK; keep build/debug-info from the run if a crash ever
+            # needs symbolication), explicit icon tree-shaking.
+            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --split-per-abi --obfuscate --split-debug-info=build/debug-info/android --tree-shake-icons
+            # arm64 is the primary download name; other ABIs ship
+            # beside it with explicit suffixes.
+            cp "build/app/outputs/flutter-apk/app-arm64-v8a-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
+            cp "build/app/outputs/flutter-apk/app-armeabi-v7a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-armeabi-v7a.apk"
+            cp "build/app/outputs/flutter-apk/app-x86_64-$APP-release.apk" "../../mobile-builds/$ARTIFACT-x86_64.apk"
+          else
+            flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+            cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
+          fi
+          ls -lh ../../mobile-builds/
 
       - name: Build iOS app
         if: matrix.platform == 'ios'
@@ -344,7 +360,13 @@ jobs:
           ECOMATE_BINARY_NAME: ${{ matrix.artifact }}
           ECOMATE_PRODUCT_NAME: ${{ matrix.display }}
         run: |
-          flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV
+          if ($env:APP -eq "inbox") {
+            # Phase 4: obfuscate + split debug info (symbols outside
+            # the shipped zip), explicit icon tree-shaking.
+            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV --obfuscate --split-debug-info=build/debug-info/windows --tree-shake-icons
+          } else {
+            flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV
+          }
           New-Item -ItemType Directory -Force ../../mobile-builds | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../../mobile-builds/$env:ARTIFACT-Windows.zip" -Force
 
