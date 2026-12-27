@@ -9,6 +9,18 @@
 //! cached 60s with stale-on-outage; no registry ever fetched =
 //! fail closed, exactly like a binding miss. OAuth connect
 //! pages/embedded-signup/callback provider legs remain honest 501.
+//!
+//! Ingest semantics (Go inbox-intake parity, ported 2026-12-28):
+//! conversation+message land in ONE tenant transaction, so a
+//! message-leg failure rolls the conversation back too (no
+//! orphan); any ingest DB error answers 5xx `{"received":false}`
+//! so the provider retries the batch, and the retry heals
+//! exactly once (existing-conversation return + externalMessageId
+//! dedupe). Binding/entitlement misses and unknown events stay
+//! 200 (no retry storm, no plan-state oracle); signature failure
+//! stays 401. No rate limiter runs on these routes, so signed
+//! traffic can never be 429'd. Multi-event batches keep going
+//! after a failed leg; the first error decides the 5xx.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -20,12 +32,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
-use ecomate_db::TxOptions;
-use ecomate_db::with_tenant;
+use ecomate_db::{TxFuture, TxOptions, with_tenant};
 use ecomate_integrations::webhook::{
     meta_channel, verify_meta_hub, verify_meta_signature, verify_tiktok_signature,
 };
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::handlers::{ApiErr, err_response};
@@ -375,15 +387,68 @@ struct Ingest {
     channel: String,
 }
 
+/// One ingest leg's outcome. Err = DB failure the provider must
+/// retry (5xx); binding/entitlement misses never reach here.
+type IngestResult<T> = Result<T, ApiErr>;
+
+/// Keep-going batch accumulation (Go runJobs parity): later legs
+/// still run, the first failure decides the response.
+fn note_ingest(outcome: &mut IngestResult<()>, leg: IngestResult<()>) {
+    if outcome.is_ok() {
+        *outcome = leg;
+    }
+}
+
+/// 200 only when every verified event was stored or deduped (or
+/// dropped as a binding/entitlement miss upstream); 5xx on any
+/// ingest failure so the provider retries — already-stored
+/// events dedupe on retry. Never 429: no limiter on this path.
+fn finish_webhook(provider: &str, outcome: IngestResult<()>) -> Response {
+    match outcome {
+        Ok(()) => Json(json!({ "received": true })).into_response(),
+        Err(e) => {
+            tracing::error!(
+                provider,
+                status = e.0.status,
+                "inbox webhook ingest failed; answering 5xx for provider retry"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "received": false })),
+            )
+                .into_response()
+        }
+    }
+}
+
 impl Ingest {
-    async fn conversation(
+    /// One tenant transaction for one ingest leg. An Err rolls
+    /// the whole leg back (`with_tenant` contract).
+    async fn tx<T, F>(&self, state: &Arc<InboxState>, f: F) -> IngestResult<T>
+    where
+        F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiErr>,
+    {
+        with_tenant(&state.db, self.tenant_id, TxOptions::default(), f).await
+    }
+
+    /// Conversation + message in ONE transaction (Go parity):
+    /// a message-leg failure leaves no orphan conversation, and
+    /// the provider retry heals exactly once via the repo's
+    /// existing-conversation return + externalMessageId dedupe.
+    /// Realtime publish fires only after commit.
+    #[allow(clippy::too_many_arguments)]
+    async fn conversation_and_message(
         &self,
         state: &Arc<InboxState>,
         external_thread_id: &str,
         customer_name: Option<&str>,
         customer_phone: Option<&str>,
         customer_profile_picture_url: Option<&str>,
-    ) -> Option<String> {
+        direction: &str,
+        external_id: &str,
+        body: &str,
+        metadata: &Value,
+    ) -> IngestResult<String> {
         let (tid, conn, ch, thread) = (
             self.tid.clone(),
             self.connection_id.clone(),
@@ -395,24 +460,42 @@ impl Ingest {
             customer_phone.map(str::to_string),
             customer_profile_picture_url.map(str::to_string),
         );
-        with_tenant(&state.db, self.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_conversation(
-                    c,
-                    &tid,
-                    &conn,
-                    &ch,
-                    &thread,
-                    name.as_deref(),
-                    phone.as_deref(),
-                    picture.as_deref(),
-                )
-                .await
-                .map_err(ApiErr::from)
+        let (dir, ext, text) = (
+            direction.to_string(),
+            external_id.to_string(),
+            body.to_string(),
+        );
+        let meta = metadata.clone();
+        let preview = text.chars().take(200).collect::<String>();
+        let conversation_id = self
+            .tx(state, |c| {
+                Box::pin(async move {
+                    let cid = repo::ingest_conversation(
+                        c,
+                        &tid,
+                        &conn,
+                        &ch,
+                        &thread,
+                        name.as_deref(),
+                        phone.as_deref(),
+                        picture.as_deref(),
+                    )
+                    .await
+                    .map_err(ApiErr::from)?;
+                    repo::ingest_message(c, &tid, &cid, &dir, &ext, &text, "SENT", &meta, &preview)
+                        .await
+                        .map_err(ApiErr::from)?;
+                    Ok::<String, ApiErr>(cid)
+                })
             })
-        })
-        .await
-        .ok()
+            .await?;
+        if let Some(publish) = &state.publish {
+            publish(json!({
+                "type": "inbox.updated", "tenantId": self.tid,
+                "conversationId": conversation_id, "channel": self.channel,
+            }));
+        }
+        Ok(conversation_id)
     }
 
     /// Messenger/Instagram real name + profile_pic enrichment
@@ -435,40 +518,6 @@ impl Ingest {
                 "customerProfilePictureUrl": Value::Null,
             })],
         );
-    }
-
-    async fn message(
-        &self,
-        state: &Arc<InboxState>,
-        conversation_id: &str,
-        direction: &str,
-        external_id: &str,
-        body: &str,
-        metadata: &Value,
-    ) {
-        let (tid, cid, dir, ext, text) = (
-            self.tid.clone(),
-            conversation_id.to_string(),
-            direction.to_string(),
-            external_id.to_string(),
-            body.to_string(),
-        );
-        let meta = metadata.clone();
-        let preview = text.chars().take(200).collect::<String>();
-        let _ = with_tenant(&state.db, self.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_message(c, &tid, &cid, &dir, &ext, &text, "SENT", &meta, &preview)
-                    .await
-                    .map_err(ApiErr::from)
-            })
-        })
-        .await;
-        if let Some(publish) = &state.publish {
-            publish(json!({
-                "type": "inbox.updated", "tenantId": self.tid,
-                "conversationId": conversation_id, "channel": self.channel,
-            }));
-        }
     }
 }
 
@@ -500,14 +549,16 @@ async fn handle_meta_event(
     account_id: &str,
     event: &Value,
     standby: bool,
-) {
+) -> IngestResult<()> {
+    // Binding/entitlement miss: drop silently, still 200 upstream.
     let Some(ing) = binding_ingest(channel, account_id).await else {
-        return;
+        return Ok(());
     };
     let sender_id = s(&event["sender"]["id"]);
     let recipient_id = s(&event["recipient"]["id"]);
     let timestamp = num(&event["timestamp"]);
     let tid = ing.tid.clone();
+    let mut outcome: IngestResult<()> = Ok(());
 
     // Provider-event audit legs (standby/handover/optin/referral).
     let mut audit_kinds: Vec<(String, Value)> = Vec::new();
@@ -537,17 +588,21 @@ async fn handle_meta_event(
     }
     if !audit_kinds.is_empty() {
         let ch = channel.to_string();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                for (kind, detail) in &audit_kinds {
-                    repo::record_provider_event(c, &tid, &ch, kind, detail)
-                        .await
-                        .map_err(ApiErr::from)?;
-                }
-                Ok::<(), ApiErr>(())
+        let tid2 = tid.clone();
+        note_ingest(
+            &mut outcome,
+            ing.tx(state, |c| {
+                Box::pin(async move {
+                    for (kind, detail) in &audit_kinds {
+                        repo::record_provider_event(c, &tid2, &ch, kind, detail)
+                            .await
+                            .map_err(ApiErr::from)?;
+                    }
+                    Ok::<(), ApiErr>(())
+                })
             })
-        })
-        .await;
+            .await,
+        );
     }
 
     let message = rec(&event["message"]);
@@ -559,14 +614,17 @@ async fn handle_meta_event(
         let body = edit["text"].as_str().map(str::to_string);
         let deleted = message["is_deleted"] == json!(true) || edit["is_deleted"] == json!(true);
         let tid2 = ing.tid.clone();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_message_edit(c, &tid2, &ext, body.as_deref(), deleted)
-                    .await
-                    .map_err(ApiErr::from)
+        note_ingest(
+            &mut outcome,
+            ing.tx(state, |c| {
+                Box::pin(async move {
+                    repo::ingest_message_edit(c, &tid2, &ext, body.as_deref(), deleted)
+                        .await
+                        .map_err(ApiErr::from)
+                })
             })
-        })
-        .await;
+            .await,
+        );
     } else if !message["mid"].is_null() {
         let is_echo = message["is_echo"] == json!(true);
         let attachments: Vec<Value> = arr(&message["attachments"])
@@ -578,47 +636,52 @@ async fn handle_meta_event(
         } else {
             sender_id.clone()
         };
-        if let Some(cid) = ing.conversation(state, &thread, None, None, None).await {
-            ing.enrich_meta_profile(state, &cid, &thread);
-            let body = {
-                let text = s(&message["text"]);
-                if !text.is_empty() {
-                    text
-                } else if let Some(first) = attachments.first() {
-                    format!("[{}]", first["kind"].as_str().unwrap_or("file"))
-                } else {
-                    "[message]".to_string()
-                }
-            };
-            let mut metadata = json!({});
-            if let Some(first) = attachments.first() {
-                metadata["attachment"] = first.clone();
+        let body = {
+            let text = s(&message["text"]);
+            if !text.is_empty() {
+                text
+            } else if let Some(first) = attachments.first() {
+                format!("[{}]", first["kind"].as_str().unwrap_or("file"))
+            } else {
+                "[message]".to_string()
             }
-            if attachments.len() > 1 {
-                metadata["attachments"] = json!(attachments);
-            }
-            if let Some(qp) = str_field(&message["quick_reply"]["payload"]) {
-                metadata["quickReplyPayload"] = json!(qp);
-            }
-            if !message["sticker_id"].is_null() {
-                metadata["stickerId"] = json!(message["sticker_id"].to_string().trim_matches('"'));
-            }
-            if standby {
-                metadata["standby"] = json!(true);
-            }
-            if is_echo {
-                metadata["echo"] = json!(true);
-                metadata["appId"] = json!(str_field(&message["app_id"]));
-            }
-            ing.message(
+        };
+        let mut metadata = json!({});
+        if let Some(first) = attachments.first() {
+            metadata["attachment"] = first.clone();
+        }
+        if attachments.len() > 1 {
+            metadata["attachments"] = json!(attachments);
+        }
+        if let Some(qp) = str_field(&message["quick_reply"]["payload"]) {
+            metadata["quickReplyPayload"] = json!(qp);
+        }
+        if !message["sticker_id"].is_null() {
+            metadata["stickerId"] = json!(message["sticker_id"].to_string().trim_matches('"'));
+        }
+        if standby {
+            metadata["standby"] = json!(true);
+        }
+        if is_echo {
+            metadata["echo"] = json!(true);
+            metadata["appId"] = json!(str_field(&message["app_id"]));
+        }
+        match ing
+            .conversation_and_message(
                 state,
-                &cid,
+                &thread,
+                None,
+                None,
+                None,
                 if is_echo { "OUTBOUND" } else { "INBOUND" },
                 &s(&message["mid"]),
                 &body,
                 &metadata,
             )
-            .await;
+            .await
+        {
+            Ok(cid) => ing.enrich_meta_profile(state, &cid, &thread),
+            Err(e) => note_ingest(&mut outcome, Err(e)),
         }
     }
 
@@ -630,23 +693,27 @@ async fn handle_meta_event(
                 s(&postback["payload"])
             )
         });
-        if let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await {
-            ing.enrich_meta_profile(state, &cid, &sender_id);
-            let body = {
-                let title = s(&postback["title"]);
-                if title.is_empty() {
-                    s(&postback["payload"])
-                } else {
-                    title
-                }
-            };
-            let metadata = json!({ "postback": {
-                "title": s(&postback["title"]),
-                "payload": s(&postback["payload"]),
-                "referral": rec(&postback["referral"]),
-            }});
-            ing.message(state, &cid, "INBOUND", &mid, &body, &metadata)
-                .await;
+        let body = {
+            let title = s(&postback["title"]);
+            if title.is_empty() {
+                s(&postback["payload"])
+            } else {
+                title
+            }
+        };
+        let metadata = json!({ "postback": {
+            "title": s(&postback["title"]),
+            "payload": s(&postback["payload"]),
+            "referral": rec(&postback["referral"]),
+        }});
+        match ing
+            .conversation_and_message(
+                state, &sender_id, None, None, None, "INBOUND", &mid, &body, &metadata,
+            )
+            .await
+        {
+            Ok(cid) => ing.enrich_meta_profile(state, &cid, &sender_id),
+            Err(e) => note_ingest(&mut outcome, Err(e)),
         }
     }
 
@@ -664,32 +731,48 @@ async fn handle_meta_event(
             raw
         };
         let (tid2, target, actor) = (ing.tid.clone(), s(&reaction["mid"]), sender_id.clone());
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_reaction(c, &tid2, &target, &emoji, &actor)
-                    .await
-                    .map_err(ApiErr::from)
-            })
-        })
-        .await;
-    }
-
-    for key in ["read", "seen"] {
-        let read = rec(&event[key]);
-        if (!read["watermark"].is_null() || !read["mid"].is_null())
-            && let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await
-        {
-            let wm = iso_from_ms(num(&read["watermark"]));
-            let seen = str_field(&read["mid"]);
-            let tid2 = ing.tid.clone();
-            let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
+        note_ingest(
+            &mut outcome,
+            ing.tx(state, |c| {
                 Box::pin(async move {
-                    repo::ingest_read_watermark(c, &tid2, &cid, wm.as_deref(), seen.as_deref())
+                    repo::ingest_reaction(c, &tid2, &target, &emoji, &actor)
                         .await
                         .map_err(ApiErr::from)
                 })
             })
-            .await;
+            .await,
+        );
+    }
+
+    for key in ["read", "seen"] {
+        let read = rec(&event[key]);
+        if !read["watermark"].is_null() || !read["mid"].is_null() {
+            let wm = iso_from_ms(num(&read["watermark"]));
+            let seen = str_field(&read["mid"]);
+            // Conversation + watermark in one tx: no orphan
+            // conversation if the watermark leg fails.
+            let (tid2, conn, ch, thread) = (
+                ing.tid.clone(),
+                ing.connection_id.clone(),
+                ing.channel.clone(),
+                sender_id.clone(),
+            );
+            note_ingest(
+                &mut outcome,
+                ing.tx(state, |c| {
+                    Box::pin(async move {
+                        let cid = repo::ingest_conversation(
+                            c, &tid2, &conn, &ch, &thread, None, None, None,
+                        )
+                        .await
+                        .map_err(ApiErr::from)?;
+                        repo::ingest_read_watermark(c, &tid2, &cid, wm.as_deref(), seen.as_deref())
+                            .await
+                            .map_err(ApiErr::from)
+                    })
+                })
+                .await,
+            );
         }
     }
 
@@ -697,31 +780,46 @@ async fn handle_meta_event(
     let mids = arr(&delivery["mids"]);
     if !mids.is_empty() {
         let tid2 = ing.tid.clone();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                for mid in &mids {
-                    repo::ingest_status(c, &tid2, &s(mid), "DELIVERED", None)
-                        .await
-                        .map_err(ApiErr::from)?;
-                }
-                Ok::<(), ApiErr>(())
+        note_ingest(
+            &mut outcome,
+            ing.tx(state, |c| {
+                Box::pin(async move {
+                    for mid in &mids {
+                        repo::ingest_status(c, &tid2, &s(mid), "DELIVERED", None)
+                            .await
+                            .map_err(ApiErr::from)?;
+                    }
+                    Ok::<(), ApiErr>(())
+                })
             })
-        })
-        .await;
+            .await,
+        );
     } else if num(&delivery["watermark"]) != 0.0
-        && let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await
         && let Some(wm) = iso_from_ms(num(&delivery["watermark"]))
     {
-        let tid2 = ing.tid.clone();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_delivery_watermark(c, &tid2, &cid, &wm)
-                    .await
-                    .map_err(ApiErr::from)
+        let (tid2, conn, ch, thread) = (
+            ing.tid.clone(),
+            ing.connection_id.clone(),
+            ing.channel.clone(),
+            sender_id.clone(),
+        );
+        note_ingest(
+            &mut outcome,
+            ing.tx(state, |c| {
+                Box::pin(async move {
+                    let cid =
+                        repo::ingest_conversation(c, &tid2, &conn, &ch, &thread, None, None, None)
+                            .await
+                            .map_err(ApiErr::from)?;
+                    repo::ingest_delivery_watermark(c, &tid2, &cid, &wm)
+                        .await
+                        .map_err(ApiErr::from)
+                })
             })
-        })
-        .await;
+            .await,
+        );
     }
+    outcome
 }
 
 pub async fn meta_events(
@@ -743,16 +841,23 @@ pub async fn meta_events(
         ecomate_integrations::webhook::Provider::Instagram => "INSTAGRAM",
         _ => "MESSENGER",
     };
+    let mut outcome: IngestResult<()> = Ok(());
     for entry in arr(&payload["entry"]) {
         let account_id = s(&entry["id"]);
         for event in arr(&entry["messaging"]) {
-            handle_meta_event(&state, channel, &account_id, &event, false).await;
+            note_ingest(
+                &mut outcome,
+                handle_meta_event(&state, channel, &account_id, &event, false).await,
+            );
         }
         for event in arr(&entry["standby"]) {
-            handle_meta_event(&state, channel, &account_id, &event, true).await;
+            note_ingest(
+                &mut outcome,
+                handle_meta_event(&state, channel, &account_id, &event, true).await,
+            );
         }
     }
-    Json(json!({ "received": true })).into_response()
+    finish_webhook("meta", outcome)
 }
 
 // ── WhatsApp events ─────────────────────────────────────────────────
@@ -762,7 +867,7 @@ async fn handle_whatsapp_message(
     ing: &Ingest,
     msg: &Value,
     profile_name: &str,
-) {
+) -> IngestResult<()> {
     let from = s(&msg["from"]);
     let kind = {
         let t = s(&msg["type"]);
@@ -776,15 +881,15 @@ async fn handle_whatsapp_message(
             s(&reaction["emoji"]),
             from.clone(),
         );
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_reaction(c, &tid, &target, &emoji, &actor)
-                    .await
-                    .map_err(ApiErr::from)
+        return ing
+            .tx(state, |c| {
+                Box::pin(async move {
+                    repo::ingest_reaction(c, &tid, &target, &emoji, &actor)
+                        .await
+                        .map_err(ApiErr::from)
+                })
             })
-        })
-        .await;
-        return;
+            .await;
     }
     if kind == "edit" || kind == "revoke" {
         let inner = rec(&msg[kind.as_str()]);
@@ -795,15 +900,15 @@ async fn handle_whatsapp_message(
         let body = str_field(&edited["text"]["body"]).or_else(|| str_field(&msg["text"]["body"]));
         let deleted = kind == "revoke";
         let tid = ing.tid.clone();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_message_edit(c, &tid, &ext, body.as_deref(), deleted)
-                    .await
-                    .map_err(ApiErr::from)
+        return ing
+            .tx(state, |c| {
+                Box::pin(async move {
+                    repo::ingest_message_edit(c, &tid, &ext, body.as_deref(), deleted)
+                        .await
+                        .map_err(ApiErr::from)
+                })
             })
-        })
-        .await;
-        return;
+            .await;
     }
     let mut metadata = json!({});
     let body = match kind.as_str() {
@@ -910,24 +1015,24 @@ async fn handle_whatsapp_message(
     } else {
         Some(format!("+{from}"))
     };
-    if let Some(cid) = ing
-        .conversation(
-            state,
-            &from,
-            if profile_name.is_empty() {
-                None
-            } else {
-                Some(profile_name)
-            },
-            phone.as_deref(),
-            // WhatsApp API gives no customer photo: generated avatar.
-            None,
-        )
-        .await
-    {
-        ing.message(state, &cid, "INBOUND", &s(&msg["id"]), &body, &metadata)
-            .await;
-    }
+    ing.conversation_and_message(
+        state,
+        &from,
+        if profile_name.is_empty() {
+            None
+        } else {
+            Some(profile_name)
+        },
+        phone.as_deref(),
+        // WhatsApp API gives no customer photo: generated avatar.
+        None,
+        "INBOUND",
+        &s(&msg["id"]),
+        &body,
+        &metadata,
+    )
+    .await
+    .map(|_| ())
 }
 
 pub async fn whatsapp_events(
@@ -945,6 +1050,7 @@ pub async fn whatsapp_events(
         return err_response(&HttpError::unauthorized("Invalid webhook signature"), path);
     }
     let payload: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+    let mut outcome: IngestResult<()> = Ok(());
     for entry in arr(&payload["entry"]) {
         for change in arr(&entry["changes"]) {
             let value = rec(&change["value"]);
@@ -958,7 +1064,10 @@ pub async fn whatsapp_events(
                 .map(|c| s(&c["profile"]["name"]))
                 .unwrap_or_default();
             for msg in arr(&value["messages"]) {
-                handle_whatsapp_message(&state, &ing, &msg, &profile_name).await;
+                note_ingest(
+                    &mut outcome,
+                    handle_whatsapp_message(&state, &ing, &msg, &profile_name).await,
+                );
             }
             for status in arr(&value["statuses"]) {
                 let mapped = match s(&status["status"]).as_str() {
@@ -975,19 +1084,22 @@ pub async fn whatsapp_events(
                         .first()
                         .and_then(|e| str_field(&e["title"]).or_else(|| str_field(&e["message"])));
                     let (tid, ext) = (ing.tid.clone(), s(&status["id"]));
-                    let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-                        Box::pin(async move {
-                            repo::ingest_status(c, &tid, &ext, mapped, error.as_deref())
-                                .await
-                                .map_err(ApiErr::from)
+                    note_ingest(
+                        &mut outcome,
+                        ing.tx(&state, |c| {
+                            Box::pin(async move {
+                                repo::ingest_status(c, &tid, &ext, mapped, error.as_deref())
+                                    .await
+                                    .map_err(ApiErr::from)
+                            })
                         })
-                    })
-                    .await;
+                        .await,
+                    );
                 }
             }
         }
     }
-    Json(json!({ "received": true })).into_response()
+    finish_webhook("whatsapp", outcome)
 }
 
 // ── TikTok events ───────────────────────────────────────────────────
@@ -1031,24 +1143,28 @@ pub async fn tiktok_events(
     let conversation_ext = s(&data["conversation_id"]);
 
     if event_type == "im_mark_read_msg" || event_type.contains("mark_read") {
-        if let Some(cid) = ing
-            .conversation(&state, &conversation_ext, None, None, None)
-            .await
-        {
-            let seen =
-                str_field(&data["message_id"]).or_else(|| str_field(&data["read_message_id"]));
-            let wm = iso_from_ms(num(&data["timestamp"]) * 1000.0);
-            let tid = ing.tid.clone();
-            let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
+        let seen = str_field(&data["message_id"]).or_else(|| str_field(&data["read_message_id"]));
+        let wm = iso_from_ms(num(&data["timestamp"]) * 1000.0);
+        let (tid, conn, ch, thread) = (
+            ing.tid.clone(),
+            ing.connection_id.clone(),
+            ing.channel.clone(),
+            conversation_ext.clone(),
+        );
+        let outcome = ing
+            .tx(&state, |c| {
                 Box::pin(async move {
+                    let cid =
+                        repo::ingest_conversation(c, &tid, &conn, &ch, &thread, None, None, None)
+                            .await
+                            .map_err(ApiErr::from)?;
                     repo::ingest_read_watermark(c, &tid, &cid, wm.as_deref(), seen.as_deref())
                         .await
                         .map_err(ApiErr::from)
                 })
             })
             .await;
-        }
-        return Json(json!({ "received": true })).into_response();
+        return finish_webhook("tiktok", outcome);
     }
 
     let reaction = rec(&data["reaction"]);
@@ -1071,15 +1187,16 @@ pub async fn tiktok_events(
             .or_else(|| str_field(&data["from_user_id"]))
             .unwrap_or_else(|| conversation_ext.clone());
         let tid = ing.tid.clone();
-        let _ = with_tenant(&state.db, ing.tenant_id, TxOptions::default(), |c| {
-            Box::pin(async move {
-                repo::ingest_reaction(c, &tid, &target, &emoji, &actor)
-                    .await
-                    .map_err(ApiErr::from)
+        let outcome = ing
+            .tx(&state, |c| {
+                Box::pin(async move {
+                    repo::ingest_reaction(c, &tid, &target, &emoji, &actor)
+                        .await
+                        .map_err(ApiErr::from)
+                })
             })
-        })
-        .await;
-        return Json(json!({ "received": true })).into_response();
+            .await;
+        return finish_webhook("tiktok", outcome);
     }
 
     if event_type != "im_receive_msg" {
@@ -1141,32 +1258,26 @@ pub async fn tiktok_events(
         .or_else(|| str_field(&sender["username"]))
         .or_else(|| str_field(&sender["name"]));
     let profile_picture = tiktok_profile_picture(&data, &sender);
-    if let Some(cid) = ing
-        .conversation(
+    let body = if body.is_empty() {
+        "[message]".to_string()
+    } else {
+        body
+    };
+    let outcome = ing
+        .conversation_and_message(
             &state,
             &conversation_ext,
             name.as_deref(),
             None,
             profile_picture.as_deref(),
-        )
-        .await
-    {
-        let body = if body.is_empty() {
-            "[message]".to_string()
-        } else {
-            body
-        };
-        ing.message(
-            &state,
-            &cid,
             "INBOUND",
             &s(&data["message_id"]),
             &body,
             &metadata,
         )
-        .await;
-    }
-    Json(json!({ "received": true })).into_response()
+        .await
+        .map(|_| ());
+    finish_webhook("tiktok", outcome)
 }
 
 /// TikTok customer avatar when the webhook payload carries one.
@@ -1244,6 +1355,7 @@ pub async fn oauth_callback(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -1298,6 +1410,261 @@ mod tests {
         assert!(!registry_tenant_entitled(&registry, "missing", "MESSENGER"));
         assert!(!registry_tenant_entitled(&registry, "t1", "BOGUS"));
         assert!(!registry_tenant_entitled(&json!({}), "t1", "MESSENGER"));
+    }
+
+    // ── Go ingest semantics port (transactional heal + 5xx) ──────
+
+    #[tokio::test]
+    async fn finish_webhook_ok_is_200_received() {
+        let res = finish_webhook("meta", Ok(()));
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], br#"{"received":true}"#);
+    }
+
+    /// Signed traffic is never 429'd (no post-signature limiter):
+    /// the only finish outcomes are 200 (stored/deduped/binding or
+    /// entitlement miss) and 5xx (ingest failure → provider retry).
+    #[tokio::test]
+    async fn finish_webhook_ingest_error_is_5xx_never_429() {
+        let res = finish_webhook("meta", Err(ApiErr(HttpError::internal())));
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_ne!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], br#"{"received":false}"#);
+    }
+
+    #[test]
+    fn note_ingest_keeps_first_error_and_continues() {
+        let mut outcome: IngestResult<()> = Ok(());
+        note_ingest(&mut outcome, Ok(()));
+        assert!(outcome.is_ok());
+        note_ingest(&mut outcome, Err(ApiErr(HttpError::internal())));
+        // Later legs still run (Go keep-going); a later success or
+        // a later error never clears/replaces the first failure.
+        note_ingest(&mut outcome, Ok(()));
+        note_ingest(&mut outcome, Err(ApiErr(HttpError::new(503, "later"))));
+        match outcome {
+            Err(e) => assert_eq!(e.0.status, 500),
+            Ok(()) => panic!("first ingest error must be kept"),
+        }
+    }
+
+    fn unreachable_state() -> Arc<InboxState> {
+        use ecomate_db::{DbKind, DbPool, PoolConfig};
+        let pool = DbPool::connect_lazy(PoolConfig {
+            kind: DbKind::Tenant,
+            url: "postgres://u:p@127.0.0.1:1/ecomate".to_string(),
+            max_connections: 1,
+            prewarm: 0,
+            idle_timeout: Duration::from_millis(1_000),
+            acquire_timeout: Duration::from_millis(200),
+            statement_timeout: Duration::from_millis(30_000),
+            lock_timeout: Duration::from_millis(5_000),
+            idle_in_transaction_timeout: Duration::from_millis(60_000),
+        })
+        .expect("lazy pool");
+        Arc::new(InboxState {
+            db: Arc::new(pool),
+            publish: None,
+            enqueue_send: None,
+            provider_available: false,
+        })
+    }
+
+    /// Ingest DB failure propagates (never swallowed into a silent
+    /// 200): conversation+message against an unreachable DB errors,
+    /// and finish_webhook turns that into the retryable 5xx.
+    #[tokio::test]
+    async fn conversation_and_message_db_failure_propagates_to_5xx() {
+        let tenant_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid");
+        let ing = Ingest {
+            tenant_id,
+            tid: tenant_id.to_string(),
+            connection_id: "conn-1".to_string(),
+            channel: "MESSENGER".to_string(),
+        };
+        let outcome = ing
+            .conversation_and_message(
+                &unreachable_state(),
+                "psid-1",
+                None,
+                None,
+                None,
+                "INBOUND",
+                "mid-1",
+                "hello",
+                &json!({}),
+            )
+            .await
+            .map(|_| ());
+        assert!(outcome.is_err(), "DB failure must not be swallowed");
+        assert_eq!(
+            finish_webhook("meta", outcome).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    /// Failure injection against a real Postgres (throwaway DB
+    /// only): a CHECK constraint makes the message leg fail after
+    /// the conversation leg ran in the same tx — no orphan
+    /// conversation may survive. Provider retry (same external id,
+    /// constraint dropped) heals exactly once; a second retry
+    /// dedupes (one message, unread stays 1).
+    ///
+    /// Run: INBOX_INGEST_TEST_DATABASE_URL=postgres://… \
+    ///   cargo test -p ecomate-api --lib \
+    ///   conversation_and_message_rolls_back -- --ignored
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres via INBOX_INGEST_TEST_DATABASE_URL"]
+    async fn conversation_and_message_rolls_back_then_retry_heals_exactly_once() {
+        use ecomate_db::{DbKind, DbPool, PoolConfig};
+        let url = std::env::var("INBOX_INGEST_TEST_DATABASE_URL")
+            .expect("set INBOX_INGEST_TEST_DATABASE_URL to a throwaway Postgres");
+        let admin = sqlx::PgPool::connect(&url).await.expect("connect admin");
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE IF NOT EXISTS "InboxConversation" (
+              tenant_id UUID NOT NULL, id TEXT NOT NULL PRIMARY KEY,
+              "connectionId" TEXT NOT NULL, channel TEXT NOT NULL,
+              "externalThreadId" TEXT NOT NULL, "customerName" TEXT,
+              "customerPhone" TEXT, status TEXT NOT NULL DEFAULT 'OPEN',
+              "unreadCount" INTEGER NOT NULL DEFAULT 0,
+              "lastMessageAt" TIMESTAMP(3), "lastMessagePreview" TEXT,
+              "resolvedAt" TIMESTAMP(3),
+              "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE (tenant_id, "connectionId", "externalThreadId"));
+            CREATE TABLE IF NOT EXISTS "InboxMessage" (
+              tenant_id UUID NOT NULL, id TEXT NOT NULL PRIMARY KEY,
+              "conversationId" TEXT NOT NULL, direction TEXT NOT NULL,
+              body TEXT NOT NULL, "externalMessageId" TEXT,
+              status TEXT NOT NULL DEFAULT 'RECORDED',
+              attempts INTEGER NOT NULL DEFAULT 0, metadata JSONB,
+              "mediaStatus" TEXT NOT NULL DEFAULT 'ACTIVE',
+              "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE (tenant_id, "externalMessageId"));
+            "#,
+        )
+        .execute(&admin)
+        .await
+        .expect("create tables");
+        sqlx::raw_sql(
+            r#"ALTER TABLE "InboxMessage" DROP CONSTRAINT IF EXISTS ecomate_ingest_fail_inject;
+               ALTER TABLE "InboxMessage" ADD CONSTRAINT ecomate_ingest_fail_inject
+                 CHECK (body <> '__ecomate_ingest_fail_inject__');"#,
+        )
+        .execute(&admin)
+        .await
+        .expect("inject failure constraint");
+
+        let tenant_id = Uuid::new_v4();
+        let tid = tenant_id.to_string();
+        let thread = format!("psid-{}", Uuid::new_v4());
+        let ext = format!("mid-{}", Uuid::new_v4());
+        let pool = DbPool::connect_lazy(PoolConfig {
+            kind: DbKind::Tenant,
+            url: url.clone(),
+            max_connections: 2,
+            prewarm: 0,
+            idle_timeout: Duration::from_millis(1_000),
+            acquire_timeout: Duration::from_millis(5_000),
+            statement_timeout: Duration::from_millis(30_000),
+            lock_timeout: Duration::from_millis(5_000),
+            idle_in_transaction_timeout: Duration::from_millis(60_000),
+        })
+        .expect("lazy pool");
+        let state = Arc::new(InboxState {
+            db: Arc::new(pool),
+            publish: None,
+            enqueue_send: None,
+            provider_available: false,
+        });
+        let attempt = |body: &'static str| {
+            let (state, ext, thread) = (state.clone(), ext.clone(), thread.clone());
+            let ing = Ingest {
+                tenant_id,
+                tid: tid.clone(),
+                connection_id: "conn-1".to_string(),
+                channel: "MESSENGER".to_string(),
+            };
+            async move {
+                ing.conversation_and_message(
+                    &state,
+                    &thread,
+                    None,
+                    None,
+                    None,
+                    "INBOUND",
+                    &ext,
+                    body,
+                    &json!({}),
+                )
+                .await
+            }
+        };
+
+        // 1) Message leg fails → whole tx rolls back, no orphan.
+        let failed = attempt("__ecomate_ingest_fail_inject__").await;
+        assert!(failed.is_err(), "injected message failure must error");
+        let orphans: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "InboxConversation"
+               WHERE tenant_id = $1::uuid AND "externalThreadId" = $2"#,
+        )
+        .bind(&tid)
+        .bind(&thread)
+        .fetch_one(&admin)
+        .await
+        .expect("count conversations");
+        assert_eq!(orphans, 0, "message failure left an orphan conversation");
+
+        // 2) Provider retry heals: conversation + message land.
+        sqlx::raw_sql(
+            r#"ALTER TABLE "InboxMessage" DROP CONSTRAINT IF EXISTS ecomate_ingest_fail_inject"#,
+        )
+        .execute(&admin)
+        .await
+        .expect("drop injection constraint");
+        let cid = attempt("hello")
+            .await
+            .map_err(|e| e.0.status)
+            .expect("retry heals");
+
+        // 3) Second retry dedupes: still exactly one message.
+        let cid2 = attempt("hello")
+            .await
+            .map_err(|e| e.0.status)
+            .expect("second retry dedupes");
+        assert_eq!(cid, cid2);
+        let (messages, unread): (i64, i32) = sqlx::query_as(
+            r#"SELECT (SELECT count(*) FROM "InboxMessage"
+                        WHERE tenant_id = $1::uuid AND "externalMessageId" = $2),
+                      (SELECT "unreadCount" FROM "InboxConversation" WHERE id = $3)"#,
+        )
+        .bind(&tid)
+        .bind(&ext)
+        .bind(&cid)
+        .fetch_one(&admin)
+        .await
+        .expect("count messages");
+        assert_eq!(messages, 1, "retry must heal exactly once");
+        assert_eq!(unread, 1, "dedupe must not double-count unread");
+
+        sqlx::query(r#"DELETE FROM "InboxMessage" WHERE tenant_id = $1::uuid"#)
+            .bind(&tid)
+            .execute(&admin)
+            .await
+            .expect("cleanup messages");
+        sqlx::query(r#"DELETE FROM "InboxConversation" WHERE tenant_id = $1::uuid"#)
+            .bind(&tid)
+            .execute(&admin)
+            .await
+            .expect("cleanup conversations");
     }
 
     #[test]
