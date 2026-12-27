@@ -4,7 +4,8 @@ project(ecomate_packing LANGUAGES CXX)
 
 # The name of the executable created for the application. CI sets
 # ECOMATE_BINARY_NAME / ECOMATE_PRODUCT_NAME per app flavour
-# (EcoMate, EcoMate-Packing, EcoMate-Order-Management, EcoMate-POS);
+# (EcoMate, EcoMate-Packing, EcoMate-Order-Management, EcoMate-POS,
+# EcoMate-Inbox);
 # the default is the existing packing app.
 if(DEFINED ENV{ECOMATE_BINARY_NAME})
   set(BINARY_NAME "$ENV{ECOMATE_BINARY_NAME}")

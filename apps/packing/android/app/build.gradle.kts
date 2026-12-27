@@ -35,7 +35,7 @@ android {
         resValues = true
     }
 
-    // One codebase, four apps. Build with e.g.
+    // One codebase, five apps. Build with e.g.
     // `flutter build apk --flavor packing -t lib/main_packing.dart`.
     // Packing keeps its existing installed applicationId.
     flavorDimensions += "app"
@@ -54,6 +54,11 @@ android {
             dimension = "app"
             applicationId = "com.ecomate.ecomate_orders"
             resValue("string", "app_name", "EcoMate Order Management")
+        }
+        create("inbox") {
+            dimension = "app"
+            applicationId = "com.ecomate.ecomate_inbox"
+            resValue("string", "app_name", "EcoMate Inbox")
         }
         create("pos") {
             dimension = "app"

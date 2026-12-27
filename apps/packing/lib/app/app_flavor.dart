@@ -1,7 +1,8 @@
-/// The four EcoMate apps built from this one Flutter codebase.
+/// The five EcoMate apps built from this one Flutter codebase.
 ///
 /// The flavour is chosen by the entry point (`main_ecomate.dart`,
-/// `main_packing.dart`, `main_orders.dart`, `main_pos.dart`) and, on
+/// `main_packing.dart`, `main_orders.dart`, `main_pos.dart`,
+/// `main_inbox.dart`) and, on
 /// Android/iOS/macOS, by the matching native flavour/scheme. It decides
 /// which modules may be registered at all; permission + package checks
 /// then decide which of those the signed-in user may enter.
@@ -12,7 +13,7 @@ enum AppFlavor {
     artifactName: 'EcoMate',
     androidApplicationId: 'com.ecomate.app',
     appleBundleId: 'com.ecomate.app',
-    moduleIds: <String>['packing', 'orders', 'pos'],
+    moduleIds: <String>['packing', 'orders', 'pos', 'inbox'],
   ),
   packing(
     id: 'packing',
@@ -30,6 +31,14 @@ enum AppFlavor {
     androidApplicationId: 'com.ecomate.ecomate_orders',
     appleBundleId: 'com.ecomate.ecomateOrders',
     moduleIds: <String>['orders'],
+  ),
+  inbox(
+    id: 'inbox',
+    displayName: 'EcoMate Inbox',
+    artifactName: 'EcoMate-Inbox',
+    androidApplicationId: 'com.ecomate.ecomate_inbox',
+    appleBundleId: 'com.ecomate.ecomateInbox',
+    moduleIds: <String>['inbox'],
   ),
   pos(
     id: 'pos',
@@ -50,7 +59,7 @@ enum AppFlavor {
   });
 
   /// Flavour name used by `--flavor`, schemes and CI (`ecomate`,
-  /// `packing`, `orders`, `pos`).
+  /// `packing`, `orders`, `pos`, `inbox`).
   final String id;
 
   /// User-visible app name.

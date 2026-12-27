@@ -339,6 +339,49 @@ abstract class AppStrings {
   String classicWriteFailed(String detail);
   String couldNotReachPrinter(String hostPort, String detail);
 
+  // ---- Inbox (Unified Inbox module) ----------------------------------
+  String get inboxTitle;
+  String get inboxFolderAll;
+  String get inboxFolderUnread;
+  String get inboxFolderMine;
+  String get inboxFolderUnassigned;
+  String get inboxFolderWaiting;
+  String get inboxSearchHint;
+  String get inboxAssignToMe;
+  String get inboxResolve;
+  String get inboxResolved;
+  String get inboxAssigned;
+  String get inboxTyping;
+  String get inboxComposerHint;
+  String get inboxSavedReplies;
+  String get inboxAttach;
+  String get inboxAttachCatalog;
+  String get inboxAttachImage;
+  String get inboxCreateOrder;
+  String get inboxCustomer;
+  String get inboxOrders;
+  String get inboxTotalSpent;
+  String get inboxLastOrder;
+  String get inboxTags;
+  String get inboxNote;
+  String get inboxAddNoteHint;
+  String get inboxAssignee;
+  String get inboxUnassignedLabel;
+  String get inboxSelectConversation;
+  String get inboxEmptyFolder;
+  String get inboxJumpToLatest;
+  String get inboxToday;
+  String get inboxVoiceMessage;
+  String get inboxPhoto;
+  String get inboxSelected;
+  String get inboxBulkAssign;
+  String get inboxBulkTag;
+  String get inboxPriorityHigh;
+  String get inboxPriorityUrgent;
+  String get inboxSeedNotice;
+  String inboxWaitingMinutes(int minutes);
+  String inboxWaitingHours(int hours);
+
   // ---- Help -----------------------------------------------------------------
   String get helpPrintingTitle;
   String get helpIosTitle;

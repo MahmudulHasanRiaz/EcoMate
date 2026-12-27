@@ -22,7 +22,11 @@ void main() {
     expect(modulesForFlavor(AppFlavor.ecomate).map((m) => m.id), <String>[
       'packing',
       'orders',
+      'inbox',
       'pos',
+    ]);
+    expect(modulesForFlavor(AppFlavor.inbox).map((m) => m.id), <String>[
+      'inbox',
     ]);
     expect(modulesForFlavor(AppFlavor.packing).map((m) => m.id), <String>[
       'packing',

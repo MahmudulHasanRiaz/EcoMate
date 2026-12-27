@@ -50,7 +50,7 @@ on:
         required: true
         default: 'all'
         type: choice
-        options: [all, ecomate, packing, orders, pos]
+        options: [all, ecomate, packing, orders, pos, inbox]
       platform:
         description: 'Platform to build'
         required: true
@@ -103,6 +103,7 @@ jobs:
               'packing': ('EcoMate-Packing', 'EcoMate Packing'),
               'orders': ('EcoMate-Order-Management', 'EcoMate Order Management'),
               'pos': ('EcoMate-POS', 'EcoMate POS'),
+              'inbox': ('EcoMate-Inbox', 'EcoMate Inbox'),
           }
           PLATFORMS = {
               'android': 'ubuntu-latest',
@@ -131,6 +132,8 @@ jobs:
                       apps |= {'ecomate', 'orders'}
                   elif '/lib/features/pos/' in f:
                       apps |= {'ecomate', 'pos'}
+                  elif '/lib/features/inbox/' in f:
+                      apps |= {'ecomate', 'inbox'}
                   elif '/android/' in f:
                       apps |= set(APPS); platforms.add('android')
                   elif '/ios/' in f:
@@ -155,13 +158,22 @@ jobs:
               # Orders/POS UI is unimplemented: never build/publish
               # them from a push. Explicit dispatch can still build
               # them for dev proof.
-              apps = [a for a in APPS if a in apps and a in ('ecomate', 'packing')]
+              apps = [a for a in APPS if a in apps and a in ('ecomate', 'packing', 'inbox')]
               platforms = [p for p in PLATFORMS if p in platforms]
 
           include = []
           for app in apps:
               artifact, display = APPS[app]
               for platform in platforms:
+                  # Inbox Phase 1 (Boss, 2026-12-27): Android + Windows
+                  # first. Push / dispatch-all build only those two; an
+                  # explicit inbox+platform dispatch is respected.
+                  if app == 'inbox' and platform not in ('android', 'windows'):
+                      explicit = (os.environ['EVENT'] == 'workflow_dispatch'
+                                  and os.environ['INPUT_APP'] == 'inbox'
+                                  and os.environ['INPUT_PLATFORM'] == platform)
+                      if not explicit:
+                          continue
                   include.append({
                       'app': app, 'platform': platform,
                       'os': PLATFORMS[platform],

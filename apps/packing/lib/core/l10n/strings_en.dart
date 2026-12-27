@@ -39,19 +39,19 @@ class EnStrings extends AppStrings {
     'packing' => 'Packing',
     'orders' => 'Orders',
     'pos' => 'POS',
+    'inbox' => 'Inbox',
     _ => fallback,
   };
 
   @override
-  String sectionTitle(String sectionId, String fallback) =>
-      switch (sectionId) {
-        'home' => 'Home',
-        'queue' => 'Queue',
-        'my-hold' => 'My Hold',
-        'done' => 'Done',
-        'more' => 'More',
-        _ => fallback,
-      };
+  String sectionTitle(String sectionId, String fallback) => switch (sectionId) {
+    'home' => 'Home',
+    'queue' => 'Queue',
+    'my-hold' => 'My Hold',
+    'done' => 'Done',
+    'more' => 'More',
+    _ => fallback,
+  };
 
   @override
   String moduleNotAvailable(String module) =>
@@ -106,8 +106,7 @@ class EnStrings extends AppStrings {
   @override
   String get signOutTitle => 'Sign out?';
   @override
-  String get signOutMessage =>
-      'You will need to sign in again to pack orders.';
+  String get signOutMessage => 'You will need to sign in again to pack orders.';
   @override
   String get pickOrderFromQueue => 'Pick an order from the queue';
   @override
@@ -176,8 +175,7 @@ class EnStrings extends AppStrings {
   @override
   String get chooseYourOrganization => 'Choose your organization';
   @override
-  String get couldNotLoadOrganizations =>
-      'Could not load your organizations.';
+  String get couldNotLoadOrganizations => 'Could not load your organizations.';
   @override
   String get noOrganizationAssigned =>
       'No organization is assigned to this account yet.';
@@ -270,8 +268,7 @@ class EnStrings extends AppStrings {
   @override
   String orderNotFound(String code) => 'Order $code not found.';
   @override
-  String orderAlreadyPacked(String code) =>
-      'Order $code is already packed.';
+  String orderAlreadyPacked(String code) => 'Order $code is already packed.';
   @override
   String showingOf(int shown, int total) => 'Showing $shown of $total';
   @override
@@ -353,8 +350,7 @@ class EnStrings extends AppStrings {
   @override
   String get stickerReprinted => 'Sticker reprinted.';
   @override
-  String get holdOfflinePendingSync =>
-      'Placed on hold offline — pending sync';
+  String get holdOfflinePendingSync => 'Placed on hold offline — pending sync';
   @override
   String get orderPlacedOnHold => 'Order placed on hold.';
   @override
@@ -467,8 +463,7 @@ class EnStrings extends AppStrings {
   @override
   String closePendingBody(int pending, int conflicts) {
     final parts = <String>[
-      if (pending > 0)
-        '$pending change${pending == 1 ? '' : 's'} pending sync',
+      if (pending > 0) '$pending change${pending == 1 ? '' : 's'} pending sync',
       if (conflicts > 0)
         '$conflicts conflict${conflicts == 1 ? '' : 's'} need review',
     ];
@@ -559,8 +554,7 @@ class EnStrings extends AppStrings {
   String get noPrinterConnectedPickFirst =>
       'No printer connected. Pick a printer in Printer settings first.';
   @override
-  String bluetoothScanFailed(String detail) =>
-      'Bluetooth scan failed: $detail';
+  String bluetoothScanFailed(String detail) => 'Bluetooth scan failed: $detail';
   @override
   String blePrinterName(String id) => 'BLE Printer ($id)';
   @override
@@ -632,6 +626,90 @@ class EnStrings extends AppStrings {
   String couldNotReachPrinter(String hostPort, String detail) =>
       'Could not reach $hostPort ($detail). '
       'Check the printer is on and on the same network.';
+
+  // ---- Inbox ---------------------------------------------------------
+  @override
+  String get inboxTitle => 'Inbox';
+  @override
+  String get inboxFolderAll => 'All';
+  @override
+  String get inboxFolderUnread => 'Unread';
+  @override
+  String get inboxFolderMine => 'Mine';
+  @override
+  String get inboxFolderUnassigned => 'Unassigned';
+  @override
+  String get inboxFolderWaiting => 'Waiting';
+  @override
+  String get inboxSearchHint => 'Search name, message, phone';
+  @override
+  String get inboxAssignToMe => 'Assign to me';
+  @override
+  String get inboxResolve => 'Resolve';
+  @override
+  String get inboxResolved => 'Resolved';
+  @override
+  String get inboxAssigned => 'Assigned';
+  @override
+  String get inboxTyping => 'typing…';
+  @override
+  String get inboxComposerHint => 'Message…  ( / saved reply )';
+  @override
+  String get inboxSavedReplies => 'Saved replies';
+  @override
+  String get inboxAttach => 'Attach';
+  @override
+  String get inboxAttachCatalog => 'Catalog product';
+  @override
+  String get inboxAttachImage => 'Image';
+  @override
+  String get inboxCreateOrder => 'Create order';
+  @override
+  String get inboxCustomer => 'Customer';
+  @override
+  String get inboxOrders => 'Orders';
+  @override
+  String get inboxTotalSpent => 'Total spent';
+  @override
+  String get inboxLastOrder => 'Last order';
+  @override
+  String get inboxTags => 'Tags';
+  @override
+  String get inboxNote => 'Note';
+  @override
+  String get inboxAddNoteHint => 'Add a note…';
+  @override
+  String get inboxAssignee => 'Assigned to';
+  @override
+  String get inboxUnassignedLabel => 'Unassigned';
+  @override
+  String get inboxSelectConversation => 'Select a conversation';
+  @override
+  String get inboxEmptyFolder => 'Nothing here';
+  @override
+  String get inboxJumpToLatest => 'Latest';
+  @override
+  String get inboxToday => 'Today';
+  @override
+  String get inboxVoiceMessage => 'Voice message';
+  @override
+  String get inboxPhoto => 'Photo';
+  @override
+  String get inboxSelected => 'selected';
+  @override
+  String get inboxBulkAssign => 'Assign';
+  @override
+  String get inboxBulkTag => 'Tag';
+  @override
+  String get inboxPriorityHigh => 'High priority';
+  @override
+  String get inboxPriorityUrgent => 'Urgent';
+  @override
+  String get inboxSeedNotice => 'Preview data — staging connection next phase';
+  @override
+  String inboxWaitingMinutes(int minutes) => '${numText(minutes)}m waiting';
+  @override
+  String inboxWaitingHours(int hours) => '${numText(hours)}h waiting';
 
   @override
   String get helpPrintingTitle => 'Help — Printing';

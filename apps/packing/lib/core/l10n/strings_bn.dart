@@ -42,19 +42,19 @@ class BnStrings extends AppStrings {
     'packing' => 'প্যাকিং',
     'orders' => 'অর্ডার',
     'pos' => 'পিওএস',
+    'inbox' => 'ইনবক্স',
     _ => fallback,
   };
 
   @override
-  String sectionTitle(String sectionId, String fallback) =>
-      switch (sectionId) {
-        'home' => 'হোম',
-        'queue' => 'কিউ',
-        'my-hold' => 'আমার হোল্ড',
-        'done' => 'সম্পন্ন',
-        'more' => 'আরও',
-        _ => fallback,
-      };
+  String sectionTitle(String sectionId, String fallback) => switch (sectionId) {
+    'home' => 'হোম',
+    'queue' => 'কিউ',
+    'my-hold' => 'আমার হোল্ড',
+    'done' => 'সম্পন্ন',
+    'more' => 'আরও',
+    _ => fallback,
+  };
 
   @override
   String moduleNotAvailable(String module) =>
@@ -108,8 +108,7 @@ class BnStrings extends AppStrings {
   @override
   String get signOutTitle => 'সাইন আউট করবেন?';
   @override
-  String get signOutMessage =>
-      'অর্ডার প্যাক করতে আবার সাইন ইন করতে হবে।';
+  String get signOutMessage => 'অর্ডার প্যাক করতে আবার সাইন ইন করতে হবে।';
   @override
   String get pickOrderFromQueue => 'কিউ থেকে একটি অর্ডার বেছে নিন';
   @override
@@ -189,8 +188,7 @@ class BnStrings extends AppStrings {
   String get couldNotLoadSession =>
       'আপনার সেশন লোড করা যায়নি। আবার সাইন ইন করুন।';
   @override
-  String get socialSignInFailed =>
-      'সোশ্যাল সাইন ইন হয়নি। আবার চেষ্টা করুন।';
+  String get socialSignInFailed => 'সোশ্যাল সাইন ইন হয়নি। আবার চেষ্টা করুন।';
   @override
   String get socialAccountNotLinked =>
       'ওই সোশ্যাল অ্যাকাউন্টের ইমেইল আপনার EcoMate অ্যাকাউন্টের ইমেইলের সঙ্গে মেলে না। EcoMate ইমেইলের সোশ্যাল অ্যাকাউন্ট দিয়ে সাইন ইন করুন, অথবা পাসওয়ার্ড ব্যবহার করুন।';
@@ -241,7 +239,8 @@ class BnStrings extends AppStrings {
   @override
   String get connectedPrinter => 'কানেক্ট করা প্রিন্টার';
   @override
-  String get connectPrinterHint => 'স্টিকার প্রিন্ট করতে প্রিন্টার কানেক্ট করুন।';
+  String get connectPrinterHint =>
+      'স্টিকার প্রিন্ট করতে প্রিন্টার কানেক্ট করুন।';
   @override
   String queueCountTitle(int total) => 'কিউ (${numText(total)})';
   @override
@@ -271,8 +270,7 @@ class BnStrings extends AppStrings {
   @override
   String get scan => 'স্ক্যান';
   @override
-  String get typeOrderIdHint =>
-      'অর্ডার আইডি লিখুন (যেমন ORD-261129-0001)';
+  String get typeOrderIdHint => 'অর্ডার আইডি লিখুন (যেমন ORD-261129-0001)';
   @override
   String orderNotFound(String code) => '$code অর্ডারটি পাওয়া যায়নি।';
   @override
@@ -300,7 +298,8 @@ class BnStrings extends AppStrings {
   @override
   String get printing => 'প্রিন্ট হচ্ছে…';
   @override
-  String printStickersCount(int count) => '${numText(count)}টি স্টিকার প্রিন্ট করুন';
+  String printStickersCount(int count) =>
+      '${numText(count)}টি স্টিকার প্রিন্ট করুন';
 
   @override
   String get history => 'হিস্ট্রি';
@@ -574,8 +573,7 @@ class BnStrings extends AppStrings {
   String get noPrinterConnectedPickFirst =>
       'কোনো প্রিন্টার কানেক্ট নেই। আগে প্রিন্টার সেটিংস থেকে প্রিন্টার বেছে নিন।';
   @override
-  String bluetoothScanFailed(String detail) =>
-      'ব্লুটুথ স্ক্যান হয়নি: $detail';
+  String bluetoothScanFailed(String detail) => 'ব্লুটুথ স্ক্যান হয়নি: $detail';
   @override
   String blePrinterName(String id) => 'BLE প্রিন্টার ($id)';
   @override
@@ -642,12 +640,96 @@ class BnStrings extends AppStrings {
   String get classicPrinterNotConnected =>
       'ক্লাসিক প্রিন্টার কানেক্ট নেই। আবার কানেক্ট করে চেষ্টা করুন।';
   @override
-  String classicWriteFailed(String detail) =>
-      'ক্লাসিকে পাঠানো যায়নি: $detail';
+  String classicWriteFailed(String detail) => 'ক্লাসিকে পাঠানো যায়নি: $detail';
   @override
   String couldNotReachPrinter(String hostPort, String detail) =>
       '$hostPort-এ পৌঁছানো যায়নি ($detail)। '
       'প্রিন্টার চালু আছে এবং একই নেটওয়ার্কে আছে কি না দেখুন।';
+
+  // ---- Inbox ---------------------------------------------------------
+  @override
+  String get inboxTitle => 'ইনবক্স';
+  @override
+  String get inboxFolderAll => 'সব';
+  @override
+  String get inboxFolderUnread => 'অপঠিত';
+  @override
+  String get inboxFolderMine => 'আমার';
+  @override
+  String get inboxFolderUnassigned => 'অ্যাসাইন হয়নি';
+  @override
+  String get inboxFolderWaiting => 'অপেক্ষায়';
+  @override
+  String get inboxSearchHint => 'নাম, মেসেজ, ফোন খুঁজুন';
+  @override
+  String get inboxAssignToMe => 'আমাকে অ্যাসাইন করুন';
+  @override
+  String get inboxResolve => 'সমাধান হয়েছে';
+  @override
+  String get inboxResolved => 'সমাধান হয়েছে';
+  @override
+  String get inboxAssigned => 'অ্যাসাইন হয়েছে';
+  @override
+  String get inboxTyping => 'লিখছেন…';
+  @override
+  String get inboxComposerHint => 'মেসেজ লিখুন…  ( / সেভড রিপ্লাই )';
+  @override
+  String get inboxSavedReplies => 'সেভড রিপ্লাই';
+  @override
+  String get inboxAttach => 'অ্যাটাচ';
+  @override
+  String get inboxAttachCatalog => 'ক্যাটালগ প্রোডাক্ট';
+  @override
+  String get inboxAttachImage => 'ছবি';
+  @override
+  String get inboxCreateOrder => 'অর্ডার তৈরি করুন';
+  @override
+  String get inboxCustomer => 'কাস্টমার';
+  @override
+  String get inboxOrders => 'অর্ডার';
+  @override
+  String get inboxTotalSpent => 'মোট কেনাকাটা';
+  @override
+  String get inboxLastOrder => 'শেষ অর্ডার';
+  @override
+  String get inboxTags => 'ট্যাগ';
+  @override
+  String get inboxNote => 'নোট';
+  @override
+  String get inboxAddNoteHint => 'নোট লিখুন…';
+  @override
+  String get inboxAssignee => 'অ্যাসাইন করা';
+  @override
+  String get inboxUnassignedLabel => 'অ্যাসাইন হয়নি';
+  @override
+  String get inboxSelectConversation => 'একটা কথোপকথন বেছে নিন';
+  @override
+  String get inboxEmptyFolder => 'এখানে কিছু নেই';
+  @override
+  String get inboxJumpToLatest => 'সর্বশেষ';
+  @override
+  String get inboxToday => 'আজ';
+  @override
+  String get inboxVoiceMessage => 'ভয়েস মেসেজ';
+  @override
+  String get inboxPhoto => 'ছবি';
+  @override
+  String get inboxSelected => 'সিলেক্ট করা';
+  @override
+  String get inboxBulkAssign => 'অ্যাসাইন';
+  @override
+  String get inboxBulkTag => 'ট্যাগ';
+  @override
+  String get inboxPriorityHigh => 'বেশি গুরুত্বপূর্ণ';
+  @override
+  String get inboxPriorityUrgent => 'জরুরি';
+  @override
+  String get inboxSeedNotice => 'প্রিভিউ ডেটা — পরের ধাপে স্টেজিং কানেকশন';
+  @override
+  String inboxWaitingMinutes(int minutes) =>
+      '${numText(minutes)} মিনিট অপেক্ষায়';
+  @override
+  String inboxWaitingHours(int hours) => '${numText(hours)} ঘণ্টা অপেক্ষায়';
 
   @override
   String get helpPrintingTitle => 'সাহায্য — প্রিন্টিং';

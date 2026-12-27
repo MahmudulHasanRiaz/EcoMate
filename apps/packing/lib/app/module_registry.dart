@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api/module_access_api.dart';
+import '../features/inbox/inbox_page.dart';
 import 'app_flavor.dart';
 
 /// One bottom-nav section inside a live module. The shell builds its
@@ -42,7 +43,7 @@ class AppModuleDescriptor {
     this.isImplemented = false,
   });
 
-  /// `'packing'`, `'orders'`, `'pos'`.
+  /// `'packing'`, `'orders'`, `'pos'`, `'inbox'`.
   final String id;
 
   final String title;
@@ -93,7 +94,9 @@ const List<ModuleSection> packingSections = <ModuleSection>[
 
 /// Every module in the codebase. A build registers only its flavour's
 /// subset (see [modulesForFlavor]); the all-in-one EcoMate app
-/// registers all three.
+/// registers all of them.
+Widget _inboxPage(BuildContext context) => const InboxPage();
+
 const List<AppModuleDescriptor> allModules = <AppModuleDescriptor>[
   AppModuleDescriptor(
     id: 'packing',
@@ -118,6 +121,28 @@ const List<AppModuleDescriptor> allModules = <AppModuleDescriptor>[
       'book_courier_orders',
     ],
     featureKey: 'admin_orders',
+  ),
+  // Unified Inbox (Boss, 2026-12-27): standalone EcoMate Inbox app +
+  // module in the all-in-one. Keys are Rust catalogue truth —
+  // feature `admin_unified_inbox`
+  // (rust/crates/ecomate-api/src/guard/feature_catalogue.rs),
+  // permissions `view_inbox` et al. (permission_catalogue.rs).
+  // Phase 1 is the UI shell on seed data; Phase 2 wires staging
+  // `/api/inbox/*` + Socket.IO `/inbox`.
+  AppModuleDescriptor(
+    id: 'inbox',
+    title: 'Inbox',
+    icon: Icons.forum_outlined,
+    route: '/inbox',
+    permissionKeys: <String>[
+      'view_inbox',
+      'create_inbox',
+      'edit_inbox',
+      'assign_inbox',
+    ],
+    featureKey: 'admin_unified_inbox',
+    pageBuilder: _inboxPage,
+    isImplemented: true,
   ),
   AppModuleDescriptor(
     id: 'pos',
