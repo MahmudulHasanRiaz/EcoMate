@@ -1,5 +1,40 @@
 use super::*;
 
+fn products_list_sql() -> String {
+    format!(
+        "SELECT ({}||jsonb_build_object(\
+         'price',COALESCE(p.\"salePrice\",p.\"basePrice\")::text,\
+         'managedStockQuantity',p.stock,\
+         'variants',COALESCE((SELECT jsonb_agg(\
+           ((to_jsonb(v)-'tenant_id')||jsonb_build_object(\
+             'managedStockQuantity',v.stock,\
+             'attributeValues',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                 'attributeValue',CASE WHEN av.id IS NULL THEN NULL ELSE \
+                   jsonb_build_object('id',av.id,'value',av.value,\
+                     'attribute',CASE WHEN a.id IS NULL THEN NULL ELSE \
+                       jsonb_build_object('id',a.id,'name',a.name) END) END)\
+                 ORDER BY av.\"attributeId\",av.\"sortOrder\",pvav.id)\
+               FROM \"ProductVariantAttributeValue\" pvav \
+               LEFT JOIN \"AttributeValue\" av ON av.id=pvav.\"attributeValueId\" AND av.tenant_id=v.tenant_id \
+               LEFT JOIN \"Attribute\" a ON a.id=av.\"attributeId\" AND a.tenant_id=v.tenant_id \
+               WHERE pvav.tenant_id=v.tenant_id AND pvav.\"variantId\"=v.id),'[]'::jsonb)))\
+           ORDER BY v.\"sortOrder\",v.id)\
+           FROM \"ProductVariant\" v WHERE v.\"productId\"=p.id AND v.tenant_id=p.tenant_id),'[]'::jsonb),\
+         'showroomStock',COALESCE((SELECT sum(pi.quantity-pi.\"reservedQuantity\") \
+           FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid \
+             AND pi.\"productId\"=p.id),0))) AS j, \
+         count(*) OVER() AS total \
+         FROM \"Product\" p WHERE p.tenant_id=$1::uuid \
+         AND p.\"isActive\"=true AND p.status<>'draft' \
+         AND ($2::text IS NULL OR p.name ILIKE $2 ESCAPE '\\' OR p.sku ILIKE $2 ESCAPE '\\') \
+         AND ($3::text IS NULL OR p.\"categoryId\"=$3) \
+         AND ($4::text IS NULL OR p.sku=$4 OR EXISTS(SELECT 1 FROM \"ProductVariant\" v \
+           WHERE v.tenant_id=p.tenant_id AND v.\"productId\"=p.id AND v.sku=$4)) \
+         ORDER BY p.name ASC, p.id ASC LIMIT $5 OFFSET $6",
+        repo::jrow("p")
+    )
+}
+
 pub async fn products_list(
     State(s): State<PosState>,
     ctx: Option<Extension<TenantContext>>,
@@ -35,38 +70,7 @@ pub async fn products_list(
             // matches product or variant SKU. Variants ride along so
             // variable products open the variant picker, not a
             // simple sale at the parent price.
-            let sql = format!(
-                "SELECT ({}||jsonb_build_object(\
-                 'price',COALESCE(p.\"salePrice\",p.\"basePrice\")::text,\
-                 'managedStockQuantity',p.stock,\
-                 'variants',COALESCE((SELECT jsonb_agg(\
-                   ((to_jsonb(v)-'tenant_id')||jsonb_build_object(\
-                     'managedStockQuantity',v.stock,\
-                     'attributeValues',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                         'attributeValue',CASE WHEN av.id IS NULL THEN NULL ELSE \
-                           jsonb_build_object('id',av.id,'value',av.value,\
-                             'attribute',CASE WHEN a.id IS NULL THEN NULL ELSE \
-                               jsonb_build_object('id',a.id,'name',a.name) END) END)\
-                         ORDER BY av.\"attributeId\",av.\"sortOrder\",pvav.id)\
-                       FROM \"ProductVariantAttributeValue\" pvav\
-                       LEFT JOIN \"AttributeValue\" av ON av.id=pvav.\"attributeValueId\" AND av.tenant_id=v.tenant_id\
-                       LEFT JOIN \"Attribute\" a ON a.id=av.\"attributeId\" AND a.tenant_id=v.tenant_id\
-                       WHERE pvav.tenant_id=v.tenant_id AND pvav.\"variantId\"=v.id),'[]'::jsonb)))\
-                   ORDER BY v.\"sortOrder\",v.id)\
-                   FROM \"ProductVariant\" v WHERE v.\"productId\"=p.id AND v.tenant_id=p.tenant_id),'[]'::jsonb),\
-                 'showroomStock',COALESCE((SELECT sum(pi.quantity-pi.\"reservedQuantity\") \
-                   FROM \"PhysicalInventory\" pi WHERE pi.tenant_id=$1::uuid \
-                     AND pi.\"productId\"=p.id),0))) AS j, \
-                 count(*) OVER() AS total \
-                 FROM \"Product\" p WHERE p.tenant_id=$1::uuid \
-                 AND p.\"isActive\"=true AND p.status<>'draft' \
-                 AND ($2::text IS NULL OR p.name ILIKE $2 ESCAPE '\\' OR p.sku ILIKE $2 ESCAPE '\\') \
-                 AND ($3::text IS NULL OR p.\"categoryId\"=$3) \
-                 AND ($4::text IS NULL OR p.sku=$4 OR EXISTS(SELECT 1 FROM \"ProductVariant\" v \
-                   WHERE v.tenant_id=p.tenant_id AND v.\"productId\"=p.id AND v.sku=$4)) \
-                 ORDER BY p.name ASC, p.id ASC LIMIT $5 OFFSET $6",
-                repo::jrow("p")
-            );
+            let sql = products_list_sql();
             let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(pat)
@@ -78,8 +82,10 @@ pub async fn products_list(
                 .await
                 .map_err(repo::db_err)?;
             let total = rows.first().map(|r| r.1).unwrap_or(0);
-            Ok::<_, ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),
-                "meta":repo::meta(total,pg,per)}))
+            Ok::<_, ApiError>(
+                json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),
+                "meta":repo::meta(total,pg,per)}),
+            )
         })
     })
     .await?;
@@ -230,4 +236,23 @@ pub async fn validate_stock(
     })
     .await?;
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::products_list_sql;
+
+    #[test]
+    fn products_sql_tokens_do_not_merge_across_line_continuations() {
+        // Rust `\` line continuations strip the newline AND leading
+        // whitespace: `pvav\` + `LEFT JOIN` became `pvavLEFT JOIN`,
+        // a Postgres syntax error on every POS product load.
+        let sql = products_list_sql();
+        for merged in ["pvavLEFT", "tenant_idLEFT", "tenant_idWHERE"] {
+            assert!(!sql.contains(merged), "merged token {merged} in: {sql}");
+        }
+        assert!(sql.contains("pvav LEFT JOIN"));
+        assert!(sql.contains("v.tenant_id LEFT JOIN"));
+        assert!(sql.contains("v.tenant_id WHERE"));
+    }
 }
