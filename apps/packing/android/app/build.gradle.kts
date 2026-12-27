@@ -23,7 +23,10 @@ if (hasReleaseKeystore) {
 
 android {
     namespace = "com.ecomate.ecomate_packing"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android 14 requires compileSdk 37+ (CI #74);
+    // Flutter's default is still 36. targetSdk stays on Flutter's
+    // default — compileSdk ahead of targetSdk is supported.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
