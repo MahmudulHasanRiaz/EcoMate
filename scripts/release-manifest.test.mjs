@@ -23,8 +23,8 @@ function fragment(service, digest = DIGEST) {
 }
 
 test('expectedServices: all/push expect everything, toggles expect ticked', () => {
-  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 13);
-  assert.equal(expectedServices({}, 'push').length, 13);
+  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 12);
+  assert.equal(expectedServices({}, 'push').length, 12);
   assert.deepEqual(
     expectedServices({ all: false, backend: true, caddy: true }, 'workflow_dispatch'),
     ['backend', 'caddy', 'worker'],

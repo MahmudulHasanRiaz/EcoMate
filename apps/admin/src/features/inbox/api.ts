@@ -879,10 +879,9 @@ export function groupChannels(
 }
 
 /**
- * Socket.IO realtime (WebSocket only — Boss decision, Round 2 Step 3:
- * polling was never attempted by these clients and the Go
- * go-api gateway serves WebSocket only; polling is a
- * fast-follow).
+ * Socket.IO realtime (WebSocket only — Boss decision:
+ * polling was never attempted by these clients; the Rust
+ * realtime gateway serves WebSocket only).
  * A fresh 60s ticket is minted over the guarded HTTP API on every
  * connect/reconnect through the auth callback — no long-lived
  * credential ever sits in a URL. One shared socket per workspace.

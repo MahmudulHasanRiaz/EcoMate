@@ -37,7 +37,6 @@ export const IMAGE_SERVICES = [
   'caddy',
   'auth-service',
   'migration-runner',
-  'go-api',
   'shopify-app',
 ];
 
@@ -56,7 +55,6 @@ export const COMPOSE_TO_IMAGE_SUFFIX = {
   'saas-landing': 'landing',
   caddy: 'caddy',
   auth: 'auth-service',
-  'go-api': 'go-api',
   'shopify-app': 'shopify-app',
 };
 

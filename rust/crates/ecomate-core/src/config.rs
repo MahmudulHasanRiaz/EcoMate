@@ -188,7 +188,6 @@ pub const TENANT_API_ENV_NAMES: &[&str] = &[
     "GOLDEN_DATABASE_URL",
     "GOLDEN_PG_BIN_DIR",
     "INBOX_EVENTS_CONSUMER_ENABLED",
-    "INBOX_GO_SEND_TENANT_IDS",
     "INTERNAL_SERVICE_SECRET",
     "INTERNAL_SHARED_SECRET",
     "JWT_REFRESH_SECRET",
@@ -357,7 +356,7 @@ mod tests {
 
     #[test]
     fn env_inventory_counts() {
-        assert_eq!(TENANT_API_ENV_NAMES.len(), 107);
+        assert_eq!(TENANT_API_ENV_NAMES.len(), 106);
         assert_eq!(SAAS_API_ENV_NAMES.len(), 88);
         assert_eq!(AUTH_ENV_NAMES.len(), 16);
         assert!(TENANT_API_ENV_NAMES.contains(&"REDIS_URL"));

@@ -161,8 +161,7 @@ Why no `@napi-rs/cli`: the CLI is npm packaging/loader tooling
 single-platform internal artifact baked into one image and `require()`d
 directly by the adapter, so cargo's cdylib output renamed to `.node` is
 the whole packaging step — and keeping a `package.json` out of this
-folder keeps it out of the npm workspaces graph (same precedent as
-`apps/inbox-intake`). If the addon is ever published or multi-platform,
+folder keeps it out of the npm workspaces graph. If the addon is ever published or multi-platform,
 adopt the CLI + loader then.
 
 Wiring:

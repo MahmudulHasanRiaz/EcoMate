@@ -80,16 +80,22 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     pinned.env.find((i) => i.name === 'WORKER_IMAGE_TAG').value,
     'rust-2774e17@sha256:' + 'b'.repeat(64),
   );
-  // go-api (Round 2 Go front door) has its own image/tag var.
-  const intake = parseArgs(['--set', 'go-api=2774e17']);
+  // shopify-app has its own image/tag var.
+  const shopify = parseArgs(['--set', 'shopify-app=2774e17']);
   assert.deepEqual(
-    [...intake.updates.entries()],
-    [['go-api', '2774e17']],
+    [...shopify.updates.entries()],
+    [['shopify-app', '2774e17']],
   );
-  const intakeEnv = mergeStackEnv([], intake.updates);
+  const shopifyEnv = mergeStackEnv([], shopify.updates);
   assert.equal(
-    intakeEnv.env.find((i) => i.name === 'INBOX_INTAKE_IMAGE_TAG').value,
+    shopifyEnv.env.find((i) => i.name === 'SHOPIFY_APP_IMAGE_TAG').value,
     '2774e17',
+  );
+  // Removed Go services are unknown services now.
+  assert.throws(() => parseArgs(['--set', 'go-api=2774e17']), /Unknown service/);
+  assert.throws(
+    () => parseArgs(['--set', 'realtime-fanout=2774e17']),
+    /Unknown service/,
   );
   assert.throws(
     () => parseArgs(['--tag', '2774e17', '--services', 'nope']),
