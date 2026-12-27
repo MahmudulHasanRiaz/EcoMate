@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from './better-auth-client'
-import { sessionRedirect } from './session-redirect'
+import { sanitizeRedirectTarget, sessionRedirect } from './session-redirect'
 import { safeRedirectTarget } from './auth-loop-guard'
 
 export { sessionRedirect } from './session-redirect'
@@ -54,8 +54,10 @@ export function buildSessionExpiredRedirect(
   if (returnPath.startsWith('/admin/')) {
     returnPath = '/' + returnPath.slice(7)
   }
-  const safe = safeRedirectTarget(returnPath)
-  if (!safe) return `/admin/sign-in${hadPriorAuth ? '?expired=1' : ''}`
+  // feat guard rejects nested/auth targets outright; main's
+  // sanitizer unwraps them to the innermost real target (or '/').
+  // Combine: strict first, unwrap as fallback — never nest.
+  const safe = safeRedirectTarget(returnPath) ?? sanitizeRedirectTarget(returnPath)
   return `/admin/sign-in?redirect=${encodeURIComponent(safe)}${hadPriorAuth ? '&expired=1' : ''}`
 }
 
