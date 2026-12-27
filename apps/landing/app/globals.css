@@ -79,7 +79,7 @@ video {
   /* Wordmark only: Plus Jakarta Sans Bold, tracking -2% (brand guideline). */
   --font-wordmark: var(--font-plus-jakarta-sans), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-instrument-serif), ui-serif, Georgia, serif;
-  --font-bangla: var(--font-hind-siliguri), var(--font-inter), sans-serif;
+  --font-bangla: var(--font-anek-bangla), 'Anek Bangla', var(--font-inter), sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 

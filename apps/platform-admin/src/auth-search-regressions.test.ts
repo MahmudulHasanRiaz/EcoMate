@@ -59,3 +59,19 @@ describe('search palette hooks run while closed', () => {
     expect(palette).not.toContain('useDialogFocus(true)');
   });
 });
+
+describe('boot session check cannot strand sign-in on loading', () => {
+  const auth = read('auth.tsx');
+
+  it('caps the loading status and settles unauthenticated', () => {
+    // Staging 2026-12-22: sign-in stuck on the splash when the
+    // session check hung — neither fetch had a timeout.
+    expect(auth).toContain('SESSION_BOOT_TIMEOUT_MS = 8_000');
+    expect(auth).toContain("settleSessionStatus('unauthenticated')");
+    expect(auth).toContain('clearTimeout(timer)');
+  });
+
+  it('/auth/me fetch itself times out', () => {
+    expect(auth).toContain('AbortSignal.timeout(15_000)');
+  });
+});

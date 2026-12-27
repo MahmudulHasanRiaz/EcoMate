@@ -80,7 +80,7 @@ jobs:
       tag: ${{ steps.fragment.outputs.tag }}
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7.0.1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -157,7 +157,7 @@ jobs:
 
       - name: Upload release-manifest fragment
         if: inputs.fragment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-fragment-${{ inputs.service }}-${{ github.sha }}
           path: release-fragment/release-fragment-${{ inputs.service }}.json

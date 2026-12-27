@@ -13,5 +13,5 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function Page() {
-  return <PublicSite view="legal" />;
+  return <PublicSite view="legal" legalDoc="privacy" />;
 }

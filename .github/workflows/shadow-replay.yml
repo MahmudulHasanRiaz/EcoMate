@@ -19,14 +19,10 @@ name: Shadow Replay (staging)
 # STOPs the run before any env-set or exec.
 # Staging only. Production never touched by this workflow.
 
+# MANUAL ONLY (Boss organize, 2026-12-28): push trigger removed —
+# editing a replay script on staging must not auto-redeploy the
+# staging stack with env flips. Dispatch stays for deliberate proofs.
 on:
-  push:
-    branches: [staging]
-    paths:
-      - 'scripts/shadow-replay/**'
-      - 'scripts/portainer-deploy.mjs'
-      - 'scripts/portainer-exec.mjs'
-      - '.github/workflows/shadow-replay.yml'
   workflow_dispatch:
     inputs:
       script:
@@ -80,8 +76,8 @@ jobs:
       # only push (no inputs) falls back to the platform flip env file.
       REPLAY_ENV_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.env_file || (github.event_name != 'workflow_dispatch' && '' || '') }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -279,8 +275,8 @@ jobs:
       AUTH_ADAPTER_ALLOW_NPX_TSX: "1"
       AUTH_PROOF_PASSWORD: ${{ secrets.AUTH_PROOF_PASSWORD }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - name: Guard proof secret

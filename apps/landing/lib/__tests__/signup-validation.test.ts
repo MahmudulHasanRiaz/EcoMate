@@ -83,6 +83,39 @@ describe('landing signup validation', () => {
     ).toBeTruthy();
   });
 
+  it('localizes every message for the BN surface (never mixed)', () => {
+    const store = validateStoreStep({ tenantName: '', slug: 'admin' }, 'bn');
+    expect(store.tenantName).toMatch(/[\u0980-\u09FF]/);
+    expect(store.slug).toMatch(/[\u0980-\u09FF]/);
+    expect(store.slug).not.toContain('reserved');
+    const account = validateAccountStep(
+      {
+        ownerEmail: 'nope',
+        password: 'short',
+        confirmPassword: 'different',
+        ownerPhone: '123',
+      },
+      'bn',
+    );
+    for (const message of Object.values(account)) {
+      expect(message).toMatch(/[\u0980-\u09FF]/);
+      expect(message).not.toMatch(/[A-Za-z]{3,}/);
+    }
+    expect(
+      validateSignup(
+        {
+          tenantName: 'Acme Store',
+          slug: 'acme-store',
+          ownerEmail: 'owner@example.com',
+          password: 'long-enough-password',
+          confirmPassword: 'long-enough-password',
+          acceptTerms: false,
+        },
+        'bn',
+      ).acceptTerms,
+    ).toMatch(/[\u0980-\u09FF]/);
+  });
+
   it('normalizes BD phone', () => {
     expect(normalizeBdPhone('01974059053')).toBe('+8801974059053');
     expect(normalizeBdPhone('123')).toBeNull();

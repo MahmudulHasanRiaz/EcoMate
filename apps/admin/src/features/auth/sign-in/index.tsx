@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { authClient } from '@/lib/better-auth-client'
+import { sanitizeRedirectTarget } from '@/lib/session-redirect'
 import { Card, CardContent } from '@/components/ui/card'
 import { CircleAlert } from 'lucide-react'
 import { AuthLayout } from '../auth-layout'
@@ -29,6 +30,16 @@ import { claimAutoRedirect, safeRedirectTarget } from '@/lib/auth-loop-guard'
  * through the central redirect, so it works on custom domains too —
  * there is no custom-domain hint anymore.
  */
+/**
+ * Hard cap on the boot session check. The BA client fetch has no
+ * timeout of its own, so a hung/slow auth endpoint (staging
+ * 2026-12-22: sign-in stuck on the loading splash) would otherwise
+ * strand the operator on the splash forever — the form must win
+ * after this long. A session that settles after the cap belongs to
+ * the form's own flow, exactly like a late-appearing session today.
+ */
+export const SIGN_IN_BOOT_TIMEOUT_MS = 8_000
+
 export function SignIn() {
   const { redirect, expired, customer, registered, error } = useSearch({
     from: '/(auth)/sign-in',
@@ -56,6 +67,16 @@ export function SignIn() {
   const [bootPhase, setBootPhase] = useState<'checking' | 'form'>('checking')
   const bootRefetchedRef = useRef(false)
   const [bootRefetchDone, setBootRefetchDone] = useState(false)
+  // Never strand on the splash: if the session check (or its
+  // confirm refetch) has not settled within the cap, show the form.
+  useEffect(() => {
+    if (bootPhase !== 'checking') return
+    const timer = setTimeout(
+      () => setBootPhase('form'),
+      SIGN_IN_BOOT_TIMEOUT_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [bootPhase])
   useEffect(() => {
     if (bootPhase !== 'checking') return
     const t = setTimeout(() => setBootPhase('form'), 10_000)
@@ -94,16 +115,26 @@ export function SignIn() {
       }
     }
     if (!bootRefetchedRef.current) {
+      // Confirm ONCE against the server before deciding either way.
       // A settled null can be a stale cached reading (see the
-      // authenticated layout's bridge) — confirm once against the
-      // server before showing the form to a signed-in operator.
+      // authenticated layout's bridge) — and a settled session can
+      // be a stale cookie-cache reading of a session the server has
+      // already dropped. Trusting the cached session here while the
+      // layout trusts its fresh null ping-pongs sign-in <-> admin,
+      // nesting the redirect URL until the browser hangs (live
+      // 2026-12-22, ~550KB URL). Both arms wait for the fresh check.
       bootRefetchedRef.current = true
       refetchBoot({ query: { disableCookieCache: true } })
         .catch(() => {})
         .finally(() => setBootRefetchDone(true))
       return
     }
-    if (bootRefetchDone) setBootPhase('form')
+    if (!bootRefetchDone) return
+    if (bootSession?.session) {
+      navigate({ to: sanitizeRedirectTarget(redirect), replace: true })
+      return
+    }
+    setBootPhase('form')
   }, [
     bootPhase,
     bootPending,

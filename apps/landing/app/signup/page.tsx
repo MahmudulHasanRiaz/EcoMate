@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { SignupWizard } from '@/components/signup-wizard';
 import { SiteHeader } from '@/components/site-header';
 import { fetchBranding } from '@/lib/branding';
@@ -14,13 +15,19 @@ import {
 
 export async function generateMetadata(): Promise<Metadata> {
   const [plans, locale] = await Promise.all([fetchPublicPlans(), resolveLocale()]);
-  if (locale === 'bn') {
-    return { title: 'আপনার store শুরু করুন — EcoMate', description: 'Store address রিজার্ভ করুন আর email যাচাই করে ফ্রি trial শুরু করুন।' };
-  }
   const trialDays = trialDaysForPlans(
     plans,
     process.env.NEXT_PUBLIC_TRIAL_DAYS,
   );
+  if (locale === 'bn') {
+    const days = trialDays
+      ? `${trialDays.toLocaleString('bn-BD')} দিনের `
+      : '';
+    return {
+      title: 'আপনার স্টোর শুরু করুন — EcoMate',
+      description: `স্টোর ঠিকানা রিজার্ভ করুন আর ইমেইল যাচাই করে ${days}ফ্রি ট্রায়াল শুরু করুন।`,
+    };
+  }
   return {
     title: 'Start your store — EcoMate',
     description: `Reserve your store address and verify your email to ${trialCtaCopy(trialDays).toLowerCase()}.`,
@@ -65,18 +72,27 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
             )}
             <span className="auth-brand-name">{platformName}</span>
           </div>
-          <p className="eyebrow">{query.intent === 'purchase' ? (bn ? 'আপনার package কিনুন' : 'Buy your package') : (bn ? 'ফ্রি trial শুরু করুন' : 'Start a trial')}</p>
-          <h1>{bn ? 'আপনার store রিজার্ভ করুন' : 'Reserve your store'}</h1>
+          <p className="eyebrow">{query.intent === 'purchase' ? (bn ? 'আপনার প্যাকেজ কিনুন' : 'Buy your package') : (bn ? 'ফ্রি ট্রায়াল শুরু করুন' : 'Start a trial')}</p>
+          <h1>{bn ? 'আপনার স্টোর রিজার্ভ করুন' : 'Reserve your store'}</h1>
           <p>
 {bn
-              ? 'তিনটি ছোট ধাপ। কিছু তৈরি করার আগে email যাচাই করি, যাতে অন্যের address কেউ দাবি করতে না পারে।'
+              ? 'তিনটি ছোট ধাপ। কিছু তৈরি করার আগে ইমেইল যাচাই করি, যাতে অন্যের ঠিকানা কেউ দাবি করতে না পারে।'
               : 'Three short steps. We verify your email before creating anything, so nobody can claim an address that is not theirs.'}
           </p>
         </div>
         <SignupWizard locale={locale} tenantDomain={tenantDomain} plans={plans} addOns={addOns} query={Object.fromEntries(Object.entries(query).map(([k,v])=>[k,Array.isArray(v)?v[0]??'':v??'']))} />
         <p className="center-note">
-          {bn ? 'ইতিমধ্যে শুরু করেছেন? Inbox থেকে verification link খুলুন।' : 'Already started? Open the verification link from your inbox.'}
+          {bn ? 'ইতিমধ্যে শুরু করেছেন? ইনবক্স থেকে যাচাইয়ের লিংক খুলুন।' : 'Already started? Open the verification link from your inbox.'}
         </p>
+        <nav className="center-note" aria-label={bn ? 'পাতার লিংক' : 'Page links'}>
+          <Link className="inline-link" href="/">{bn ? 'হোম' : 'Home'}</Link>
+          {' · '}
+          <Link className="inline-link" href="/pricing">{bn ? 'মূল্য' : 'Pricing'}</Link>
+          {' · '}
+          <Link className="inline-link" href="/terms">{bn ? 'শর্ত' : 'Terms'}</Link>
+          {' · '}
+          <Link className="inline-link" href="/privacy">{bn ? 'গোপনীয়তা' : 'Privacy'}</Link>
+        </nav>
       </main>
     </>
   );

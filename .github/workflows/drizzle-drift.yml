@@ -1,5 +1,9 @@
 name: Drizzle Drift Check (prep)
 
+# DISABLED (Boss organize, not delete, 2026-12-28): post-Prisma-removal
+# prep-dead, 0 runs ever, script targets deleted Node apps.
+# Job guarded `if: false` so even a manual dispatch is a no-op.
+# Re-enable only if a Drizzle schema returns (remove the guard).
 # PREP ONLY — packet 7, branch feat/drizzle-migration.
 # workflow_dispatch ONLY: no push/PR trigger, so this is NOT enabled on
 # staging/main. Enabling as a required gate is a separate Boss-approved
@@ -10,10 +14,11 @@ on:
 
 jobs:
   drift-check:
+    if: false
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Drift gate (pins, SQL-first bans, registry/env completeness)
