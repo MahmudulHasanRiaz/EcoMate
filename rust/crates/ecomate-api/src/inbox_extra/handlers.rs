@@ -25,9 +25,7 @@ use uuid::Uuid;
 use super::dto;
 use super::repo;
 use crate::inbox::bridge;
-use crate::inbox::{
-    InboxActor, InboxState, visitor_profile_picture, website_chat_entitled,
-};
+use crate::inbox::{InboxActor, InboxState, visitor_profile_picture, website_chat_entitled};
 use crate::tenant_middleware::TenantContext;
 
 pub const SYSTEM_TENANT_SLUG: &str = "ecomate-support";

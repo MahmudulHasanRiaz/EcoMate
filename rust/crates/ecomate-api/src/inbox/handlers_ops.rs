@@ -13,12 +13,12 @@ use ecomate_domain::inbox::{
 };
 use serde_json::{Value, json};
 
+use super::customer_profile::spawn_meta_profile_enrichment;
 use super::dto::{InboxActor, ListConversationsQuery};
 use super::handlers::{
     ApiErr, InboxState, assert_channel, conversation_view, enrich_messages,
     entitled_channel_values, err_response, realtime_message, tenant_uuid,
 };
-use super::customer_profile::spawn_meta_profile_enrichment;
 use super::repo;
 use super::repo_list;
 use super::repo_list::ListPlan;

@@ -4,8 +4,8 @@
 //! `admin_unified_inbox`, roles, permissions) runs in middleware.
 
 pub(crate) mod chat_upload;
-pub(crate) mod customer_profile;
 mod collect_summary;
+pub(crate) mod customer_profile;
 mod dto;
 mod handlers;
 mod handlers_channels;

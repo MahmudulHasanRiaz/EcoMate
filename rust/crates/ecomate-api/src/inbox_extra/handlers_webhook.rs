@@ -31,9 +31,7 @@ use uuid::Uuid;
 use super::handlers::{ApiErr, err_response};
 use super::repo;
 use crate::guard::can_use;
-use crate::inbox::{
-    InboxState, spawn_meta_profile_enrichment, valid_profile_picture_url,
-};
+use crate::inbox::{InboxState, spawn_meta_profile_enrichment, valid_profile_picture_url};
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()

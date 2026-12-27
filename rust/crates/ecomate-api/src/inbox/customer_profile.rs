@@ -143,8 +143,7 @@ fn iso_to_ms(iso: &str) -> Option<i64> {
 }
 
 fn profile_checked_recently(row: &Value) -> bool {
-    let Some(checked) = non_empty(row, "customerProfilePictureUpdatedAt")
-        .and_then(iso_to_ms)
+    let Some(checked) = non_empty(row, "customerProfilePictureUpdatedAt").and_then(iso_to_ms)
     else {
         return false;
     };
@@ -161,9 +160,7 @@ pub(crate) fn meta_profile_needs_enrichment(row: &Value) -> bool {
     if !matches!(channel, "MESSENGER" | "INSTAGRAM") {
         return false;
     }
-    if non_empty(row, "connectionId").is_none()
-        || non_empty(row, "externalThreadId").is_none()
-    {
+    if non_empty(row, "connectionId").is_none() || non_empty(row, "externalThreadId").is_none() {
         return false;
     }
     if generic_name(non_empty(row, "customerName")) {
@@ -302,10 +299,7 @@ fn decrypt_connection_token(connection: &Value) -> Option<String> {
 
 /// Parse a Meta user-profile response. Messenger: name/first+last +
 /// `profile_pic`; Instagram: name/username + `profile_pic`.
-pub(crate) fn parse_meta_profile(
-    channel: &str,
-    body: &Value,
-) -> (Option<String>, Option<String>) {
+pub(crate) fn parse_meta_profile(channel: &str, body: &Value) -> (Option<String>, Option<String>) {
     let name = body["name"]
         .as_str()
         .map(str::trim)
@@ -351,11 +345,7 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-async fn enrich_one(
-    state: &Arc<InboxState>,
-    tenant_id: Uuid,
-    conversation_id: &str,
-) {
+async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &str) {
     let tid = tenant_id.to_string();
     let cid = conversation_id.to_string();
     // Re-read inside the tenant transaction: identity and token come
@@ -391,8 +381,7 @@ async fn enrich_one(
     probe["connectionId"] = conversation["connectionId"].clone();
     probe["externalThreadId"] = conversation["externalThreadId"].clone();
     probe["customerName"] = conversation["customerName"].clone();
-    probe["customerProfilePictureUrl"] =
-        conversation["customerProfilePictureUrl"].clone();
+    probe["customerProfilePictureUrl"] = conversation["customerProfilePictureUrl"].clone();
     probe["customerProfilePictureUpdatedAt"] =
         conversation["customerProfilePictureUpdatedAt"].clone();
     if !meta_profile_needs_enrichment(&probe) {
@@ -403,7 +392,10 @@ async fn enrich_one(
         .unwrap_or_default()
         .to_string();
     let Some(token) = decrypt_connection_token(&connection) else {
-        tracing::warn!(channel, "customer profile enrichment skipped: token unavailable");
+        tracing::warn!(
+            channel,
+            "customer profile enrichment skipped: token unavailable"
+        );
         return;
     };
     let fields = if channel == "INSTAGRAM" {
@@ -427,9 +419,7 @@ async fn enrich_one(
         .send()
         .await;
     let body = match response {
-        Ok(res) if res.status().is_success() => {
-            res.json::<Value>().await.unwrap_or(Value::Null)
-        }
+        Ok(res) if res.status().is_success() => res.json::<Value>().await.unwrap_or(Value::Null),
         Ok(res) => {
             // Permission pending / app review / expired token: keep
             // the generated avatar, retry after the attempt cooldown.
@@ -551,17 +541,14 @@ mod tests {
 
     #[test]
     fn profile_picture_url_validation() {
-        assert!(valid_profile_picture_url(Some(
-            "https://scontent.xx.fbcdn.net/v/pic.jpg?oh=abc"
-        ))
-        .is_some());
+        assert!(
+            valid_profile_picture_url(Some("https://scontent.xx.fbcdn.net/v/pic.jpg?oh=abc"))
+                .is_some()
+        );
         assert!(valid_profile_picture_url(Some("/media/avatar.jpg")).is_some());
         assert!(valid_profile_picture_url(Some("http://example.com/a.jpg")).is_none());
         assert!(valid_profile_picture_url(Some("//example.com/a.jpg")).is_none());
-        assert!(valid_profile_picture_url(Some(
-            "https://user:pass@example.com/a.jpg"
-        ))
-        .is_none());
+        assert!(valid_profile_picture_url(Some("https://user:pass@example.com/a.jpg")).is_none());
         assert!(valid_profile_picture_url(Some("javascript:alert(1)")).is_none());
         assert!(valid_profile_picture_url(None).is_none());
     }
@@ -580,10 +567,7 @@ mod tests {
             pic.as_deref(),
             Some("https://scontent.xx.fbcdn.net/rahim.jpg")
         );
-        let (name, pic) = parse_meta_profile(
-            "INSTAGRAM",
-            &json!({ "username": "rahim.shop" }),
-        );
+        let (name, pic) = parse_meta_profile("INSTAGRAM", &json!({ "username": "rahim.shop" }));
         assert_eq!(name.as_deref(), Some("@rahim.shop"));
         assert_eq!(pic, None);
     }
