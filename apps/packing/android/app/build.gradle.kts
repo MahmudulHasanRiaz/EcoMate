@@ -59,6 +59,10 @@ android {
             dimension = "app"
             applicationId = "com.ecomate.ecomate_inbox"
             resValue("string", "app_name", "EcoMate Inbox")
+            // ML Kit excluded below for size; R8 dontwarn for the
+            // scanner plugin's dangling references (CI #63). Inbox
+            // only — packing/ecomate keep full scanner rules.
+            proguardFiles("proguard-inbox.pro")
         }
         create("pos") {
             dimension = "app"
