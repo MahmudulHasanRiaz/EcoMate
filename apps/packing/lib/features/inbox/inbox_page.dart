@@ -1,9 +1,15 @@
 import 'dart:async';
 
+import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/api/api_exceptions.dart';
+import '../../core/api/inbox_api.dart';
+import '../../core/auth/auth_repository.dart';
 import '../../core/l10n/app_strings.dart';
 import 'inbox_models.dart';
+import 'inbox_realtime.dart';
+import 'inbox_repository.dart';
 import 'inbox_seed.dart';
 
 /// EcoMate Inbox — Phase 1 UI shell (Boss approved 2026-12-27).
@@ -12,21 +18,42 @@ import 'inbox_seed.dart';
 /// swipe right = assign to me, swipe left = resolve (confirm-gated),
 /// long-press multi-select, grouped bubbles, one-row composer with
 /// `/` saved replies and per-conversation drafts, optimistic send.
-/// Seed data only; Phase 2 wires staging `/api/inbox/*` + Socket.IO
-/// `/inbox` behind the same widgets. Performance shape from day one:
-/// fixed-height virtualised rows, leaf state, RepaintBoundary rows.
+/// Phase 2: real staging `/api/inbox/*` + Socket.IO `/inbox`
+/// behind the same widgets — cursor-paginated list (30/page,
+/// folder/channel/search mapped to real query params), optimistic
+/// send (socket ack, HTTP fallback, same idempotency key), WS
+/// delta updates, online-first with stale-labelled cache offline.
+/// Seed data is test/preview only: it renders only when injected
+/// or when no repository is registered (bare widget tests); the
+/// app always registers the real repository in bootstrap.
+/// Performance shape: fixed-height virtualised rows, leaf state,
+/// RepaintBoundary rows.
 class InboxPage extends StatefulWidget {
   const InboxPage({
     super.key,
     this.seedConversations,
     this.loadingDuration = const Duration(milliseconds: 600),
+    this.repository,
+    this.realtime,
+    this.myUserId,
+    this.myName,
   });
 
-  /// Injected in tests; defaults to [InboxSeedData].
+  /// Injected in tests; forces seed mode.
   final List<InboxConversation>? seedConversations;
 
   /// Skeleton duration (zero in tests).
   final Duration loadingDuration;
+
+  /// Injected in tests; defaults to the GetIt-registered staging
+  /// repository.
+  final InboxRepository? repository;
+  final InboxRealtimeSource? realtime;
+
+  /// Signed-in user (assign-to-me / Mine). Defaults to the session
+  /// user from [AuthRepository].
+  final String? myUserId;
+  final String? myName;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -40,6 +67,35 @@ class _InboxPageState extends State<InboxPage> {
   final Set<String> _selected = <String>{};
   final TextEditingController _composer = TextEditingController();
   final ScrollController _threadScroll = ScrollController();
+  final ScrollController _listScroll = ScrollController();
+
+  InboxRepository? _repo;
+  InboxRealtimeSource? _realtime;
+  String? _myUserId;
+  String? _myName;
+  bool get _real => _repo != null;
+  InboxApi get _api => _repo!.api;
+
+  String? _nextCursor;
+  bool _loadingMore = false;
+  bool _listError = false;
+  bool _stale = false;
+  bool _live = false;
+  bool _wasLive = false;
+  InboxOverviewCounts? _overview;
+  bool _threadLoading = false;
+  bool _threadError = false;
+  int _threadTotal = 0;
+  String? _olderCursor;
+  bool _loadingOlder = false;
+  List<InboxSavedReply> _savedReplies = const <InboxSavedReply>[];
+  StreamSubscription<InboxRealtimeEvent>? _eventSub;
+  StreamSubscription<bool>? _connectionSub;
+  Timer? _searchDebounce;
+  Timer? _typingStop;
+  bool _typingSent = false;
+  final Map<String, Timer> _typingExpiry = <String, Timer>{};
+  int _loadSeq = 0;
 
   InboxFolder _folder = InboxFolder.all;
   InboxChannel? _channel;
@@ -55,17 +111,66 @@ class _InboxPageState extends State<InboxPage> {
   @override
   void initState() {
     super.initState();
-    _conversations = List<InboxConversation>.of(
-      widget.seedConversations ?? InboxSeedData.conversations(),
-    );
-    for (final c in _conversations) {
-      _messages[c.id] = List<InboxMessage>.of(InboxSeedData.threadFor(c));
+    final getIt = GetIt.instance;
+    _repo =
+        widget.repository ??
+        (widget.seedConversations == null &&
+                getIt.isRegistered<InboxRepository>()
+            ? getIt<InboxRepository>()
+            : null);
+    _realtime =
+        widget.realtime ??
+        (_real && getIt.isRegistered<InboxRealtimeSource>()
+            ? getIt<InboxRealtimeSource>()
+            : null);
+    final sessionUser = getIt.isRegistered<AuthRepository>()
+        ? getIt<AuthRepository>().currentUser
+        : null;
+    _myUserId = widget.myUserId ?? sessionUser?.id;
+    _myName = widget.myName ?? sessionUser?.name;
+    _conversations = _real
+        ? <InboxConversation>[]
+        : List<InboxConversation>.of(
+            widget.seedConversations ?? InboxSeedData.conversations(),
+          );
+    if (!_real) {
+      for (final c in _conversations) {
+        _messages[c.id] = List<InboxMessage>.of(InboxSeedData.threadFor(c));
+      }
     }
     _threadScroll.addListener(() {
       final show = _threadScroll.hasClients && _threadScroll.offset > 300;
       if (show != _showJump && mounted) setState(() => _showJump = show);
     });
-    if (widget.loadingDuration == Duration.zero) {
+    _listScroll.addListener(() {
+      if (!_real || _loadingMore || _nextCursor == null) return;
+      if (_listScroll.hasClients && _listScroll.position.extentAfter < 400) {
+        unawaited(_loadList(more: true));
+      }
+    });
+    if (_real) {
+      _loading = true;
+      unawaited(_loadList());
+      unawaited(_loadOverview());
+      final realtime = _realtime;
+      if (realtime != null) {
+        _live = realtime.connected;
+        realtime.acquire();
+        _eventSub = realtime.events.listen(_onRealtimeEvent);
+        _connectionSub = realtime.connectionChanges.listen((connected) {
+          if (!mounted) return;
+          setState(() => _live = connected);
+          // Reconnect heal: one list + open-thread reload covers
+          // events missed while disconnected (never per message).
+          if (connected && _wasLive) {
+            unawaited(_loadList());
+            final open = _open;
+            if (open != null) unawaited(_loadThread(open));
+          }
+          if (connected) _wasLive = true;
+        });
+      }
+    } else if (widget.loadingDuration == Duration.zero) {
       _loading = false;
     } else {
       Timer(widget.loadingDuration, () {
@@ -76,9 +181,288 @@ class _InboxPageState extends State<InboxPage> {
 
   @override
   void dispose() {
+    _eventSub?.cancel();
+    _connectionSub?.cancel();
+    _realtime?.leaveConversation();
+    _realtime?.release();
+    _searchDebounce?.cancel();
+    _typingStop?.cancel();
+    for (final timer in _typingExpiry.values) {
+      timer.cancel();
+    }
     _composer.dispose();
     _threadScroll.dispose();
+    _listScroll.dispose();
     super.dispose();
+  }
+
+  // ---- Real data loading (Phase 2) --------------------------------------
+
+  Future<void> _loadOverview() async {
+    try {
+      final overview = await _repo!.overview();
+      if (mounted) setState(() => _overview = overview);
+    } catch (_) {
+      // Counts fall back to loaded rows; the list itself reports
+      // its own error state.
+    }
+  }
+
+  Future<void> _loadList({bool more = false}) async {
+    if (!_real) return;
+    final seq = more ? _loadSeq : ++_loadSeq;
+    if (more) {
+      if (_loadingMore || _nextCursor == null) return;
+      setState(() => _loadingMore = true);
+    } else {
+      setState(() {
+        _loading = _conversations.isEmpty;
+        _listError = false;
+      });
+    }
+    try {
+      final page = await _repo!.listPage(
+        folder: _folder,
+        channel: _channel,
+        search: _query,
+        cursor: more ? _nextCursor : null,
+      );
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _conversations = more
+            ? <InboxConversation>[..._conversations, ...page.rows]
+            : page.rows;
+        _nextCursor = page.nextCursor;
+        _loading = false;
+        _loadingMore = false;
+        _listError = false;
+        _stale = false;
+      });
+    } on OfflineException {
+      if (!mounted || seq != _loadSeq) return;
+      // Online-first: last-good rows stay, labelled stale.
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _stale = _conversations.isNotEmpty;
+        _listError = _conversations.isEmpty;
+      });
+    } catch (_) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _listError = _conversations.isEmpty;
+        _stale = _conversations.isNotEmpty;
+      });
+    }
+  }
+
+  void _reloadForFilter() {
+    if (!_real) return;
+    _nextCursor = null;
+    unawaited(_loadList());
+    unawaited(_loadOverview());
+  }
+
+  Future<void> _loadThread(InboxConversation c) async {
+    if (!_real) return;
+    setState(() {
+      _threadLoading = (_messages[c.id] ?? const <InboxMessage>[]).isEmpty;
+      _threadError = false;
+    });
+    try {
+      final page = await _repo!.thread(c.id);
+      if (!mounted || _openId != c.id) return;
+      setState(() {
+        // Keep optimistic rows the server has not echoed yet.
+        final pending = (_messages[c.id] ?? const <InboxMessage>[])
+            .where(
+              (m) =>
+                  m.status == InboxMessageStatus.sending &&
+                  !page.messages.any(
+                    (server) => server.clientMessageId == m.clientMessageId,
+                  ),
+            )
+            .toList(growable: false);
+        _messages[c.id] = <InboxMessage>[...page.messages, ...pending];
+        _threadTotal = page.messageCount;
+        _olderCursor = page.messages.isEmpty ? null : page.messages.first.id;
+        _threadLoading = false;
+        _stale = false;
+      });
+      _update(page.conversation.copyWith(unread: 0));
+    } on OfflineException {
+      if (!mounted || _openId != c.id) return;
+      setState(() {
+        _threadLoading = false;
+        _stale = true;
+        _threadError = (_messages[c.id] ?? const <InboxMessage>[]).isEmpty;
+      });
+    } catch (_) {
+      if (!mounted || _openId != c.id) return;
+      setState(() {
+        _threadLoading = false;
+        _threadError = (_messages[c.id] ?? const <InboxMessage>[]).isEmpty;
+      });
+    }
+  }
+
+  Future<void> _loadOlder(InboxConversation c) async {
+    if (!_real || _loadingOlder || _olderCursor == null) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final page = await _repo!.olderMessages(c.id, cursor: _olderCursor!);
+      if (!mounted || _openId != c.id) return;
+      setState(() {
+        final existing = _messages[c.id] ?? const <InboxMessage>[];
+        final known = existing.map((m) => m.id).toSet();
+        _messages[c.id] = <InboxMessage>[
+          ...page.messages.where((m) => !known.contains(m.id)),
+          ...existing,
+        ];
+        _olderCursor = page.nextCursor;
+        _loadingOlder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
+  }
+
+  Future<void> _loadSavedReplies(InboxConversation c) async {
+    if (!_real) return;
+    try {
+      final replies = await _repo!.savedReplies(c.channel);
+      if (mounted && _openId == c.id) {
+        setState(() => _savedReplies = replies);
+      }
+    } catch (_) {
+      // Saved replies are an accelerator; absence hides the list.
+    }
+  }
+
+  // ---- Realtime deltas ----------------------------------------------------
+
+  void _onRealtimeEvent(InboxRealtimeEvent event) {
+    if (!mounted) return;
+    final conversationId = event.conversationId;
+    switch (event.name) {
+      case 'inbox.message':
+        final message = event.message;
+        if (message == null || conversationId == null) return;
+        setState(() {
+          final thread = _messages[conversationId];
+          if (thread != null) {
+            _messages[conversationId] = applyMessageDelta(thread, message);
+          }
+          final next = applyListDelta(
+            _conversations,
+            conversationId: conversationId,
+            message: message,
+            threadOpen: _openId == conversationId,
+          );
+          if (next != null) _conversations = next;
+        });
+        if (!_conversations.any((c) => c.id == conversationId)) {
+          unawaited(_fetchSingleConversation(conversationId));
+        }
+        if (_openId == conversationId && message.fromCustomer) {
+          _realtime?.emitRead(conversationId);
+        }
+      case 'inbox.typing':
+        if (conversationId == null || event.actor == 'admin') return;
+        final typing = event.typing ?? true;
+        _setTyping(conversationId, typing);
+        _typingExpiry[conversationId]?.cancel();
+        if (typing) {
+          _typingExpiry[conversationId] = Timer(
+            const Duration(seconds: 4),
+            () => _setTyping(conversationId, false),
+          );
+        }
+      case 'inbox.read':
+        if (conversationId == null) return;
+        setState(() {
+          final thread = _messages[conversationId];
+          if (thread != null) {
+            _messages[conversationId] = applyReadWatermark(
+              thread,
+              event.readThrough,
+            );
+          }
+          _conversations = <InboxConversation>[
+            for (final c in _conversations)
+              c.id == conversationId
+                  ? c.copyWith(customerReadThroughAt: event.readThrough)
+                  : c,
+          ];
+        });
+      case 'inbox.reaction' || 'inbox.message-updated':
+        if (conversationId == null || event.messageId == null) return;
+        setState(() {
+          final thread = _messages[conversationId];
+          if (thread != null) {
+            _messages[conversationId] = applyMessagePatch(
+              thread,
+              messageId: event.messageId!,
+              reactions: event.reactions,
+              body: event.body,
+              deleted: event.deleted,
+            );
+          }
+        });
+      case 'inbox.updated':
+        if (conversationId == null) return;
+        if (event.message != null) {
+          _onRealtimeEvent(
+            InboxRealtimeEvent(
+              name: 'inbox.message',
+              conversationId: conversationId,
+              message: event.message,
+            ),
+          );
+        } else {
+          // Status/assignment patch without fields: refresh that
+          // one row only.
+          unawaited(_fetchSingleConversation(conversationId));
+        }
+      default:
+        // presence / viewer-request / viewer-evicted: no UI yet
+        // (viewer lock is a later phase; never faked).
+        return;
+    }
+  }
+
+  void _setTyping(String conversationId, bool typing) {
+    if (!mounted) return;
+    setState(() {
+      _conversations = <InboxConversation>[
+        for (final c in _conversations)
+          c.id == conversationId ? c.copyWith(typing: typing) : c,
+      ];
+    });
+  }
+
+  Future<void> _fetchSingleConversation(String id) async {
+    try {
+      final json = await _api.conversation(id);
+      if (!mounted) return;
+      final row = conversationFromJson(json);
+      setState(() {
+        final index = _conversations.indexWhere((c) => c.id == id);
+        if (index == -1) {
+          if (_channel == null || _channel == row.channel) {
+            _conversations = <InboxConversation>[row, ..._conversations];
+          }
+        } else {
+          _conversations = <InboxConversation>[
+            for (final c in _conversations) c.id == id ? row : c,
+          ];
+        }
+      });
+    } catch (_) {
+      // Next list reload heals it.
+    }
   }
 
   InboxConversation? get _open {
@@ -105,11 +489,46 @@ class _InboxPageState extends State<InboxPage> {
       _composer.text = _drafts[c.id] ?? '';
     });
     if (c.unread > 0) _update(c.copyWith(unread: 0));
+    if (_real) {
+      _realtime?.joinConversation(c.id);
+      _realtime?.emitRead(c.id);
+      unawaited(_loadThread(c));
+      unawaited(_loadSavedReplies(c));
+      if (c.unread > 0) {
+        unawaited(
+          _api
+              .updateConversation(c.id, const {'markRead': true})
+              .catchError((Object _) => <String, dynamic>{}),
+        );
+      }
+    }
   }
 
+  bool _isMine(InboxConversation c) => _real ? c.isMineId(_myUserId) : c.isMine;
+
   void _assignToMe(InboxConversation c) {
-    _update(c.copyWith(assigneeName: InboxMe.name));
-    _snack(context.strings.inboxAssigned);
+    if (!_real) {
+      _update(c.copyWith(assigneeName: InboxMe.name));
+      _snack(context.strings.inboxAssigned);
+      return;
+    }
+    final myId = _myUserId;
+    if (myId == null || myId.isEmpty) {
+      _snack(context.strings.inboxLoadFailed);
+      return;
+    }
+    final previous = c;
+    _update(c.copyWith(assigneeId: myId, assigneeName: _myName));
+    unawaited(() async {
+      try {
+        await _api.updateConversation(c.id, {'assignedToUserId': myId});
+        if (mounted) _snack(context.strings.inboxAssigned);
+      } catch (_) {
+        if (!mounted) return;
+        _update(previous);
+        _snack(context.strings.inboxLoadFailed);
+      }
+    }());
   }
 
   Future<bool> _confirmResolve(InboxConversation c) async {
@@ -132,14 +551,26 @@ class _InboxPageState extends State<InboxPage> {
       ),
     );
     if (ok == true && mounted) {
-      _update(c.copyWith(resolved: true, unread: 0));
+      _update(c.copyWith(resolved: true, unread: 0, status: 'RESOLVED'));
       if (_openId == c.id) {
         setState(() {
           _openId = null;
           _mobileThread = false;
         });
+        _realtime?.leaveConversation();
       }
-      _snack(strings.inboxResolved);
+      if (_real) {
+        try {
+          await _api.updateConversation(c.id, const {'status': 'RESOLVED'});
+        } catch (_) {
+          if (mounted) {
+            _update(c);
+            _snack(strings.inboxLoadFailed);
+          }
+          return false;
+        }
+      }
+      if (mounted) _snack(strings.inboxResolved);
     }
     return false; // Row removal is state-driven, never dismiss-driven.
   }
@@ -156,35 +587,144 @@ class _InboxPageState extends State<InboxPage> {
     final open = _open;
     final text = _composer.text.trim();
     if (open == null || text.isEmpty) return;
-    final message = InboxMessage(
-      id: 'local-${_sendSeq++}',
+    final replyTo = _replyTo;
+    if (!_real) {
+      final message = InboxMessage(
+        id: 'local-${_sendSeq++}',
+        conversationId: open.id,
+        body: text,
+        fromCustomer: false,
+        timeLabel: 'now',
+        status: InboxMessageStatus.sending,
+        quote: replyTo?.body,
+      );
+      setState(() {
+        _messages[open.id] = <InboxMessage>[...?_messages[open.id], message];
+        _composer.clear();
+        _drafts.remove(open.id);
+        _replyTo = null;
+      });
+      _update(open.copyWith(preview: text, waitingMinutes: 0));
+      Timer(const Duration(milliseconds: 450), () {
+        if (!mounted) return;
+        setState(() {
+          _messages[open.id] = <InboxMessage>[
+            for (final m in _messages[open.id] ?? const <InboxMessage>[])
+              m.id == message.id
+                  ? m.copyWith(status: InboxMessageStatus.seen)
+                  : m,
+          ];
+        });
+      });
+      return;
+    }
+    // Real send: optimistic bubble in the same frame, socket ack
+    // first, HTTP fallback with the SAME idempotency key.
+    final clientMessageId =
+        'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
+    final optimistic = InboxMessage(
+      id: 'optimistic:$clientMessageId',
       conversationId: open.id,
       body: text,
       fromCustomer: false,
-      timeLabel: 'now',
+      timeLabel: formatMessageTime(DateTime.now()),
+      createdAt: DateTime.now().toUtc(),
       status: InboxMessageStatus.sending,
-      quote: _replyTo?.body,
+      quote: replyTo?.body,
+      replyToMessageId: replyTo?.id,
+      clientMessageId: clientMessageId,
     );
     setState(() {
-      _messages[open.id] = <InboxMessage>[...?_messages[open.id], message];
+      _messages[open.id] = <InboxMessage>[...?_messages[open.id], optimistic];
       _composer.clear();
       _drafts.remove(open.id);
       _replyTo = null;
     });
     _update(open.copyWith(preview: text, waitingMinutes: 0));
-    // Phase 1 optimistic ack; Phase 2 = socket ack / HTTP fallback
-    // with the same idempotency key.
-    Timer(const Duration(milliseconds: 450), () {
+    _stopTyping();
+    unawaited(_deliver(optimistic));
+  }
+
+  Future<void> _deliver(InboxMessage optimistic) async {
+    final conversationId = optimistic.conversationId;
+    void settle(InboxMessage next) {
       if (!mounted) return;
       setState(() {
-        _messages[open.id] = <InboxMessage>[
-          for (final m in _messages[open.id] ?? const <InboxMessage>[])
-            m.id == message.id
-                ? m.copyWith(status: InboxMessageStatus.seen)
-                : m,
-        ];
+        final thread = _messages[conversationId];
+        if (thread != null) {
+          _messages[conversationId] = applyMessageDelta(thread, next);
+        }
       });
+    }
+
+    try {
+      final viaSocket = await _realtime?.sendMessage(
+        conversationId: conversationId,
+        body: optimistic.body,
+        internalNote: optimistic.isNote,
+        clientMessageId: optimistic.clientMessageId!,
+        replyToMessageId: optimistic.replyToMessageId,
+      );
+      if (viaSocket != null) {
+        settle(viaSocket);
+        return;
+      }
+      final json = await _api.sendMessageHttp(
+        conversationId: conversationId,
+        body: optimistic.body,
+        internalNote: optimistic.isNote,
+        clientMessageId: optimistic.clientMessageId!,
+        replyToMessageId: optimistic.replyToMessageId,
+      );
+      settle(messageFromJson(json));
+    } catch (_) {
+      // Failed bubble stays with its idempotency key; tap retries
+      // the same key, so a retry can never double-send.
+      settle(optimistic.copyWith(status: InboxMessageStatus.failed));
+      if (mounted) _snack(context.strings.inboxSendFailed);
+    }
+  }
+
+  void _retrySend(InboxMessage failed) {
+    setState(() {
+      final thread = _messages[failed.conversationId];
+      if (thread != null) {
+        _messages[failed.conversationId] = applyMessageDelta(
+          thread,
+          failed.copyWith(status: InboxMessageStatus.sending),
+        );
+      }
     });
+    unawaited(_deliver(failed));
+  }
+
+  void _onComposerChanged(String value) {
+    final open = _open;
+    if (open != null) _drafts[open.id] = value;
+    setState(() {});
+    if (!_real || open == null) return;
+    if (value.trim().isEmpty) {
+      _stopTyping();
+      return;
+    }
+    if (!_typingSent) {
+      _typingSent = true;
+      _realtime?.emitTyping(true);
+      unawaited(_api.typing(open.id, true).catchError((Object _) {}));
+    }
+    _typingStop?.cancel();
+    _typingStop = Timer(const Duration(seconds: 2), _stopTyping);
+  }
+
+  void _stopTyping() {
+    _typingStop?.cancel();
+    if (!_typingSent) return;
+    _typingSent = false;
+    _realtime?.emitTyping(false);
+    final open = _open;
+    if (_real && open != null) {
+      unawaited(_api.typing(open.id, false).catchError((Object _) {}));
+    }
   }
 
   @override
@@ -225,21 +765,49 @@ class _InboxPageState extends State<InboxPage> {
   Widget _list({required bool mobile}) {
     final strings = context.strings;
     final theme = Theme.of(context);
-    final rows = InboxFilter.apply(
-      _conversations,
-      folder: _folder,
-      channel: _channel,
-      query: _query,
-    );
+    // Real mode: the server already filtered (queue/channel/search
+    // query params). Seed mode filters locally.
+    final rows = _real
+        ? _conversations
+              .where((c) => !c.resolved || _folder == InboxFolder.all)
+              .toList(growable: false)
+        : InboxFilter.apply(
+            _conversations,
+            folder: _folder,
+            channel: _channel,
+            query: _query,
+          );
     return Scaffold(
       appBar: AppBar(
         title: Text(strings.inboxTitle),
         actions: <Widget>[
-          IconButton(
-            tooltip: strings.inboxSeedNotice,
-            icon: const Icon(Icons.info_outline),
-            onPressed: () => _snack(strings.inboxSeedNotice),
-          ),
+          if (_real)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.circle,
+                    size: 9,
+                    color: _live
+                        ? Colors.green.shade600
+                        : theme.colorScheme.error,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    _live ? strings.inboxLive : strings.inboxOffline,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            )
+          else
+            IconButton(
+              tooltip: strings.inboxSeedNotice,
+              icon: const Icon(Icons.info_outline),
+              onPressed: () => _snack(strings.inboxSeedNotice),
+            ),
         ],
       ),
       body: Column(
@@ -247,7 +815,16 @@ class _InboxPageState extends State<InboxPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             child: TextField(
-              onChanged: (value) => setState(() => _query = value),
+              onChanged: (value) {
+                setState(() => _query = value);
+                if (_real) {
+                  _searchDebounce?.cancel();
+                  _searchDebounce = Timer(
+                    const Duration(milliseconds: 350),
+                    _reloadForFilter,
+                  );
+                }
+              },
               decoration: InputDecoration(
                 hintText: strings.inboxSearchHint,
                 prefixIcon: const Icon(Icons.search),
@@ -260,10 +837,48 @@ class _InboxPageState extends State<InboxPage> {
           ),
           _folderChips(strings),
           _channelChips(strings),
+          if (_stale)
+            Material(
+              color: theme.colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(Icons.cloud_off_outlined, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(strings.inboxOfflineStale)),
+                    TextButton(
+                      onPressed: _reloadForFilter,
+                      child: Text(strings.inboxRetry),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_selected.isNotEmpty) _bulkBar(strings),
           Expanded(
             child: _loading
                 ? const _InboxSkeleton()
+                : _listError
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          strings.inboxLoadFailed,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                        const SizedBox(height: 10),
+                        FilledButton(
+                          onPressed: _reloadForFilter,
+                          child: Text(strings.inboxRetry),
+                        ),
+                      ],
+                    ),
+                  )
                 : rows.isEmpty
                 ? Center(
                     child: Text(
@@ -271,13 +886,32 @@ class _InboxPageState extends State<InboxPage> {
                       style: theme.textTheme.bodyMedium,
                     ),
                   )
-                : ListView.builder(
-                    // Fixed row height = virtualisation without
-                    // measuring; the Telegram-smooth shape.
-                    itemExtent: 72,
-                    itemCount: rows.length,
-                    itemBuilder: (context, index) =>
-                        _row(rows[index], mobile: mobile),
+                : RefreshIndicator(
+                    onRefresh: () async {
+                      if (_real) {
+                        await _loadList();
+                        await _loadOverview();
+                      }
+                    },
+                    child: ListView.builder(
+                      controller: _listScroll,
+                      // Fixed row height = virtualisation without
+                      // measuring; the Telegram-smooth shape.
+                      itemExtent: 72,
+                      itemCount: rows.length + (_loadingMore ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index >= rows.length) {
+                          return const Center(
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          );
+                        }
+                        return _row(rows[index], mobile: mobile);
+                      },
+                    ),
                   ),
           ),
         ],
@@ -305,10 +939,13 @@ class _InboxPageState extends State<InboxPage> {
               child: ChoiceChip(
                 label: Text(
                   '${labels[folder]} '
-                  '${strings.numText(InboxFilter.count(_conversations, folder: folder, channel: _channel))}',
+                  '${strings.numText(_real ? (_overview?.countFor(folder) ?? (_folder == folder ? _conversations.length : 0)) : InboxFilter.count(_conversations, folder: folder, channel: _channel))}',
                 ),
                 selected: _folder == folder,
-                onSelected: (_) => setState(() => _folder = folder),
+                onSelected: (_) {
+                  setState(() => _folder = folder);
+                  _reloadForFilter();
+                },
               ),
             ),
         ],
@@ -328,7 +965,10 @@ class _InboxPageState extends State<InboxPage> {
             child: ChoiceChip(
               label: Text(strings.inboxFolderAll),
               selected: _channel == null,
-              onSelected: (_) => setState(() => _channel = null),
+              onSelected: (_) {
+                setState(() => _channel = null);
+                _reloadForFilter();
+              },
             ),
           ),
           for (final channel in InboxChannel.values)
@@ -338,8 +978,10 @@ class _InboxPageState extends State<InboxPage> {
                 avatar: Icon(_channelIcon(channel), size: 16),
                 label: Text(_channelLabel(channel)),
                 selected: _channel == channel,
-                onSelected: (selected) =>
-                    setState(() => _channel = selected ? channel : null),
+                onSelected: (selected) {
+                  setState(() => _channel = selected ? channel : null);
+                  _reloadForFilter();
+                },
               ),
             ),
         ],
@@ -362,37 +1004,134 @@ class _InboxPageState extends State<InboxPage> {
           TextButton.icon(
             icon: const Icon(Icons.person_add_alt_outlined),
             label: Text(strings.inboxBulkAssign),
-            onPressed: () {
-              setState(() {
-                _conversations = <InboxConversation>[
-                  for (final c in _conversations)
-                    _selected.contains(c.id)
-                        ? c.copyWith(assigneeName: InboxMe.name)
-                        : c,
-                ];
-                _selected.clear();
-              });
-              _snack(strings.inboxAssigned);
-            },
+            onPressed: () => unawaited(_bulkAssign()),
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.check_circle_outline),
+            label: Text(strings.inboxResolve),
+            onPressed: () => unawaited(_bulkResolve()),
           ),
           TextButton.icon(
             icon: const Icon(Icons.label_outline),
             label: Text(strings.inboxBulkTag),
-            onPressed: () {
-              setState(() {
-                _conversations = <InboxConversation>[
-                  for (final c in _conversations)
-                    _selected.contains(c.id) && !c.tags.contains('Follow-up')
-                        ? c.copyWith(tags: <String>[...c.tags, 'Follow-up'])
-                        : c,
-                ];
-                _selected.clear();
-              });
-            },
+            onPressed: () => unawaited(_bulkTag()),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _bulkAssign() async {
+    final ids = _selected.toList(growable: false);
+    if (!_real) {
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            _selected.contains(c.id)
+                ? c.copyWith(assigneeName: InboxMe.name)
+                : c,
+        ];
+        _selected.clear();
+      });
+      _snack(context.strings.inboxAssigned);
+      return;
+    }
+    final myId = _myUserId;
+    if (myId == null || myId.isEmpty) {
+      _snack(context.strings.inboxLoadFailed);
+      return;
+    }
+    try {
+      await _api.bulkConversations(
+        ids: ids,
+        action: 'assign',
+        assignedToUserId: myId,
+        includeAssignee: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            ids.contains(c.id)
+                ? c.copyWith(assigneeId: myId, assigneeName: _myName)
+                : c,
+        ];
+        _selected.clear();
+      });
+      _snack(context.strings.inboxAssigned);
+    } catch (_) {
+      if (mounted) _snack(context.strings.inboxLoadFailed);
+    }
+  }
+
+  Future<void> _bulkResolve() async {
+    final ids = _selected.toList(growable: false);
+    if (!_real) {
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            _selected.contains(c.id)
+                ? c.copyWith(resolved: true, unread: 0)
+                : c,
+        ];
+        _selected.clear();
+      });
+      return;
+    }
+    try {
+      await _api.bulkConversations(
+        ids: ids,
+        action: 'status',
+        status: 'RESOLVED',
+      );
+      if (!mounted) return;
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            if (!ids.contains(c.id)) c,
+        ];
+        _selected.clear();
+      });
+      _snack(context.strings.inboxResolved);
+      unawaited(_loadOverview());
+    } catch (_) {
+      if (mounted) _snack(context.strings.inboxLoadFailed);
+    }
+  }
+
+  Future<void> _bulkTag() async {
+    final ids = _selected.toList(growable: false);
+    if (!_real) {
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            _selected.contains(c.id) && !c.tags.contains('Follow-up')
+                ? c.copyWith(tags: <String>[...c.tags, 'Follow-up'])
+                : c,
+        ];
+        _selected.clear();
+      });
+      return;
+    }
+    // No bulk-tag route exists; tag each conversation via the real
+    // per-conversation route.
+    try {
+      for (final id in ids) {
+        await _api.addTag(id, 'Follow-up');
+      }
+      if (!mounted) return;
+      setState(() {
+        _conversations = <InboxConversation>[
+          for (final c in _conversations)
+            ids.contains(c.id) && !c.tags.contains('Follow-up')
+                ? c.copyWith(tags: <String>[...c.tags, 'Follow-up'])
+                : c,
+        ];
+        _selected.clear();
+      });
+    } catch (_) {
+      if (mounted) _snack(context.strings.inboxLoadFailed);
+    }
   }
 
   Widget _row(InboxConversation c, {required bool mobile}) {
@@ -510,15 +1249,23 @@ class _InboxPageState extends State<InboxPage> {
                                 ),
                               ),
                             ),
-                            if (c.assigneeName != null)
+                            if (c.assigneeName != null || c.assigneeId != null)
                               Tooltip(
-                                message: c.assigneeName!,
+                                message:
+                                    c.assigneeName ??
+                                    (_isMine(c)
+                                        ? (_myName ?? strings.inboxFolderMine)
+                                        : strings.inboxAssignee),
                                 child: CircleAvatar(
                                   radius: 10,
-                                  child: Text(
-                                    c.assigneeName![0],
-                                    style: const TextStyle(fontSize: 10),
-                                  ),
+                                  child:
+                                      (c.assigneeName ?? _myName) != null &&
+                                          (_isMine(c) || c.assigneeName != null)
+                                      ? Text(
+                                          (c.assigneeName ?? _myName)![0],
+                                          style: const TextStyle(fontSize: 10),
+                                        )
+                                      : const Icon(Icons.person, size: 12),
                                 ),
                               ),
                             if (c.unread > 0) ...<Widget>[
@@ -615,7 +1362,11 @@ class _InboxPageState extends State<InboxPage> {
         leading: mobile
             ? IconButton(
                 icon: const Icon(Icons.arrow_back),
-                onPressed: () => setState(() => _mobileThread = false),
+                onPressed: () {
+                  setState(() => _mobileThread = false);
+                  _realtime?.leaveConversation();
+                  _stopTyping();
+                },
               )
             : null,
         title: Row(
@@ -674,41 +1425,87 @@ class _InboxPageState extends State<InboxPage> {
         children: <Widget>[
           Column(
             children: <Widget>[
-              Expanded(
-                child: ListView.builder(
-                  controller: _threadScroll,
-                  reverse: true,
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                  itemCount: reversed.length + 1,
-                  itemBuilder: (context, index) {
-                    if (index == reversed.length) {
-                      return Center(
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            strings.inboxToday,
-                            style: theme.textTheme.bodySmall,
-                          ),
+              if (_real && _threadError)
+                Material(
+                  color: theme.colorScheme.errorContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(child: Text(strings.inboxLoadFailed)),
+                        TextButton(
+                          onPressed: () => unawaited(_loadThread(c)),
+                          child: Text(strings.inboxRetry),
                         ),
-                      );
-                    }
-                    final message = reversed[index];
-                    final originalIndex = messages.length - 1 - index;
-                    final grouped =
-                        originalIndex > 0 &&
-                        messages[originalIndex - 1].fromCustomer ==
-                            message.fromCustomer;
-                    return _bubble(message, grouped: grouped);
-                  },
+                      ],
+                    ),
+                  ),
                 ),
+              Expanded(
+                child: _threadLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : ListView.builder(
+                        controller: _threadScroll,
+                        reverse: true,
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                        itemCount:
+                            reversed.length +
+                            1 +
+                            (_real &&
+                                    _olderCursor != null &&
+                                    _threadTotal > messages.length
+                                ? 1
+                                : 0),
+                        itemBuilder: (context, index) {
+                          final hasOlder =
+                              _real &&
+                              _olderCursor != null &&
+                              _threadTotal > messages.length;
+                          if (hasOlder && index == reversed.length + 1) {
+                            return Center(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: OutlinedButton(
+                                  onPressed: _loadingOlder
+                                      ? null
+                                      : () => unawaited(_loadOlder(c)),
+                                  child: Text(strings.inboxLoadOlder),
+                                ),
+                              ),
+                            );
+                          }
+                          if (index == reversed.length) {
+                            return Center(
+                              child: Container(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  strings.inboxToday,
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ),
+                            );
+                          }
+                          final message = reversed[index];
+                          final originalIndex = messages.length - 1 - index;
+                          final grouped =
+                              originalIndex > 0 &&
+                              messages[originalIndex - 1].fromCustomer ==
+                                  message.fromCustomer;
+                          return _bubble(message, grouped: grouped);
+                        },
+                      ),
               ),
               if (c.typing)
                 Padding(
@@ -770,122 +1567,225 @@ class _InboxPageState extends State<InboxPage> {
           child: Icon(Icons.reply_outlined),
         ),
       ),
-      child: Align(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-          ),
-          margin: EdgeInsets.only(top: grouped ? 2 : 10, bottom: 2),
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-          decoration: BoxDecoration(
-            color: bubbleColor,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(16),
-              topRight: const Radius.circular(16),
-              bottomLeft: Radius.circular(mine ? 16 : 4),
-              bottomRight: Radius.circular(mine ? 4 : 16),
+      child: GestureDetector(
+        onTap: m.status == InboxMessageStatus.failed && _real
+            ? () => _retrySend(m)
+            : null,
+        onLongPress: _real && !m.deleted ? () => unawaited(_reactTo(m)) : null,
+        child: Align(
+          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.78,
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (m.quote != null)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-                  decoration: BoxDecoration(
-                    color: textColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
+            margin: EdgeInsets.only(top: grouped ? 2 : 10, bottom: 2),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            decoration: BoxDecoration(
+              color: bubbleColor,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(16),
+                topRight: const Radius.circular(16),
+                bottomLeft: Radius.circular(mine ? 16 : 4),
+                bottomRight: Radius.circular(mine ? 4 : 16),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (m.quote != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                    decoration: BoxDecoration(
+                      color: textColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      m.quote!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: textColor,
+                      ),
+                    ),
                   ),
-                  child: Text(
-                    m.quote!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
+                if (m.isNote)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      strings.inboxInternalNote,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: textColor.withValues(alpha: 0.8),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                if (m.deleted)
+                  Text(
+                    strings.inboxDeletedMessage,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: textColor.withValues(alpha: 0.7),
+                      fontStyle: FontStyle.italic,
+                    ),
+                  )
+                else if (m.isImage && m.attachmentUrl != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.network(
+                      m.attachmentUrl!,
+                      width: 220,
+                      height: 150,
+                      fit: BoxFit.cover,
+                      // Decode at display size, never full resolution.
+                      cacheWidth: 440,
+                      errorBuilder: (context, error, stackTrace) => Container(
+                        width: 220,
+                        height: 150,
+                        color: textColor.withValues(alpha: 0.12),
+                        child: Icon(
+                          Icons.broken_image_outlined,
+                          color: textColor,
+                        ),
+                      ),
+                    ),
+                  )
+                else if (m.isImage)
+                  Container(
+                    width: 220,
+                    height: 150,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: <Color>[
+                          theme.colorScheme.primary.withValues(alpha: 0.55),
+                          theme.colorScheme.tertiary.withValues(alpha: 0.55),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        const Icon(Icons.image_outlined, color: Colors.white),
+                        Text(
+                          strings.inboxPhoto,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (m.isVoice)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.play_arrow, color: textColor),
+                      const SizedBox(width: 6),
+                      _waveform(textColor),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${strings.numText(m.voiceSeconds)}s',
+                        style: TextStyle(color: textColor),
+                      ),
+                    ],
+                  )
+                else
+                  Text(
+                    m.body,
+                    style: theme.textTheme.bodyLarge?.copyWith(
                       color: textColor,
                     ),
                   ),
-                ),
-              if (m.isImage)
-                Container(
-                  width: 220,
-                  height: 150,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: <Color>[
-                        theme.colorScheme.primary.withValues(alpha: 0.55),
-                        theme.colorScheme.tertiary.withValues(alpha: 0.55),
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      const Icon(Icons.image_outlined, color: Colors.white),
-                      Text(
-                        strings.inboxPhoto,
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                    ],
-                  ),
-                )
-              else if (m.isVoice)
+                const SizedBox(height: 2),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Icon(Icons.play_arrow, color: textColor),
-                    const SizedBox(width: 6),
-                    _waveform(textColor),
-                    const SizedBox(width: 8),
+                    for (final reaction in m.reactions)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Text(reaction),
+                      ),
                     Text(
-                      '${strings.numText(m.voiceSeconds)}s',
-                      style: TextStyle(color: textColor),
+                      m.timeLabel,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: textColor.withValues(alpha: 0.75),
+                        fontSize: 11,
+                      ),
                     ),
+                    if (mine && !m.isNote) ...<Widget>[
+                      const SizedBox(width: 4),
+                      Icon(
+                        m.status == InboxMessageStatus.sending
+                            ? Icons.schedule
+                            : m.status == InboxMessageStatus.failed
+                            ? Icons.error_outline
+                            : Icons.done_all,
+                        size: 14,
+                        color: m.status == InboxMessageStatus.seen
+                            ? Colors.lightBlueAccent
+                            : m.status == InboxMessageStatus.failed
+                            ? theme.colorScheme.error
+                            : textColor.withValues(alpha: 0.75),
+                      ),
+                    ],
                   ],
-                )
-              else
-                Text(
-                  m.body,
-                  style: theme.textTheme.bodyLarge?.copyWith(color: textColor),
                 ),
-              const SizedBox(height: 2),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  for (final reaction in m.reactions)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: Text(reaction),
-                    ),
-                  Text(
-                    m.timeLabel,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: textColor.withValues(alpha: 0.75),
-                      fontSize: 11,
-                    ),
-                  ),
-                  if (mine) ...<Widget>[
-                    const SizedBox(width: 4),
-                    Icon(
-                      m.status == InboxMessageStatus.sending
-                          ? Icons.schedule
-                          : Icons.done_all,
-                      size: 14,
-                      color: m.status == InboxMessageStatus.seen
-                          ? Colors.lightBlueAccent
-                          : textColor.withValues(alpha: 0.75),
-                    ),
-                  ],
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _reactTo(InboxMessage m) async {
+    const emojis = <String>['❤️', '👍', '😂', '😮', '😢', '🙏'];
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: <Widget>[
+            for (final emoji in emojis)
+              IconButton(
+                icon: Text(emoji, style: const TextStyle(fontSize: 24)),
+                onPressed: () => Navigator.of(sheetContext).pop(emoji),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final open = _open;
+    if (open == null) return;
+    // Toggle: same emoji again removes (empty emoji route truth).
+    final emoji = m.reactions.contains(picked) ? '' : picked;
+    try {
+      final json = await _api.react(
+        conversationId: open.id,
+        messageId: m.id,
+        emoji: emoji,
+      );
+      if (!mounted) return;
+      final reactionsRaw = json['reactions'];
+      setState(() {
+        final thread = _messages[open.id];
+        if (thread != null) {
+          _messages[open.id] = applyMessagePatch(
+            thread,
+            messageId: m.id,
+            reactions: reactionsRaw is List
+                ? <String>[
+                    for (final entry in reactionsRaw)
+                      if (entry is Map && entry['emoji'] is String)
+                        entry['emoji'] as String,
+                  ]
+                : (emoji.isEmpty ? const <String>[] : <String>[emoji]),
+          );
+        }
+      });
+    } catch (_) {
+      if (mounted) _snack(context.strings.inboxLoadFailed);
+    }
   }
 
   Widget _waveform(Color color) {
@@ -910,8 +1810,11 @@ class _InboxPageState extends State<InboxPage> {
   Widget _composerBar(InboxConversation c, AppStrings strings) {
     final theme = Theme.of(context);
     final text = _composer.text;
+    final savedSource = _real
+        ? _savedReplies.map((r) => r.body).toList(growable: false)
+        : InboxSeedData.savedReplies;
     final saved = text.startsWith('/')
-        ? InboxSeedData.savedReplies
+        ? savedSource
               .where(
                 (r) => r.toLowerCase().contains(
                   text.substring(1).trim().toLowerCase(),
@@ -983,20 +1886,21 @@ class _InboxPageState extends State<InboxPage> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
-                IconButton(
-                  tooltip: strings.inboxAttach,
-                  icon: const Icon(Icons.add_circle_outline),
-                  onPressed: () => _attachSheet(c, strings),
-                ),
+                // Attach (upload/catalog/order) has no Phase 2
+                // wiring yet — hidden in real mode, never a fake
+                // button. Saved replies stay on '/'.
+                if (!_real)
+                  IconButton(
+                    tooltip: strings.inboxAttach,
+                    icon: const Icon(Icons.add_circle_outline),
+                    onPressed: () => _attachSheet(c, strings),
+                  ),
                 Expanded(
                   child: TextField(
                     controller: _composer,
                     minLines: 1,
                     maxLines: 5,
-                    onChanged: (value) {
-                      _drafts[c.id] = value;
-                      setState(() {});
-                    },
+                    onChanged: _onComposerChanged,
                     decoration: InputDecoration(
                       hintText: strings.inboxComposerHint,
                       isDense: true,
@@ -1014,7 +1918,11 @@ class _InboxPageState extends State<InboxPage> {
                           key: const ValueKey<String>('mic'),
                           tooltip: strings.inboxVoiceMessage,
                           icon: const Icon(Icons.mic_none_outlined),
-                          onPressed: () => _snack(strings.inboxVoiceMessage),
+                          // Voice recording is not wired yet; in real
+                          // mode the button is disabled, not fake.
+                          onPressed: _real
+                              ? null
+                              : () => _snack(strings.inboxVoiceMessage),
                         )
                       : IconButton.filled(
                           key: const ValueKey<String>('send'),
@@ -1096,29 +2004,46 @@ class _InboxPageState extends State<InboxPage> {
               ),
             ),
           ),
-          const SizedBox(height: 18),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _stat(
-                  strings.inboxOrders,
-                  strings.numText(fresh.orderCount),
+          // customerSummary is null in Rust (not yet ported):
+          // order stats stay hidden in real mode, never faked.
+          if (!_real) ...<Widget>[
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _stat(
+                    strings.inboxOrders,
+                    strings.numText(fresh.orderCount),
+                  ),
                 ),
-              ),
-              Expanded(child: _stat(strings.inboxTotalSpent, fresh.totalSpent)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          _stat(strings.inboxLastOrder, fresh.lastOrderLabel),
+                Expanded(
+                  child: _stat(strings.inboxTotalSpent, fresh.totalSpent),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _stat(strings.inboxLastOrder, fresh.lastOrderLabel),
+          ],
+          if (fresh.accountName.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 18),
+            _stat(_channelLabel(fresh.channel), fresh.accountName),
+          ],
           const SizedBox(height: 18),
           Text(strings.inboxAssignee, style: theme.textTheme.labelLarge),
           const SizedBox(height: 6),
           Row(
             children: <Widget>[
               Expanded(
-                child: Text(fresh.assigneeName ?? strings.inboxUnassignedLabel),
+                child: Text(
+                  fresh.assigneeName ??
+                      (fresh.assigneeId == null
+                          ? strings.inboxUnassignedLabel
+                          : _isMine(fresh)
+                          ? (_myName ?? strings.inboxFolderMine)
+                          : strings.inboxAssignee),
+                ),
               ),
-              if (!fresh.isMine)
+              if (!_isMine(fresh))
                 OutlinedButton(
                   onPressed: () => _assignToMe(fresh),
                   child: Text(strings.inboxAssignToMe),
@@ -1134,25 +2059,20 @@ class _InboxPageState extends State<InboxPage> {
               for (final tag in fresh.tags) Chip(label: Text(tag)),
               ActionChip(
                 avatar: const Icon(Icons.add, size: 16),
-                label: Text(strings.inboxBulkTag),
-                onPressed: () {
-                  if (!fresh.tags.contains('Follow-up')) {
-                    _update(
-                      fresh.copyWith(
-                        tags: <String>[...fresh.tags, 'Follow-up'],
-                      ),
-                    );
-                  }
-                },
+                label: Text(strings.inboxAddTag),
+                onPressed: () => unawaited(_addTagFlow(fresh)),
               ),
             ],
           ),
           const SizedBox(height: 18),
-          Text(strings.inboxNote, style: theme.textTheme.labelLarge),
+          Text(
+            _real ? strings.inboxInternalNote : strings.inboxNote,
+            style: theme.textTheme.labelLarge,
+          ),
           const SizedBox(height: 6),
           TextFormField(
             key: ValueKey<String>('note-${fresh.id}'),
-            initialValue: fresh.note,
+            initialValue: _real ? '' : fresh.note,
             minLines: 2,
             maxLines: 4,
             decoration: InputDecoration(
@@ -1161,17 +2081,91 @@ class _InboxPageState extends State<InboxPage> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            onFieldSubmitted: (value) => _update(fresh.copyWith(note: value)),
+            onFieldSubmitted: (value) {
+              if (value.trim().isEmpty) return;
+              if (!_real) {
+                _update(fresh.copyWith(note: value));
+                return;
+              }
+              // Real note = INTERNAL_NOTE message (the only note
+              // route that exists); it never reaches the customer.
+              final clientMessageId =
+                  'app-note-${DateTime.now().microsecondsSinceEpoch}';
+              final note = InboxMessage(
+                id: 'optimistic:$clientMessageId',
+                conversationId: fresh.id,
+                body: value.trim(),
+                fromCustomer: false,
+                isNote: true,
+                timeLabel: formatMessageTime(DateTime.now()),
+                createdAt: DateTime.now().toUtc(),
+                status: InboxMessageStatus.sending,
+                clientMessageId: clientMessageId,
+              );
+              setState(() {
+                _messages[fresh.id] = <InboxMessage>[
+                  ...?_messages[fresh.id],
+                  note,
+                ];
+              });
+              unawaited(_deliver(note));
+            },
           ),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            icon: const Icon(Icons.receipt_long_outlined),
-            label: Text(strings.inboxCreateOrder),
-            onPressed: () => _snack(strings.inboxCreateOrder),
+          if (!_real) ...<Widget>[
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              icon: const Icon(Icons.receipt_long_outlined),
+              label: Text(strings.inboxCreateOrder),
+              onPressed: () => _snack(strings.inboxCreateOrder),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addTagFlow(InboxConversation c) async {
+    final strings = context.strings;
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(strings.inboxAddTag),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(hintText: strings.inboxTags),
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: Text(strings.inboxAddTag),
           ),
         ],
       ),
     );
+    controller.dispose();
+    final tag = name?.trim() ?? '';
+    if (tag.isEmpty || c.tags.contains(tag) || !mounted) return;
+    if (_real) {
+      try {
+        await _api.addTag(c.id, tag);
+      } catch (_) {
+        if (mounted) _snack(strings.inboxLoadFailed);
+        return;
+      }
+    }
+    if (!mounted) return;
+    final fresh = _conversations.firstWhere(
+      (item) => item.id == c.id,
+      orElse: () => c,
+    );
+    _update(fresh.copyWith(tags: <String>[...fresh.tags, tag]));
   }
 
   Widget _stat(String label, String value) {

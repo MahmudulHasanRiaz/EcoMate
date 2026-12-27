@@ -726,6 +726,27 @@ class BnStrings extends AppStrings {
   @override
   String get inboxSeedNotice => 'প্রিভিউ ডেটা — পরের ধাপে স্টেজিং কানেকশন';
   @override
+  @override
+  String get inboxRetry => 'আবার চেষ্টা করুন';
+  @override
+  String get inboxLoadOlder => 'আগের মেসেজ দেখুন';
+  @override
+  String get inboxOfflineStale => 'অফলাইন — শেষ লোড করা চ্যাট দেখাচ্ছে';
+  @override
+  String get inboxLoadFailed => 'লোড হয়নি। কানেকশন দেখুন।';
+  @override
+  String get inboxSendFailed => 'পাঠানো যায়নি — আবার পাঠাতে ট্যাপ করুন';
+  @override
+  String get inboxLive => 'লাইভ';
+  @override
+  String get inboxOffline => 'অফলাইন';
+  @override
+  String get inboxInternalNote => 'ইন্টারনাল নোট';
+  @override
+  String get inboxDeletedMessage => 'মেসেজ মুছে ফেলা হয়েছে';
+  @override
+  String get inboxAddTag => 'ট্যাগ যোগ করুন';
+  @override
   String inboxWaitingMinutes(int minutes) =>
       '${numText(minutes)} মিনিট অপেক্ষায়';
   @override

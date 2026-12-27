@@ -1,19 +1,22 @@
-/// EcoMate Inbox domain models (Phase 1 UI shell).
+/// EcoMate Inbox domain models.
 ///
-/// Phase 2 swaps [InboxSeedData] for the staging API/WS contract
-/// (Rust `rust/crates/ecomate-api/src/inbox/mod.rs`:
+/// Phase 2 wires the staging API/WS contract (Rust
+/// `rust/crates/ecomate-api/src/inbox/mod.rs`:
 /// `/api/inbox/conversations`, `.../{id}/messages`,
 /// `/api/inbox/realtime-ticket`, Socket.IO namespace `/inbox`,
 /// events `inbox.message|updated|typing|presence|read|reaction|
-/// message-updated`). Models stay UI-shaped; DTO mapping lives in
-/// the Phase 2 repository, never in widgets.
+/// message-updated|viewer-request|viewer-evicted`). Models stay
+/// UI-shaped; DTO mapping lives in `inbox_repository.dart`, never
+/// in widgets. Seed data remains test-only.
 library;
 
 /// The five Unified Inbox channels (Boss, 2026-12-04). Feature keys
 /// in the Rust catalogue: `inbox_facebook`, `inbox_instagram`,
 /// `inbox_whatsapp`, `inbox_tiktok`, `inbox_website_chat`, all
 /// depending on `admin_unified_inbox`.
-/// Signed-in staff member (seed identity; Phase 2 = session user).
+/// Signed-in staff identity. Phase 2: the real session user id
+/// (Better Auth `/get-session`) is injected into the page; the seed
+/// name only labels test fixtures.
 abstract final class InboxMe {
   static const String name = 'Rahim';
 }
@@ -44,6 +47,10 @@ class InboxConversation {
     this.totalSpent = '',
     this.lastOrderLabel = '',
     this.note = '',
+    this.assigneeId,
+    this.status = 'OPEN',
+    this.accountName = '',
+    this.customerReadThroughAt,
   });
 
   final String id;
@@ -71,7 +78,24 @@ class InboxConversation {
   final String lastOrderLabel;
   final String note;
 
+  /// Server assignee user id (Rust `assignedToUserId`); the row
+  /// carries no assignee name, so the UI shows a generic marker
+  /// unless this is the signed-in user.
+  final String? assigneeId;
+
+  /// OPEN / PENDING / RESOLVED (server truth).
+  final String status;
+
+  /// Connected account display name (`accountName`), when reported.
+  final String accountName;
+
+  /// Customer read watermark ISO time, when reported.
+  final String? customerReadThroughAt;
+
   bool get isMine => assigneeName == InboxMe.name;
+
+  bool isMineId(String? userId) =>
+      userId != null && userId.isNotEmpty && assigneeId == userId;
 
   InboxConversation copyWith({
     String? preview,
@@ -84,6 +108,10 @@ class InboxConversation {
     bool? typing,
     List<String>? tags,
     String? note,
+    String? assigneeId,
+    bool clearAssigneeId = false,
+    String? status,
+    String? customerReadThroughAt,
   }) {
     return InboxConversation(
       id: id,
@@ -97,6 +125,11 @@ class InboxConversation {
       resolved: resolved ?? this.resolved,
       typing: typing ?? this.typing,
       tags: tags ?? this.tags,
+      assigneeId: clearAssigneeId ? null : (assigneeId ?? this.assigneeId),
+      status: status ?? this.status,
+      accountName: accountName,
+      customerReadThroughAt:
+          customerReadThroughAt ?? this.customerReadThroughAt,
       phone: phone,
       orderCount: orderCount,
       totalSpent: totalSpent,
@@ -119,6 +152,13 @@ class InboxMessage {
     this.isVoice = false,
     this.voiceSeconds = 0,
     this.isImage = false,
+    this.clientMessageId,
+    this.createdAt,
+    this.isNote = false,
+    this.attachmentUrl,
+    this.attachmentKind,
+    this.deleted = false,
+    this.replyToMessageId,
   });
 
   final String id;
@@ -137,19 +177,50 @@ class InboxMessage {
   final int voiceSeconds;
   final bool isImage;
 
-  InboxMessage copyWith({InboxMessageStatus? status, List<String>? reactions}) {
+  /// Client idempotency key for optimistic sends; the server echoes
+  /// it so the ack/WS copy replaces the optimistic bubble in place.
+  final String? clientMessageId;
+
+  /// Server creation time (ISO), when known.
+  final DateTime? createdAt;
+
+  /// Internal note (INTERNAL_NOTE) — never sent to the customer.
+  final bool isNote;
+
+  /// Real media URL/kind from the attachment object, when present.
+  final String? attachmentUrl;
+  final String? attachmentKind;
+  final bool deleted;
+  final String? replyToMessageId;
+
+  InboxMessage copyWith({
+    String? id,
+    String? body,
+    InboxMessageStatus? status,
+    List<String>? reactions,
+    String? quote,
+    bool? deleted,
+    DateTime? createdAt,
+  }) {
     return InboxMessage(
-      id: id,
+      id: id ?? this.id,
       conversationId: conversationId,
-      body: body,
+      body: body ?? this.body,
       fromCustomer: fromCustomer,
       timeLabel: timeLabel,
       status: status ?? this.status,
-      quote: quote,
+      quote: quote ?? this.quote,
       reactions: reactions ?? this.reactions,
       isVoice: isVoice,
       voiceSeconds: voiceSeconds,
       isImage: isImage,
+      clientMessageId: clientMessageId,
+      createdAt: createdAt ?? this.createdAt,
+      isNote: isNote,
+      attachmentUrl: attachmentUrl,
+      attachmentKind: attachmentKind,
+      deleted: deleted ?? this.deleted,
+      replyToMessageId: replyToMessageId,
     );
   }
 }

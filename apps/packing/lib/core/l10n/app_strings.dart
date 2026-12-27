@@ -379,6 +379,16 @@ abstract class AppStrings {
   String get inboxPriorityHigh;
   String get inboxPriorityUrgent;
   String get inboxSeedNotice;
+  String get inboxRetry;
+  String get inboxLoadOlder;
+  String get inboxOfflineStale;
+  String get inboxLoadFailed;
+  String get inboxSendFailed;
+  String get inboxLive;
+  String get inboxOffline;
+  String get inboxInternalNote;
+  String get inboxDeletedMessage;
+  String get inboxAddTag;
   String inboxWaitingMinutes(int minutes);
   String inboxWaitingHours(int hours);
 

@@ -707,6 +707,27 @@ class EnStrings extends AppStrings {
   @override
   String get inboxSeedNotice => 'Preview data — staging connection next phase';
   @override
+  @override
+  String get inboxRetry => 'Retry';
+  @override
+  String get inboxLoadOlder => 'Load older messages';
+  @override
+  String get inboxOfflineStale => 'Offline — showing last loaded chats';
+  @override
+  String get inboxLoadFailed => 'Could not load. Check connection.';
+  @override
+  String get inboxSendFailed => 'Could not send — tap to retry';
+  @override
+  String get inboxLive => 'Live';
+  @override
+  String get inboxOffline => 'Offline';
+  @override
+  String get inboxInternalNote => 'Internal note';
+  @override
+  String get inboxDeletedMessage => 'Message deleted';
+  @override
+  String get inboxAddTag => 'Add tag';
+  @override
   String inboxWaitingMinutes(int minutes) => '${numText(minutes)}m waiting';
   @override
   String inboxWaitingHours(int hours) => '${numText(hours)}h waiting';

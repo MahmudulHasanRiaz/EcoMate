@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/api/api_client.dart';
 import '../core/api/auth_api.dart';
+import '../core/api/inbox_api.dart';
 import '../core/api/module_access_api.dart';
 import '../core/api/packing_api.dart';
 import '../core/api/social_providers_api.dart';
@@ -19,6 +20,8 @@ import '../core/storage/app_database.dart';
 import '../core/storage/outbox_store.dart';
 import '../core/storage/queue_cache.dart';
 import '../core/utils/connectivity.dart';
+import '../features/inbox/inbox_realtime.dart';
+import '../features/inbox/inbox_repository.dart';
 import '../features/packing/data/packing_repository.dart';
 import '../features/packing/data/packing_sync.dart';
 import '../core/printing/printer_settings.dart';
@@ -90,6 +93,10 @@ Future<void> bootstrap(AppFlavor flavor) async {
     apiClient: apiClient,
     sessionStore: sessionStore,
   );
+  final inboxApi = HttpInboxApi(
+    apiClient: apiClient,
+    sessionStore: sessionStore,
+  );
   final moduleAccessApi = HttpModuleAccessApi(
     apiClient: apiClient,
     sessionStore: sessionStore,
@@ -141,6 +148,17 @@ Future<void> bootstrap(AppFlavor flavor) async {
     ),
   );
   getIt.registerSingleton<ModuleAccessApi>(moduleAccessApi);
+  // Unified Inbox (Phase 2): staging API + Socket.IO /inbox,
+  // registered, not connected — InboxPage acquires/releases the
+  // realtime client with its lifecycle (refcounted).
+  getIt.registerSingleton<InboxApi>(inboxApi);
+  getIt.registerSingleton<InboxRepository>(InboxRepository(inboxApi));
+  getIt.registerSingleton<InboxRealtimeSource>(
+    InboxRealtimeClient(
+      originProvider: inboxApi.tenantOrigin,
+      ticketFetcher: inboxApi.fetchRealtimeTicket,
+    ),
+  );
   getIt.registerSingleton<PrinterService>(printerService);
   getIt.registerSingleton<StickerPrinter>(printerService);
   getIt.registerSingleton<PrinterSettingsStore>(printerSettingsStore);
