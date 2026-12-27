@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Geist, Geist_Mono, Hind_Siliguri } from "next/font/google";
+import { Anek_Bangla, Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
+import { resolveTemplate, tokenCssVars } from "@/lib/design-templates/resolve";
 import "./globals.css";
 import { CartProvider } from "@/context/CartContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -50,14 +52,15 @@ const geistMono = Geist_Mono({
 // latin-only). Declared here with preload:false so the file loads
 // only when Bangla glyphs actually render; PDP keeps its own
 // --font-pdp instance for its mockup typeface.
-const hindSiliguri = Hind_Siliguri({
+// Anek Bangla for every template (Boss 2026-12-27: the previous Bangla face is retired).
+const anekBangla = Anek_Bangla({
   variable: "--font-bangla",
   subsets: ["bengali", "latin"],
   weight: ["400", "500", "600", "700"],
   preload: false,
 });
 
-// NOTE: Hind Siliguri (--font-pdp) is intentionally NOT declared here.
+// NOTE: the PDP Bangla face (--font-pdp) is intentionally NOT declared here.
 // It is PDP-only by design, so it is declared in the PDP segment layout
 // (app/(main)/products/[slug]/layout.tsx) — declaring it in the root
 // layout preloaded its 8 woff2 files (~190KB) on every page.
@@ -166,11 +169,16 @@ export default async function RootLayout({
     } : undefined,
   };
 
+  const requestHeaders = await headers().catch(() => null);
+  const template = resolveTemplate(requestHeaders?.get("x-template-id"));
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${hindSiliguri.variable}`}
-      style={initialConfig?.branding?.colors ? {
+      data-template={template.id}
+      className={`${geistSans.variable} ${geistMono.variable} ${anekBangla.variable}`}
+      style={{
+        ...tokenCssVars(template),
+        ...(initialConfig?.branding?.colors ? {
         '--color-brand-blue': initialConfig.branding.colors.primary,
         '--color-brand-blue-dark': initialConfig.branding.colors.primaryDark,
         '--color-brand-coral': initialConfig.branding.colors.accent,
@@ -179,7 +187,8 @@ export default async function RootLayout({
         '--color-brand-success': initialConfig.branding.colors.success,
         '--color-brand-danger': initialConfig.branding.colors.danger,
         '--color-brand-border': initialConfig.branding.colors.border,
-      } as React.CSSProperties : undefined}
+        } : {}),
+      } as React.CSSProperties}
     >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />

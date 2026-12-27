@@ -1,7 +1,7 @@
 import LandingFooter from "@/components/landing/LandingFooter";
 
 // Landing pages use only the shared root fonts (Geist via `font-sans`).
-// This layout previously declared a second Hind_Siliguri instance
+// This layout previously declared a second Bangla font instance
 // (--font-hind-siliguri, 5 weights × 2 subsets), but that variable was
 // never referenced anywhere in the landing subtree — the wrapper only
 // ever applied `font-sans` — so the duplicate preloaded up to 10 extra

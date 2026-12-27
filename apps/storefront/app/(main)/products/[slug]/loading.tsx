@@ -1,5 +1,5 @@
 // Loading mirror of the redesigned PDP (ProductDetailClient): same grid,
-// same 4:5 gallery, same Hind Siliguri scope — so the skeleton→content swap
+// same 4:5 gallery, same Anek Bangla scope — so the skeleton→content swap
 // introduces ~zero CLS. bg-gray-* blocks only; no content, no layout shift.
 export default function ProductDetailLoading() {
   return (

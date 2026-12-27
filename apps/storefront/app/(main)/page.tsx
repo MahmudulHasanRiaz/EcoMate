@@ -10,6 +10,11 @@ import Testimonials from "@/components/Testimonials";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
 import { hasPlanFeature } from "@/lib/api/storefront-config";
 import Link from "next/link";
+import nextDynamic from "next/dynamic";
+import { headers } from "next/headers";
+import { resolveTemplate } from "@/lib/design-templates/resolve";
+// Essential variant chunk (JS+CSS) loads only for Essential websites.
+const EssentialCategoryGrid = nextDynamic(() => import("@/components/design-templates/essential/EssentialCategoryGrid"));
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
 
 // Tenant-scoped render: the root layout forces dynamic (one pooled storefront
@@ -85,6 +90,8 @@ async function HomeBrands() {
 }
 
 export default async function HomePage() {
+  const template = resolveTemplate((await headers().catch(() => null))?.get("x-template-id"));
+  const isEssential = template.id === "essential";
   const config = await getStorefrontConfigServer().catch((err) => {
     console.error('Homepage config fetch failed:', err);
     return null;
@@ -169,13 +176,19 @@ export default async function HomePage() {
         {config?.store?.name || 'EcoMate'}
         {config?.store?.tagline ? ` — ${config.store.tagline}` : ''}
       </h1>
-      <Hero
-        slides={config?.hero?.slides || []}
-        secondaryBanner={config?.hero?.secondaryBanner}
-        secondaryBannerAlt={config?.hero?.secondaryBannerAlt}
-        mediaMeta={config?._mediaMeta}
-      />
-      <CategoryList />
+      {isEssential ? (
+        <EssentialCategoryGrid />
+      ) : (
+        <>
+          <Hero
+            slides={config?.hero?.slides || []}
+            secondaryBanner={config?.hero?.secondaryBanner}
+            secondaryBannerAlt={config?.hero?.secondaryBannerAlt}
+            mediaMeta={config?._mediaMeta}
+          />
+          <CategoryList />
+        </>
+      )}
 
       {enabledSections.map((sec: any, idx: number) => (
         <Fragment key={sec.title + idx}>
@@ -187,6 +200,7 @@ export default async function HomePage() {
               sec={sec}
               config={config}
               prioritizeFirstCards={idx === 0 && !hasHeroSlides}
+              density={template.tokens.density}
             />
           </Suspense>
           {idx === 0 && (

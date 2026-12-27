@@ -13,6 +13,8 @@ interface ProductSectionProps {
    * LCP — priority cards there only compete with it.
    */
   prioritizeFirstCards?: boolean;
+  /** Essential template: compact rail. Classic default unchanged. */
+  density?: "comfortable" | "compact";
 }
 
 export default function ProductSection({
@@ -20,12 +22,13 @@ export default function ProductSection({
   products,
   href = "/products",
   prioritizeFirstCards = false,
+  density = "comfortable",
 }: ProductSectionProps) {
   // An empty section (e.g. Featured Gadgets with no featured products)
   // renders nothing — never a bare heading over an empty grid.
   if (!products?.length) return null;
   return (
-    <section className="py-10 md:py-14 bg-white border-b border-gray-50">
+    <section className={density === "compact" ? "py-6 md:py-8 bg-white border-b border-gray-50" : "py-10 md:py-14 bg-white border-b border-gray-50"}>
       <div className="max-w-7xl mx-auto px-4">
         <div className="flex items-center justify-between mb-8 md:mb-10 relative">
           <div className="relative pb-3">
@@ -41,7 +44,7 @@ export default function ProductSection({
           <div className="absolute bottom-0 left-0 w-full h-[1px] bg-gray-100 -z-10"></div>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+        <div className={density === "compact" ? "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 md:gap-3" : "grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4"}>
           {products.map((product, index) => (
             // Priority is budgeted by the page (see ProductCard): only a
             // section that IS the LCP zone prioritises its first row.
