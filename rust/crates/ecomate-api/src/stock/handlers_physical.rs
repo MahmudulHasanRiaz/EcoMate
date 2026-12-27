@@ -197,21 +197,25 @@ pub async fn reservations(
                                   r."productId", r."variantId", r."warehouseId"
                            FROM "{table}" r
                            LEFT JOIN "Order" o ON o.id=r."orderId" AND o.tenant_id=$1::uuid
-                           WHERE r.tenant_id=$1::uuid AND r.status='ACTIVE'
+                           WHERE r.tenant_id=$1::uuid AND r.status::text='ACTIVE'
                              AND ($2::text IS NULL OR r."warehouseId"=$2)
                              AND ($3::text IS NULL OR r."productId"=$3)
                            ORDER BY r."createdAt" ASC, r.id ASC"#
                     );
                     #[allow(clippy::type_complexity)]
+                    // orderId/productId/warehouseId are nullable in the
+                    // schema (manual/legacy reservation rows): decoding
+                    // them as String failed the WHOLE list with a 500
+                    // whenever one such ACTIVE row existed (cycle-12).
                     let rows: Vec<(
                         String,
-                        String,
+                        Option<String>,
                         Option<String>,
                         i64,
                         String,
-                        String,
                         Option<String>,
-                        String,
+                        Option<String>,
+                        Option<String>,
                     )> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                         .bind(t)
                         .bind(&wh_filter)
@@ -220,7 +224,12 @@ pub async fn reservations(
                         .await
                         .map_err(repo::db_err)?;
                     for (id, oid, disp, qty, created, prod, var, wh) in rows {
-                        let key = format!("{prod}|{}|{wh}", var.as_deref().unwrap_or_default());
+                        let key = format!(
+                            "{}|{}|{}",
+                            prod.as_deref().unwrap_or_default(),
+                            var.as_deref().unwrap_or_default(),
+                            wh.as_deref().unwrap_or_default()
+                        );
                         linked.entry(key).or_default().push(json!({
                             "id": id, "orderId": oid, "orderDisplayId": disp,
                             "quantity": qty, "createdAt": created,
@@ -284,7 +293,7 @@ pub async fn reservations(
                         'orderDisplayId',o."displayId",
                         'createdAt',to_char(oi."createdAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                         'product',jsonb_build_object('id',p.id,
-                          'name',p.name || CASE WHEN v.id IS NULL THEN ''
+                          'name',COALESCE(p.name,'Unknown') || CASE WHEN v.id IS NULL THEN ''
                                                  ELSE ' (' || v.sku || ')' END,
                           'sku',COALESCE(NULLIF(v.sku,''),p.sku,''),
                           'images',COALESCE(p.images,'[]'::jsonb)))

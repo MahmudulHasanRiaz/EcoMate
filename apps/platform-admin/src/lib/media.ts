@@ -94,6 +94,32 @@ export interface MediaStats {
   folderCount: number;
 }
 
+/**
+ * The API builds `byKind` from only the kinds present (saas-api
+ * filters zero kinds out), so a library with no images — or an older
+ * API build that omits the field — arrives without `byKind.image`.
+ * Reading it raw crashed the whole Media page (cycle-12 P0:
+ * "Cannot read properties of undefined (reading 'image')").
+ * Normalise at the fetch boundary: every kind always present.
+ */
+export function normalizeMediaStats(raw: unknown): MediaStats {
+  const r = (raw ?? {}) as Partial<MediaStats>;
+  const byKind = {} as MediaStats['byKind'];
+  for (const kind of MEDIA_KINDS) {
+    const entry = r.byKind?.[kind];
+    byKind[kind] = {
+      files: typeof entry?.files === 'number' ? entry.files : 0,
+      bytes: typeof entry?.bytes === 'number' ? entry.bytes : 0,
+    };
+  }
+  return {
+    totalFiles: typeof r.totalFiles === 'number' ? r.totalFiles : 0,
+    totalBytes: typeof r.totalBytes === 'number' ? r.totalBytes : 0,
+    byKind,
+    folderCount: typeof r.folderCount === 'number' ? r.folderCount : 0,
+  };
+}
+
 export interface MediaStorageSettings {
   driver: 'local' | 'r2';
   localPath: string;
@@ -231,7 +257,9 @@ export function fetchMediaFolders(api: ApiFetch): Promise<string[]> {
 }
 
 export function fetchMediaStats(api: ApiFetch): Promise<MediaStats> {
-  return api('/media/stats').then((r) => readJson<MediaStats>(r));
+  return api('/media/stats')
+    .then((r) => readJson<unknown>(r))
+    .then(normalizeMediaStats);
 }
 
 export function fetchMediaUsage(
@@ -399,13 +427,41 @@ export function fetchTenantMediaList(
   ).then((r) => readJson<TenantMediaListResponse>(r));
 }
 
+export const TENANT_MEDIA_KINDS: readonly TenantMediaKind[] = [
+  'image',
+  'video',
+  'audio',
+  'other',
+];
+
+/** Same zero-kind omission as normalizeMediaStats — a tenant with no
+ *  images (Canary, cycle-12) crashed Media → Tenants on
+ *  `byKind.image`. Every kind/folder/total is defaulted here. */
+export function normalizeTenantMediaFolders(
+  raw: unknown,
+): TenantMediaFoldersResponse {
+  const r = (raw ?? {}) as Partial<TenantMediaFoldersResponse>;
+  const byKind = {} as Record<TenantMediaKind, number>;
+  for (const kind of TENANT_MEDIA_KINDS) {
+    const value = r.byKind?.[kind];
+    byKind[kind] = typeof value === 'number' ? value : 0;
+  }
+  return {
+    folders: Array.isArray(r.folders) ? r.folders : [],
+    rootFileCount: typeof r.rootFileCount === 'number' ? r.rootFileCount : 0,
+    totalFiles: typeof r.totalFiles === 'number' ? r.totalFiles : 0,
+    totalBytes: typeof r.totalBytes === 'number' ? r.totalBytes : 0,
+    byKind,
+  };
+}
+
 export function fetchTenantMediaFolders(
   api: ApiFetch,
   tenantId: string,
 ): Promise<TenantMediaFoldersResponse> {
-  return api(`/media/tenants/${encodeURIComponent(tenantId)}/folders`).then(
-    (r) => readJson<TenantMediaFoldersResponse>(r),
-  );
+  return api(`/media/tenants/${encodeURIComponent(tenantId)}/folders`)
+    .then((r) => readJson<unknown>(r))
+    .then(normalizeTenantMediaFolders);
 }
 
 export function fetchTenantMediaDetail(
@@ -563,18 +619,4 @@ export function buildFolderTree(
   const sortedRoots = sortNodes(roots);
   sortedRoots.forEach(sortDeep);
   return sortedRoots;
-}
-
-export type MediaSort = 'newest' | 'oldest' | 'name' | 'size';
-export function sortMedia<T extends { originalFilename?: string; filename?: string; createdAt?: string; byteSize?: number; size?: number }>(
-  items: T[], sort: MediaSort,
-): T[] {
-  const name = (i: T) => (i.originalFilename ?? i.filename ?? '').toLowerCase();
-  return [...items].sort((a, b) => {
-    if (sort === 'name') return name(a).localeCompare(name(b));
-    if (sort === 'size') return (b.byteSize ?? b.size ?? 0) - (a.byteSize ?? a.size ?? 0);
-    const ta = Date.parse(a.createdAt ?? '') || 0;
-    const tb = Date.parse(b.createdAt ?? '') || 0;
-    return sort === 'oldest' ? ta - tb : tb - ta;
-  });
 }

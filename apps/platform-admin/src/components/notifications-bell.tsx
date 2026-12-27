@@ -4,18 +4,13 @@ import { useAuth } from '../auth';
 import { readJson } from '../lib/api';
 import { useLanguage } from '../lib/i18n';
 import {
+  markItemRead,
+  normalizeNotificationItems,
   normalizeNotificationsState,
   unreadBadge,
+  type NotificationItem,
   type NotificationsState,
 } from '../lib/notifications';
-
-interface NotificationItem {
-  id: string;
-  title: string;
-  body?: string | null;
-  href?: string | null;
-  readAt?: string | null;
-}
 
 /**
  * Header bell — renders ONLY when the backend reports
@@ -69,11 +64,26 @@ export function NotificationsBell() {
     if (!next) return;
     try {
       const payload = await api('/notifications').then((r) =>
-        readJson<{ data?: NotificationItem[] }>(r),
+        readJson<unknown>(r),
       );
-      setItems(Array.isArray(payload.data) ? payload.data : []);
+      setItems(normalizeNotificationItems(payload));
     } catch {
       setItems([]);
+    }
+  }
+
+  async function markRead(item: NotificationItem) {
+    if (item.readAt) return;
+    try {
+      await api(`/notifications/${encodeURIComponent(item.id)}/read`, {
+        method: 'POST',
+      }).then((r) => readJson(r));
+      setItems((rows) =>
+        markItemRead(rows, item.id, new Date().toISOString()),
+      );
+      await refresh();
+    } catch {
+      // Leave the badge as-is; a failed write must not fake read.
     }
   }
 
@@ -165,13 +175,31 @@ export function NotificationsBell() {
                 textDecoration: 'none',
               } as const;
               return item.href ? (
-                <a key={item.id} href={item.href} style={style}>
+                <a
+                  key={item.id}
+                  href={item.href}
+                  style={style}
+                  onClick={() => void markRead(item)}
+                >
                   {row}
                 </a>
               ) : (
-                <div key={item.id} style={style}>
+                <button
+                  key={item.id}
+                  type="button"
+                  style={{
+                    ...style,
+                    width: '100%',
+                    textAlign: 'start',
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    font: 'inherit',
+                  }}
+                  onClick={() => void markRead(item)}
+                >
                   {row}
-                </div>
+                </button>
               );
             })
           )}

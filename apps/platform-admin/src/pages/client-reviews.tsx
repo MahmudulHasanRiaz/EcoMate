@@ -16,7 +16,6 @@ import {
   useToast,
 } from '../components/ui';
 import { errorMessage } from '../lib/api';
-import { plainActionError } from '../lib/billing';
 import {
   fetchCaseStudyList,
   type CaseStudy,
@@ -306,7 +305,7 @@ export function ClientReviewsPage() {
       closeEditor();
       await load();
     } catch (err) {
-      setFormError(plainActionError(err, 'Could not save this review. Check the fields and try again.'));
+      setFormError(errorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -349,6 +348,7 @@ export function ClientReviewsPage() {
   return (
     <div>
       <PageHeader
+        eyebrow="Website"
         title="Client Reviews"
         description="Published reviews power the landing home page: video reviews in the slider, text and image reviews in the grid. Drafts never appear on the landing."
         actions={
@@ -514,6 +514,7 @@ export function ClientReviewsPage() {
                 Reviewer name *
                 <input
                   value={form.reviewerName}
+                  required
                   onChange={(event) =>
                     setField('reviewerName', event.target.value)
                   }
@@ -537,6 +538,7 @@ export function ClientReviewsPage() {
                 Company / store *
                 <input
                   value={form.companyName}
+                  required
                   onChange={(event) =>
                     setField('companyName', event.target.value)
                   }
@@ -582,6 +584,7 @@ export function ClientReviewsPage() {
               Quote (English) *
               <textarea
                 value={form.quoteEn}
+                required
                 onChange={(event) => setField('quoteEn', event.target.value)}
                 disabled={saving || !canManage}
                 rows={4}
@@ -747,6 +750,11 @@ export function ClientReviewsPage() {
               disabled={saving || !canManage}
               folder="client-reviews"
             />
+            <p className="muted-note">
+              The thumbnail is the reviewer photo. A video review&apos;s
+              thumbnail video plays in the slider; the poster shows
+              before play.
+            </p>
 
             {editing !== 'new' && editing ? (
               <p className="muted-note">
@@ -758,7 +766,7 @@ export function ClientReviewsPage() {
             ) : null}
 
             {formError ? <ErrorNote message={formError} /> : null}
-            <div className="form-actions">
+            <div className="form-actions form-actions--sticky">
               <button
                 type="button"
                 className="button"
@@ -771,7 +779,12 @@ export function ClientReviewsPage() {
                 <button
                   type="button"
                   className="button button--accent"
-                  disabled={saving}
+                  disabled={
+                    saving ||
+                    !form.reviewerName.trim() ||
+                    !form.companyName.trim() ||
+                    !form.quoteEn.trim()
+                  }
                   onClick={() => void save()}
                 >
                   {saving

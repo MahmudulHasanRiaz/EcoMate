@@ -20,6 +20,11 @@ pub struct AuditEvent {
     pub entity: Option<String>,
     pub entity_id: Option<String>,
     pub after: Option<Value>,
+    /// Session display identity, stamped by PlatformState so the
+    /// Actor column never degrades to System/hash when the central
+    /// user has no mirrored PlatformUser row to join.
+    pub actor_name: Option<String>,
+    pub actor_email: Option<String>,
 }
 
 impl AuditEvent {
@@ -33,6 +38,15 @@ impl AuditEvent {
             entity: Some(entity.to_string()),
             entity_id: Some(entity_id.into()),
             after: None,
+            actor_name: None,
+            actor_email: None,
+        }
+    }
+    pub fn entity(entity: &str, entity_id: impl Into<String>) -> Self {
+        Self {
+            entity: Some(entity.to_string()),
+            entity_id: Some(entity_id.into()),
+            ..Self::default()
         }
     }
     pub fn with_after(mut self, after: Value) -> Self {
@@ -62,6 +76,8 @@ pub fn entity_for_purpose(purpose: &str) -> &'static str {
         "usage" => "Usage",
         "domains" | "domain" => "TenantDomain",
         "auth" => "PlatformUser",
+        "balances" => "Balance",
+        "ad" => "AdDispatch",
         _ => "Platform",
     }
 }
@@ -116,6 +132,11 @@ pub fn is_auditable(purpose: &str) -> bool {
         && !purpose.ends_with(".prepare")
         && !purpose.contains("dry-run")
         && !purpose.contains("heartbeat")
+        // Machine chatter, not operator mutations: external-store
+        // sync reports and pricing basket fetch-records flooded
+        // the log and buried real actions (cycle-console-14).
+        && !purpose.contains("sync-report")
+        && !purpose.contains("basket.fetch")
 }
 
 /// Insert one AuditLog row in the caller's tx. actorType label is
@@ -154,14 +175,28 @@ pub async fn record(
         .entity
         .clone()
         .unwrap_or_else(|| entity_for_purpose(action).to_string());
-    let after = event
+    let mut after = event
         .after
         .clone()
         .unwrap_or_else(|| json!({ "purpose": action }));
+    if let Some(obj) = after.as_object_mut() {
+        obj.entry("purpose").or_insert_with(|| json!(action));
+        if let Some(name) = event.actor_name.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("actorName".into(), json!(name));
+        }
+        if let Some(email) = event.actor_email.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("actorEmail".into(), json!(email));
+        }
+        if let Some(tid) = event.tenant_id.as_deref() {
+            obj.insert("tenantId".into(), json!(tid));
+        }
+    }
     sqlx::query(
         "INSERT INTO \"AuditLog\" (\"id\", \"actorType\", \"actorId\", \"tenantId\", \
          \"action\", \"entity\", \"entityId\", \"before\", \"after\", \"ip\", \"userAgent\") \
-         VALUES ($1, $2::\"AuditActorType\", $3, $4, $5, $6, $7, NULL, $8::jsonb, NULL, NULL)",
+         VALUES ($1, $2::\"AuditActorType\", $3, \
+         (SELECT t.id::text FROM \"Tenant\" t WHERE t.id::text = $4::text), \
+         $5, $6, $7, NULL, $8::jsonb, NULL, NULL)",
     )
     .bind(new_id())
     .bind(&actor_type)

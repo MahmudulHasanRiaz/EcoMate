@@ -1310,6 +1310,201 @@ const PHRASES: Record<string, string> = {
   'Acquisition Type': 'অ্যাকুইজিশনের ধরন',
   'Payroll Payable': 'পে-রোল বকেয়া',
   cohort: 'কোহর্ট',
+  // Lane C BN sweep: auth/validation/enums/top-frequency residuals
+  'Please enter the 6-digit code.': '৬ ডিজিটের কোডটা দিন।',
+  'Please enter your password to confirm it is you.': 'আপনি-ই কিনা নিশ্চিত করতে পাসওয়ার্ডটা দিন।',
+  'Invalid code. Please try again.': 'কোডটা ভুল। আবার চেষ্টা করুন।',
+  'This feature is not available in your current plan.': 'এই ফিচারটা আপনার বর্তমান প্ল্যানে নেই।',
+  'Could not start two-factor setup. Please try again.': 'টু-ফ্যাক্টর সেটআপ শুরু করা যায়নি। আবার চেষ্টা করুন।',
+  'Could not start two-factor setup.': 'টু-ফ্যাক্টর সেটআপ শুরু করা যায়নি।',
+  'Password must be at least 8 characters long.': 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।',
+  'Password must be at least 6 characters long.': 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+  'Enter the package passphrase first': 'আগে প্যাকেজ পাসফ্রেজটা দিন',
+  'Could not verify the code. Please try again.': 'কোডটা ভেরিফাই করা যায়নি। আবার চেষ্টা করুন।',
+  'Passwords don\'t match.': 'পাসওয়ার্ড দুটো মিলছে না।',
+  'Two-factor authentication is on.': 'টু-ফ্যাক্টর অথেন্টিকেশন চালু আছে।',
+  'Two-factor authentication is off.': 'টু-ফ্যাক্টর অথেন্টিকেশন বন্ধ আছে।',
+  'Two-factor authentication is already on for this account.': 'এই অ্যাকাউন্টে টু-ফ্যাক্টর অথেন্টিকেশন ইতিমধ্যে চালু আছে।',
+  'Turn off two-factor authentication?': 'টু-ফ্যাক্টর অথেন্টিকেশন বন্ধ করবেন?',
+  'Please enter your email.': 'ইমেইলটা দিন।',
+  'Please confirm your new password.': 'নতুন পাসওয়ার্ডটা আবার দিন।',
+  'Phone number is required.': 'ফোন নাম্বার লাগবেই।',
+  'Password must include an uppercase letter.': 'পাসওয়ার্ডে বড় হাতের অক্ষর থাকতে হবে।',
+  'Password must include a lowercase letter.': 'পাসওয়ার্ডে ছোট হাতের অক্ষর থাকতে হবে।',
+  'Password must include a number.': 'পাসওয়ার্ডে সংখ্যা থাকতে হবে।',
+  'Password must include a special character.': 'পাসওয়ার্ডে স্পেশাল ক্যারেক্টার থাকতে হবে।',
+  'Password must contain at least one number.': 'পাসওয়ার্ডে কমপক্ষে একটা সংখ্যা থাকতে হবে।',
+  'Password must contain at least one lowercase letter.': 'পাসওয়ার্ডে কমপক্ষে একটা ছোট হাতের অক্ষর থাকতে হবে।',
+  'Password has been reset successfully': 'পাসওয়ার্ড রিসেট হয়েছে',
+  'Resend code': 'কোড আবার পাঠান',
+  'Your account asks for a 6-digit code from your authenticator app after your password.': 'পাসওয়ার্ডের পরে আপনার অ্যাকাউন্ট অথেন্টিকেটর অ্যাপের ৬ ডিজিটের কোড চায়।',
+  'Save these now — each code works once, and they are never shown again.': 'এখনই সেভ করে রাখুন — প্রতিটা কোড একবারই কাজ করে, আর কখনো দেখানো হবে না।',
+  'The packing workspace is not included in your current plan.': 'প্যাকিং ওয়ার্কস্পেসটা আপনার বর্তমান প্ল্যানে নেই।',
+  'Upgrade plan': 'প্ল্যান আপগ্রেড করুন',
+  'No SKU': 'SKU নেই',
+  'Unpublished': 'আনপাবলিশ করা',
+  'Unavailable': 'পাওয়া যাচ্ছে না',
+  'Profit steps': 'লাভের ধাপ',
+  'Method': 'মেথড',
+  'Full': 'ফুল',
+  'Worked': 'কাজ করেছে',
+  'Disconnected': 'ডিসকানেক্ট করা',
+  'Checked Out': 'চেক আউট করা',
+  'Not Checked In': 'চেক ইন করা হয়নি',
+  'Missing Checkout': 'চেকআউট নেই',
+  'Weekly Off': 'সাপ্তাহিক ছুটি',
+  'Unit Cost': 'একক খরচ',
+  'Search zones...': 'জোন খুঁজুন...',
+  'Search cities...': 'শহর খুঁজুন...',
+  'Select gender': 'জেন্ডার সিলেক্ট করুন',
+  'Owner': 'মালিক',
+  'Never': 'কখনো না',
+  'Merge': 'মার্জ করুন',
+  'Platforms': 'প্ল্যাটফর্ম',
+  'Packing Assistant': 'প্যাকিং অ্যাসিস্ট্যান্ট',
+  'Accounting posted': 'অ্যাকাউন্টিং পোস্ট করা হয়েছে',
+  'Client ID': 'ক্লায়েন্ট আইডি',
+  'This month': 'এই মাস',
+  'Last month': 'গত মাস',
+  'This week': 'এই সপ্তাহ',
+  'Last week': 'গত সপ্তাহ',
+  'This year': 'এই বছর',
+  'Last year': 'গত বছর',
+  'Custom range': 'কাস্টম রেঞ্জ',
+  'Are you sure? This cannot be undone.': 'নিশ্চিত তো? এটা আর ফেরানো যাবে না।',
+  'This cannot be undone.': 'এটা আর ফেরানো যাবে না।',
+  'Please be careful, this operation can not be rolled back.': 'সাবধান, এই কাজটা আর ফেরানো যাবে না।',
+  'Failed to load stock data.': 'স্টকের ডেটা লোড হয়নি।',
+  'Search products by name or SKU...': 'নাম বা SKU দিয়ে প্রোডাক্ট খুঁজুন...',
+  'Search products by name or SKU': 'নাম বা SKU দিয়ে প্রোডাক্ট খুঁজুন',
+  'Search or scan product by name or SKU...': 'নাম বা SKU দিয়ে প্রোডাক্ট খুঁজুন বা স্ক্যান করুন...',
+  'Product not found with this SKU': 'এই SKU দিয়ে প্রোডাক্ট পাওয়া যায়নি',
+  'Saved — leave blank to keep': 'সেভ করা আছে — রাখতে চাইলে খালি রাখুন',
+  'Order moved to trash': 'অর্ডার ট্র্যাশে গেছে',
+  'Type at least 2 characters.': 'কমপক্ষে ২টা অক্ষর লিখুন।',
+  'Uploading and parsing CSV...': 'CSV আপলোড ও পার্স হচ্ছে...',
+  'Please drop a CSV file': 'একটা CSV ফাইল ছাড়ুন',
+  'pending': 'পেন্ডিং',
+  'confirmed': 'কনফার্ম হয়েছে',
+  'processing': 'প্রসেস হচ্ছে',
+  'shipped': 'শিপ হয়েছে',
+  'delivered': 'ডেলিভারি হয়েছে',
+  'cancelled': 'ক্যানসেল হয়েছে',
+  'canceled': 'ক্যানসেল হয়েছে',
+  'returned': 'ফেরত এসেছে',
+  'refunded': 'রিফান্ড হয়েছে',
+  'paid': 'পে করা হয়েছে',
+  'unpaid': 'পে করা হয়নি',
+  'partial': 'পার্শিয়াল',
+  'active': 'অ্যাক্টিভ',
+  'inactive': 'ইনঅ্যাক্টিভ',
+  'draft': 'ড্রাফট',
+  'published': 'পাবলিশ হয়েছে',
+  'archived': 'আর্কাইভ করা',
+  'open': 'খোলা',
+  'closed': 'বন্ধ',
+  'running': 'চলছে',
+  'queued': 'কিউতে আছে',
+  'failed': 'ব্যর্থ',
+  'success': 'সফল',
+  'completed': 'শেষ হয়েছে',
+  'approved': 'অনুমোদন হয়েছে',
+  'rejected': 'রিজেক্ট হয়েছে',
+  'blocked': 'ব্লক করা',
+  'unblocked': 'আনব্লক করা হয়েছে',
+  'suspended': 'সাসপেন্ড করা',
+  'expired': 'মেয়াদ শেষ',
+  'overdue': 'মেয়াদ পেরিয়ে গেছে',
+  'scheduled': 'শিডিউল করা',
+  'manual': 'ম্যানুয়াল',
+  'automatic': 'অটোমেটিক',
+  'online': 'অনলাইন',
+  'offline': 'অফলাইন',
+  'connected': 'কানেক্ট করা আছে',
+  'disconnected': 'ডিসকানেক্ট করা',
+  'enabled': 'চালু আছে',
+  'disabled': 'বন্ধ আছে',
+  'verified': 'ভেরিফাই করা',
+  'unverified': 'ভেরিফাই করা হয়নি',
+  'matched': 'মিলেছে',
+  'unmatched': 'মেলেনি',
+  'skipped': 'স্কিপ করা',
+  'imported': 'ইমপোর্ট করা',
+  'exported': 'এক্সপোর্ট করা',
+  'created': 'তৈরি হয়েছে',
+  'updated': 'আপডেট হয়েছে',
+  'deleted': 'মুছে ফেলা হয়েছে',
+  'trashed': 'ট্র্যাশ করা',
+  'restored': 'রিস্টোর করা',
+  'assigned': 'অ্যাসাইন করা হয়েছে',
+  'unassigned': 'অ্যাসাইন করা হয়নি',
+  'resolved': 'রিজলভ হয়েছে',
+  'unresolved': 'রিজলভ হয়নি',
+  'read': 'পড়া হয়েছে',
+  'unread': 'না-পড়া',
+  'sent': 'পাঠানো হয়েছে',
+  'received': 'পাওয়া গেছে',
+  'seen': 'দেখা গেছে',
+  'present': 'উপস্থিত',
+  'absent': 'অনুপস্থিত',
+  'late': 'দেরি',
+  'early': 'আগে',
+  'holiday': 'ছুটির দিন',
+  'weekend': 'সাপ্তাহিক ছুটি',
+  'cash': 'ক্যাশ',
+  'card': 'কার্ড',
+  'bank': 'ব্যাংক',
+  'wallet': 'ওয়ালেট',
+  'cod': 'COD',
+  'prepaid': 'প্রিপেইড',
+  'postpaid': 'পোস্টপেইড',
+  'retail': 'রিটেইল',
+  'wholesale': 'হোলসেল',
+  'phone': 'ফোন',
+  'walk-in': 'ওয়াক-ইন',
+  'website': 'ওয়েবসাইট',
+  'facebook': 'Facebook',
+  'instagram': 'Instagram',
+  'whatsapp': 'WhatsApp',
+  'messenger': 'Messenger',
+  'shopify': 'Shopify',
+  'woocommerce': 'WooCommerce',
+  'custom': 'কাস্টম',
+  'native': 'নেটিভ',
+  'external': 'বাইরের',
+  'physical': 'ফিজিক্যাল',
+  'digital': 'ডিজিটাল',
+  'virtual': 'ভার্চুয়াল',
+  'simple': 'সিম্পল',
+  'variable': 'ভ্যারিয়েবল',
+  'fixed': 'ফিক্সড',
+  'hourly': 'ঘণ্টা হিসেবে',
+  'monthly': 'মাসিক',
+  'yearly': 'বাৎসরিক',
+  'weekly': 'সাপ্তাহিক',
+  'daily': 'দৈনিক',
+  'male': 'পুরুষ',
+  'female': 'নারী',
+  'other': 'অন্য',
+  'unknown': 'জানা নেই',
+  'none': 'কিছু না',
+  'all': 'সব',
+  'any': 'যেকোনো',
+  'high': 'বেশি',
+  'medium': 'মাঝারি',
+  'low': 'কম',
+  'critical': 'ক্রিটিক্যাল',
+  'warning': 'সতর্কতা',
+  'info': 'তথ্য',
+  'error': 'এরর',
+  'in': 'ভেতরে',
+  'out': 'বাইরে',
+  'inbound': 'ইনবাউন্ড',
+  'outbound': 'আউটবাউন্ড',
+  'internal': 'ইন্টারনাল',
+  'primary': 'প্রাইমারি',
+  'secondary': 'সেকেন্ডারি',
+  'default': 'ডিফল্ট',
 }
 
 /** Word-level fallback for compound labels: everyday transliteration. */
@@ -1483,6 +1678,96 @@ const WORDS: Record<string, string> = {
   unclassified: 'ক্লাসিফাই করা হয়নি', gross: 'গ্রোস', trend: 'ট্রেন্ড',
   platform: 'প্ল্যাটফর্ম', spend: 'খরচ', spent: 'খরচ', versus: 'বনাম',
   vs: 'বনাম', per: 'প্রতি', each: 'প্রতিটা', every: 'প্রতিটা',
+  // Lane C BN sweep: compound-label vocabulary
+  partially: 'আংশিক', fully: 'পুরোপুরি', mostly: 'বেশিরভাগ',
+  value: 'ভ্যালু', values: 'ভ্যালু', cost: 'খরচ', costs: 'খরচ',
+  link: 'লিংক', links: 'লিংক', open: 'খোলা', opened: 'খোলা হয়েছে',
+  closed: 'বন্ধ', close: 'বন্ধ করুন', only: 'শুধু', check: 'চেক করুন',
+  checked: 'চেক করা', period: 'পিরিয়ড', periods: 'পিরিয়ড', access: 'অ্যাক্সেস',
+  color: 'কালার', colors: 'কালার', colour: 'কালার', request: 'রিকোয়েস্ট',
+  requests: 'রিকোয়েস্ট', accounting: 'অ্যাকাউন্টিং', off: 'অফ', use: 'ব্যবহার করুন',
+  used: 'ব্যবহার করা', key: 'কি', keys: 'কি', full: 'ফুল',
+  connection: 'কানেকশন', bin: 'বিন', bins: 'বিন', device: 'ডিভাইস',
+  devices: 'ডিভাইস', shop: 'শপ', set: 'সেট করুন', entry: 'এন্ট্রি',
+  entries: 'এন্ট্রি', source: 'সোর্স', sources: 'সোর্স', test: 'টেস্ট',
+  preset: 'প্রিসেট', presets: 'প্রিসেট', confirm: 'কনফার্ম করুন', unavailable: 'পাওয়া যাচ্ছে না',
+  break: 'ব্রেক', updating: 'আপডেট হচ্ছে', clear: 'পরিষ্কার করুন', deleting: 'মুছে ফেলা হচ্ছে',
+  one: 'এক', current: 'বর্তমান', app: 'অ্যাপ', method: 'মেথড',
+  methods: 'মেথড', missing: 'নেই', payslip: 'পে-স্লিপ', payslips: 'পে-স্লিপ',
+  before: 'আগে', after: 'পরে', reference: 'রেফারেন্স', record: 'রেকর্ড',
+  records: 'রেকর্ড', already: 'ইতিমধ্যে', location: 'লোকেশন', locations: 'লোকেশন',
+  mapping: 'ম্যাপিং', creating: 'তৈরি হচ্ছে', back: 'পেছনে', window: 'উইন্ডো',
+  'two-factor': 'টু-ফ্যাক্টর', scan: 'স্ক্যান করুন', scanned: 'স্ক্যান করা', client: 'ক্লায়েন্ট',
+  clients: 'ক্লায়েন্ট', session: 'সেশন', sessions: 'সেশন', original: 'আসল',
+  authentication: 'অথেন্টিকেশন', exit: 'বের হোন', keep: 'রাখুন', retry: 'আবার চেষ্টা করুন',
+  feed: 'ফিড', feeds: 'ফিড', line: 'লাইন', lines: 'লাইন',
+  hand: 'হাতে', effective: 'কার্যকর', copied: 'কপি হয়েছে', placeholder: 'প্লেসহোল্ডার',
+  camera: 'ক্যামেরা', combo: 'কম্বো', combos: 'কম্বো', worked: 'কাজ করেছে',
+  never: 'কখনো না', handled: 'হ্যান্ডল করা', apply: 'অ্যাপ্লাই করুন', applied: 'অ্যাপ্লাই হয়েছে',
+  least: 'কমপক্ষে', tone: 'টোন', move: 'সরান', job: 'জব',
+  jobs: 'জব', folder: 'ফোল্ডার', folders: 'ফোল্ডার', structure: 'স্ট্রাকচার',
+  cancel: 'বাতিল করুন', movement: 'মুভমেন্ট', size: 'সাইজ', sizes: 'সাইজ',
+  emergency: 'ইমার্জেন্সি', configured: 'কনফিগার করা', collected: 'সংগ্রহ করা', nothing: 'কিছু না',
+  journal: 'জার্নাল', currently: 'বর্তমানে', step: 'ধাপ', steps: 'ধাপ',
+  sending: 'পাঠানো হচ্ছে', main: 'মেইন', skipped: 'স্কিপ করা', disconnected: 'ডিসকানেক্ট করা',
+  upgrade: 'আপগ্রেড', panel: 'প্যানেল', cancellation: 'বাতিল', balances: 'ব্যালান্স',
+  another: 'আরেকটি', below: 'নিচে', include: 'যোগ করুন', included: 'যোগ করা',
+  departments: 'ডিপার্টমেন্ট', my: 'আমার', your: 'আপনার', referral: 'রেফারেল',
+  referrals: 'রেফারেল', valuation: 'ভ্যালুয়েশন', base: 'বেস', invoices: 'ইনভয়েস',
+  digit: 'ডিজিট', invalid: 'ভুল', problems: 'সমস্যা', setup: 'সেটআপ',
+  clipboard: 'ক্লিপবোর্ড', team: 'টিম', teams: 'টিম', manager: 'ম্যানেজার',
+  managers: 'ম্যানেজার', connections: 'কানেকশন', approval: 'অনুমোদন', approvals: 'অনুমোদন',
+  letter: 'অক্ষর', letters: 'অক্ষর', parent: 'প্যারেন্ট', machine: 'মেশিন',
+  codes: 'কোড', recovery: 'রিকভারি', discounts: 'ডিসকাউন্ট', types: 'টাইপ',
+  danger: 'বিপদ', username: 'ইউজারনেম', loaded: 'লোড হয়েছে', negative: 'নেগেটিভ',
+  click: 'ক্লিক করুন', shown: 'দেখানো হচ্ছে', attributes: 'অ্যাট্রিবিউট', standard: 'স্ট্যান্ডার্ড',
+  pack: 'প্যাক', actual: 'আসল', matching: 'মিলছে', max: 'সর্বোচ্চ',
+  min: 'সর্বনিম্ন', posted: 'পোস্ট করা', physical: 'ফিজিক্যাল', staff: 'স্টাফ',
+  owner: 'মালিক', owners: 'মালিক', gender: 'জেন্ডার', zones: 'জোন',
+  cities: 'শহর', offday: 'ছুটির দিন', unmapped: 'ম্যাপ করা হয়নি', nevermind: 'বাদ দিন',
+  resend: 'আবার পাঠান', merge: 'মার্জ করুন', unpublished: 'আনপাবলিশ করা', recall: 'রিকল',
+  exited: 'বের হয়েছে', ended: 'শেষ', running: 'চলছে', stopped: 'বন্ধ',
+  paused: 'পজ করা', queued: 'কিউতে আছে', successfully: 'সফলভাবে', succeeded: 'সফল হয়েছে',
+  failure: 'ব্যর্থতা', failures: 'ব্যর্থতা', warnings: 'সতর্কতা', notice: 'নোটিশ',
+  tomorrow: 'আগামীকাল', morning: 'সকাল', evening: 'সন্ধ্যা', night: 'রাত',
+  monday: 'সোমবার', tuesday: 'মঙ্গলবার', wednesday: 'বুধবার', thursday: 'বৃহস্পতিবার',
+  friday: 'শুক্রবার', saturday: 'শনিবার', sunday: 'রবিবার', january: 'জানুয়ারি',
+  february: 'ফেব্রুয়ারি', march: 'মার্চ', april: 'এপ্রিল', june: 'জুন',
+  july: 'জুলাই', august: 'আগস্ট', september: 'সেপ্টেম্বর', october: 'অক্টোবর',
+  november: 'নভেম্বর', december: 'ডিসেম্বর', weight: 'ওজন', height: 'উচ্চতা',
+  width: 'চওড়া', length: 'লম্বা', weightkg: 'ওজন (কেজি)', postcode: 'পোস্টকোড',
+  zip: 'জিপ', mobile: 'মোবাইল', telephone: 'টেলিফোন', whatsapp: 'WhatsApp',
+  facebook: 'Facebook', instagram: 'Instagram', messenger: 'Messenger', tiktok: 'TikTok',
+  google: 'Google', meta: 'Meta', shopify: 'Shopify', woocommerce: 'WooCommerce',
+  charge: 'চার্জ', charges: 'চার্জ', fee: 'ফি', fees: 'ফি',
+  vat: 'ভ্যাট', due: 'বাকি', half: 'অর্ধেক', shelf: 'শেলফ',
+  rack: 'র্যাক', lot: 'লট', batch: 'ব্যাচ', expiry: 'মেয়াদ শেষ',
+  barcode: 'বারকোড', sku: 'SKU', slug: 'স্লাগ', url: 'URL',
+  host: 'হোস্ট', server: 'সার্ভার', database: 'ডেটাবেস', cache: 'ক্যাশ',
+  queue: 'কিউ', worker: 'ওয়ার্কার', cron: 'ক্রন', superadmin: 'সুপার অ্যাডমিন',
+  operator: 'অপারেটর', invite: 'ইনভাইট', invited: 'ইনভাইট করা', join: 'যোগ দিন',
+  joined: 'যোগ দিয়েছেন', left: 'বাকি', arrived: 'এসেছে', departed: 'গেছে',
+  exchanged: 'এক্সচেঞ্জ হয়েছে', broken: 'ভাঙা', extra: 'বাড়তি', shortage: 'ঘাটতি',
+  surplus: 'বাড়তি', counted: 'গণনা করা', unverified: 'ভেরিফাই করা হয়নি', trusted: 'ট্রাস্টেড',
+  postpaid: 'পোস্টপেইড', prepaid: 'প্রিপেইড', deposit: 'ডিপোজিট', held: 'জমা থাকা',
+  released: 'ছাড়া হয়েছে', exceeded: 'পেরিয়ে গেছে', unused: 'অব্যবহৃত', grace: 'গ্রেস',
+  module: 'মডিউল', modules: 'মডিউল', addon: 'অ্যাড-অন', addons: 'অ্যাড-অন',
+  collection: 'কালেকশন', collections: 'কালেকশন', slider: 'স্লাইডার', widget: 'উইজেট',
+  widgets: 'উইজেট', layout: 'লেআউট', design: 'ডিজাইন', font: 'ফন্ট',
+  icon: 'আইকন', icons: 'আইকন', favicon: 'ফ্যাভিকন', video: 'ভিডিও',
+  videos: 'ভিডিও', document: 'ডকুমেন্ট', documents: 'ডকুমেন্ট', attachment: 'অ্যাটাচমেন্ট',
+  attachments: 'অ্যাটাচমেন্ট', comment: 'কমেন্ট', comments: 'কমেন্ট', thread: 'থ্রেড',
+  threads: 'থ্রেড', call: 'কল', calls: 'কল', voice: 'ভয়েস',
+  audio: 'অডিও', prospect: 'প্রসপেক্ট', audience: 'অডিয়েন্স', conversion: 'কনভার্সন',
+  clicks: 'ক্লিক', impressions: 'ইমপ্রেশন', reach: 'রিচ', engagement: 'এনগেজমেন্ট',
+  followers: 'ফলোয়ার', stars: 'স্টার', feedback: 'ফিডব্যাক', complaint: 'অভিযোগ',
+  complaints: 'অভিযোগ', ticket: 'টিকিট', tickets: 'টিকিট', checklist: 'চেকলিস্ট',
+  deadline: 'ডেডলাইন', reminder: 'রিমাইন্ডার', reminders: 'রিমাইন্ডার', calendar: 'ক্যালেন্ডার',
+  schedule: 'শিডিউল', roster: 'রোস্টার', wage: 'মজুরি', sick: 'অসুস্থ',
+  supervisor: 'সুপারভাইজার', reporting: 'রিপোর্টিং', routing: 'রাউটিং', iban: 'IBAN',
+  swift: 'SWIFT', receipt: 'রিসিপ্ট', voucher: 'ভাউচার', asset: 'অ্যাসেট',
+  assets: 'অ্যাসেট', liability: 'লায়াবিলিটি', equity: 'ইকুইটি', income: 'আয়',
+  capital: 'ক্যাপিটাল', loan: 'লোন', interest: 'সুদ',
 }
 
 // SELECT is NOT skipped: <option> labels (Simple/Variable, flat/
@@ -1552,6 +1837,77 @@ export function translateText(raw: string, exactOnly = false): string {
   }
   const exact = PHRASES[trimmed]
   if (exact) return raw.replace(trimmed, toBnNumerals(exact))
+  // ---- Lane C pattern families (interpolated strings never exact-match) ----
+  // Inner label must itself translate; unknown inner = user data, leave raw
+  // rather than emit a mixed BN/EN sentence.
+  const innerBn = (v: string): string | null => {
+    const t = translateText(v.trim())
+    return t !== v.trim() ? t : null
+  }
+  const done = (v: string) => raw.replace(trimmed, toBnNumerals(v))
+  let m: RegExpMatchArray | null
+  // Raw enums: snake_case / SCREAMING_SNAKE badges & selects
+  // (pending_payment, PARTIALLY_PAID) — humanise via known words only.
+  if (/^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$/.test(trimmed)) {
+    const parts = trimmed.toLowerCase().split('_')
+    const mapped = parts.map((p) => PHRASES[p] ?? WORDS[p])
+    if (mapped.every((x) => x !== undefined)) return done(mapped.join(' '))
+    return raw
+  }
+  if ((m = trimmed.match(/^(?:Failed to load|Could not load) (.+?)\.?$/i))) {
+    const inner = innerBn(m[1].replace(/^the /i, ''))
+    if (inner) return done(`${inner} লোড হয়নি।`)
+  }
+  if ((m = trimmed.match(/^Could not (.+?)\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`${inner} করা যায়নি।`)
+  }
+  if ((m = trimmed.match(/^Please enter (.+?)\.?$/i))) {
+    const inner = innerBn(m[1].replace(/^the /i, '').replace(/^your /i, 'your '))
+    if (inner) return done(`${inner} দিন।`)
+  }
+  if ((m = trimmed.match(/^(.+?) is required\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`${inner} লাগবেই।`)
+  }
+  if ((m = trimmed.match(/^No (.+?) yet\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`এখনো কোনো ${inner} নেই।`)
+  }
+  if ((m = trimmed.match(/^No matching (.+?)(?: found)?\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`মিলে এমন কোনো ${inner} পাওয়া যায়নি।`)
+  }
+  if ((m = trimmed.match(/^No (.+?) found\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`কোনো ${inner} পাওয়া যায়নি।`)
+  }
+  if ((m = trimmed.match(/^Search (.+?)(\.\.\.|…)?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`${inner} খুঁজুন${m[2] ?? ''}`)
+  }
+  if ((m = trimmed.match(/^(Add|Edit|Delete|Create|Select|Enter|View|Manage|Remove|Update|Save|Import|Export) (.+)$/))) {
+    const verb: Record<string, string> = {
+      Add: 'যোগ করুন', Edit: 'এডিট করুন', Delete: 'মুছে ফেলুন', Create: 'তৈরি করুন',
+      Select: 'সিলেক্ট করুন', Enter: 'লিখুন', View: 'দেখুন', Manage: 'ম্যানেজ করুন',
+      Remove: 'সরিয়ে ফেলুন', Update: 'আপডেট করুন', Save: 'সেভ করুন',
+      Import: 'ইমপোর্ট করুন', Export: 'এক্সপোর্ট করুন',
+    }
+    const inner = innerBn(m[2].replace(/^a |^an |^the /i, ''))
+    if (inner) return done(`${inner} ${verb[m[1]]}`)
+  }
+  if ((m = trimmed.match(/^(.+?) successfully\.?$/i))) {
+    const inner = innerBn(m[1])
+    if (inner) return done(`${inner} সফলভাবে হয়েছে।`)
+  }
+  if ((m = trimmed.match(/^Resend code \((\d+)s\)$/)))
+    return done(`কোড আবার পাঠান (${m[1]} সেকেন্ড)`)
+  if ((m = trimmed.match(/^(\d[\d,]*) (orders|products|customers|items|users|invoices|payments|coupons|campaigns|reviews|tasks|employees|suppliers|categories|brands|tags|files|images|conversations|messages|notifications|results|rows|entries|records|days|months|years|hours|minutes)$/i))) {
+    const noun = innerBn(m[2])
+    if (noun) return done(`${m[1]} ${noun}`)
+  }
+  if ((m = trimmed.match(/^Showing (\d[\d,]*)[–-](\d[\d,]*) of (\d[\d,]*)$/)))
+    return done(`${m[3]}-এর মধ্যে ${m[1]}–${m[2]} দেখানো হচ্ছে`)
   if (exactOnly) return raw
   // Compound label: translate only when EVERY word is known. A
   // half-known label is either user data (product/customer names) or

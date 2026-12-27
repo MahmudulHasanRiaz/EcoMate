@@ -448,3 +448,18 @@ export function validateTenantCreate(
   }
   return errors;
 }
+
+/* Tenants-list row/bulk actions (Lane D, cycle-next §2.2/§4) */
+export type TenantStatusAction = 'suspend' | 'reactivate';
+/** One-click lifecycle action; null = absent (hidden), never disabled. */
+export function tenantStatusAction(status: string): TenantStatusAction | null {
+  if (status === 'SUSPENDED') return 'reactivate';
+  if (status === 'ACTIVE' || status === 'TRIAL' || status === 'PAST_DUE') return 'suspend';
+  return null;
+}
+/** Selected tenants eligible for a bulk action (skips already-in-state/terminal). */
+export function bulkStatusTargets<T extends { id: string; status: string }>(
+  tenants: T[], selected: string[], action: TenantStatusAction,
+): T[] {
+  return tenants.filter((t) => selected.includes(t.id) && tenantStatusAction(t.status) === action);
+}

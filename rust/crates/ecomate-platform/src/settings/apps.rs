@@ -320,12 +320,7 @@ pub fn ad_platform_public(rows: &Rows, platform: &str) -> Value {
     let cfg = provider_row(rows, "ad_tracking", platform);
     let pixel = as_string(cfg.and_then(|m| m.get("pixelId")));
     let has_token = present(cfg.and_then(|m| m.get("accessToken")));
-    // Truth: unconfigured platform is not "Enabled". Enabled
-    // defaults on only once pixel+token exist; explicit stored
-    // value always wins. `status` is the single display truth:
-    // enabled+configured / incomplete / disabled.
-    let configured = !pixel.trim().is_empty() && has_token;
-    let enabled = as_bool(cfg.and_then(|m| m.get("enabled")), configured);
+    let enabled = as_bool(cfg.and_then(|m| m.get("enabled")), true);
     let mode = if as_string(cfg.and_then(|m| m.get("mode"))) == "validated" {
         "validated"
     } else {
@@ -336,15 +331,7 @@ pub fn ad_platform_public(rows: &Rows, platform: &str) -> Value {
     json!({
         "pixelId": pixel,
         "hasToken": has_token,
-        "configured": configured,
-        "status": if !configured {
-            "incomplete"
-        } else if enabled {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        "complete": configured,
+        "configured": enabled && !pixel.trim().is_empty() && has_token,
         "mode": mode,
         "triggerStatus": if LEAD_STATUSES.contains(&trigger) { trigger } else { "QUALIFIED" },
         "eventName": if event.is_empty() { default_event } else { event },

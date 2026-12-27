@@ -13,12 +13,8 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
-  HelpCircle,
-  Keyboard,
   KeyRound,
   LogOut,
-  Settings as SettingsIcon,
-  ShieldCheck,
   SunMoon,
   Languages,
   User,
@@ -35,7 +31,7 @@ import {
 import { roleLabel } from '../lib/users';
 import { useLanguage } from '../lib/i18n';
 import { Avatar } from './avatar';
-import { ChangePasswordDialog, ProfileDialog, ShortcutsDialog } from './account-dialogs';
+import { ChangePasswordDialog, ProfileDialog } from './account-dialogs';
 
 /* ------------------------------------------------------------------ */
 /* Menu — dropdown (StackMate primitives pattern). Outside click + Esc  */
@@ -130,23 +126,7 @@ export function Menu({
   }, [open, close]);
 
   const onWrapKeyDown = (e: React.KeyboardEvent) => {
-    if (!open) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setOpen(true);
-        const last = e.key === 'ArrowUp';
-        window.requestAnimationFrame(() => {
-          const items = menuItems();
-          items[last ? items.length - 1 : 0]?.focus();
-        });
-      }
-      return;
-    }
-    if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault();
-      focusItem(e.key === 'Home' ? 0 : -1);
-      return;
-    }
+    if (!open) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const items = menuItems();
@@ -229,7 +209,7 @@ export function MenuItem({
         close();
       }}
     >
-      {Icon ? <Icon size={16} strokeWidth={2} aria-hidden="true" /> : null}
+      {Icon ? <Icon size={16} strokeWidth={2} /> : null}
       <span className="menu-item-label">{children}</span>
       {checked ? (
         <span className="menu-item-check" aria-hidden="true">
@@ -339,7 +319,6 @@ export function MenuSub({
         role="menuitem"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-controls={open ? `${id}-panel` : undefined}
         className="menu-item"
         onClick={onTriggerClick}
         onKeyDown={(e) => {
@@ -352,7 +331,7 @@ export function MenuSub({
           }
         }}
       >
-        {Icon ? <Icon size={16} strokeWidth={2} aria-hidden="true" /> : null}
+        {Icon ? <Icon size={16} strokeWidth={2} /> : null}
         <span className="menu-item-label">{label}</span>
         <ChevronLeft
           size={16}
@@ -364,7 +343,6 @@ export function MenuSub({
       {open ? (
         <div
           ref={panelRef}
-          id={`${id}-panel`}
           className="menu-sub"
           role="menu"
           aria-label={label}
@@ -394,9 +372,8 @@ export function MenuSub({
 /* Profile and Change password open CENTRED MODAL DIALOGS (live        */
 /* StackMate) — they do not navigate. MFA setup + recovery codes live  */
 /* on /account, reached from the Profile dialog's 2FA row. There is    */
-/* Settings/Security/Help/Shortcuts entries (audit 2026-12-27).        */
-/* Security lands on the policy section for SUPERADMIN, own 2FA        */
-/* otherwise (inaccessible surfaces stay hidden, never locked).        */
+/* deliberately NO Settings item here: platform /settings belongs to   */
+/* the sidebar only, and this widget is profile-only. Theme switches   */
 /* the console theme; Status reads GET /api/health once per session.   */
 /* ------------------------------------------------------------------ */
 
@@ -436,7 +413,6 @@ export function AccountMenu() {
   );
   const [profileOpen, setProfileOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const apiStatus = useApiStatus();
 
   if (!session) return null;
@@ -485,41 +461,11 @@ export function AccountMenu() {
       </MenuHeader>
       <MenuDivider />
       <MenuItem icon={User} onClick={() => setProfileOpen(true)}>
-        {t('Profile')}
+        Profile
       </MenuItem>
       <MenuItem icon={KeyRound} onClick={() => setPasswordOpen(true)}>
-        {t('Change password')}
+        Change password
       </MenuItem>
-      <MenuDivider />
-      <MenuItem
-        icon={SettingsIcon}
-        onClick={() => void navigate({ to: '/settings' })}
-      >
-        {t('Settings')}
-      </MenuItem>
-      <MenuItem
-        icon={ShieldCheck}
-        onClick={() =>
-          user.role === 'SUPERADMIN'
-            ? void navigate({
-                to: '/settings/$sectionId',
-                params: { sectionId: 'security' },
-              })
-            : void navigate({ to: '/account', hash: 'two-factor' })
-        }
-      >
-        {t('Security')}
-      </MenuItem>
-      <MenuItem
-        icon={HelpCircle}
-        onClick={() => void navigate({ to: '/help' })}
-      >
-        {t('Help')}
-      </MenuItem>
-      <MenuItem icon={Keyboard} onClick={() => setShortcutsOpen(true)}>
-        {t('Keyboard shortcuts')}
-      </MenuItem>
-      <MenuDivider />
       <MenuSub icon={SunMoon} label={t('Theme')}>
         {THEME_CHOICES.map((choice) => (
           <MenuItem
@@ -555,18 +501,10 @@ export function AccountMenu() {
           void navigate({ to: '/login' });
         }}
       >
-        {t('Sign out')}
+        Sign out
       </MenuItem>
       </Menu>
-      <ProfileDialog
-        open={profileOpen}
-        onClose={() => setProfileOpen(false)}
-        onChangePassword={() => {
-          setProfileOpen(false);
-          setPasswordOpen(true);
-        }}
-      />
-      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <ProfileDialog open={profileOpen} onClose={() => setProfileOpen(false)} />
       <ChangePasswordDialog
         open={passwordOpen}
         onClose={() => setPasswordOpen(false)}

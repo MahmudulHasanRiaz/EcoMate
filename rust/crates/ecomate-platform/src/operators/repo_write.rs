@@ -18,7 +18,7 @@ fn not_found_user() -> ApiError {
 /// Existence by id (id only).
 pub async fn exists_by_id(conn: &mut PgConnection, id: &str) -> Result<bool, ApiError> {
     let row: Option<(String,)> =
-        sqlx::query_as(r#"SELECT id FROM "PlatformUser" WHERE id = $1 LIMIT 1"#)
+        sqlx::query_as(r#"SELECT id::text FROM "PlatformUser" WHERE id::text = $1::text LIMIT 1"#)
             .bind(id)
             .fetch_optional(conn)
             .await
@@ -57,7 +57,7 @@ pub async fn list_invites(conn: &mut PgConnection) -> Result<Vec<Value>, ApiErro
 /// Revoke invite (Node revokePlatformUserInvite).
 pub async fn revoke_invite(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
     let row: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT email, role::text FROM "PlatformUserInvite" WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT email, role::text FROM "PlatformUserInvite" WHERE id::text = $1::text FOR UPDATE"#,
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -66,7 +66,7 @@ pub async fn revoke_invite(conn: &mut PgConnection, id: &str) -> Result<(), ApiE
     if row.is_none() {
         return Err(ApiError(HttpError::not_found("Invite not found")));
     }
-    sqlx::query(r#"DELETE FROM "PlatformUserInvite" WHERE id = $1"#)
+    sqlx::query(r#"DELETE FROM "PlatformUserInvite" WHERE id::text = $1::text"#)
         .bind(id)
         .execute(conn)
         .await
@@ -159,7 +159,7 @@ pub async fn user_guard(
 ) -> Result<Option<(String, String, String)>, ApiError> {
     sqlx::query_as(
         r#"SELECT name, role::text, status::text FROM "PlatformUser"
-           WHERE id = $1 FOR UPDATE"#,
+           WHERE id::text = $1::text FOR UPDATE"#,
     )
     .bind(id)
     .fetch_optional(conn)
@@ -193,7 +193,7 @@ pub async fn update_user(
     {
         let others: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM "PlatformUser"
-               WHERE role = 'SUPERADMIN' AND status = 'ACTIVE' AND id <> $1"#,
+               WHERE role = 'SUPERADMIN' AND status = 'ACTIVE' AND id::text <> $1::text"#,
         )
         .bind(id)
         .fetch_one(&mut *conn)
@@ -210,7 +210,7 @@ pub async fn update_user(
              role = COALESCE($3::"PlatformUserRole", u.role),
              status = COALESCE($4::"PlatformUserStatus", u.status),
              "updatedAt" = (now() AT TIME ZONE 'UTC')
-           WHERE u.id = $1
+           WHERE u.id::text = $1::text
            RETURNING {OPERATOR_JSON}"#
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -226,12 +226,13 @@ pub async fn update_user(
 
 /// Delete guard read (Node remove pre-read).
 pub async fn delete_guard(conn: &mut PgConnection, id: &str) -> Result<Option<String>, ApiError> {
-    let row: Option<(String,)> =
-        sqlx::query_as(r#"SELECT status::text FROM "PlatformUser" WHERE id = $1 LIMIT 1"#)
-            .bind(id)
-            .fetch_optional(conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"SELECT status::text FROM "PlatformUser" WHERE id::text = $1::text LIMIT 1"#,
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.map(|r| r.0))
 }
 
@@ -264,7 +265,7 @@ pub async fn update_precheck(
     {
         let others: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM "PlatformUser"
-               WHERE role = 'SUPERADMIN' AND status = 'ACTIVE' AND id <> $1"#,
+               WHERE role = 'SUPERADMIN' AND status = 'ACTIVE' AND id::text <> $1::text"#,
         )
         .bind(id)
         .fetch_one(conn)

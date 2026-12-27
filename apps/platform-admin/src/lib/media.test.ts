@@ -15,6 +15,8 @@ import {
   userAvatarUrl,
   MEDIA_KIND_LABELS,
   MEDIA_KINDS,
+  normalizeMediaStats,
+  normalizeTenantMediaFolders,
 } from './media';
 
 describe('media lib — kinds', () => {
@@ -217,15 +219,37 @@ describe('tenant media — scope model', () => {
   });
 });
 
-import { sortMedia } from './media';
-describe('sortMedia', () => {
-  it('sorts by name/size/date', () => {
-    const rows = [
-      { originalFilename: 'b.png', byteSize: 10, createdAt: '2026-01-02' },
-      { originalFilename: 'a.png', byteSize: 99, createdAt: '2026-01-01' },
-    ];
-    expect(sortMedia(rows, 'name')[0].originalFilename).toBe('a.png');
-    expect(sortMedia(rows, 'size')[0].originalFilename).toBe('a.png');
-    expect(sortMedia(rows, 'newest')[0].originalFilename).toBe('b.png');
+describe('media lib — stats normalisation (cycle-12 crash)', () => {
+  it('defaults every kind when byKind is omitted entirely', () => {
+    const stats = normalizeMediaStats({ totalFiles: 3, totalBytes: 10 });
+    expect(stats.byKind.image).toEqual({ files: 0, bytes: 0 });
+    expect(stats.byKind.video.files).toBe(0);
+    expect(stats.folderCount).toBe(0);
+  });
+
+  it('keeps present kinds, zeroes absent ones (zero-kind omission)', () => {
+    const stats = normalizeMediaStats({
+      totalFiles: 2,
+      totalBytes: 5,
+      folderCount: 1,
+      byKind: { document: { files: 2, bytes: 5 } },
+    });
+    expect(stats.byKind.document).toEqual({ files: 2, bytes: 5 });
+    expect(stats.byKind.image.files).toBe(0);
+  });
+
+  it('tenant folders: no-image tenant does not crash on byKind.image', () => {
+    const folders = normalizeTenantMediaFolders({
+      totalFiles: 1,
+      byKind: { other: 1 },
+    });
+    expect(folders.byKind.image).toBe(0);
+    expect(folders.byKind.other).toBe(1);
+    expect(folders.folders).toEqual([]);
+  });
+
+  it('tenant folders: null/garbage payload becomes empty library', () => {
+    expect(normalizeTenantMediaFolders(null).byKind.image).toBe(0);
+    expect(normalizeMediaStats(undefined).byKind.image.files).toBe(0);
   });
 });

@@ -300,11 +300,6 @@ pub fn gate_allows(method: &str, path: &str) -> bool {
         ("GET", "/api/auth/me")
             | ("PATCH", "/api/auth/me")
             | ("POST", "/api/auth/logout")
-            | ("POST", "/api/auth/change-password")
-            | ("GET", "/api/auth/me/sessions")
-            | ("POST", "/api/auth/me/sessions/revoke")
-            | ("POST", "/api/auth/me/sessions/revoke-others")
-            | ("GET", "/api/auth/me/notifications")
             | ("GET", "/api/settings/mfa-policy")
             | ("PATCH", "/api/settings/mfa-policy")
     ) || path.starts_with("/api/health")
@@ -343,8 +338,6 @@ mod tests {
         assert!(gate_allows("GET", "/api/auth/me"));
         assert!(gate_allows("PATCH", "/api/settings/mfa-policy"));
         assert!(gate_allows("POST", "/api/auth/logout"));
-        assert!(gate_allows("GET", "/api/auth/me/sessions"));
-        assert!(gate_allows("POST", "/api/auth/me/sessions/revoke"));
         assert!(!gate_allows("GET", "/api/tenants"));
         assert!(!gate_allows("POST", "/api/users"));
         assert!(!gate_allows("DELETE", "/api/auth/me"));

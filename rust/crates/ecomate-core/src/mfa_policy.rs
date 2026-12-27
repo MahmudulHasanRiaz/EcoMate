@@ -13,14 +13,13 @@
 //!   `disabled` (multi-context strictest-for-disable). A
 //!   `disabled` policy never deletes an existing enrolment; the
 //!   sign-in challenge stays until the user disables it.
-//! - Required-not-enrolled gate applies only after an EXPLICIT
-//!   policy write + `graceDays` (`updatedAt + graceDays`). A
-//!   never-written policy (defaults, no `updatedAt`) is
-//!   prompt-only and NEVER hard-blocks: current operators must
-//!   not be locked out by a default they never chose (Boss
-//!   no-lockout rule). The first explicit write starts grace
-//!   and triggers the notification mail. Tenant policies always
-//!   carry `updatedAt` once written; unwritten = `optional`.
+//! - Required-not-enrolled gate applies after
+//!   `updatedAt + graceDays`. A never-written platform policy
+//!   (defaults, no `updatedAt`) is treated as already past grace:
+//!   the default has been `required` since before this feature,
+//!   so silently granting a fresh grace on every deploy would be
+//!   the silent gap Boss forbade. Tenant policies always carry
+//!   `updatedAt` once written; unwritten = `optional` default.
 
 use serde_json::{Map, Value, json};
 
@@ -444,11 +443,10 @@ pub fn setup_prompt(
 }
 
 /// Required-not-enrolled gate: true when access beyond
-/// me/enrolment must be refused. Grace runs from the explicit
-/// policy write (`updatedAt`); `None` (never written, defaults
-/// in force) NEVER blocks — prompt only, so no current operator
-/// is locked out by an unwritten default. Impersonated
-/// sessions are exempt.
+/// me/enrolment must be refused. Grace runs from the policy
+/// `updatedAt`; `None` (never written, platform defaults) counts
+/// as already past grace. Impersonated sessions are exempt —
+/// the caller passes `impersonated` and gets `false`.
 pub fn gate_blocks(
     effective: MfaPolicy,
     enrolled: bool,
@@ -461,7 +459,7 @@ pub fn gate_blocks(
         return false;
     }
     match updated_at {
-        None => false,
+        None => true,
         Some(ts) => now_unix >= ts.saturating_add(grace_days.max(0).saturating_mul(86_400)),
     }
 }
@@ -627,16 +625,8 @@ mod tests {
             now,
             false
         ));
-        // Never-written default: prompt only, never hard-block
-        // a current operator (no-lockout rule).
-        assert!(!gate_blocks(
-            MfaPolicy::Required,
-            false,
-            None,
-            7,
-            now,
-            false
-        ));
+        // Never-written platform default: past grace.
+        assert!(gate_blocks(MfaPolicy::Required, false, None, 7, now, false));
         // Enrolled / optional / disabled / impersonated: never.
         assert!(!gate_blocks(MfaPolicy::Required, true, None, 7, now, false));
         assert!(!gate_blocks(

@@ -214,6 +214,13 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
     adjustMut.mutate(payload)
   }
 
+  const costNum = parseFloat(unitCost)
+  const canSaveAdjustment =
+    !!productId && !!warehouseId && Number.isInteger(qtyNum) && qtyNum !== 0 &&
+    !!reason.trim() && !insufficientStock &&
+    (qtyNum < 0 || (Number.isFinite(costNum) && costNum > 0)) &&
+    (availabilityMode == null || availabilityMode === 'MANAGED_STOCK' || availabilityMode === 'INVENTORY_CONTROLLED')
+
   const hasZones = zones && zones.length > 0
 
   return (
@@ -345,6 +352,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
                   <span className="text-sm font-medium">Stock Impact:</span>
                   <span className={`font-bold ${Number(quantity) > 0 ? 'text-green-600' : Number(quantity) < 0 ? 'text-red-600' : ''}`}>
                     {Number(quantity) > 0 ? '+' : ''}{quantity} units
+                    {onHand != null ? ` · ${onHand} → ${onHand + Number(quantity)}` : ''}
                   </span>
                 </div>
               )}
@@ -409,13 +417,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
               <Button
                 type="submit"
                 onClick={handleSave}
-                disabled={
-                  adjustMut.isPending ||
-                  insufficientStock ||
-                  (availabilityMode != null &&
-                    availabilityMode !== 'MANAGED_STOCK' &&
-                    availabilityMode !== 'INVENTORY_CONTROLLED')
-                }
+                disabled={adjustMut.isPending || !canSaveAdjustment}
               >
                 {adjustMut.isPending && <EcoMateLoader size='sm' />}
                 Save Adjustment

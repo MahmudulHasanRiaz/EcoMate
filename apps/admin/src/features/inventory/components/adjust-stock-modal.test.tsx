@@ -151,7 +151,7 @@ describe('AdjustStockModal insufficient-stock pre-validation', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
-  it('unknown on-hand with no warehouse picked never blocks (Save stays enabled)', async () => {
+  it('unknown on-hand never blocks as insufficient; Save waits for warehouse+reason', async () => {
     // Two warehouses → no auto-select, so the stock query never runs and
     // on-hand stays unknown (null): never treated as 0, never blocks.
     mockGet.mockImplementation((url: string) => {
@@ -165,7 +165,9 @@ describe('AdjustStockModal insufficient-stock pre-validation', () => {
     await userEvent.fill(ui.getByLabelText(/Adjustment Quantity/), '-19')
 
     await expect.element(ui.getByText(/Insufficient stock — only/)).not.toBeInTheDocument()
-    await expect.element(ui.getByRole('button', { name: 'Save Adjustment' })).toBeEnabled()
+    // Empty-submit guard (cycle-12): no warehouse/reason yet -> disabled,
+    // but never because unknown on-hand was read as 0.
+    await expect.element(ui.getByRole('button', { name: 'Save Adjustment' })).toBeDisabled()
     expect(mockPost).not.toHaveBeenCalled()
   })
 

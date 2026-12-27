@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -22,6 +23,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { SelectDropdown } from '@/components/select-dropdown'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { type TaskResponse } from '../api'
 
 type TaskMutateDrawerProps = {
@@ -48,14 +50,19 @@ export function TasksMutateDrawer({
 
   const form = useForm<TaskForm>({
     resolver: zodResolver(formSchema),
+    // Fewest clicks: title-only create. Status/label/priority carry
+    // sensible defaults instead of three mandatory picks.
     defaultValues: currentRow ?? {
       title: '',
-      status: '',
-      label: '',
-      priority: '',
+      status: 'todo',
+      label: 'feature',
+      priority: 'medium',
     },
   })
 
+  const [discardOpen, setDiscardOpen] = useState(false)
+  // Subscribe so isDirty is live in the close handler (RHF proxy).
+  const { isDirty } = form.formState
   const pending = createTask.isPending || updateTask.isPending
   const onSubmit = (data: TaskForm) => {
     // Double-submit created duplicate tasks (cycle-2 explore): guard
@@ -70,9 +77,15 @@ export function TasksMutateDrawer({
   }
 
   return (
+    <>
     <Sheet
       open={open}
       onOpenChange={(v) => {
+        // Dirty guard: Esc/backdrop/Close must not silently drop a draft.
+        if (!v && isDirty && !pending) {
+          setDiscardOpen(true)
+          return
+        }
         onOpenChange(v)
         form.reset()
       }}
@@ -208,5 +221,19 @@ export function TasksMutateDrawer({
         </SheetFooter>
       </SheetContent>
     </Sheet>
+    <ConfirmDialog
+      open={discardOpen}
+      onOpenChange={() => setDiscardOpen(false)}
+      title='Discard changes?'
+      desc='This task has unsaved changes.'
+      confirmText='Discard'
+      destructive
+      handleConfirm={() => {
+        setDiscardOpen(false)
+        form.reset()
+        onOpenChange(false)
+      }}
+    />
+    </>
   )
 }

@@ -63,6 +63,7 @@ export function LandingSection({
       <div className="card-head">
         <div>
           <h2>Landing</h2>
+          <p>Default language and search indexing.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">

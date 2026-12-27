@@ -167,11 +167,6 @@ export function SettingsPanel() {
             </span>
             <div>
               <CardTitle>Finance rules</CardTitle>
-              <CardDescription>
-                Versioned declarative net rules — every approval archives the previous version, so a
-                finalized invoice stays reconstructible. Approved rules gate finalization per courier
-                and format.
-              </CardDescription>
             </div>
           </div>
         </CardHeader>

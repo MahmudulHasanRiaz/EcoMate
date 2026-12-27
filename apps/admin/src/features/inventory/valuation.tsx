@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { formatMoney } from '@/lib/format'
 import { useQuery } from '@tanstack/react-query'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -113,11 +114,10 @@ export function InventoryValuation() {
               <Card className="bg-primary/5 border-primary/20">
                 <CardHeader className='flex flex-row items-center justify-between pb-2'>
                   <CardTitle className='text-sm font-medium text-primary'>Total Inventory Value</CardTitle>
-                  <span className='text-base font-bold leading-none text-primary'>৳</span>
                 </CardHeader>
                 <CardContent>
                   <div className='text-3xl font-bold text-primary'>
-                    ৳{physTotalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(physTotalValue, 2)}
                   </div>
                   <p className="text-xs text-primary/70 mt-1">FIFO costing basis</p>
                 </CardContent>
@@ -228,8 +228,8 @@ export function InventoryValuation() {
                           </TableCell>
                           <TableCell className='text-right font-medium'>{item.physicalQty}</TableCell>
                           <TableCell className='text-right'>{item.lotRemainingQty}</TableCell>
-                          <TableCell className='text-right'>৳{item.unitCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}</TableCell>
-                          <TableCell className='text-right font-bold'>৳{item.fifoValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</TableCell>
+                          <TableCell className='text-right'>{formatMoney(item.unitCost, 2)}</TableCell>
+                          <TableCell className='text-right font-bold'>{formatMoney(item.fifoValue, 2)}</TableCell>
                           <TableCell>
                             {item.reconciliationStatus === 'OK' ? (
                               <Badge variant='default' className='bg-green-500 text-xs'>OK</Badge>
@@ -252,11 +252,10 @@ export function InventoryValuation() {
               <Card>
                 <CardHeader className='flex flex-row items-center justify-between pb-2'>
                   <CardTitle className='text-sm font-medium text-muted-foreground'>Total Managed Stock Value</CardTitle>
-                  <span className='text-base font-bold leading-none text-muted-foreground'>৳</span>
                 </CardHeader>
                 <CardContent>
                   <div className='text-3xl font-bold'>
-                    ৳{managedTotalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    {formatMoney(managedTotalValue, 2)}
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">Based on standard cost</p>
                 </CardContent>
@@ -276,7 +275,7 @@ export function InventoryValuation() {
                 </CardHeader>
                 <CardContent>
                   <div className='text-3xl font-bold'>
-                    ৳{(managedTotalValue / (managedTotalStock || 1)).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    {formatMoney((managedTotalValue / (managedTotalStock || 1)), 2)}
                   </div>
                 </CardContent>
               </Card>
@@ -320,8 +319,8 @@ export function InventoryValuation() {
                             </div>
                           </TableCell>
                           <TableCell className='text-right font-medium'>{item.stock}</TableCell>
-                          <TableCell className='text-right'>৳{(item.standardCost ?? item.unitCost).toLocaleString(undefined, { minimumFractionDigits: 2 })}</TableCell>
-                          <TableCell className='text-right font-bold'>৳{item.totalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</TableCell>
+                          <TableCell className='text-right'>{formatMoney((item.standardCost ?? item.unitCost), 2)}</TableCell>
+                          <TableCell className='text-right font-bold'>{formatMoney(item.totalValue, 2)}</TableCell>
                         </TableRow>
                       ))
                     )}

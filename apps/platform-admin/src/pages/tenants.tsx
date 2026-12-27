@@ -5,10 +5,13 @@ import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatStatus, planLabel } from '../lib/format';
 import type { Page, Plan, Tenant } from '../types';
-import { EmptyState, ErrorNote, Pager, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { ConfirmDialog, EmptyState, ErrorNote, Pager, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 import {
+  bulkStatusTargets,
   derivedTenantState,
   planNameByVersionId,
+  tenantStatusAction,
+  type TenantStatusAction,
   sortTenants,
   tenantPlanName,
   type SortDirection,
@@ -98,27 +101,11 @@ export function TenantsPage() {
   const [planNames, setPlanNames] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [menuFor, setMenuFor] = useState<string | null>(null);
-  const [savedView, setSavedView] = useState<{ search: string; status: string } | null>(() => {
-    try { return JSON.parse(localStorage.getItem('tenants-view') ?? 'null'); } catch { return null; }
-  });
-  // Live search (debounced) — no Search click needed.
-  useEffect(() => {
-    const t = setTimeout(() => { if (draft.trim() !== search) { setSearch(draft.trim()); setPage(1); } }, 350);
-    return () => clearTimeout(t);
-  }, [draft, search]);
-  async function setTenantStatus(id: string, status: string) {
-    try {
-      await api(`/tenants/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status, reason: 'Changed from the SaaS console' }) });
-      setMenuFor(null); setSelected(new Set());
-      const params = new URLSearchParams({ page: String(page), limit: String(limit) });
-      if (status) params.set('status', status);
-      // refetch current list
-      const r = await api(`/tenants?${new URLSearchParams({ page: String(page), limit: String(limit), ...(search ? { search } : {}) }).toString()}`);
-      setData(await readJson<Page<Tenant>>(r));
-    } catch (err) { setError(errorMessage(err)); }
-  }
+  const [selected, setSelected] = useState<string[]>([]);
+  const [confirm, setConfirm] = useState<{ action: TenantStatusAction; targets: Tenant[] } | null>(null);
+  const [acting, setActing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const firstWrite = useRef(true);
 
   // Persist every list-state change into the URL (replace, so the
@@ -184,12 +171,37 @@ export function TenantsPage() {
     return () => {
       cancelled = true;
     };
-  }, [api, page, limit, status, search]);
+  }, [api, page, limit, status, search, reload]);
 
   const rows = useMemo(
     () => (data ? sortTenants(data.data, sort, dir, planNames) : []),
     [data, sort, dir, planNames],
   );
+
+  // Row/bulk suspend-reactivate in place (was: open detail → find
+  // action → confirm, per tenant). Confirm + pending-disable guard
+  // double-submit; partial bulk failures are reported, not hidden.
+  async function runStatusAction() {
+    if (!confirm || acting) return;
+    setActing(true);
+    const next = confirm.action === 'suspend' ? 'SUSPENDED' : 'ACTIVE';
+    const results = await Promise.allSettled(
+      confirm.targets.map((t) =>
+        api(`/tenants/${t.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: next, reason: 'Changed from the SaaS console' }),
+        }).then((r) => readJson<unknown>(r)),
+      ),
+    );
+    const failed = results.filter((r) => r.status === 'rejected').length;
+    const done = results.length - failed;
+    setActing(false);
+    setConfirm(null);
+    setSelected([]);
+    setReload((v) => v + 1);
+    if (done) setNotice(`${confirm.action === 'suspend' ? 'Suspended' : 'Reactivated'} ${done} tenant${done === 1 ? '' : 's'}.`);
+    if (failed) setError(`${failed} tenant${failed === 1 ? '' : 's'} could not be updated.`);
+  }
 
   function toggleSort(key: TenantSortKey) {
     if (key === sort) {
@@ -230,6 +242,7 @@ export function TenantsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Tenants"
         title="Workspaces"
         description="Every provisioned store and its current lifecycle state."
         actions={
@@ -300,21 +313,26 @@ export function TenantsPage() {
         </label>
       </div>
 
-      <div className="toolbar">
-        <button type="button" className="button button--ghost button--sm" onClick={() => { const v = { search, status }; setSavedView(v); localStorage.setItem('tenants-view', JSON.stringify(v)); }}>Save view</button>
-        {savedView ? (<button type="button" className="button button--ghost button--sm" onClick={() => { setSearch(savedView.search); setDraft(savedView.search); setStatus(savedView.status); setPage(1); }}>Saved view</button>) : null}
-        {selected.size > 0 ? (<>
-          <span>{selected.size} selected</span>
-          <button type="button" className="button button--danger button--sm" onClick={() => void Promise.all([...selected].map((id) => setTenantStatus(id, 'SUSPENDED')))}>Suspend selected</button>
-          <button type="button" className="button button--ghost button--sm" onClick={() => setSelected(new Set())}>Clear</button>
-        </>) : null}
-      </div>
       {error ? <ErrorNote message={error} /> : null}
+      {notice ? <p className="notice notice--success" role="status">{notice}</p> : null}
+      {selected.length > 0 ? (
+        <div className="toolbar" role="region" aria-label="Bulk actions">
+          <span>{selected.length} selected</span>
+          <button type="button" className="button button--sm" disabled={acting}
+            onClick={() => { const t = bulkStatusTargets(rows, selected, 'suspend'); if (t.length) setConfirm({ action: 'suspend', targets: t }); }}>
+            Suspend
+          </button>
+          <button type="button" className="button button--sm" disabled={acting}
+            onClick={() => { const t = bulkStatusTargets(rows, selected, 'reactivate'); if (t.length) setConfirm({ action: 'reactivate', targets: t }); }}>
+            Reactivate
+          </button>
+          <button type="button" className="button button--ghost button--sm" onClick={() => setSelected([])}>Clear</button>
+        </div>
+      ) : null}
       {loading && !data ? <Skeleton /> : null}
-      <style>{`thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}`}</style>
 
       {data ? (
-        <section className="card" aria-busy={loading} style={loading ? { opacity: 0.6 } : undefined}>
+        <section className="card">
           <div className="card-head">
             <div>
               <h2>{data.meta.total} tenant{data.meta.total === 1 ? '' : 's'}</h2>
@@ -325,12 +343,15 @@ export function TenantsPage() {
               ) : null}
             </div>
           </div>
-          {data.data.length === 0 && !loading ? (
+          {data.data.length === 0 ? (
             search || status ? (
-              <EmptyState icon={Building} title="No tenants match this filter"></EmptyState>
+              <EmptyState icon={Building} title="No tenants match this filter">
+                Try a different search or status.
+              </EmptyState>
             ) : (
               <EmptyState icon={Building} title="No tenants yet">
-                <Link to="/tenants/new" className="button button--accent">Create tenant</Link>
+                <Link to="/tenants/new">Create the first tenant</Link> to
+                provision a store.
               </EmptyState>
             )
           ) : (
@@ -338,7 +359,11 @@ export function TenantsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th aria-label="Select" />
+                    <th>
+                      <input type="checkbox" aria-label="Select all tenants on this page"
+                        checked={rows.length > 0 && selected.length === rows.length}
+                        onChange={() => setSelected(selected.length === rows.length ? [] : rows.map((t) => t.id))} />
+                    </th>
                     {sortHeader('name', 'Store')}
                     {sortHeader('owner', 'Owner')}
                     {sortHeader('status', 'Status')}
@@ -358,7 +383,11 @@ export function TenantsPage() {
                       null;
                     return (
                       <tr key={tenant.id}>
-                        <td><input type="checkbox" aria-label={`Select ${tenant.name}`} checked={selected.has(tenant.id)} onChange={(e) => setSelected((prev) => { const n = new Set(prev); if (e.target.checked) n.add(tenant.id); else n.delete(tenant.id); return n; })} /></td>
+                        <td>
+                          <input type="checkbox" aria-label={`Select tenant ${tenant.name}`}
+                            checked={selected.includes(tenant.id)}
+                            onChange={() => setSelected((prev) => prev.includes(tenant.id) ? prev.filter((i) => i !== tenant.id) : [...prev, tenant.id])} />
+                        </td>
                         <td>
                           <Link
                             to="/tenants/$tenantId"
@@ -385,16 +414,22 @@ export function TenantsPage() {
                         </td>
                         <td>{formatDate(tenant.trialEndsAt)}</td>
                         <td>{formatDate(tenant.createdAt)}</td>
-                        <td style={{ position: 'relative' }}>
-                          <button type="button" className="button button--ghost button--sm" aria-label={`Actions for ${tenant.name}`} aria-haspopup="menu" aria-expanded={menuFor === tenant.id} onClick={() => setMenuFor(menuFor === tenant.id ? null : tenant.id)}>⋯</button>
-                          {menuFor === tenant.id ? (
-                            <div role="menu" style={{ position: 'absolute', right: 0, zIndex: 5, background: 'var(--surface,#fff)', border: '1px solid var(--border,#ddd)', borderRadius: 4, padding: 4, display: 'flex', flexDirection: 'column' }}>
-                              <Link role="menuitem" className="button button--ghost button--sm" to="/tenants/$tenantId" params={{ tenantId: tenant.id }}>Open</Link>
-                              {tenant.status === 'SUSPENDED'
-                                ? <button type="button" role="menuitem" className="button button--ghost button--sm" onClick={() => void setTenantStatus(tenant.id, 'ACTIVE')}>Reactivate</button>
-                                : <button type="button" role="menuitem" className="button button--ghost button--sm" onClick={() => void setTenantStatus(tenant.id, 'SUSPENDED')}>Suspend</button>}
-                            </div>
-                          ) : null}
+                        <td>
+                          <span className="button-row">
+                            <button type="button" className="button button--ghost button--sm"
+                              aria-label={`Copy slug for ${tenant.name}`}
+                              onClick={() => { void navigator.clipboard?.writeText(tenant.slug); setNotice(`Copied ${tenant.slug}`); }}>
+                              Copy slug
+                            </button>
+                            {tenantStatusAction(tenant.status) ? (
+                              <button type="button" disabled={acting}
+                                className={`button button--sm ${tenantStatusAction(tenant.status) === 'suspend' ? 'button--danger' : ''}`}
+                                aria-label={`${tenantStatusAction(tenant.status) === 'suspend' ? 'Suspend' : 'Reactivate'} ${tenant.name}`}
+                                onClick={() => setConfirm({ action: tenantStatusAction(tenant.status)!, targets: [tenant] })}>
+                                {tenantStatusAction(tenant.status) === 'suspend' ? 'Suspend' : 'Reactivate'}
+                              </button>
+                            ) : null}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -418,6 +453,16 @@ export function TenantsPage() {
           ) : null}
         </section>
       ) : null}
+      <ConfirmDialog
+        open={!!confirm}
+        title={confirm?.action === 'suspend' ? 'Suspend tenant?' : 'Reactivate tenant?'}
+        body={confirm ? `${confirm.action === 'suspend' ? 'Suspend' : 'Reactivate'} ${confirm.targets.map((t) => t.name).join(', ')}?${confirm.action === 'suspend' ? ' The store goes offline immediately.' : ''}` : ''}
+        confirmLabel={confirm?.action === 'suspend' ? 'Suspend' : 'Reactivate'}
+        danger={confirm?.action === 'suspend'}
+        busy={acting}
+        onConfirm={runStatusAction}
+        onClose={() => setConfirm(null)}
+      />
     </>
   );
 }

@@ -1239,12 +1239,6 @@ pub async fn create_request(
         .ok_or_else(|| ApiError(HttpError::internal()))
 }
 
-/// Tenant id for a plan-change request (audit scoping pre-read).
-pub async fn request_tenant_id(conn: &mut PgConnection, id: &str) -> Result<String, ApiError> {
-    let request = fetch_request(conn, id).await?;
-    Ok(request["tenantId"].as_str().unwrap_or_default().to_string())
-}
-
 async fn fetch_request(conn: &mut PgConnection, id: &str) -> Result<Value, ApiError> {
     fetch_json_one(
         conn,

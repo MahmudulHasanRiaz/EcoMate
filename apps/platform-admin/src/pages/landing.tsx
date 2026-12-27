@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth';
 import { ApiError, errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { humanizeKey, shortId } from '../lib/lane-a-guards';
 import {
   conflictChangedKeys,
@@ -764,6 +765,10 @@ function AddRowForm({
             onAdd(LANDING_OBJECT_KEY);
           }}
         >
+          <p className="muted-note">
+            This section has one content block per locale — add it to start
+            editing the landing copy.
+          </p>
           <div className="form-actions">
             <button type="submit" className="button button--accent">
               Add content
@@ -942,6 +947,13 @@ function VisibilityTab({
 
   return (
     <section className="card">
+      <p className="muted-note">
+        Visibility is the same in English and Bangla — one switch per
+        section, taking effect immediately. Hiding a section removes it
+        from the landing entirely; hiding Pricing also removes the
+        #pricing link from the navigation and footer. The hero, header,
+        footer and contact dock are always shown.
+      </p>
       <ul className="visibility-list">
         {SECTION_VISIBILITY_IDS.map((id) => {
           const row = byKey.get(id);
@@ -1038,6 +1050,13 @@ function LegalTab({
 
   return (
     <>
+      <p className="muted-note">
+        The blocks on the public /privacy and /terms pages, in block
+        order. Each block is a heading + body; the body format is
+        paragraphs separated by blank lines, &ldquo;- &rdquo; lines for
+        lists, and **bold** for emphasis. Until a document has published
+        blocks, the public page shows its built-in copy.
+      </p>
       {LEGAL_DOCS.map((doc) => {
         const rows = rowsBySection[doc.section] ?? [];
         const grouped = groupLandingRows(rows);
@@ -1226,9 +1245,15 @@ export function LandingPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Website"
         title="Landing"
         description="The copy on the public SaaS landing page, in English and Bangla. Design and layout stay in code — this edits words only."
       />
+      <p className="muted-note">
+        Sections with no published rows fall back to the built-in content,
+        so the landing never breaks. Unpublishing a row hides the managed
+        copy and restores the built-in text for that item.
+      </p>
       {healthError ? (
         <p className="notice notice--warning" role="alert">
           Content health could not be loaded: {healthError}
@@ -1236,8 +1261,8 @@ export function LandingPage() {
       ) : null}
       {health ? (
         <div className="notice" role="status">
-          <strong>Content health:</strong> {Math.max(health.totals.total, health.sections.reduce((n, x) => n + x.total, 0))} rows ·{' '}
-          {Math.max(health.totals.published, health.sections.reduce((n, x) => n + x.published, 0))} published
+          <strong>Content health:</strong> {health.totals.total} rows ·{' '}
+          {health.totals.published} published
           {health.totals.draft > 0 ? (
             <>
               {' '}· {health.totals.draft} draft
@@ -1268,6 +1293,17 @@ export function LandingPage() {
       ) : null}
       {error ? (
         <ErrorNote
+          message={error}
+          onRetry={() => {
+            setError(null);
+            load();
+            loadHealth();
+          }}
+        />
+      ) : null}
+      {error && rows.length === 0 && !loading && section !== 'legal' ? (
+        <PageErrorState
+          title="Landing content could not be loaded"
           message={error}
           onRetry={() => {
             setError(null);
@@ -1364,7 +1400,12 @@ export function LandingPage() {
           />
 
           {loading && rows.length === 0 ? <Skeleton /> : null}
-          {!loading && groups.length === 0 ? null : null}
+          {!loading && groups.length === 0 ? (
+            <p className="muted-note">
+              Nothing managed in this section yet — the landing shows its
+              built-in content. Add the first item above.
+            </p>
+          ) : null}
           {groups.map((group) => (
             <LandingRowCard
               key={group.key}

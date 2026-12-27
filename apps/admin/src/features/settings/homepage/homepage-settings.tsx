@@ -38,7 +38,11 @@ function genId(): string {
 export function HomepageSettings() {
   const queryClient = useQueryClient()
   const [sections, setSections] = useState<HomepageSection[]>([])
-  const [isDirty, setIsDirty] = useState(false)
+  const [savedSections, setSavedSections] = useState<HomepageSection[]>([])
+  // Dirty is derived from the saved snapshot, never a latch: adding a
+  // draft section and deleting it again returns to the saved state,
+  // so it must read clean (the old boolean stayed Unsaved forever).
+  const isDirty = JSON.stringify(sections) !== JSON.stringify(savedSections)
   const [ready, setReady] = useState(false)
   const [loadError, setLoadError] = useState(false)
 
@@ -65,6 +69,7 @@ export function HomepageSettings() {
         // Empty means nothing configured yet — show the honest empty
         // state, never invented sections presented as real config.
         setSections(saved)
+        setSavedSections(saved)
         setReady(true)
       } catch (err) {
         // Corrupt saved config: block editing/saving so a save cannot
@@ -77,9 +82,9 @@ export function HomepageSettings() {
 
   const saveMut = useMutation({
     mutationFn: (data: HomepageSection[]) => systemSettingsApi.set('homepage_sections', JSON.stringify(data)),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['system-settings'] })
-      setIsDirty(false)
+      setSavedSections(variables)
       toast.success('Homepage configuration saved')
     },
     onError: () => toast.error('Failed to save homepage configuration'),
@@ -92,17 +97,14 @@ export function HomepageSettings() {
       ...prev,
       { id: genId(), title: 'New Product Section', type: 'featured', limit: 4, enabled: true },
     ])
-    setIsDirty(true)
   }
 
   const deleteSection = (id: string) => {
     setSections(prev => prev.filter(s => s.id !== id))
-    setIsDirty(true)
   }
 
   const updateSection = (id: string, updates: Partial<HomepageSection>) => {
     setSections(prev => prev.map(s => (s.id === id ? { ...s, ...updates } : s)))
-    setIsDirty(true)
   }
 
   const moveUp = (idx: number) => {
@@ -113,7 +115,6 @@ export function HomepageSettings() {
       next.splice(idx - 1, 0, moved)
       return next
     })
-    setIsDirty(true)
   }
 
   const moveDown = (idx: number) => {
@@ -124,7 +125,6 @@ export function HomepageSettings() {
       next.splice(idx + 1, 0, moved)
       return next
     })
-    setIsDirty(true)
   }
 
   if (settingsError || loadError) {
@@ -310,10 +310,17 @@ export function HomepageSettings() {
         <div className="text-sm text-muted-foreground">
           {isDirty ? 'You have unsaved changes.' : 'All changes are saved.'}
         </div>
+        <div className="flex items-center gap-2">
+        {isDirty && (
+          <Button variant="ghost" size="lg" onClick={() => setSections(savedSections)} disabled={saveMut.isPending}>
+            Discard
+          </Button>
+        )}
         <Button onClick={handleSave} size="lg" className="px-8" disabled={saveMut.isPending || !isDirty}>
           {saveMut.isPending ? <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" /> : <Save className="h-4 w-4 mr-2" />}
           Save Changes
         </Button>
+        </div>
       </div>
     </div>
   )

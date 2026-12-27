@@ -1331,7 +1331,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                           </Badge>
                         )}
                       </CardTitle>
-                      <p className='text-xs text-muted-foreground mt-0.5'>Search by phone or type new customer details</p>
                     </div>
                   </div>
                 </div>
@@ -1572,7 +1571,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                           {cartItems.length === 0 && <span className='ml-2 font-normal text-destructive'>Add at least one item to create the order.</span>}
                         </Badge>
                       </CardTitle>
-                      <p className='text-xs text-muted-foreground mt-0.5'>Search products, adjust unit prices and quantities</p>
                     </div>
                   </div>
                 </div>
@@ -1996,7 +1994,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     <CardTitle className='text-sm sm:text-base font-semibold tracking-tight text-foreground'>
                       Order Notes
                     </CardTitle>
-                    <p className='text-xs text-muted-foreground mt-0.5'>Invoice instructions and internal staff notes</p>
                   </div>
                 </div>
               </CardHeader>
@@ -2043,7 +2040,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     <CardTitle className='text-sm sm:text-base font-semibold tracking-tight text-foreground'>
                       Order Summary
                     </CardTitle>
-                    <p className='text-xs text-muted-foreground mt-0.5'>Pricing, delivery charges, and discounts</p>
                   </div>
                 </div>
               </CardHeader>
@@ -2403,7 +2399,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     <CardTitle className='text-sm sm:text-base font-semibold tracking-tight text-foreground'>
                       Sales Attribution
                     </CardTitle>
-                    <p className='text-xs text-muted-foreground mt-0.5'>Order origin channel and acquisition source</p>
                   </div>
                 </div>
               </CardHeader>

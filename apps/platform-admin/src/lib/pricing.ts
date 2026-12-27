@@ -57,8 +57,9 @@ export function formatMoney2dp(
   value?: string | number | null,
   currency = 'BDT',
 ): string {
-  const amount = Number(value ?? 0);
-  if (!Number.isFinite(amount)) return '—';
+  const raw = Number(value ?? 0);
+  if (!Number.isFinite(raw)) return '—';
+  const amount = raw === 0 ? 0 : raw; // never "-0.00" (cycle-11)
   return new Intl.NumberFormat('en-BD', {
     style: 'currency',
     currency,

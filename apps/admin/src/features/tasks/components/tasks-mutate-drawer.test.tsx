@@ -80,16 +80,10 @@ describe('TasksMutateDrawer', () => {
     const saveButton = getByRole('button', { name: /Save changes/i })
     await userEvent.click(saveButton)
 
+    // Title-only create (Lane D defaults): status/label/priority are
+    // prefilled, so only the title error remains.
     await expect.element(getByText(/Title is required.$/i)).toBeInTheDocument()
-    await expect
-      .element(getByText(/Please select a status.$/i))
-      .toBeInTheDocument()
-    await expect
-      .element(getByText(/Please select a label.$/i))
-      .toBeInTheDocument()
-    await expect
-      .element(getByText(/Please choose a priority.$/i))
-      .toBeInTheDocument()
+    expect(getByText(/Please select a status.$/i).query()).toBeNull()
   })
 
   it('submits create form and closes the drawer', async () => {
@@ -112,6 +106,16 @@ describe('TasksMutateDrawer', () => {
     await userEvent.click(saveButton)
 
     expect(onOpenChange).toHaveBeenCalledOnce()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('creates with title only (defaults prefilled)', async () => {
+    const onOpenChange = vi.fn()
+    const { getByRole } = await wrap(
+      <TasksMutateDrawer open onOpenChange={onOpenChange} />
+    )
+    await userEvent.fill(getByRole('textbox', { name: /Title/i }), 'Quick task')
+    await userEvent.click(getByRole('button', { name: /Save changes/i }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
@@ -172,11 +176,15 @@ describe('TasksMutateDrawer', () => {
       .all()
     await userEvent.click(closeButtons[0])
 
+    // Dirty guard (Lane D): closing a draft asks before discarding.
+    await userEvent.click(getByRole('button', { name: /Discard/i }))
+
     const reopenButton = getByRole('button', { name: /Reopen/i })
     await userEvent.click(reopenButton)
 
     await expect.element(titleInput).toHaveValue('')
-    await expect.element(statusSelect).not.toMatchTextContent(/Todo/i)
+    // Defaults restored on reset (status back to Todo).
+    await expect.element(statusSelect).toMatchTextContent(/Todo/i)
     await expect.element(labelRadio).not.toBeChecked()
     await expect.element(priorityRadio).not.toBeChecked()
   })

@@ -16,7 +16,6 @@ import {
   useToast,
 } from '../components/ui';
 import { errorMessage } from '../lib/api';
-import { plainActionError } from '../lib/billing';
 import {
   blogStatusLabel,
   BLOG_POST_STATUSES,
@@ -131,7 +130,6 @@ export function BlogPage() {
     null,
   );
   const [tagBusy, setTagBusy] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
   const [deletingTag, setDeletingTag] = useState<BlogTag | null>(null);
 
   const loadPosts = () => {
@@ -178,7 +176,7 @@ export function BlogPage() {
   // ── post actions ──────────────────────────────────────────────────
 
   const savePost = async (input: BlogPostInput) => {
-    setSaving(true); setFormError(null);
+    setSaving(true);
     try {
       if (editing === 'new') {
         const created = await createBlogPost(api, input);
@@ -189,8 +187,6 @@ export function BlogPage() {
       }
       setEditing(null);
       loadPosts();
-    } catch (err) {
-      setFormError(plainActionError(err, 'Could not save this post. Check the fields and try again.'));
     } finally {
       setSaving(false);
     }
@@ -235,7 +231,7 @@ export function BlogPage() {
 
   const saveCategory = async () => {
     if (!categoryForm.nameEn.trim() || !categoryForm.nameBn.trim()) {
-      setFormError('Both the English and Bangla names are required.');
+      pushToast('Both the English and Bangla names are required.', 'error');
       return;
     }
     const input: BlogCategoryInput = {
@@ -301,7 +297,7 @@ export function BlogPage() {
 
   const saveTag = async () => {
     if (!tagForm.nameEn.trim() || !tagForm.nameBn.trim()) {
-      setFormError('Both the English and Bangla names are required.');
+      pushToast('Both the English and Bangla names are required.', 'error');
       return;
     }
     const input: BlogTagInput = {
@@ -348,8 +344,8 @@ export function BlogPage() {
   if (editing !== null) {
     return (
       <div>
-        {formError ? <ErrorNote message={formError} /> : null}
         <PageHeader
+          eyebrow="Website"
           title={editing === 'new' ? 'New blog post' : 'Edit blog post'}
           description={
             editing === 'new'
@@ -430,6 +426,7 @@ export function BlogPage() {
   return (
     <div>
       <PageHeader
+        eyebrow="Website"
         title="Blog"
         description="Articles for the public landing blog — bilingual posts, categories and tags."
         actions={
@@ -917,12 +914,12 @@ export function BlogPage() {
             rows={2}
           />
         </label>
-        <div className="form-actions">
+        <div className="form-actions form-actions--sticky">
           <button
             type="button"
             className="button button--accent"
             onClick={saveCategory}
-            disabled={categoryBusy}
+            disabled={categoryBusy || !categoryForm.nameEn.trim() || !categoryForm.nameBn.trim()}
           >
             {categoryBusy
               ? 'Saving…'
@@ -1003,12 +1000,12 @@ export function BlogPage() {
             />
           </label>
         </div>
-        <div className="form-actions">
+        <div className="form-actions form-actions--sticky">
           <button
             type="button"
             className="button button--accent"
             onClick={saveTag}
-            disabled={tagBusy}
+            disabled={tagBusy || !tagForm.nameEn.trim() || !tagForm.nameBn.trim()}
           >
             {tagBusy
               ? 'Saving…'

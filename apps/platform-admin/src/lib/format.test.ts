@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  formatCount,
-  formatCountLabel,
   formatDate,
   formatMoney,
-  formatPercent,
   formatStatus,
-  humanizeKey,
   planLabel,
-  planNameLabel,
-  setFormatLocale,
   statusTone,
 } from './format';
 
@@ -88,51 +82,11 @@ describe('format', () => {
     expect(formatMoney('1500', 'BDT')).not.toContain('.00');
     expect(formatMoney('1500.50', 'BDT')).toContain('1,500.50');
     expect(formatMoney(null)).toContain('0');
+    expect(formatMoney(-0, 'BDT')).toBe('৳ 0');
+    expect(formatMoney('-0.00', 'BDT')).toBe('৳ 0');
     expect(planLabel({ version: 2, interval: 'MONTHLY' })).toBe(
       'v2 · Monthly',
     );
     expect(planLabel(null)).toBe('No plan');
-    expect(planNameLabel('Trial', { version: 1, interval: 'MONTHLY' })).toBe(
-      'Trial · v1 · Monthly',
-    );
-    expect(planNameLabel(null, { version: 1, interval: 'MONTHLY' })).toBe(
-      'v1 · Monthly',
-    );
-    expect(planNameLabel('  ', null)).toBe('No plan');
-  });
-});
-
-describe('locale-aware formatting (audit 2026-12-27)', () => {
-  it('never renders negative zero money/counts', () => {
-    expect(formatMoney(-0, 'BDT')).toBe('৳ 0');
-    expect(formatMoney('-0.001', 'BDT')).toBe('৳ 0');
-    expect(formatMoney(-500, 'BDT')).toBe('-৳ 500');
-    expect(formatCount(-0)).toBe('0');
-  });
-  it('Bangla: Bengali digits everywhere, one system', () => {
-    expect(formatCount(150000, 'bn')).toBe('১,৫০,০০০');
-    expect(formatMoney(1500, 'BDT', 'bn')).toBe('৳ ১,৫০০');
-    expect(formatMoney(-0, 'BDT', 'bn')).toBe('৳ ০');
-    expect(formatPercent(55, 'bn')).toBe('৫৫%');
-    expect(formatDate('2026-01-15T00:00:00.000Z', 'bn')).toContain('২০২৬');
-    expect(formatDate('2026-01-15T00:00:00.000Z', 'bn')).not.toMatch(/[0-9]/);
-    expect(planLabel({ version: 2, interval: 'MONTHLY' }, 'bn')).toBe('v২ · মাসিক');
-    expect(planLabel(null, 'bn')).toBe('প্ল্যান নেই');
-  });
-  it('module locale drives defaults and resets', () => {
-    setFormatLocale('bn');
-    expect(formatCount(42)).toBe('৪২');
-    setFormatLocale('en');
-    expect(formatCount(42)).toBe('42');
-  });
-  it('count labels always separate count and unit', () => {
-    expect(formatCountLabel(0, 'emails')).toBe('0 emails');
-    expect(formatCountLabel(0, 'SMS')).toBe('0 SMS');
-  });
-  it('humanizes machine keys, keeps acronyms', () => {
-    expect(humanizeKey('sms_balance')).toBe('SMS balance');
-    expect(humanizeKey('pastDue')).toBe('Past due');
-    expect(humanizeKey('PARTIALLY_PAID')).toBe('Partially paid');
-    expect(formatStatus('partially_paid')).toBe('Partially Paid');
   });
 });

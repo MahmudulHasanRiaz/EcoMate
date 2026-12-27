@@ -220,3 +220,28 @@ describe('cycle-10 BN: numerals, audit labels, palette settings', () => {
     expect(t('Unsaved changes')).toBe('আনসেভড পরিবর্তন');
   });
 });
+
+describe('Lane C BN sweep (console)', () => {
+  const t = (s: string) => translateString(s, BN_DICT);
+  it('raw enums humanise to Bangla; unknown enums stay raw', () => {
+    expect(t('past_due')).toContain('বকেয়া');
+    expect(t('PENDING_PAYMENT')).toBe('পেমেন্ট পেন্ডিং');
+    expect(t('some_custom_value_xyz')).toBe('some_custom_value_xyz');
+  });
+  it('count patterns cover users/features/add-ons/domains with BN numerals', () => {
+    expect(t('5 users')).toBe('৫টি ইউজার');
+    expect(t('12 features')).toBe('১২টি ফিচার');
+    expect(t('3 add-ons')).toBe('৩টি অ্যাড-অন');
+    expect(t('2 domains')).toBe('২টি ডোমেইন');
+  });
+  it('residual sentences are Bangla', () => {
+    expect(t('Deleted tenant')).toBe('মুছে ফেলা টেন্যান্ট');
+    expect(t('Danger zone')).toBe('ডেঞ্জার জোন');
+    expect(t('Read-only for your role')).not.toMatch(/[A-Za-z]/);
+    expect(t('MFA setup is required for this account and cannot be skipped.')).toContain('MFA');
+  });
+  it('user data untouched', () => {
+    expect(t('Panjabi Club')).toBe('Panjabi Club');
+    expect(t('INV-2026-001')).toBe('INV-2026-001');
+  });
+});

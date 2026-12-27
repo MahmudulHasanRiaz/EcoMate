@@ -31,7 +31,7 @@ export function AdminSectionLayout({ flush = false }: { flush?: boolean }) {
         <ThemeSwitch />
         <ProfileDropdown />
       </Header>
-      <Main className={cn('min-w-0', flush && 'p-0 md:p-0')}>
+      <Main className={cn('min-w-0', flush && 'p-0 sm:p-0 md:p-0')}>
         <Outlet />
       </Main>
     </>

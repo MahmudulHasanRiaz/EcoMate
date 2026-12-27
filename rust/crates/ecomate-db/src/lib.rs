@@ -457,33 +457,24 @@ where
     E: From<DbError>,
     F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
 {
-    run_tx_audited(
-        db,
-        identity,
-        opts,
-        f,
-        None::<fn(&mut PgConnection) -> TxFuture<'_, (), E>>,
-    )
-    .await
+    run_tx_hook(db, identity, opts, f, |_conn| Box::pin(async { Ok(()) })).await
 }
 
-/// `run_tx` plus an optional in-tx audit hook: runs on the SAME
-/// connection after the mutation succeeds and before COMMIT.
-/// An audit error rolls the whole tx back — a committed
-/// mutation without its audit row is impossible. The hook is
-/// sequenced here (where the tx guard is owned) so callers do
-/// not need `'static` closures to wrap `f`.
-async fn run_tx_audited<T, E, F, G>(
+/// `run_tx` plus an in-transaction hook run after `f` succeeds,
+/// before COMMIT: hook failure rolls the whole tx back. This is
+/// the only sound same-tx audit seam — composing two HRTB tx
+/// closures from outside forces `'static` on every caller.
+async fn run_tx_hook<T, E, F, H>(
     db: &DbPool,
     identity: &[(&str, String)],
     opts: TxOptions,
     f: F,
-    audit: Option<G>,
+    hook: H,
 ) -> Result<T, E>
 where
     E: From<DbError>,
     F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
-    G: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, (), E>,
+    H: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, (), E>,
 {
     let (guc_text, guc_values) = guc_statement(identity, &db.config, &opts)?;
     let mut conn = db.pool.acquire().await.map_err(DbError::from)?;
@@ -517,16 +508,12 @@ where
         let _ = tx.rollback().await;
         return Err(E::from(DbError::from(e)));
     }
-    match f(&mut tx).await {
+    let outcome = match f(&mut tx).await {
+        Ok(value) => hook(&mut tx).await.map(|()| value),
+        Err(e) => Err(e),
+    };
+    match outcome {
         Ok(value) => {
-            if let Some(audit) = audit
-                && let Err(e) = audit(&mut tx).await
-            {
-                if let Err(rb) = tx.rollback().await {
-                    tracing::error!(error = %rb, "rollback failed after audit error");
-                }
-                return Err(e);
-            }
             tx.commit().await.map_err(DbError::from)?;
             Ok(value)
         }
@@ -560,10 +547,23 @@ where
 
 /// Platform audit phases (Node: intent before, completion after
 /// COMMIT/ROLLBACK; completion failure surfaces, never swallowed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Carries operator + purpose so the sink can write a durable
+/// AuditLog row — without them the sink could only log, and the
+/// console Audit page went stale while billing mutated
+/// (cycle-11 root).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuditPhase {
-    Intent,
-    Completion { success: bool },
+    Intent {
+        operator_id: String,
+        purpose: String,
+        read_only: bool,
+    },
+    Completion {
+        success: bool,
+        operator_id: String,
+        purpose: String,
+        read_only: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -590,32 +590,25 @@ where
     A: Fn(AuditPhase) -> AFut,
     AFut: Future<Output = Result<(), String>>,
 {
-    with_platform_audited(
-        db,
-        meta,
-        audit,
-        f,
-        None::<fn(&mut PgConnection) -> TxFuture<'_, (), E>>,
-    )
-    .await
+    with_platform_hook(db, meta, audit, |_conn| Box::pin(async { Ok(()) }), f).await
 }
 
-/// `with_platform` plus an in-tx audit-row hook (see
-/// `run_tx_audited`): `audit_row` runs inside the mutation tx,
-/// after `f` and before COMMIT; its failure rolls back.
-pub async fn with_platform_audited<T, E, F, A, AFut, G>(
+/// `with_platform` plus a same-tx hook (audit row insert) run
+/// after `f` succeeds and before COMMIT; hook failure rolls
+/// back the mutation too — no committed-but-unaudited writes.
+pub async fn with_platform_hook<T, E, F, A, AFut, H>(
     db: &DbPool,
     meta: PlatformMeta,
     audit: Option<A>,
+    hook: H,
     f: F,
-    audit_row: Option<G>,
 ) -> Result<T, E>
 where
     E: From<DbError>,
     F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, E>,
     A: Fn(AuditPhase) -> AFut,
     AFut: Future<Output = Result<(), String>>,
-    G: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, (), E>,
+    H: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, (), E>,
 {
     if meta.operator_id.trim().is_empty() || meta.purpose.trim().is_empty() {
         return Err(E::from(DbError::InvalidPlatformContext));
@@ -624,7 +617,13 @@ where
         Some(a) => a,
         None => return Err(E::from(DbError::PlatformAuditNotConfigured)),
     };
-    audit(AuditPhase::Intent).await.map_err(|message| {
+    audit(AuditPhase::Intent {
+        operator_id: meta.operator_id.clone(),
+        purpose: meta.purpose.clone(),
+        read_only: meta.read_only,
+    })
+    .await
+    .map_err(|message| {
         E::from(DbError::PlatformAudit {
             phase: "intent",
             message,
@@ -636,7 +635,7 @@ where
     } else {
         AccessMode::ReadWrite
     };
-    let result = run_tx_audited(
+    let result = run_tx_hook(
         db,
         &[
             ("app.context_mode", "platform".to_string()),
@@ -644,12 +643,15 @@ where
         ],
         opts,
         f,
-        audit_row,
+        hook,
     )
     .await;
     // Data may already be committed; surface completion failure loudly.
     audit(AuditPhase::Completion {
         success: result.is_ok(),
+        operator_id: meta.operator_id.clone(),
+        purpose: meta.purpose.clone(),
+        read_only: meta.read_only,
     })
     .await
     .map_err(|message| {

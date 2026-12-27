@@ -264,3 +264,63 @@ describe('buildReconSheetRows', () => {
     }
   })
 })
+
+describe('Rust shape normalization (cycle-13 preview 500)', () => {
+  it('lot-alignment report normalizes without counts/checks crash', async () => {
+    const { normalizeReconReport, normalizeQ8Preview, normalizeFixAllResult } =
+      await import('../components/recon-helpers')
+    const report = normalizeReconReport({
+      dryRun: true,
+      rows: [
+        {
+          id: 'p1|v1|w1',
+          productId: 'p1',
+          productName: 'Hoodie',
+          variantId: 'v1',
+          warehouseId: 'w1',
+          physicalQty: 20,
+          reservedQty: 0,
+          lotQty: 12,
+          difference: 8,
+          reservedExcess: 0,
+          status: 'RECONCILIATION_NEEDED',
+          action: 'create_lot',
+        },
+        {
+          id: 'p2||w1',
+          productName: 'Cap',
+          physicalQty: 5,
+          lotQty: 5,
+          difference: 0,
+          reservedExcess: 3,
+        },
+      ],
+      summary: { scanned: 2, mismatched: 2, ok: 0, totalDifference: 8, reservedExcess: 3 },
+    })
+    expect(report.counts.R1).toBe(2)
+    expect(report.checks).toEqual([])
+    const preview = buildReconPreview(report, normalizeQ8Preview({ summary: { reservedExcess: 3 } }), true)
+    expect(preview.fixable).toBe(true)
+    expect(preview.fixLines[0].text).toContain('aligned with the physical stock')
+    expect(preview.notFixedCount).toBe(1)
+    expect(computeReconVerdict(report).problemCount).toBe(1)
+    const sheet = buildReconSheetRows(report)
+    expect(sheet[0].problem).toBe('Stock records disagree')
+    expect(sheet[0].qty).toBe(8)
+  })
+
+  it('fix-all apply shape normalizes, no invented backup id', async () => {
+    const { normalizeFixAllResult } = await import('../components/recon-helpers')
+    const out = normalizeFixAllResult({
+      dryRun: false,
+      applied: [{ rowId: 'p1|v1|w1', difference: 8, action: 'create_lot' }],
+      skipped: [{ rowId: 'p2||w1', reason: 'no_cost_basis' }],
+      alreadyReconciled: [],
+      summary: { scanned: 2, appliedCount: 1, skippedCount: 1 },
+    })
+    expect(out.backupId).toBe('')
+    expect(out.apply.applied).toEqual(['p1|v1|w1'])
+    expect(out.apply.skipped).toEqual([{ id: 'p2||w1', reason: 'no_cost_basis' }])
+    expect(out.apply.idempotency.ok).toBe(false)
+  })
+})

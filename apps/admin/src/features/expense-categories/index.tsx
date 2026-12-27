@@ -277,7 +277,6 @@ export function ExpenseCategories() {
                   <SelectItem value='unclassified'>Unclassified</SelectItem>
                 </SelectContent>
               </Select>
-              <p className='text-xs text-muted-foreground'>Staff-classified only — never inferred. Analytics groups expenses by this.</p>
             </div>
             <div className='grid gap-2'>
               <Label>Chart of Accounts Mapping (optional)</Label>
@@ -293,7 +292,6 @@ export function ExpenseCategories() {
                 emptyMessage='No accounts found'
                 loading={accountsLoading}
               />
-              <p className='text-xs text-muted-foreground'>Expense entries will auto-debit this account when accounting is enabled.</p>
             </div>
           </div>
           <DialogFooter>

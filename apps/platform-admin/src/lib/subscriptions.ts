@@ -23,3 +23,21 @@ export function subscriptionAddOnsSummary(
     })
     .join(', ');
 }
+
+/**
+ * Plan-change button state (cycle-11): Change was enabled with
+ * target = current plan and only errored after the click.
+ */
+export function isPlanChangeDisabled(input: {
+  currentPlanVersionId: string;
+  targetPlanVersionId: string;
+  busy: boolean;
+  canWrite: boolean;
+}): boolean {
+  return (
+    input.busy ||
+    !input.canWrite ||
+    !input.targetPlanVersionId ||
+    input.targetPlanVersionId === input.currentPlanVersionId
+  );
+}

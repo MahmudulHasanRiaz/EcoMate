@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ArrowRightLeft } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { visibleStatuses } from '@/features/order-statuses/api'
 
 interface LinkedReturn {
   id: string
@@ -216,7 +217,7 @@ export function ExchangesList() {
               <SelectTrigger className={selectCls}><SelectValue placeholder='Status' /></SelectTrigger>
               <SelectContent>
                 <SelectItem value='all' className='text-xs'>All statuses</SelectItem>
-                {(Array.isArray(statuses) ? statuses : []).map((s) => (
+                {visibleStatuses(statuses).map((s) => (
                   <SelectItem key={s.id} value={s.id} className='text-xs'>{s.name}</SelectItem>
                 ))}
               </SelectContent>

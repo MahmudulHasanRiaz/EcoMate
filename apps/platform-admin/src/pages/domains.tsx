@@ -4,6 +4,7 @@ import { Check, Copy, Globe } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { domainDnsInstructions } from '../lib/domain-dns';
+import { tlsTone } from './tenant-logic';
 import { formatDateTime, formatStatus } from '../lib/format';
 import type {
   DomainConfig,
@@ -202,6 +203,29 @@ export function DomainsPage() {
       ? 'MAIN'
       : 'STANDARD');
 
+  // Save stays disabled until a field actually differs from the saved
+  // config (cycle-12: enabled pristine). Comparison mirrors load()'s
+  // field derivation exactly, incl. derived landing/admin URLs.
+  const configDirty =
+    !!config &&
+    (primaryDomain !== config.primaryDomain ||
+      baseDomains !== config.baseDomains.join(', ') ||
+      appDomain !== (config.appDomain ?? '') ||
+      landingHost !== config.platformHosts.landing ||
+      platformAdminHost !== config.platformHosts.platformAdmin ||
+      platformApiHost !== config.platformHosts.platformApi ||
+      landingUrl !==
+        (config.landingUrl ?? `https://${config.platformHosts.landing}`) ||
+      adminUrl !==
+        (config.adminUrl ??
+          `https://${config.platformHosts.platformAdmin}`) ||
+      fallbackDomain !== (config.fallbackDomain ?? '') ||
+      customDomainCname !== config.customDomainCname ||
+      edgeIpv4 !== (config.customDomainEdgeIpv4 ?? []).join(', ') ||
+      edgeIpv6 !== (config.customDomainEdgeIpv6 ?? []).join(', ') ||
+      allowExternalFallback !== config.allowExternalFallback ||
+      primaryHealthy !== config.primaryHealthy);
+
   async function saveConfig() {
     setBusy('config');
     setError(null);
@@ -373,6 +397,7 @@ export function DomainsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Domains"
         title="Routing and TLS"
         description="Platform base domains, tenant hosts and custom-domain verification."
       />
@@ -571,11 +596,14 @@ export function DomainsPage() {
             </p>
           </div>
           <div className="progress-actions">
+            {configDirty ? (
+              <span className="badge badge--warning">Unsaved changes</span>
+            ) : null}
             <button
               type="button"
               className="button button--accent"
               onClick={saveConfig}
-              disabled={!!busy || !isSuperadmin}
+              disabled={!!busy || !isSuperadmin || !configDirty}
             >
               {busy === 'config' ? 'Saving…' : 'Save configuration'}
             </button>
@@ -694,7 +722,9 @@ export function DomainsPage() {
           </label>
         </div>
         {domains && domains.data.length === 0 ? (
-          <EmptyState icon={Globe} title="No domains match this filter"></EmptyState>
+          <EmptyState icon={Globe} title="No domains match this filter">
+            Try a different search or status.
+          </EmptyState>
         ) : null}
         {domains && domains.data.length > 0 ? (
           <div className="table-wrap">
@@ -748,6 +778,16 @@ export function DomainsPage() {
                     </td>
                     <td>
                       <StatusBadge status={domain.status} />
+                      {(domain.status === 'VERIFIED' ||
+                        domain.status === 'ACTIVE') &&
+                      tlsTone(domain.tlsStatus) !== 'success' ? (
+                        <span className="sub">
+                          ⚠ TLS not ready — HTTPS may fail
+                        </span>
+                      ) : null}
+                      {!domain.lastCheckedAt ? (
+                        <span className="sub">Never checked</span>
+                      ) : null}
                     </td>
                     <td>
                       {domain.tlsStatus ? (
@@ -758,7 +798,7 @@ export function DomainsPage() {
                         </span>
                       )}
                     </td>
-                    <td>{formatDateTime(domain.lastCheckedAt)}</td>
+                    <td>{domain.lastCheckedAt ? formatDateTime(domain.lastCheckedAt) : 'Never'}</td>
                     <td>
                       <div className="row-action">
                         <button

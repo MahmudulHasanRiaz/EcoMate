@@ -252,8 +252,9 @@ pub async fn report_rows(
          COALESCE(SUM(l.debit),0)::text AS td, COALESCE(SUM(l.credit),0)::text AS tc \
          FROM \"Account\" a \
          LEFT JOIN \"JournalEntryLine\" l ON l.\"accountId\" = a.id AND l.tenant_id = $1::uuid \
-         LEFT JOIN \"JournalEntry\" e ON e.id = l.\"entryId\" AND e.tenant_id = $1::uuid \
-           AND ($2::text IS NULL OR e.\"periodId\"::text = $2) \
+           AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM \"JournalEntry\" e \
+             WHERE e.id = l.\"entryId\" AND e.tenant_id = $1::uuid \
+               AND e.\"periodId\"::text = $2)) \
          WHERE a.tenant_id = $1::uuid {type_filter} \
          GROUP BY a.id ORDER BY a.code"
     );
@@ -298,8 +299,14 @@ pub async fn account_ledger(
     .await
     .map_err(db_err)?;
     let Some(acct) = acct else { return Ok(None) };
+    // FE ledger contract carries a nested entry {entryNo,entryDate,
+    // description}; row_to_json(l) alone left those cells blank.
     let rows = sqlx::query(
-        "SELECT row_to_json(l) AS j, l.debit::text AS d, l.credit::text AS c \
+        "SELECT row_to_json(l)::jsonb || jsonb_build_object('entry', jsonb_build_object(\
+           'entryNo', e.\"entryNo\", \
+           'entryDate', to_char(e.\"entryDate\", 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
+           'description', e.description)) AS j, \
+         l.debit::text AS d, l.credit::text AS c \
          FROM \"JournalEntryLine\" l JOIN \"JournalEntry\" e \
            ON e.id = l.\"entryId\" AND e.tenant_id = $1::uuid \
          WHERE l.tenant_id = $1::uuid AND l.\"accountId\"::text = $2 \

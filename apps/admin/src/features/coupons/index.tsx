@@ -18,7 +18,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Download, Plus, Pencil, Trash2, Percent, Eye } from 'lucide-react'
+import { Download, Plus, Pencil, Trash2, Percent, Eye, Power } from 'lucide-react'
+import { bulkToggleTargets, couponTogglePayload, validateCouponForm } from './coupon-logic'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { classifyApiError } from '@/lib/api-error'
@@ -54,6 +55,7 @@ export function Coupons() {
   const [selected, setSelected] = useState<string[]>([])
   const [formError, setFormError] = useState('')
   const [initialForm, setInitialForm] = useState<typeof form | null>(null)
+  const [discardOpen, setDiscardOpen] = useState(false)
 
   const { data: coupons, isLoading, isError, error, refetch } = useQuery({ queryKey: ['coupons'], queryFn: () => couponsApi.list().then(r => r.data) })
   // Command-palette "New coupon" deep link (?new=1).
@@ -76,6 +78,32 @@ export function Coupons() {
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); setDeleteTarget(null); toast.success('Deleted') },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete coupon'),
   })
+
+  // One-click row/bulk activate-deactivate (was: edit dialog only, and
+  // the coupons list form had no isActive field at all — AUDITTESTB
+  // could not be deactivated). Pending-disable = double-submit guard.
+  const toggleMut = useMutation({
+    mutationFn: (targets: Array<Record<string, unknown>>) =>
+      Promise.all(targets.map((c) => couponsApi.update(c['id'] as string, couponTogglePayload(c, !c['isActive'])))),
+    onSuccess: (_d, targets) => {
+      queryClient.invalidateQueries({ queryKey: ['coupons'] })
+      setSelected([])
+      toast.success(targets.length === 1 ? (targets[0]['isActive'] ? 'Deactivated' : 'Activated') : `Updated ${targets.length} coupons`)
+    },
+    onError: (e: any) => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); toast.error(e.response?.data?.message || 'Failed to update coupon') },
+  })
+  const bulkToggle = (isActive: boolean) => {
+    if (toggleMut.isPending) return
+    const targets = bulkToggleTargets(list, selected, isActive)
+    if (!targets.length) { toast.info(isActive ? 'Selected coupons are already active' : 'Selected coupons are already inactive'); return }
+    toggleMut.mutate(targets.map((c) => ({ ...c, isActive: !isActive })))
+  }
+  const isDirty = initialForm !== null && JSON.stringify(form) !== JSON.stringify(initialForm)
+  const requestClose = () => {
+    if (saveMut.isPending) return
+    if (isDirty) { setDiscardOpen(true); return }
+    setOpen(false); setEditing(null)
+  }
 
   const resetForm = () => {
     const blank = { code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' }
@@ -159,6 +187,8 @@ export function Coupons() {
         {selected.length > 0 && (
           <div className='mb-2 flex items-center gap-2 rounded-[4px] border border-border/60 bg-muted/30 px-3 py-2'>
             <span className='text-xs text-muted-foreground'>{selected.length} selected</span>
+            <Button variant='outline' size='sm' className='h-7 text-xs' disabled={toggleMut.isPending} onClick={() => bulkToggle(true)}>Activate</Button>
+            <Button variant='outline' size='sm' className='h-7 text-xs' disabled={toggleMut.isPending} onClick={() => bulkToggle(false)}>Deactivate</Button>
             <Button variant='ghost' size='sm' className='h-7 text-xs' aria-label='Clear selection' onClick={() => setSelected([])}>Clear</Button>
           </div>
         )}
@@ -190,6 +220,7 @@ export function Coupons() {
                   <TableCell className='flex gap-1'>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openUsage(c as Record<string, unknown>)} title='View usage' aria-label='View usage'><Eye className='h-3.5 w-3.5' /></Button>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)} title='Edit' aria-label='Edit coupon'><Pencil className='h-3.5 w-3.5' /></Button>
+                    <Button variant='ghost' size='icon' className='h-7 w-7' disabled={toggleMut.isPending} onClick={() => toggleMut.mutate([c as Record<string, unknown>])} title={c['isActive'] ? 'Deactivate' : 'Activate'} aria-label={`${c['isActive'] ? 'Deactivate' : 'Activate'} coupon ${c['code'] as string}`}><Power className='h-3.5 w-3.5' /></Button>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)} title='Delete' aria-label='Delete coupon'><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
@@ -209,7 +240,7 @@ export function Coupons() {
         </Tabs>
       </Main>
 
-      <Dialog open={open} onOpenChange={v => { if (!v) { setOpen(false); setEditing(null) } }}>
+      <Dialog open={open} onOpenChange={v => { if (!v) requestClose() }}>
         <DialogContent className='max-w-lg'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Coupon' : 'New Coupon'}</DialogTitle></DialogHeader>
           <div className='space-y-3 py-2' data-coupon-form>
@@ -244,12 +275,10 @@ export function Coupons() {
           </div>
           {formError && <p role='alert' className='text-xs text-destructive'>{formError}</p>}
           <DialogFooter>
-            <Button variant='outline' onClick={() => { setOpen(false); setEditing(null) }}>Cancel</Button>
+            <Button variant='outline' disabled={saveMut.isPending} onClick={requestClose}>Cancel</Button>
             <Button onClick={() => {
-              const missing = !form.code ? 'Coupon code is required.'
-                : !(parseFloat(form.value) > 0) ? 'Value must be greater than 0.'
-                : form.type === 'percentage' && parseFloat(form.value) > 100 ? 'A percentage coupon must be between 0 and 100.'
-                : form.startsAt && form.expiresAt && form.expiresAt <= form.startsAt ? 'Expiry must be after the start.' : ''
+              if (saveMut.isPending) return
+              const missing = validateCouponForm(form)
               if (missing) {
                 setFormError(missing)
                 document.querySelector<HTMLElement>('[data-coupon-form] input')?.focus()
@@ -308,6 +337,15 @@ export function Coupons() {
         </DialogContent>
       </Dialog>
 
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={() => setDiscardOpen(false)}
+        title='Discard changes?'
+        desc='This coupon has unsaved changes.'
+        confirmText='Discard'
+        destructive
+        handleConfirm={() => { setDiscardOpen(false); setOpen(false); setEditing(null); resetForm() }}
+      />
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={() => setDeleteTarget(null)}

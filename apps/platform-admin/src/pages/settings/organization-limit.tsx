@@ -65,6 +65,7 @@ export function OrganizationLimitSection({
       <div className="card-head">
         <div>
           <h2>Organization limit</h2>
+          <p>Stores one user may own.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">{limit || '—'} per user</SxChip>

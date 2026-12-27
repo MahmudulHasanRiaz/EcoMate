@@ -59,6 +59,9 @@ pub fn escape_like(s: &str) -> String {
 }
 
 /// Keyset conversation list (limit+1 rows) + total without cursor.
+/// Enum columns compare via ::text: `channel = $2::text` has no
+/// operator for enum types and 500'd the console inbox list
+/// (cycle-11); ::text is a no-op if the column is already text.
 pub async fn list_conversations(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -70,13 +73,13 @@ pub async fn list_conversations(
     let sql = format!(
         r#"SELECT {conv} AS j, count(*) OVER () AS total {from}
            WHERE c.tenant_id = $1::uuid
-             AND ($2::text IS NULL OR c.channel = $2)
+             AND ($2::text IS NULL OR c.channel::text = $2)
              AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM "InboxChannelConnection" x
                     WHERE x.tenant_id = $1::uuid AND x.id = c."connectionId"
                       AND x."salesChannelEntityId" = $3))
              AND ($4::text IS NULL OR c."connectionId" = $4)
-             AND ($5::text IS NULL OR c.status = $5)
-             AND ($6::text[] IS NULL OR c.status = ANY($6))
+             AND ($5::text IS NULL OR c.status::text = $5)
+             AND ($6::text[] IS NULL OR c.status::text = ANY($6))
              AND (NOT $7::bool OR c."assignedToUserId" IS NULL)
              AND ($8::text IS NULL OR c."assignedToUserId" = $8)
              AND ($9::bool IS NULL OR ($9 AND c."unreadCount" > 0)
@@ -107,7 +110,7 @@ pub async fn list_conversations(
                   OR c."externalThreadId" LIKE $16 ESCAPE '\'
                   OR conn."displayName" ILIKE $16 ESCAPE '\'
                   OR ent.name ILIKE $16 ESCAPE '\')
-             AND ($21::text[] IS NULL OR c.channel = ANY($21))
+             AND ($21::text[] IS NULL OR c.channel::text = ANY($21))
              {cursor}
            ORDER BY {order} LIMIT $20"#,
         conv = conversation_json(),
@@ -193,7 +196,7 @@ pub async fn entity_for_list(
     entity_id: &str,
 ) -> RepoResult<Option<(String, String, Option<String>)>> {
     sqlx::query_as(
-        r#"SELECT id, channel, platform FROM "SalesChannelEntity"
+        r#"SELECT id, channel::text, platform::text FROM "SalesChannelEntity"
            WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -210,7 +213,7 @@ pub async fn connection_row(
     connection_id: &str,
 ) -> RepoResult<Option<(String, String, String)>> {
     sqlx::query_as(
-        r#"SELECT id, channel, status FROM "InboxChannelConnection"
+        r#"SELECT id, channel::text, status::text FROM "InboxChannelConnection"
            WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -225,7 +228,7 @@ pub async fn connection_row(
 /// storefront entitlement — seam noted in coverage doc).
 pub async fn website_enabled(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<bool> {
     let row: Option<String> = sqlx::query_scalar(
-        r#"SELECT status FROM "InboxChannelConnection"
+        r#"SELECT status::text FROM "InboxChannelConnection"
            WHERE tenant_id = $1::uuid AND channel = 'WEBSITE'
              AND "externalAccountId" = 'website' LIMIT 1"#,
     )

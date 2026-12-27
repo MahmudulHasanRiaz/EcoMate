@@ -27,7 +27,7 @@
  * are never folded into the recurring subtotal — they are shown apart,
  * because folding them in would invent a monthly number.
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CheckCheck,
   ChevronDown,
@@ -36,7 +36,7 @@ import {
   Search,
   Unlink,
 } from 'lucide-react';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import type { SubscriptionAddOn } from '../types';
 import { ConfirmDialog, ErrorNote, InfoTip, Skeleton } from '../components/ui';
@@ -383,6 +383,14 @@ export function TenantDetailAddOnsSection({
   const [notice, setNotice] = useState<string | null>(null);
   const [detaching, setDetaching] = useState<SubscriptionAddOn | null>(null);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  // P0 (2026-12-27): single Confirm used to bill one-click (Canary
+  // incident). Every money/destructive row action now opens a
+  // confirm modal naming the price/date consequence first.
+  const [confirming, setConfirming] = useState<SubscriptionAddOn | null>(null);
+  const [pricingConfirm, setPricingConfirm] =
+    useState<SubscriptionAddOn | null>(null);
+  const [undo, setUndo] = useState<{ label: string; run: () => Promise<void> } | null>(null);
+  const undoRef = useRef(false);
 
   const enriched = useMemo(
     () =>
@@ -446,7 +454,10 @@ export function TenantDetailAddOnsSection({
   );
 
   function announce(message: string) {
-    if (onNotice) onNotice(message);
+    // With an Undo pending the notice must render here (the parent
+    // notice is text-only); otherwise the parent banner owns it.
+    if (undoRef.current) setNotice(message);
+    else if (onNotice) onNotice(message);
     else setNotice(message);
   }
 
@@ -459,12 +470,14 @@ export function TenantDetailAddOnsSection({
     setBusy(key);
     setError(null);
     setNotice(null);
+    setUndo(null);
+    undoRef.current = false;
     try {
       await action();
       announce(typeof success === 'function' ? success() : success);
       onChanged?.();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -504,6 +517,14 @@ export function TenantDetailAddOnsSection({
           metering: pricing.metering,
         }
       : { price: null, interval: null, intervalDays: null, metering: null };
+    const previous = item.overridden
+      ? {
+          price: item.effective.price,
+          interval: item.effective.interval,
+          intervalDays: item.effective.intervalDays,
+          metering: item.effective.metering,
+        }
+      : { price: null, interval: null, intervalDays: null, metering: null };
     await run(
       `pricing:${item.row.addOnId}`,
       async () => {
@@ -511,6 +532,20 @@ export function TenantDetailAddOnsSection({
           method: 'PATCH',
           body: JSON.stringify(body),
         }).then((r) => readJson(r));
+        // Undo restores the exact previous override (or clears to
+        // default) through the same PATCH — the API allows it.
+        undoRef.current = true;
+        setUndo({
+          label: 'Undo pricing change',
+          run: async () => {
+            await api(`/tenants/${tenantId}/add-ons/${item.row.addOnId}/pricing`, {
+              method: 'PATCH',
+              body: JSON.stringify(previous),
+            }).then((r) => readJson(r));
+            setNotice(`${item.row.addOn?.name ?? 'Add-on'} pricing restored.`);
+            onChanged?.();
+          },
+        });
         setDrafts((prev) => {
           const next = { ...prev };
           delete next[item.row.id];
@@ -524,6 +559,7 @@ export function TenantDetailAddOnsSection({
   }
 
   async function confirmOne(item: (typeof enriched)[number]) {
+    setConfirming(null);
     await run(
       `confirm:${item.row.addOnId}`,
       async () => {
@@ -693,7 +729,7 @@ export function TenantDetailAddOnsSection({
                 type="button"
                 className="button button--accent button--sm"
                 disabled={!!busy}
-                onClick={() => void confirmOne(item)}
+                onClick={() => setConfirming(row)}
               >
                 {busy === `confirm:${row.addOnId}` ? 'Confirming…' : 'Confirm'}
               </button>
@@ -915,7 +951,14 @@ export function TenantDetailAddOnsSection({
                       draftProblem ??
                       (!draftDirty ? 'No changes to save yet' : undefined)
                     }
-                    onClick={() => void savePricing(item)}
+                    onClick={() => {
+                      const problem = validateDraft(draft);
+                      if (problem) {
+                        setError(problem);
+                        return;
+                      }
+                      setPricingConfirm(row);
+                    }}
                   >
                     {busy === `pricing:${row.addOnId}`
                       ? 'Saving…'
@@ -960,7 +1003,31 @@ export function TenantDetailAddOnsSection({
       {error ? <ErrorNote message={error} /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
-          {notice}
+          {notice}{' '}
+          {undo ? (
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              disabled={!!busy}
+              onClick={() => {
+                const action = undo;
+                setUndo(null);
+                void action.run().catch((err) => setError(plainActionError(err)));
+              }}
+            >
+              {undo.label}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              setNotice(null);
+              setUndo(null);
+            }}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -1118,6 +1185,59 @@ export function TenantDetailAddOnsSection({
         <ul className="tdao-list">{visible.map(renderRow)}</ul>
       )}
 
+      {confirming ? (
+        (() => {
+          const item = enriched.find((i) => i.row.id === confirming.id);
+          if (!item) return null;
+          const monthly = monthlyEquivalent(item.effective);
+          const placeholder =
+            !item.overridden &&
+            item.row.addOn &&
+            isPlaceholderPricedAddOn(item.row.addOn);
+          return (
+            <ConfirmDialog
+              open
+              title={`Confirm "${item.row.addOn?.name ?? 'add-on'}"?`}
+              body={`${pricingSummary(item.effective, item.rowCurrency)}${monthly != null && item.effective.interval !== 'MONTHLY' ? ` (≈ ${formatMoney(monthly, item.rowCurrency)}/month)` : ''} joins the billed subtotal from the next renewal — not retroactively. Until then it stays free.`}
+              dangerNote={
+                placeholder
+                  ? 'Placeholder price: this is the flat seed price, not yet approved. Confirming bills it as-is.'
+                  : undefined
+              }
+              confirmLabel="Confirm add-on"
+              busy={busy === `confirm:${item.row.addOnId}`}
+              onConfirm={() => void confirmOne(item)}
+              onClose={() => setConfirming(null)}
+            />
+          );
+        })()
+      ) : null}
+
+      {pricingConfirm ? (
+        (() => {
+          const item = enriched.find((i) => i.row.id === pricingConfirm.id);
+          const draft = item ? drafts[item.row.id] : undefined;
+          if (!item || !draft) return null;
+          const next = draft.override
+            ? pricingSummary(draftPricing(draft), item.rowCurrency)
+            : `${pricingSummary(item.fallback, item.rowCurrency)} (default)`;
+          return (
+            <ConfirmDialog
+              open
+              title={`Save pricing for "${item.row.addOn?.name ?? 'add-on'}"?`}
+              body={`This tenant pays ${pricingSummary(item.effective, item.rowCurrency)} now. After saving: ${next}. The new price applies from the next invoice.`}
+              confirmLabel="Save pricing"
+              busy={busy === `pricing:${item.row.addOnId}`}
+              onConfirm={() => {
+                setPricingConfirm(null);
+                void savePricing(item);
+              }}
+              onClose={() => setPricingConfirm(null)}
+            />
+          );
+        })()
+      ) : null}
+
       {bulkConfirmOpen ? (
         <ConfirmDialog
           open
@@ -1149,7 +1269,15 @@ export function TenantDetailAddOnsSection({
               ? `Cancel scheduled "${detaching.addOn?.name ?? 'add-on'}"?`
               : `Detach "${detaching.addOn?.name ?? 'add-on'}"?`
           }
-          body="The add-on stops billing immediately and its features and limits leave the tenant at once."
+                    body={(() => {
+            const item = enriched.find((i) => i.row.id === detaching.id);
+            const price = item
+              ? ` (${pricingSummary(item.effective, item.rowCurrency)})`
+              : '';
+            return rowStatus(detaching) === 'scheduled'
+              ? `It never takes effect and is never billed${price}.`
+              : `The add-on${price} stops billing immediately and its features and limits leave the tenant at once.`;
+          })()}
           confirmLabel={
             rowStatus(detaching) === 'scheduled' ? 'Cancel scheduled' : 'Detach add-on'
           }

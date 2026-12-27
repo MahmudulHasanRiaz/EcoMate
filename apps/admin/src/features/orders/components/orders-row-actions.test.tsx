@@ -7,8 +7,6 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
-  // Header → OrgSwitcher subscribes to navigation to close its menu.
-  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
@@ -16,6 +14,13 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@/components/search', () => ({ Search: () => null }))
+// Page is the unit under test: stub the shell Header (OrgSwitcher /
+// notifications / user menu pull router + auth + query chrome the partial
+// router mock deliberately omits, and fire real better-auth requests).
+// Header chrome itself is covered by admin-section-layout.test.tsx.
+vi.mock('@/components/layout/header', () => ({
+  Header: ({ children }: { children?: React.ReactNode }) => <header>{children}</header>,
+}))
 vi.mock('@/components/global-search-bar', () => ({ GlobalSearchBar: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))
@@ -163,6 +168,11 @@ describe('Orders row actions and bulk assignment', () => {
     await act(async () => {
       bulkAssignOnChange!('unassigned')
     })
+    // Lane F: bulk assign now confirms before mutating.
+    await act(async () => {
+      const btn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Unassign')
+      btn?.click()
+    })
 
     const calls = mockPost.mock.calls.filter((c: any[]) => c[0] === '/orders/bulk/assign')
     expect(calls.length).toBe(1)
@@ -186,6 +196,10 @@ describe('Orders row actions and bulk assignment', () => {
     mockPost.mockResolvedValue({ data: { updated: 1, total: 1 } })
     await act(async () => {
       bulkAssignOnChange!('st2')
+    })
+    await act(async () => {
+      const btn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Assign')
+      btn?.click()
     })
 
     const calls = mockPost.mock.calls.filter((c: any[]) => c[0] === '/orders/bulk/assign')

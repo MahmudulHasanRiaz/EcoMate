@@ -46,6 +46,7 @@ import { BulkSteadfastDefaultWarning } from '@/features/orders/bulk-steadfast-wa
 import { appHref } from '@/lib/app-href'
 import { downloadServerCsv } from '@/lib/export-download'
 import { formatDate, formatDateTime } from '@/lib/format'
+import { visibleStatuses } from '@/features/order-statuses/api'
 
 const fallbackStatusColors: Record<string, string> = { Pending: 'var(--warning)', Confirmed: 'var(--info)', Cancelled: 'var(--danger)', 'On Hold': 'var(--accent-violet)', 'Hold': 'var(--accent-violet)', 'Recall': 'var(--warning)', 'No Response': 'var(--muted-foreground)', Packed: 'var(--accent-cyan)', Shipped: 'var(--success)', 'Shipping': 'var(--accent-cyan)', 'In Courier': 'var(--accent-violet)', Delivered: 'var(--success)', 'Partial Return': 'var(--warning)', 'Return Pending': 'var(--accent-pink)', Returned: 'var(--danger)', Damaged: 'var(--danger)' }
 const nn = (v: number | string) => Number(v)
@@ -131,7 +132,7 @@ function paymentStatusBadgeClass(status: string): { variant: 'default' | 'second
   return { variant: 'outline', className: '' }
 }
 
-function OrderRowSkeleton() {
+function OrderRowSkeleton({ showCourier = true }: { showCourier?: boolean }) {
   return (
     <TableRow className='hover:bg-transparent'>
       <TableCell className='pl-3'><Skeleton className='h-4 w-4 rounded' /></TableCell>
@@ -139,7 +140,7 @@ function OrderRowSkeleton() {
       <TableCell><div className='space-y-1.5'><Skeleton className='h-3.5 w-24 rounded' /><Skeleton className='h-3 w-16 rounded' /></div></TableCell>
       <TableCell><div className='space-y-1.5'><Skeleton className='h-3.5 w-28 rounded' /><Skeleton className='h-3 w-20 rounded' /></div></TableCell>
       <TableCell><Skeleton className='h-6 w-24 rounded-full' /></TableCell>
-      <TableCell><Skeleton className='h-5 w-20 rounded-full' /></TableCell>
+      {showCourier && <TableCell><Skeleton className='h-5 w-20 rounded-full' /></TableCell>}
       <TableCell><Skeleton className='h-6 w-24 rounded-[4px]' /></TableCell>
       <TableCell><Skeleton className='h-3.5 w-16 ml-auto rounded' /></TableCell>
       <TableCell className='pr-4'><Skeleton className='h-3.5 w-6 ml-auto rounded' /></TableCell>
@@ -711,6 +712,15 @@ export function Orders() {
   const [statusDialog, setStatusDialog] = useState<{ order: OrderResponse; newStatusId: string; newStatusName: string } | null>(null)
   const [statusNote, setStatusNote] = useState('')
   const [blockPhones, setBlockPhones] = useState<{ phones: string[]; contextLabel?: string } | null>(null)
+  // Bulk assign/unassign is mutating: it never fires straight from the
+  // picker (an unlabeled ✕ beside it was clicked as "clear selection" and
+  // unassigned 2 orders, cycle-12). Confirm first, Undo after.
+  const [pendingBulkAssign, setPendingBulkAssign] = useState<{
+    ids: string[]
+    assignedToId: string | null
+    label: string
+    previous: { id: string; assignedToId: string | null }[]
+  } | null>(null)
 
   useEffect(() => { const t = setTimeout(() => { setDebouncedSearch(search); setPage(1) }, 350); return () => clearTimeout(t) }, [search])
 
@@ -735,7 +745,7 @@ export function Orders() {
   const effectiveCourierFilter = hasCourierFeature ? courierFilter : 'all'
 
   const { data: statuses } = useQuery({ queryKey: ['order-statuses'], queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]), enabled: hasOrdersFeature })
-  const statusList = (Array.isArray(statuses) ? statuses : []) as any[]
+  const statusList = visibleStatuses(statuses) as any[]
   const { data: staffList } = useQuery({ queryKey: ['staff-list'], queryFn: () => apiClient.get('/orders/staff/list').then(r => r.data as any[]), enabled: hasOrdersFeature })
   const staff = (Array.isArray(staffList) ? staffList : []) as any[]
 
@@ -777,13 +787,38 @@ export function Orders() {
   })
 
   const bulkAssignMut = useMutation({
-    mutationFn: (d: { ids: string[]; assignedToId: string | null }) => ordersApi.bulkAssign(d.ids, d.assignedToId === '__unassign__' ? null : d.assignedToId),
-    onSuccess: (res) => {
+    mutationFn: (d: { ids: string[]; assignedToId: string | null; label?: string; previous?: { id: string; assignedToId: string | null }[] }) =>
+      ordersApi.bulkAssign(d.ids, d.assignedToId),
+    onSuccess: (res, vars) => {
       const r = (res as any)?.data as { updated?: number; total?: number } | undefined
       const updated = r?.updated ?? 0
-      const total = r?.total ?? 0
+      const total = r?.total ?? vars.ids.length
       const missing = total - updated
-      if (updated > 0) toast.success(`${updated} order(s) assigned`)
+      if (updated > 0) {
+        const previous = vars.previous ?? []
+        toast.success(
+          vars.assignedToId ? `${updated} order(s) assigned to ${vars.label ?? 'staff'}` : `${updated} order(s) unassigned`,
+          previous.length > 0
+            ? {
+                action: {
+                  label: 'Undo',
+                  onClick: () => {
+                    // Restore each order's prior assignee, grouped by person.
+                    const groups = new Map<string | null, string[]>()
+                    for (const prev of previous) {
+                      groups.set(prev.assignedToId, [...(groups.get(prev.assignedToId) ?? []), prev.id])
+                    }
+                    for (const [assignedToId, ids] of groups) {
+                      ordersApi.bulkAssign(ids, assignedToId)
+                        .then(() => queryClient.invalidateQueries({ queryKey: ['orders'] }))
+                        .catch(() => toast.error('Undo failed'))
+                    }
+                  },
+                },
+              }
+            : undefined,
+        )
+      }
       if (missing > 0) toast.error(`${missing} order(s) could not be assigned`)
       queryClient.invalidateQueries({ queryKey: ['orders'] })
       if (updated > 0) setSelected([])
@@ -945,8 +980,9 @@ export function Orders() {
               ) : null}
             </div>
             <p className='text-muted-foreground text-xs mt-0.5'>
-              <span className='font-semibold text-foreground'>{totalOrders}</span>
-              {` ${showTrashed ? 'trashed orders' : 'orders'} found${data?.data ? ` · ৳${fmt(totalRevenue)} total` : ''}`}
+              <span className='font-semibold text-foreground'>
+                {`${totalOrders} ${showTrashed ? 'trashed orders' : 'orders'} found${data?.data ? ` · ৳${fmt(totalRevenue)} total` : ''}`}
+              </span>
               {selected.length > 0 && <span className='text-primary font-semibold ml-2'>({selected.length} selected)</span>}
             </p>
           </div>
@@ -1145,7 +1181,9 @@ export function Orders() {
                     <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Order</TableHead>
                     <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Customer</TableHead>
                     <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Status</TableHead>
-                    <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Courier</TableHead>
+                    {hasCourierFeature && (
+                      <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Courier</TableHead>
+                    )}
                     <TableHead className='text-[11px] font-semibold uppercase tracking-wider text-muted-foreground'>Assigned To</TableHead>
                     <TableHead className='text-right text-[11px] font-semibold uppercase tracking-wider text-muted-foreground cursor-pointer select-none' onClick={() => { setSort('total'); setOrder(order === 'asc' ? 'desc' : 'asc') }}>
                       <span className='inline-flex items-center gap-1 justify-end'>
@@ -1159,12 +1197,12 @@ export function Orders() {
                 <TableBody>
                   {isLoading ? (
                     <>
-                      <OrderRowSkeleton /><OrderRowSkeleton /><OrderRowSkeleton />
-                      <OrderRowSkeleton /><OrderRowSkeleton /><OrderRowSkeleton />
+                      <OrderRowSkeleton showCourier={hasCourierFeature} /><OrderRowSkeleton showCourier={hasCourierFeature} /><OrderRowSkeleton showCourier={hasCourierFeature} />
+                      <OrderRowSkeleton showCourier={hasCourierFeature} /><OrderRowSkeleton showCourier={hasCourierFeature} /><OrderRowSkeleton showCourier={hasCourierFeature} />
                     </>
                   ) : isError && !data ? (
                     <TableRow>
-                      <TableCell colSpan={10} className='p-0 border-0'>
+                      <TableCell colSpan={hasCourierFeature ? 10 : 9} className='p-0 border-0'>
                         <div className='m-4 rounded-[4px] border p-6 text-center text-sm'>
                           <p className='mb-3 font-semibold'>{classifyApiError(error).message}</p>
                           <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
@@ -1350,6 +1388,7 @@ export function Orders() {
                             </Select>
                           )}
                         </TableCell>
+{hasCourierFeature && (
                         <TableCell>
                           {o.courierService ? (
                             <div className='flex items-center gap-1.5'>
@@ -1371,6 +1410,7 @@ export function Orders() {
                             <span className='text-xs text-muted-foreground/50 italic'>Not assigned</span>
                           )}
                         </TableCell>
+                        )}
                         <TableCell onClick={e => e.stopPropagation()}>
                           <AssigneeCell assignee={o.assignee} />
                         </TableCell>
@@ -1433,7 +1473,7 @@ export function Orders() {
                       </TableRow>,
                       isExpanded && (
                         <TableRow key={`${o.id}-detail`} className='bg-muted/10 dark:bg-muted/5 hover:bg-muted/10 dark:hover:bg-muted/5 border-b border-border/50 dark:border-border/40'>
-                          <TableCell colSpan={10} className='p-0 border-0'>
+                          <TableCell colSpan={hasCourierFeature ? 10 : 9} className='p-0 border-0'>
                             <div className='overflow-hidden bg-muted/20 dark:bg-muted/10' style={{ borderTop: `2px solid ${accentColor}` }}>
                               <div className='px-6 py-4.5 grid grid-cols-1 lg:grid-cols-5 gap-4.5'>
                                 <div className='lg:col-span-3 space-y-3'>
@@ -1606,7 +1646,7 @@ export function Orders() {
                       )
                     ].filter(Boolean)
                   }) : (
-                    <TableRow><TableCell colSpan={10} className='p-0 border-0'><EmptyState hasActiveFilters={hasActiveFilters} showTrashed={showTrashed} onClear={clearAllFilters} /></TableCell></TableRow>
+                    <TableRow><TableCell colSpan={hasCourierFeature ? 10 : 9} className='p-0 border-0'><EmptyState hasActiveFilters={hasActiveFilters} showTrashed={showTrashed} onClear={clearAllFilters} /></TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
@@ -1667,16 +1707,22 @@ export function Orders() {
                   ...staff.map((s: any) => ({ id: s.id, label: `${s.firstName} ${s.lastName}`.trim() }))
                 ]}
                 value={''}
-                onChange={(v) => { if (v) bulkAssignMut.mutate({ ids: selected, assignedToId: v === 'unassigned' ? null : v }) }}
+                onChange={(v) => {
+                  if (!v) return
+                  const person = staff.find((st: any) => st.id === v)
+                  setPendingBulkAssign({
+                    ids: [...selected],
+                    assignedToId: v === 'unassigned' ? null : v,
+                    label: v === 'unassigned' ? 'Unassign' : `${person?.firstName ?? ''} ${person?.lastName ?? ''}`.trim(),
+                    previous: (data?.data ?? [])
+                      .filter((o: OrderResponse) => selected.includes(o.id))
+                      .map((o: OrderResponse) => ({ id: o.id, assignedToId: o.assignee?.id ?? null })),
+                  })
+                }}
                 placeholder='Assign to...'
                 searchPlaceholder='Search staff...'
                 triggerClassName='h-8 text-xs w-[130px] rounded-[4px]'
               />
-              {selected.length > 0 && (
-                <Button variant='outline' size='icon' className='h-8 w-8 text-xs text-muted-foreground rounded-[4px]' onClick={() => bulkAssignMut.mutate({ ids: selected, assignedToId: '__unassign__' })} title='Unassign all selected'>
-                  <X className='h-3 w-3' />
-                </Button>
-              )}
             </div>
             <div className='h-4 w-px bg-border/60' />
             <Button variant='outline' size='sm' className='h-8 text-xs rounded-[4px] gap-1.5' onClick={exportOrders}>
@@ -1724,6 +1770,32 @@ export function Orders() {
             )}
           </div>
         )}
+
+        <Dialog open={!!pendingBulkAssign} onOpenChange={(o) => { if (!o) setPendingBulkAssign(null) }}>
+          <DialogContent className='sm:max-w-md rounded-[6px]'>
+            <DialogHeader>
+              <DialogTitle>
+                {pendingBulkAssign?.assignedToId
+                  ? `Assign ${pendingBulkAssign.ids.length} order(s) to ${pendingBulkAssign.label}?`
+                  : `Unassign ${pendingBulkAssign?.ids.length ?? 0} order(s)?`}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant='outline' className='rounded-[4px]' onClick={() => setPendingBulkAssign(null)}>Cancel</Button>
+              <Button
+                className='rounded-[4px]'
+                disabled={bulkAssignMut.isPending}
+                onClick={() => {
+                  if (!pendingBulkAssign) return
+                  bulkAssignMut.mutate(pendingBulkAssign)
+                  setPendingBulkAssign(null)
+                }}
+              >
+                {pendingBulkAssign?.assignedToId ? 'Assign' : 'Unassign'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <BlockPhoneDialog
           open={!!blockPhones}

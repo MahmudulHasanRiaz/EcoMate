@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 use super::repo_invoice::{self, Line};
 use super::repo_money::{fmt_poisha, parse_poisha, wall_text};
 use super::repo_offers;
+use crate::audit::record::AuditEvent;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, READ_ROLES, WRITE_ROLES, require_roles};
 use crate::state::PlatformState;
@@ -141,23 +142,28 @@ pub async fn create_invoice(
         None => None,
     };
     let out = state
-        .write(&op, "billing.invoice.create", |conn| {
-            Box::pin(async move {
-                repo_invoice::create_invoice(
-                    conn,
-                    &tenant_id,
-                    subscription_id.as_deref(),
-                    lines,
-                    discount,
-                    tax_rate,
-                    due,
-                    period_start,
-                    period_end,
-                    notes,
-                )
-                .await
-            })
-        })
+        .write_audited(
+            &op,
+            "billing.invoice.create",
+            AuditEvent::tenant(tenant_id.clone(), "Tenant", tenant_id.clone()),
+            |conn| {
+                Box::pin(async move {
+                    repo_invoice::create_invoice(
+                        conn,
+                        &tenant_id,
+                        subscription_id.as_deref(),
+                        lines,
+                        discount,
+                        tax_rate,
+                        due,
+                        period_start,
+                        period_end,
+                        notes,
+                    )
+                    .await
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -205,12 +211,23 @@ pub async fn enable_trusted(
     let reason = body_str(&body, "reason");
     let actor = op.id.clone();
     let out = state
-        .write(&op, "billing.trusted_postpaid.enabled", |conn| {
-            Box::pin(async move {
-                repo_offers::enable_trusted(conn, &tenant_id, estimate, &actor, reason.as_deref())
+        .write_audited(
+            &op,
+            "billing.trusted_postpaid.enabled",
+            AuditEvent::tenant(tenant_id.clone(), "Tenant", tenant_id.clone()),
+            |conn| {
+                Box::pin(async move {
+                    repo_offers::enable_trusted(
+                        conn,
+                        &tenant_id,
+                        estimate,
+                        &actor,
+                        reason.as_deref(),
+                    )
                     .await
-            })
-        })
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -225,9 +242,16 @@ pub async fn disable_trusted(
     let tenant_id = uuid_field(&body, "tenantId", true)?.unwrap_or_default();
     let actor = op.id.clone();
     let out = state
-        .write(&op, "billing.trusted_postpaid.disabled", |conn| {
-            Box::pin(async move { repo_offers::disable_trusted(conn, &tenant_id, &actor).await })
-        })
+        .write_audited(
+            &op,
+            "billing.trusted_postpaid.disabled",
+            AuditEvent::tenant(tenant_id.clone(), "Tenant", tenant_id.clone()),
+            |conn| {
+                Box::pin(
+                    async move { repo_offers::disable_trusted(conn, &tenant_id, &actor).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(out))
 }
@@ -366,150 +390,4 @@ pub async fn apply_offer(
         })
         .await?;
     Ok(Json(out))
-}
-
-/// POST /api/billing/invoices/{id}/record-payment (WRITE_ROLES)
-/// Body: {amount, methodId?, reference?, receivedAt?}
-pub async fn record_payment(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> HandlerResult {
-    let op = require_roles(&ctx, &WRITE_ROLES)?;
-    if uuid::Uuid::parse_str(&id).is_err() {
-        return Err(bad("id must be a UUID"));
-    }
-    let amount = money_field(&body, "amount", 1, 99_999_999_900)?
-        .ok_or_else(|| bad("amount is required"))?;
-    let method_id = body_str(&body, "methodId").filter(|v| !v.trim().is_empty());
-    if let Some(mid) = &method_id
-        && uuid::Uuid::parse_str(mid).is_err()
-    {
-        return Err(bad("methodId must be a UUID"));
-    }
-    let reference = body_str(&body, "reference")
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if reference
-        .as_deref()
-        .is_some_and(|v| v.chars().count() > 200)
-    {
-        return Err(bad("reference must be at most 200 characters"));
-    }
-    let received_at = date_field(&body, "receivedAt")?;
-    let actor = op.id.clone();
-    let invoice_id = id.clone();
-    let out = state
-        .write_audited(
-            &op,
-            "billing.invoice.payment.record",
-            crate::audit::record::AuditEvent {
-                entity: Some("Invoice".into()),
-                entity_id: Some(id.clone()),
-                ..Default::default()
-            },
-            |conn| {
-                Box::pin(async move {
-                    super::repo_money::record_payment(
-                        conn,
-                        &id,
-                        amount,
-                        method_id.as_deref(),
-                        reference.as_deref(),
-                        received_at.as_deref(),
-                        &actor,
-                    )
-                    .await
-                })
-            },
-        )
-        .await?;
-    Ok(Json(invoice_with(&state, &op, &invoice_id, out).await?))
-}
-
-/// POST /api/billing/invoices/{id}/void (WRITE_ROLES)
-pub async fn void_invoice(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-    Path(id): Path<String>,
-) -> HandlerResult {
-    let op = require_roles(&ctx, &WRITE_ROLES)?;
-    if uuid::Uuid::parse_str(&id).is_err() {
-        return Err(bad("id must be a UUID"));
-    }
-    let invoice_id = id.clone();
-    let out = state
-        .write_audited(
-            &op,
-            "billing.invoice.void",
-            crate::audit::record::AuditEvent {
-                entity: Some("Invoice".into()),
-                entity_id: Some(id.clone()),
-                ..Default::default()
-            },
-            |conn| Box::pin(async move { super::repo_money::void_invoice(conn, &id).await }),
-        )
-        .await?;
-    Ok(Json(invoice_with(&state, &op, &invoice_id, out).await?))
-}
-
-/// DELETE /api/billing/invoices/{id} (WRITE_ROLES, draft only)
-pub async fn delete_invoice(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-    Path(id): Path<String>,
-) -> HandlerResult {
-    let op = require_roles(&ctx, &WRITE_ROLES)?;
-    if uuid::Uuid::parse_str(&id).is_err() {
-        return Err(bad("id must be a UUID"));
-    }
-    let out = state
-        .write_audited(
-            &op,
-            "billing.invoice.delete",
-            crate::audit::record::AuditEvent {
-                entity: Some("Invoice".into()),
-                entity_id: Some(id.clone()),
-                ..Default::default()
-            },
-            |conn| Box::pin(async move { super::repo_money::delete_invoice(conn, &id).await }),
-        )
-        .await?;
-    Ok(Json(out))
-}
-
-/// Merge an op summary into the full invoice detail (FE expects
-/// the Invoice object back from void/payment).
-async fn invoice_with(
-    state: &PlatformState,
-    op: &OperatorContext,
-    id: &str,
-    summary: Value,
-) -> Result<Value, ApiError> {
-    let id_owned = id.to_string();
-    let detail = state
-        .read(op, "billing.invoice.read", |conn| {
-            Box::pin(async move { super::repo::invoice_detail(conn, &id_owned).await })
-        })
-        .await?;
-    let mut out = detail.unwrap_or_else(|| serde_json::json!({}));
-    if let (Some(obj), Some(extra)) = (out.as_object_mut(), summary.as_object()) {
-        for (k, v) in extra {
-            obj.entry(k.clone()).or_insert_with(|| v.clone());
-        }
-        // Op fields that must reflect post-op state.
-        for key in [
-            "status",
-            "effectiveStatus",
-            "remaining",
-            "paidAmount",
-            "creditAmount",
-        ] {
-            if let Some(v) = extra.get(key) {
-                obj.insert(key.into(), v.clone());
-            }
-        }
-    }
-    Ok(out)
 }

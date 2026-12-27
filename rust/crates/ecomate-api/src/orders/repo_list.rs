@@ -248,7 +248,19 @@ pub(super) fn list_row_json() -> String {
                 jsonb_build_object('id', p.id, 'name', p.name,
                   'slug', p.slug, 'sku', p.sku, 'images', p.images) END,
               'variant', CASE WHEN v.id IS NULL THEN NULL ELSE
-                jsonb_build_object('id', v.id, 'sku', v.sku) END)
+                jsonb_build_object('id', v.id, 'sku', v.sku,
+                  'attributeValues', COALESCE((SELECT jsonb_agg(
+                      jsonb_build_object('attributeValue',
+                        CASE WHEN av.id IS NULL THEN NULL ELSE
+                          jsonb_build_object('id', av.id, 'value', av.value)
+                        END)
+                      ORDER BY av."attributeId", av."sortOrder", pvav.id)
+                    FROM "ProductVariantAttributeValue" pvav
+                    LEFT JOIN "AttributeValue" av
+                      ON av.id = pvav."attributeValueId"
+                     AND av.tenant_id = v.tenant_id
+                    WHERE pvav.tenant_id = v.tenant_id
+                      AND pvav."variantId" = v.id), '[]'::jsonb)) END)
               ORDER BY i."createdAt", i.id)
             FROM "OrderItem" i
             LEFT JOIN "Product" p

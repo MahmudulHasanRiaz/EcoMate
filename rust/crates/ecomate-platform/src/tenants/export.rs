@@ -20,6 +20,7 @@ use super::external::backend_post;
 use super::pure::{iso_ms, now_ms};
 use super::repo_delete::export_rows;
 use super::repo_lifecycle::tenant_not_found;
+use crate::audit::record::AuditEvent;
 use crate::error::ApiError;
 use crate::operator::OperatorContext;
 use crate::state::PlatformState;
@@ -416,17 +417,22 @@ pub async fn export_to_file(
 /// audit.record tenant.export; here the audit-mandatory tx sink).
 pub async fn audit_export(state: &PlatformState, op: &OperatorContext, tenant_id: Uuid) {
     let _ = state
-        .write(op, "tenants.export", |conn| {
-            Box::pin(async move {
-                let _: Option<(String,)> =
-                    sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1"#)
-                        .bind(tenant_id.to_string())
-                        .fetch_optional(&mut *conn)
-                        .await
-                        .map_err(super::repo::db_err)?;
-                Ok::<_, ApiError>(())
-            })
-        })
+        .write_audited(
+            op,
+            "tenants.export",
+            AuditEvent::tenant(tenant_id.to_string(), "Tenant", tenant_id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    let _: Option<(String,)> =
+                        sqlx::query_as(r#"SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1"#)
+                            .bind(tenant_id.to_string())
+                            .fetch_optional(&mut *conn)
+                            .await
+                            .map_err(super::repo::db_err)?;
+                    Ok::<_, ApiError>(())
+                })
+            },
+        )
         .await;
 }
 

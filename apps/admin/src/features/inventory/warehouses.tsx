@@ -366,7 +366,7 @@ export function Warehouses() {
           </div>
           <DialogFooter>
             <Button variant='outline' onClick={() => { setOpen(false); setEditing(null) }}>Cancel</Button>
-            <Button onClick={handleSave} disabled={createMut.isPending || updateMut.isPending}>
+            <Button onClick={handleSave} disabled={createMut.isPending || updateMut.isPending || !form.name.trim() || !form.slug.trim()}>
               {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="text-white dark:text-white mr-1" />}
               {editing ? 'Update' : 'Create'}
             </Button>

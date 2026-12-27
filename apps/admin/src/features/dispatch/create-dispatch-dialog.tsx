@@ -9,7 +9,6 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -107,6 +106,10 @@ export function CreateDispatchDialog({
     },
   })
 
+  const watchedOrderId = form.watch('orderId')
+  const watchedCourier = form.watch('courier')
+  const canCreate = !!watchedOrderId && !!watchedCourier && courierOptions.length > 0
+
   const resetAll = () => {
     form.reset({
       orderId: '',
@@ -153,10 +156,6 @@ export function CreateDispatchDialog({
       <DialogContent className='sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>Create Dispatch</DialogTitle>
-          <DialogDescription>
-            Pick the order and courier. Identifiers are optional — the courier
-            webhook fills them automatically.
-          </DialogDescription>
         </DialogHeader>
         <Form {...form}>
           <form
@@ -286,9 +285,6 @@ export function CreateDispatchDialog({
               </button>
               {identifiersOpen && (
                 <div className='space-y-4 border-t border-border px-3 py-3'>
-                  <p className='text-xs text-muted-foreground'>
-                    Leave blank — filled automatically by the courier webhook.
-                  </p>
                   <FormField
                     control={form.control}
                     name='consignmentId'
@@ -346,7 +342,7 @@ export function CreateDispatchDialog({
           <Button
             form='dispatch-form'
             type='submit'
-            disabled={create.isPending}
+            disabled={create.isPending || !canCreate}
           >
             {create.isPending && (
               <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' />

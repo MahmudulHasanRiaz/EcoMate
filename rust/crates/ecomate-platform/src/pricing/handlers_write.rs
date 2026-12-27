@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::{basket, repo_commercial, repo_margin, repo_write};
+use crate::audit::record::AuditEvent;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, SUPERADMIN_ONLY, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
@@ -46,9 +47,12 @@ pub async fn update_add_on(
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let out = state
-        .write(&op, "pricing.add-on.update", |conn| {
-            Box::pin(async move { repo_write::update_add_on(conn, &id, &body).await })
-        })
+        .write_audited(
+            &op,
+            "pricing.add-on.update",
+            AuditEvent::entity("AddOn", id.clone()),
+            |conn| Box::pin(async move { repo_write::update_add_on(conn, &id, &body).await }),
+        )
         .await?;
     Ok(Json(out))
 }
@@ -63,9 +67,12 @@ pub async fn archive_add_on(
     let op = require_roles(&ctx, &WRITE_ROLES)?;
     let _ = body_or_empty(body);
     let out = state
-        .write(&op, "pricing.add-on.archive", |conn| {
-            Box::pin(async move { repo_write::archive_add_on(conn, &id).await })
-        })
+        .write_audited(
+            &op,
+            "pricing.add-on.archive",
+            AuditEvent::entity("AddOn", id.clone()),
+            |conn| Box::pin(async move { repo_write::archive_add_on(conn, &id).await }),
+        )
         .await?;
     Ok(Json(out))
 }
@@ -384,7 +391,7 @@ pub async fn detach_add_on(
         .write_audited(
             &op,
             "pricing.tenant.add-on.detach",
-            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| Box::pin(async move { repo_write::detach_add_on(conn, &id, &add_on_id).await }),
         )
         .await?;
@@ -404,7 +411,7 @@ pub async fn attach_add_on(
         .write_audited(
             &op,
             "pricing.tenant.add-on.attach",
-            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| {
                 Box::pin(
                     async move { repo_write::attach_add_on(conn, &id, &add_on_id, &body).await },
@@ -428,7 +435,7 @@ pub async fn confirm_add_on(
         .write_audited(
             &op,
             "pricing.tenant.add-on.confirm",
-            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| Box::pin(async move { repo_write::confirm_add_on(conn, &id, &add_on_id).await }),
         )
         .await?;
@@ -447,7 +454,7 @@ pub async fn patch_attached_pricing(
         .write_audited(
             &op,
             "pricing.tenant.add-on.pricing",
-            crate::audit::record::AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
+            AuditEvent::tenant(id.clone(), "AddOn", add_on_id.clone()),
             |conn| {
                 Box::pin(async move {
                     repo_write::patch_attached_pricing(conn, &id, &add_on_id, &body).await

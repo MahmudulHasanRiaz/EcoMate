@@ -48,6 +48,7 @@ import {
   type ManualFormValues,
 } from '@/features/orders/manual-item'
 import { CustomerEditSheet, resolveCustomerEditInitial } from '@/features/orders/customer-edit-sheet'
+import { visibleStatuses } from '@/features/order-statuses/api'
 import { apiClient } from '@/lib/api-client'
 import { variantLabel, variantThumbUrl } from '@/lib/product-variant'
 import { resolveOrderItemImages } from '@/lib/product-image'
@@ -302,7 +303,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
   })
 
   const { data: statuses } = useQuery({ queryKey: ['order-statuses'], queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]) })
-  const statusList = (Array.isArray(statuses) ? statuses : []) as any[]
+  const statusList = visibleStatuses(statuses) as any[]
 
   // ── Items edit state ──────────────────────────────────────────────
   const [editingItems, setEditingItems] = useState(false)
@@ -960,10 +961,10 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                 <div className='flex items-center gap-2 rounded-[4px] border border-border/80 bg-muted/40 px-2.5 sm:px-3 py-1.5 shadow-2xs flex-wrap'>
                   <span
                     className='h-2.5 w-2.5 rounded-full ring-2 ring-background shrink-0 animate-pulse'
-                    style={{ backgroundColor: statusColors[order.status.name] || '#6B7280' }}
+                    style={{ backgroundColor: statusColors[order.status?.name ?? ''] || '#6B7280' }}
                   />
-                  <Badge style={{ backgroundColor: statusColors[order.status.name] || '#6B7280', color: '#fff' }} className='text-xs'>
-                    {order.status.name}
+                  <Badge style={{ backgroundColor: statusColors[order.status?.name ?? ''] || '#6B7280', color: '#fff' }} className='text-xs'>
+                    {order.status?.name ?? '—'}
                   </Badge>
                   {order.dispatches && order.dispatches.length > 0 && (() => {
                     const d = order.dispatches
@@ -1132,7 +1133,6 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                             {(editingItems ? orderItems : order.items)?.length || 0} {(editingItems ? orderItems : order.items)?.length === 1 ? 'item' : 'items'}
                           </Badge>
                         </CardTitle>
-                        <p className='text-xs text-muted-foreground mt-0.5'>Review products, quantities, and pricing details</p>
                       </div>
                     </div>
                     {!editingItems ? (
@@ -1203,7 +1203,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                       )}
                                       {item.variant && item.variant.attributeValues?.length > 0 && (
                                         <span className='inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted/60 text-muted-foreground border border-border/40'>
-                                          {item.variant.attributeValues.map((av: any) => av.attributeValue?.value).filter(Boolean).join(' / ')}
+                                          {(item.variant?.attributeValues ?? []).map((av: any) => av.attributeValue?.value).filter(Boolean).join(' / ')}
                                         </span>
                                       )}
                                       {item.variant?.sku ? (
@@ -1348,7 +1348,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                 )}
                                 {item.variant && item.variant.attributeValues?.length > 0 && (
                                   <span className='inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted/60 text-muted-foreground border border-border/40'>
-                                    {item.variant.attributeValues.map((av: any) => av.attributeValue?.value).filter(Boolean).join(' / ')}
+                                    {(item.variant?.attributeValues ?? []).map((av: any) => av.attributeValue?.value).filter(Boolean).join(' / ')}
                                   </span>
                                 )}
                                 {item.variant?.sku ? (
@@ -1636,7 +1636,6 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                             Payment Details
                             <PaymentStatusBadge status={getOrderPaymentMode(order)} />
                           </CardTitle>
-                          <p className='text-xs text-muted-foreground mt-0.5'>Settlement mode and transaction log</p>
                         </div>
                       </div>
                       {!editingPayment && (
@@ -1764,7 +1763,6 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                             {order.timeline?.length || 0}
                           </Badge>
                         </CardTitle>
-                        <p className='text-xs text-muted-foreground mt-0.5'>Audit trail of status transitions, courier updates, and staff notes</p>
                       </div>
                     </div>
                     <div className='flex items-center gap-2 flex-wrap'>
@@ -1964,7 +1962,6 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                             </Badge>
                           )}
                         </CardTitle>
-                        <p className='text-xs text-muted-foreground mt-0.5'>Consignment tracking and courier status logs</p>
                       </div>
                     </div>
                     <Button
@@ -2183,7 +2180,6 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                         <CardTitle className='text-xs sm:text-sm font-semibold tracking-tight text-foreground'>
                           Customer & Delivery
                         </CardTitle>
-                        <p className='text-[10px] sm:text-xs text-muted-foreground mt-0.5'>Profile, address & lifetime metrics</p>
                       </div>
                     </div>
                     <Button variant='outline' size='sm' className='h-7 sm:h-8 text-xs font-medium shadow-none hover:bg-accent' onClick={() => setShowCustomerSheet(true)}>
@@ -2270,12 +2266,12 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                         <span>Delivery Address</span>
                       </div>
                       <div className='text-xs text-muted-foreground leading-relaxed pl-5'>
-                        {(order.shippingAddress.address || order.shippingAddress.addressLine) && (
-                          <p className='text-foreground font-normal'>{order.shippingAddress.address || order.shippingAddress.addressLine}</p>
+                        {(order.shippingAddress?.address || order.shippingAddress?.addressLine) && (
+                          <p className='text-foreground font-normal'>{order.shippingAddress?.address || order.shippingAddress?.addressLine}</p>
                         )}
-                        {(order.shippingAddress.city || order.shippingAddress.zone || order.shippingAddress.postcode || order.shippingAddress.zip || order.shippingAddress.postalCode) && (
+                        {(order.shippingAddress?.city || order.shippingAddress?.zone || order.shippingAddress?.postcode || order.shippingAddress?.zip || order.shippingAddress?.postalCode) && (
                           <p className='text-[11px] sm:text-xs text-muted-foreground mt-0.5'>
-                            {[order.shippingAddress.zone?.name || order.shippingAddress.zone, order.shippingAddress.city?.name || order.shippingAddress.city, order.shippingAddress.postcode || order.shippingAddress.zip || order.shippingAddress.postalCode].filter(Boolean).join(', ')}
+                            {[order.shippingAddress?.zone?.name || order.shippingAddress?.zone, order.shippingAddress?.city?.name || order.shippingAddress?.city, order.shippingAddress?.postcode || order.shippingAddress?.zip || order.shippingAddress?.postalCode].filter(Boolean).join(', ')}
                           </p>
                         )}
                       </div>
@@ -2422,7 +2418,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
           <DialogContent>
             <DialogHeader><DialogTitle>Change Status</DialogTitle></DialogHeader>
             <div className='space-y-3 py-2'>
-              <p className='text-sm'>Current: <Badge style={{ backgroundColor: statusColors[order.status.name] || '#6B7280', color: '#fff' }}>{order.status.name}</Badge></p>
+              <p className='text-sm'>Current: <Badge style={{ backgroundColor: statusColors[order.status?.name ?? ''] || '#6B7280', color: '#fff' }}>{order.status?.name ?? '—'}</Badge></p>
               {showStatusDialog && <p className='text-sm'>New: <Badge style={{ backgroundColor: statusColors[statusList.find((s: any) => s.id === showStatusDialog)?.name] || '#6B7280', color: '#fff' }}>{statusList.find((s: any) => s.id === showStatusDialog)?.name}</Badge></p>}
               {isCancellingStatus ? (
                 <DispatchCancelNotice dispatches={dialogDispatches} />
@@ -2451,7 +2447,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                     paid — refund it first, or choose below.
                   </p>
                   <div className='mt-1 space-y-0.5'>
-                    {cancelPreview.payments.map((p: any) => (
+                    {(cancelPreview.payments ?? []).map((p: any) => (
                       <p
                         key={p.id}
                         className='text-xs text-rose-800 dark:text-rose-200'
@@ -2542,7 +2538,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
             <div className='flex-1 overflow-y-auto p-4 space-y-2'>
               {customerSummary?.recentOrders && customerSummary.recentOrders.length > 0 ? (
                 <div className='space-y-1.5'>
-                  {customerSummary.recentOrders.map((o: any) => (
+                  {(customerSummary.recentOrders ?? []).map((o: any) => (
                     <div
                       key={o.id}
                       className='flex items-center justify-between p-2.5 rounded-[4px] border border-border/50 bg-card hover:bg-muted/30 transition-colors gap-2'

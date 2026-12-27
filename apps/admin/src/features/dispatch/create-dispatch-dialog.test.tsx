@@ -65,6 +65,11 @@ describe('CreateDispatchDialog — minimal manual create', () => {
     ).toBeNull()
   })
 
+  it('Create stays disabled until order AND courier are chosen', async () => {
+    const ui = await renderDialog()
+    await expect.element(ui.getByRole('button', { name: 'Create' })).toBeDisabled()
+  })
+
   it('submits order + courier without identifiers (webhook backfills them)', async () => {
     const ui = await renderDialog()
 

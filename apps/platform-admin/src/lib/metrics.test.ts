@@ -166,3 +166,16 @@ describe('metrics billing-truth counts (2026-12-27)', () => {
     expect(overview.collections.byCurrency[0].amount).toBe(999);
   });
 });
+
+describe('metrics OTHER bucket (cycle-11)', () => {
+  it('unknown statuses stay visible so buckets sum to total', () => {
+    const overview = normalizeMetricsOverview({
+      subscriptions: { total: 3, counts: { ACTIVE: 1, TRIAL: 1, OTHER: 1 } },
+    });
+    const counts = overview.subscriptions.counts;
+    const sum = Object.values(counts).reduce((a, b) => a + (b ?? 0), 0);
+    expect(counts.OTHER).toBe(1);
+    expect(sum).toBe(overview.subscriptions.total);
+    expect(rangeLabel(7)).toBe('Last 7 days');
+  });
+});

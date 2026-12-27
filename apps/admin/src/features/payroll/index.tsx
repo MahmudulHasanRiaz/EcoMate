@@ -37,7 +37,11 @@ export function Payroll() {
   const [generatePeriod, setGeneratePeriod] = useState(() =>
     new Date().toISOString().slice(0, 7),
   )
-  const { data: generateEmployees } = useQuery({
+  const {
+    data: generateEmployees,
+    isError: employeesError,
+    refetch: refetchEmployees,
+  } = useQuery({
     queryKey: ['employees', 'payroll-generate-picker'],
     queryFn: () => employeesApi.listAll(),
   })
@@ -233,6 +237,14 @@ export function Payroll() {
             <DialogTitle>Generate payslip</DialogTitle>
           </DialogHeader>
           <div className='space-y-3'>
+            {employeesError && (
+              <div className='flex items-center justify-between gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-2.5 py-1.5 text-xs'>
+                <span>Could not load employees.</span>
+                <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetchEmployees()}>
+                  <RefreshCw className='mr-1 h-3 w-3' /> Retry
+                </Button>
+              </div>
+            )}
             <div className='space-y-1.5'>
               <Label>Employee *</Label>
               <SearchableSelect

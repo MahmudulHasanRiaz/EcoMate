@@ -107,59 +107,13 @@ fn env_interval(spec: &JobSpec, env: &dyn Fn(&str) -> Option<String>) -> Option<
 }
 
 /// Status view of one job (env-derived enablement/interval).
-/// lastRunAt/lastResult/lastError are the console JobRun contract;
-/// handlers overlay real history rows onto these defaults.
 pub fn job_status(spec: &JobSpec, env: &dyn Fn(&str) -> Option<String>) -> Value {
     json!({
         "name": spec.name,
         "description": spec.description,
         "enabled": env_enabled(spec, env),
         "intervalMs": env_interval(spec, env),
-        "lastRunAt": Value::Null,
-        "lastResult": Value::Null,
-        "lastError": Value::Null,
     })
-}
-
-/// Console run contract {counts, errors} derived from a sweep
-/// result object: numeric fields become counts, a `failed` array
-/// becomes error strings. (Root fix: run previously returned
-/// {name,startedAt,result} and the console read result.counts /
-/// result.errors off undefined — "reading 'map'" class error.)
-pub fn run_counts_errors(result: &Value) -> (Value, Vec<String>) {
-    let mut counts = serde_json::Map::new();
-    let mut errors: Vec<String> = Vec::new();
-    if let Some(obj) = result.as_object() {
-        for (key, value) in obj {
-            match value {
-                Value::Number(n) => {
-                    counts.insert(key.clone(), Value::Number(n.clone()));
-                }
-                Value::Array(items) if key == "failed" || key == "errors" => {
-                    for item in items {
-                        match item {
-                            Value::String(text) => errors.push(text.clone()),
-                            other => {
-                                let tenant = other["tenantId"].as_str().unwrap_or("");
-                                let error = other["error"].as_str().unwrap_or("failed");
-                                errors.push(if tenant.is_empty() {
-                                    error.to_string()
-                                } else {
-                                    format!("{tenant}: {error}")
-                                });
-                            }
-                        }
-                    }
-                    counts.insert(format!("{key}Count"), json!(items.len()));
-                }
-                Value::Array(items) => {
-                    counts.insert(format!("{key}Count"), json!(items.len()));
-                }
-                _ => {}
-            }
-        }
-    }
-    (Value::Object(counts), errors)
 }
 
 /// TLS expiry alert threshold (Node TLS_EXPIRY_ALERT_DAYS).
@@ -266,21 +220,6 @@ pub fn cert_validity(der: &[u8]) -> Option<(String, String)> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn run_shape_counts_errors() {
-        let (counts, errors) = run_counts_errors(&json!({
-            "total": 4, "refreshed": 3,
-            "failed": [{"tenantId": "t1", "error": "boom"}],
-            "note": "x", "mutated": false
-        }));
-        assert_eq!(counts["total"], json!(4));
-        assert_eq!(counts["failedCount"], json!(1));
-        assert_eq!(errors, vec!["t1: boom".to_string()]);
-        let (counts, errors) = run_counts_errors(&json!({"rowsToday": 2}));
-        assert_eq!(counts["rowsToday"], json!(2));
-        assert!(errors.is_empty());
-    }
 
     #[test]
     fn job_names() {

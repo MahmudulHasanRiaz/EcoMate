@@ -368,14 +368,17 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
         {/* Action Buttons */}
         <div className="grid grid-cols-4 gap-2">
           <button
-            onClick={() => setDiscountOpen(true)}
-            disabled={items.length === 0}
+            onClick={() =>
+              items.length === 0
+                ? toast.error('Add an item before applying a discount.')
+                : setDiscountOpen(true)
+            }
             aria-disabled={items.length === 0}
             className={`col-span-1 flex min-h-12 items-center justify-center rounded-xl border transition-all duration-200 cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
               orderDiscount > 0
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
                 : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800'
-            }`}
+            } ${items.length === 0 ? 'opacity-40' : ''}`}
             title="Add discount"
           >
             <Percent size={18} />

@@ -217,6 +217,13 @@ export function PublicSiteTab({
 
   return (
     <section className="card">
+      <p className="muted-note">
+        Every word on the public site — home, pricing, features, blog,
+        documentation, FAQ, contact, about, legal, download and brand —
+        in Bangla and English. Defaults are prefilled; only your changes
+        are stored. Search to find a line, edit either language, then
+        save and publish.
+      </p>
       <div className="toolbar">
         <input
           type="search"
@@ -273,6 +280,11 @@ export function PublicSiteTab({
 
       <div style={{ borderTop: '1px solid var(--border, #e5e7eb)', padding: '14px 0' }}>
         <h3 style={{ margin: '0 0 6px' }}>Logo lists (client / courier / tracking)</h3>
+        <p className="muted-note">
+          Only logos configured here are shown on the public site — an
+          empty list hides its section. Choose a logo from the media gallery (upload or URL import inside the picker), set the
+          name, order and on/off, then save and publish.
+        </p>
         {(['clients', 'couriers', 'tracking'] as const).map((group) => (
           <div key={group} style={{ marginTop: 12 }}>
             <strong style={{ textTransform: 'capitalize' }}>{group} logos</strong>

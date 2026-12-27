@@ -1,4 +1,4 @@
-import type { Q8SettleResult, ReconReport, ReconRow } from '../reconciliation'
+import type { Q8SettleResult, ReconFixAllResult, ReconReport, ReconRow } from '../reconciliation'
 
 /**
  * Pure helpers for the Reconciliation one-click-fix flow (2026-11-12).
@@ -8,7 +8,11 @@ import type { Q8SettleResult, ReconReport, ReconRow } from '../reconciliation'
 
 /** Rows the backend will apply: R1/R2/R6 plus evidence-backed R8. */
 export const isApplicableReconRow = (r: ReconRow): boolean =>
-  r.category === 'R1' ||
+  // Lot-alignment rows: only a quantity difference is auto-fixable;
+  // reserved-excess-only rows need the superadmin settle.
+  typeof r.difference === 'number'
+    ? r.difference !== 0
+    : r.category === 'R1' ||
   r.category === 'R2' ||
   r.category === 'R6' ||
   (r.category === 'R8' && r.r8Kind !== 'human')
@@ -33,7 +37,7 @@ export function computeReconVerdict(report: ReconReport | null): ReconVerdict {
     return { state: 'not-run', problemCount: 0, applicableCount: 0, failingCheckCount: 0 }
   }
   const applicableCount = report.rows.filter(isApplicableReconRow).length
-  const failingCheckCount = report.checks.filter((c) => c.pass === false).length
+  const failingCheckCount = (report.checks ?? []).filter((c) => c.pass === false).length
   const problemCount = applicableCount + failingCheckCount
   return {
     state: problemCount === 0 ? 'ok' : 'issues',
@@ -72,12 +76,20 @@ export function buildReconPreview(
 ): ReconPreview {
   const countRows = (predicate: (r: ReconRow) => boolean) =>
     report.rows.filter(predicate).length
-  const r1 = countRows((r) => r.category === 'R1')
+  const lotRows = countRows((r) => typeof r.difference === 'number' && r.difference !== 0)
+  const r1 = countRows((r) => r.category === 'R1' && typeof r.difference !== 'number')
   const r2 = countRows((r) => r.category === 'R2')
   const r6 = countRows((r) => r.category === 'R6')
   const r8 = countRows((r) => r.category === 'R8' && r.r8Kind !== 'human')
 
   const fixLines: ReconPreviewLine[] = []
+  if (lotRows > 0) {
+    fixLines.push({
+      key: 'R1',
+      count: lotRows,
+      text: `${lotRows} stock record(s) will be aligned with the physical stock on hand`,
+    })
+  }
   if (r1 > 0) {
     fixLines.push({ key: 'R1', count: r1, text: `${r1} missed restock(s) will be added` })
   }
@@ -103,7 +115,7 @@ export function buildReconPreview(
     })
   }
   if (isSuperAdmin && q8Preview) {
-    const released = q8Preview.settled.releasedUnits
+    const released = q8Preview.settled?.releasedUnits ?? 0
     if (released > 0) {
       fixLines.push({
         key: 'Q8',
@@ -113,8 +125,10 @@ export function buildReconPreview(
     }
   }
 
+  const counts = report.counts ?? { R3: 0, R4: 0, R7: 0, R8H: 0 }
   const notFixedCount =
-    report.counts.R4 + report.counts.R3 + report.counts.R7 + report.counts.R8H
+    (counts.R4 ?? 0) + (counts.R3 ?? 0) + (counts.R7 ?? 0) + (counts.R8H ?? 0) +
+    countRows((r) => r.difference === 0 && (r.reservedExcess ?? 0) > 0)
   return { fixLines, notFixedCount, fixable: fixLines.length > 0 }
 }
 
@@ -203,6 +217,12 @@ function sheetQty(r: ReconRow): number | null {
     'physical' rows are the never-engaged physical layer, 'managed' rows
     are lingering flags on cancelled/returned orders. */
 function sheetProblem(r: ReconRow): { problem: string; detail: string } {
+  if (typeof r.difference === 'number') {
+    return {
+      problem: 'Stock records disagree',
+      detail: `Physical stock is ${r.physicalQty ?? 0} but costing records total ${r.lotQty ?? 0}. The fix aligns the costing records with the physical stock.`,
+    }
+  }
   switch (r.category) {
     case 'R1':
       return {
@@ -289,4 +309,109 @@ export function buildReconSheetRows(report: ReconReport): ReconSheetRow[] {
       missingPhysicalQty: r.missingPhysicalQty,
     }
   })
+}
+
+/**
+ * The Rust finder returns lot-alignment rows
+ * ({dryRun, rows:[{productName, physicalQty, lotQty, difference,
+ * reservedExcess}], summary}) — NOT the Node R-category report this
+ * page was built for. Rendering it raw crashed on report.counts /
+ * q8Preview.settled (cycle-13 preview 500 after a success toast).
+ * Normalize every backend shape at the boundary; a report already in
+ * page shape passes through with defaults filled.
+ */
+export function normalizeReconReport(raw: any): ReconReport {
+  const rows: ReconRow[] = (Array.isArray(raw?.rows) ? raw.rows : []).map(
+    (r: any): ReconRow => ({
+      id: String(r?.id ?? r?.rowId ?? ''),
+      category: r?.category ?? 'R1',
+      r8Kind: r?.r8Kind,
+      orderDisplayId: r?.orderDisplayId ?? '',
+      returnDisplayId: r?.returnDisplayId ?? null,
+      productId: r?.productId,
+      productName: r?.productName ?? '',
+      variantId: r?.variantId ?? null,
+      layer: r?.layer ?? 'physical',
+      orderedQty: r?.orderedQty ?? 0,
+      receivedGoodQty: r?.receivedGoodQty ?? 0,
+      damagedQty: r?.damagedQty ?? 0,
+      alreadyRestoredManaged: r?.alreadyRestoredManaged ?? 0,
+      alreadyRestoredPhysical: r?.alreadyRestoredPhysical ?? 0,
+      missingManagedQty:
+        r?.missingManagedQty ??
+        (typeof r?.difference === 'number' ? Math.abs(r.difference) : 0),
+      missingPhysicalQty: r?.missingPhysicalQty ?? 0,
+      evidence:
+        r?.evidence ??
+        (typeof r?.difference === 'number'
+          ? `Physical ${r.physicalQty ?? 0} vs costing lots ${r.lotQty ?? 0} (difference ${r.difference})`
+          : ''),
+      strandedManagedQty: r?.strandedManagedQty,
+      physicalQty: r?.physicalQty,
+      difference: typeof r?.difference === 'number' ? r.difference : undefined,
+      lotQty: typeof r?.lotQty === 'number' ? r.lotQty : undefined,
+      reservedExcess:
+        typeof r?.reservedExcess === 'number' ? r.reservedExcess : undefined,
+    }),
+  )
+  const count = (c: string) => rows.filter((r) => r.category === c).length
+  return {
+    generatedAt: raw?.generatedAt ?? new Date().toISOString(),
+    imEnabled: raw?.imEnabled ?? true,
+    rows,
+    counts: raw?.counts ?? {
+      R1: count('R1'),
+      R2: count('R2'),
+      R3: count('R3'),
+      R4: count('R4'),
+      R5: {},
+      R6: count('R6'),
+      R7: count('R7'),
+      R8: count('R8'),
+      R8H: rows.filter((r) => r.category === 'R8' && r.r8Kind === 'human').length,
+    },
+    checks: Array.isArray(raw?.checks) ? raw.checks : [],
+  }
+}
+
+/** q8 dry-run: page shape, or the Rust report shape (reservedExcess). */
+export function normalizeQ8Preview(raw: any): Q8SettleResult {
+  if (raw?.settled) return raw as Q8SettleResult
+  return {
+    dryRun: true,
+    settled: {
+      releasedUnits: raw?.summary?.reservedExcess ?? 0,
+      flagsCleared: 0,
+      ledgerEntries: [],
+    },
+    remainingFails: 0,
+    detail: '',
+  }
+}
+
+/** Fix-all: page shape, or Rust apply_rows shape. No backup id is
+ *  invented — the Rust endpoint creates none, so the card hides it. */
+export function normalizeFixAllResult(raw: any): ReconFixAllResult {
+  if (raw?.apply && raw?.settle) return raw as ReconFixAllResult
+  const applied = Array.isArray(raw?.applied) ? raw.applied : []
+  const skipped = (Array.isArray(raw?.skipped) ? raw.skipped : []).map(
+    (s: any) => ({ id: String(s?.id ?? s?.rowId ?? ''), reason: String(s?.reason ?? '') }),
+  )
+  return {
+    backupId: raw?.backupId ?? '',
+    apply: {
+      runId: raw?.runId ?? '',
+      applied: applied.map((a: any) => String(a?.id ?? a?.rowId ?? '')),
+      skipped,
+      idempotency: {
+        ok: skipped.length === 0,
+        remainingR1R2: skipped.length,
+        remainingR6: 0,
+        remainingR8: 0,
+      },
+    },
+    settle: { ran: false, reason: 'reservation settle is a separate superadmin step' },
+    postReport: { counts: normalizeReconReport(raw).counts, checks: [] },
+    generatedAt: raw?.generatedAt ?? new Date().toISOString(),
+  }
 }

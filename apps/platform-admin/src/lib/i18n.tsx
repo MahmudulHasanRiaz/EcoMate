@@ -51,6 +51,22 @@ export function translateString(s: string, dict: Record<string, string>): string
   if (!trimmed) return s;
   const hit = dict[trimmed] ?? SHELL_BN[trimmed];
   if (hit !== undefined) return bnNumerals(s.replace(trimmed, hit));
+  // Raw enums (snake_case / SCREAMING_SNAKE rendered directly, e.g.
+  // past_due, PARTIALLY_PAID): humanise, then dictionary per whole/part.
+  // Only when every part is known — user data/ids stay untouched.
+  if (/^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$/.test(trimmed)) {
+    const parts = trimmed.toLowerCase().split('_');
+    const whole = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
+    const sentence = whole.charAt(0) + whole.slice(1).toLowerCase();
+    const wholeHit = dict[whole] ?? dict[sentence] ?? SHELL_BN[whole] ?? SHELL_BN[sentence];
+    if (wholeHit !== undefined) return bnNumerals(s.replace(trimmed, wholeHit));
+    const mapped = parts.map(
+      (p) => dict[p.charAt(0).toUpperCase() + p.slice(1)] ?? dict[p] ?? SHELL_BN[p],
+    );
+    if (mapped.every((x) => x !== undefined))
+      return bnNumerals(s.replace(trimmed, mapped.join(' ')));
+    return s;
+  }
   // Load-error sentences (Lane A): "<What> could not be loaded. The
   // server returned an internal error (500). …" — subject varies per
   // page, so pattern-translate; known subjects use the dictionary.
@@ -260,10 +276,10 @@ export function translateString(s: string, dict: Record<string, string>): string
     return done(`"${m[1]}" সাসপেন্ড করবেন? স্টোর সাথে সাথে বন্ধ হবে এবং মালিককে ইমেইল করা হবে।`);
   if ((m = trimmed.match(/^Reactivate "(.+)"\? The store and its subscription resume\.$/)))
     return done(`"${m[1]}" আবার চালু করবেন? স্টোর ও এর সাবস্ক্রিপশন আবার চলবে।`);
-  if ((m = trimmed.match(/^Switch "(.+)" to (.+) v(\d+) at the next billing period\. Nothing changes until renewal\.$/)))
-    return done(`"${m[1]}"-কে পরের বিলিং পিরিয়ডে ${m[2]} v${m[3]}-এ বদলান। রিনিউয়াল পর্যন্ত কিছু বদলাবে না।`);
-  if ((m = trimmed.match(/^Switch "(.+)" to (.+) v(\d+) immediately\. Unused paid days become credit and a new billing period starts\.$/)))
-    return done(`"${m[1]}"-কে সাথে সাথে ${m[2]} v${m[3]}-এ বদলান। অব্যবহৃত পেইড দিন ক্রেডিট হবে এবং নতুন বিলিং পিরিয়ড শুরু হবে।`);
+  if ((m = trimmed.match(/^Switch "(.+)" to (.+) v(\d+)(?: \((.+?)\))? at the next billing period(?: on (.+?))?\. Nothing changes until renewal\.$/)))
+    return done(`"${m[1]}"-কে পরের বিলিং পিরিয়ডে${m[5] ? ` (${trDate(m[5])})` : ''} ${m[2]} v${m[3]}${m[4] ? ` (${trMoney(m[4])})` : ''}-এ বদলান। রিনিউয়াল পর্যন্ত কিছু বদলাবে না।`);
+  if ((m = trimmed.match(/^Switch "(.+)" to (.+) v(\d+)(?: \((.+?)\))? immediately\. Unused paid days become credit and a new billing period starts\.$/)))
+    return done(`"${m[1]}"-কে সাথে সাথে ${m[2]} v${m[3]}${m[4] ? ` (${trMoney(m[4])})` : ''}-এ বদলান। অব্যবহৃত পেইড দিন ক্রেডিট হবে এবং নতুন বিলিং পিরিয়ড শুরু হবে।`);
   if ((m = trimmed.match(/^Release the (.+) binding for "(.+)"\? The store's identity becomes claimable by another tenant and its webhooks stop resolving\. The tenant's store data is untouched\.$/)))
     return done(
       `"${m[2]}"-এর ${label(m[1])} বাইন্ডিং ছেড়ে দেবেন? স্টোরের পরিচয় অন্য টেন্যান্ট দাবি করতে পারবে এবং এর ওয়েবহুক রিজলভ হওয়া বন্ধ হবে। টেন্যান্টের স্টোর ডেটা অপরিবর্তিত থাকবে।`,
@@ -271,6 +287,45 @@ export function translateString(s: string, dict: Record<string, string>): string
   if ((m = trimmed.match(/^Detach "(.+)"\?$/))) return done(`"${m[1]}" ডিট্যাচ করবেন?`);
   if ((m = trimmed.match(/^Cancel scheduled "(.+)"\?$/)))
     return done(`শিডিউল করা "${m[1]}" বাতিল করবেন?`);
+  // Confirm-gate bodies (2026-12-27 P0): price/date consequence
+  // sentences; names, money and dates captured raw, money/dates
+  // re-localised.
+  if ((m = trimmed.match(/^Confirm "(.+)"\?$/)))
+    return done(`"${m[1]}" কনফার্ম করবেন?`);
+  if ((m = trimmed.match(/^(.+?) joins the billed subtotal from the next renewal — not retroactively\. Until then it stays free\.$/)))
+    return done(`${translateString(m[1], dict)} পরের রিনিউয়াল থেকে বিল করা সাবটোটালে যোগ হবে — আগের তারিখ থেকে নয়। ততদিন ফ্রি থাকবে।`);
+  if ((m = trimmed.match(/^Placeholder price: this is the flat seed price, not yet approved\. Confirming bills it as-is\.$/)))
+    return done('প্লেসহোল্ডার দাম: এটি ফ্ল্যাট সিড দাম, এখনো অনুমোদিত নয়। কনফার্ম করলে এই দামেই বিল হবে।');
+  if ((m = trimmed.match(/^Save pricing for "(.+)"\?$/)))
+    return done(`"${m[1]}"-এর প্রাইসিং সেভ করবেন?`);
+  if ((m = trimmed.match(/^This tenant pays (.+?) now\. After saving: (.+?)\. The new price applies from the next invoice\.$/)))
+    return done(`এই টেন্যান্ট এখন ${translateString(m[1], dict)} দেয়। সেভের পরে: ${translateString(m[2], dict)}। নতুন দাম পরের ইনভয়েস থেকে কার্যকর হবে।`);
+  if ((m = trimmed.match(/^The add-on \((.+?)\) stops billing immediately and its features and limits leave the tenant at once\.$/)))
+    return done(`অ্যাড-অন (${translateString(m[1], dict)}) সাথে সাথে বিল বন্ধ হবে এবং এর ফিচার ও লিমিট টেন্যান্ট থেকে সাথে সাথে চলে যাবে।`);
+  if ((m = trimmed.match(/^It never takes effect and is never billed \((.+?)\)\.$/)))
+    return done(`এটি কখনো কার্যকর হবে না এবং কখনো বিল হবে না (${translateString(m[1], dict)})।`);
+  if ((m = trimmed.match(/^Extend "(.+)" trial by (\d+) days?\? The trial then ends (.+?)\. No charge now; billing starts when the trial converts\.$/)))
+    return done(`"${m[1]}"-এর ট্রায়াল ${m[2]} দিন বাড়াবেন? ট্রায়াল তখন ${trDate(m[3])} শেষ হবে। এখন কোনো চার্জ নেই; ট্রায়াল কনভার্ট হলে বিলিং শুরু হবে।`);
+  if ((m = trimmed.match(/^Send a 6-digit reset code to (.+?)\? The owner can set a new password with it; the current password keeps working until they do\.$/)))
+    return done(`${m[1]}-এ ৬-ডিজিটের রিসেট কোড পাঠাবেন? মালিক এটি দিয়ে নতুন পাসওয়ার্ড সেট করতে পারবেন; ততদিন বর্তমান পাসওয়ার্ড কাজ করবে।`);
+  if ((m = trimmed.match(/^Restore "(.+)"\? Routing and the subscription resume(?:; next bill (.+?))?\.$/)))
+    return done(`"${m[1]}" ফিরিয়ে আনবেন? রাউটিং ও সাবস্ক্রিপশন আবার চলবে${m[2] ? `; পরের বিল ${trDate(m[2])}` : ''}।`);
+  if ((m = trimmed.match(/^Repair owner access for "(.+)" and set the owner password you entered\? The owner signs in with it immediately\.$/)))
+    return done(`"${m[1]}"-এর মালিকের অ্যাক্সেস ঠিক করে আপনার দেওয়া পাসওয়ার্ড সেট করবেন? মালিক সাথে সাথে এটি দিয়ে সাইন ইন করবেন।`);
+  if ((m = trimmed.match(/^Repair owner access for "(.+)"\? This creates\/relinks the owner account and organization so the owner can sign in\.$/)))
+    return done(`"${m[1]}"-এর মালিকের অ্যাক্সেস ঠিক করবেন? এটি মালিকের অ্যাকাউন্ট ও অর্গানাইজেশন তৈরি/আবার লিংক করবে যাতে মালিক সাইন ইন করতে পারেন।`);
+  if ((m = trimmed.match(/^Reactivate "(.+)"\? The store and its subscription resume; next bill (.+?)\.$/)))
+    return done(`"${m[1]}" আবার চালু করবেন? স্টোর ও এর সাবস্ক্রিপশন আবার চলবে; পরের বিল ${trDate(m[2])}।`);
+  if ((m = trimmed.match(/^The subscription cancels at the end of the current period \((.+?)\)\; the tenant keeps access until then and is not billed again\.$/)))
+    return done(`সাবস্ক্রিপশন বর্তমান পিরিয়ডের শেষে (${trDate(m[1])}) বাতিল হবে; ততদিন টেন্যান্ট অ্যাক্সেস পাবেন এবং আর বিল হবে না।`);
+  if ((m = trimmed.match(/^Cancels immediately — the tenant loses access now and no further period is billed\.$/)))
+    return done('সাথে সাথে বাতিল হবে — টেন্যান্ট এখনই অ্যাক্সেস হারাবেন এবং আর কোনো পিরিয়ড বিল হবে না।');
+  if ((m = trimmed.match(/^Invoice (.+?) for (\d[\d,]*) (SMS|emails)\. The (?:SMS|emails) land in the balance once the payment proof is approved\. Non-refundable\.$/)))
+    return done(`${m[2]} ${m[3] === 'SMS' ? 'SMS' : 'ইমেইল'}-এর জন্য ${trMoney(m[1])} ইনভয়েস। পেমেন্ট প্রুফ অনুমোদিত হলে ব্যালান্সে যোগ হবে। রিফান্ড হবে না।`);
+  if ((m = trimmed.match(/^Turn off (.+)\?$/)))
+    return done(`${label(m[1])} বন্ধ করবেন?`);
+  if ((m = trimmed.match(/^It disappears from the tenant admin and the backend blocks it, from the next registry refresh\. Turning it back on here restores it\.$/)))
+    return done('পরের রেজিস্ট্রি রিফ্রেশ থেকে এটি টেন্যান্ট অ্যাডমিন থেকে অদৃশ্য হবে এবং ব্যাকএন্ড ব্লক করবে। এখান থেকে আবার চালু করলে ফিরে আসবে।');
   // Provisioning banner
   if ((m = trimmed.match(/^Provisioning failed at step "([^"]+)"(?:: (.*))? The store is not live yet — retry to resume\.$/s)))
     return done(
@@ -400,6 +455,23 @@ export function translateString(s: string, dict: Record<string, string>): string
     .replace(/(\d[\d,]*)\s+months?\b/gi, '$1 মাস')
     .replace(/(\d[\d,]*)\s+lines?\b/gi, '$1 লাইন')
     .replace(/(\d[\d,]*)\s+selected\b/gi, '$1টি সিলেক্ট করা')
+    .replace(/(\d[\d,]*)\s+users?\b/gi, '$1টি ইউজার')
+    .replace(/(\d[\d,]*)\s+features?\b/gi, '$1টি ফিচার')
+    .replace(/(\d[\d,]*)\s+add-ons?\b/gi, '$1টি অ্যাড-অন')
+    .replace(/(\d[\d,]*)\s+domains?\b/gi, '$1টি ডোমেইন')
+    .replace(/(\d[\d,]*)\s+plans?\b/gi, '$1টি প্ল্যান')
+    .replace(/(\d[\d,]*)\s+coupons?\b/gi, '$1টি কুপন')
+    .replace(/(\d[\d,]*)\s+leads?\b/gi, '$1টি লিড')
+    .replace(/(\d[\d,]*)\s+payments?\b/gi, '$1টি পেমেন্ট')
+    .replace(/(\d[\d,]*)\s+orders?\b/gi, '$1টি অর্ডার')
+    .replace(/(\d[\d,]*)\s+products?\b/gi, '$1টি প্রোডাক্ট')
+    .replace(/(\d[\d,]*)\s+customers?\b/gi, '$1টি কাস্টমার')
+    .replace(/(\d[\d,]*)\s+rows?\b/gi, '$1টি রো')
+    .replace(/(\d[\d,]*)\s+results?\b/gi, '$1টি রেজাল্ট')
+    .replace(/(\d[\d,]*)\s+years?\b/gi, '$1 বছর')
+    .replace(/(\d[\d,]*)\s+hours?\b/gi, '$1 ঘণ্টা')
+    .replace(/(\d[\d,]*)\s+minutes?\b/gi, '$1 মিনিট')
+    .replace(/(\d[\d,]*)\s+seconds?\b/gi, '$1 সেকেন্ড')
     // Currency: BDT and ৳ mixed in the same cards; normalise to ৳.
     .replace(/\bBDT\s?(?=[\d-])/g, '৳ ')
     .replace(/\(BDT\)/g, '(৳)')

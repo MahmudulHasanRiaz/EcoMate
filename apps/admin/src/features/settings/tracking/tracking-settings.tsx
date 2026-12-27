@@ -3,7 +3,7 @@ import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { systemSettingsApi } from '../storage-api'
-import { orderStatusApi } from '@/features/order-statuses/api'
+import { orderStatusApi, visibleStatuses } from '@/features/order-statuses/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -44,7 +44,7 @@ export function TrackingSettings() {
 
   const { data: statusList } = useQuery({
     queryKey: ['order-statuses'],
-    queryFn: () => orderStatusApi.list().then(r => r.data),
+    queryFn: () => orderStatusApi.list().then(r => visibleStatuses(r.data)),
     staleTime: 300000,
   })
 

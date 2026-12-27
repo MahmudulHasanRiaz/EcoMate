@@ -448,7 +448,7 @@ export function BinLocations() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setOpen(false); setEditing(null); setForm(emptyForm) }}>Cancel</Button>
-            <Button onClick={handleSubmit} disabled={createMut.isPending || updateMut.isPending}>
+            <Button onClick={handleSubmit} disabled={createMut.isPending || updateMut.isPending || !form.warehouseId || !form.code.trim()}>
               {(createMut.isPending || updateMut.isPending) && <EcoMateLoader size="sm" className="mr-2 text-white dark:text-white" />}
               {editing ? 'Update' : 'Create'}
             </Button>

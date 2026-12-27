@@ -1684,8 +1684,9 @@ pub(super) async fn create_sale(
     can_full_discount: bool,
 ) -> Result<SaleOutcome, ApiError> {
     // Session lock + guards.
-    let session: Option<(String, String, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT s."showroomId",s."cashierId",s.status::text,w.name
+    let session: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT s."showroomId",s."cashierId",s.status::text,w.name,
+                  s."openedAt" < now() - interval '16 hours' AS stale
            FROM "PosSession" s
            LEFT JOIN "Warehouse" w ON w.id=s."showroomId" AND w.tenant_id=$1::uuid
            WHERE s.tenant_id=$1::uuid AND s.id=$2 LIMIT 1 FOR UPDATE OF s"#,
@@ -1695,10 +1696,15 @@ pub(super) async fn create_sale(
     .fetch_optional(&mut *conn)
     .await
     .map_err(repo::db_err)?;
-    let (showroom_id, session_cashier, status, showroom_name) =
+    let (showroom_id, session_cashier, status, showroom_name, stale) =
         session.ok_or_else(|| bad("POS session not found"))?;
     if status != "open" {
         return Err(bad("POS session is not active"));
+    }
+    if stale {
+        return Err(bad(
+            "POS session is stale — close the previous session and open a new one",
+        ));
     }
     if session_cashier != cashier_id {
         return Err(bad("Session does not belong to this cashier"));

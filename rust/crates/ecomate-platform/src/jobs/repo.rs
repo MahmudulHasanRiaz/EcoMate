@@ -322,19 +322,24 @@ pub async fn probe_host(host: &str, port: u16, timeout: Duration) -> Value {
     }
 }
 
-/// Job run history rows from AuditLog (action jobs.run, entity
-/// Job, entityId = job name; after = {counts, errors, result}).
+/// Manual job-run history from AuditLog (action `jobs.run.<name>`,
+/// written by the durable audit sink on the run's write tx).
+/// Newest first, capped; actor is the operator display name/email.
 pub async fn job_history(conn: &mut PgConnection, limit: i64) -> Result<Vec<Value>, ApiError> {
     fetch_json(
         conn,
-        "SELECT jsonb_build_object('id', id, 'job', \"entityId\", 'name', \"entityId\", 'status', CASE WHEN jsonb_array_length(COALESCE(after -> 'errors', '[]'::jsonb)) > 0 THEN 'failed' ELSE 'succeeded' END, \
-         'actorId', \"actorId\", 'counts', after -> 'counts', \
-         'errors', after -> 'errors', 'result', after -> 'result', \
-         'ranAt', to_char(\"createdAt\" AT TIME ZONE 'UTC', \
-           'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
-         FROM \"AuditLog\" WHERE action = 'jobs.run' AND entity = 'Job' \
-         ORDER BY \"createdAt\" DESC, id DESC LIMIT $1::int",
-        &[Some(limit.clamp(1, 200).to_string())],
+        &format!(
+            "SELECT jsonb_build_object( \
+               'job', substring(a.action FROM 10), \
+               'actor', COALESCE(pu.name, pu.email, a.\"actorId\"), \
+               'ranAt', to_char(a.\"createdAt\" AT TIME ZONE 'UTC', \
+                 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS j \
+             FROM \"AuditLog\" a \
+             LEFT JOIN \"PlatformUser\" pu ON pu.id::text = a.\"actorId\"::text \
+             WHERE a.action LIKE 'jobs.run.%' \
+             ORDER BY a.\"createdAt\" DESC, a.id DESC LIMIT {limit}"
+        ),
+        &[],
     )
     .await
 }

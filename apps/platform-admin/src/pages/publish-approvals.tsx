@@ -98,6 +98,7 @@ export function PublishApprovalsPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Pricing"
         title="Publish approvals"
         description="Two-person rule: a different superadmin approves every publish. The maker cannot approve their own item."
       />

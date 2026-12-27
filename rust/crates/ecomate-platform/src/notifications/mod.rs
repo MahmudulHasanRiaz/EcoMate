@@ -26,24 +26,66 @@
 //!   notification-settings surface; use `/api/admin-notifications`.
 //!   Until then the tenant bell badges real inbox unread instead.
 //!
-//! BLOCKER (why supported:false today, verified 2026-12-27):
-//! this branch has NO schema-migration path. There are no
-//! `migrations/` directories, no sqlx-migrate, and rust/PLAN.md
-//! §4 rules "Rust runs no competing migration system — `.sql`
-//! DDL is truth" while the only `.sql` files are staging proof
-//! schemas. `apps/migration-runner` is a one-off central-auth
-//! data-migration runner (scripts 01–03), not a DDL migrator.
-//! Runtime `CREATE TABLE IF NOT EXISTS` from the app role would
-//! break that rule, the ddl_guard allowlist, and (tenant side)
-//! FORCE-RLS ownership. Inventing the table here would ship an
-//! endpoint that 500s on every real DB — worse than honest
-//! absence. The console bell stays hidden while
-//! `supported:false` (absent = hidden, never a fake badge).
+//! BLOCKER (why supported:false today, re-audited 2026-12-27
+//! lane A — mechanism audit, not assumption):
+//! 1. rust/PLAN.md §4: "Rust runs no competing migration
+//!    system — `.sql` DDL is truth; existing migrator stays".
+//! 2. The existing migrator is `packages/db-migrate` (plain-SQL,
+//!    advisory-locked, `_ecomate_migrations` tracking) over
+//!    `apps/{backend,platform-api,auth-service}/prisma/
+//!    migrations/<name>/migration.sql`, run on boot by the Node
+//!    services' startup.sh. Those app dirs are ABSENT from this
+//!    branch tree, and no Rust binary/image/compose service
+//!    runs db-migrate — a migration file added here would
+//!    never execute on staging/production DBs.
+//! 3. No Rust prod code issues DDL today (zero CREATE/ALTER
+//!    TABLE outside tests/proof schemas in rust/staging).
+//!    Runtime `CREATE TABLE IF NOT EXISTS` from the app role
+//!    is not the established path: the tenant app role is
+//!    DML-only (CI rls-gates grants SELECT/INSERT/UPDATE/
+//!    DELETE; migration 0002 owns RLS), a tenant table without
+//!    FORCE-RLS policy+trigger fails the `rls_coverage` gate,
+//!    and a new table name fails the ddl_guard exact-case
+//!    allowlist until DDL evidence exists. Multi-replica
+//!    first-boot DDL races + main-branch schema drift follow.
+//! 4. `apps/migration-runner` is a one-off central-auth
+//!    data-migration runner (scripts 01–03), not a DDL migrator.
+//! 5. Storing rows in the `PlatformSetting` key/value table
+//!    was considered and rejected: no per-operator isolation,
+//!    no concurrency/index semantics, unbounded JSON growth —
+//!    inventing storage semantics, not an established pattern.
+//! 6. No producer inserts notification rows yet, so flipping
+//!    supported:true now would badge a permanently-empty list
+//!    — a fake surface. Honest absence wins: the console bell
+//!    stays hidden while `supported:false` (absent = hidden,
+//!    never a fake badge, never a dead button).
 //!
-//! TO ENABLE: land the DDL through the real migrator (Node main
-//! Drizzle migration + rollback, applied to staging then
-//! production), add the table to ddl_guard, then flip
-//! `SUPPORTED` and implement repo queries behind these routes.
+//! READY-TO-LAND DDL (additive, idempotent; platform DB via
+//! apps/platform-api migration + rollback.sql on main, tenant
+//! DB via apps/backend migration; then ddl_guard entries):
+//!   CREATE TABLE IF NOT EXISTS "PlatformNotification" (
+//!     id text PRIMARY KEY,
+//!     "operatorId" text NOT NULL,
+//!     kind text NOT NULL,
+//!     title text, body text, href text,
+//!     "readAt" timestamptz,
+//!     "createdAt" timestamptz NOT NULL DEFAULT now());
+//!   CREATE INDEX IF NOT EXISTS
+//!     "PlatformNotification_operator_unread_idx"
+//!     ON "PlatformNotification"
+//!     ("operatorId", "readAt", "createdAt" DESC);
+//! Tenant twin "AdminNotification": same columns with
+//! tenant_id uuid NOT NULL + "userId" text, ENABLE+FORCE ROW
+//! LEVEL SECURITY, policy/trigger per migration 0002 pattern
+//! (app.tenant_id GUC), index (tenant_id, "userId", "readAt",
+//! "createdAt" DESC); rls_coverage gate must return zero rows.
+//!
+//! TO ENABLE (in order): land both migrations on main →
+//! staging apply + verify → production apply → ddl_guard
+//! allowlist → repo queries behind these routes (own rows
+//! only, operator id from session) → producers in the audited
+//! write tx (signup approval, invoice-overdue sweep, tenant
+//! lifecycle) → flip `SUPPORTED` → bell appears by itself.
 
 use axum::Json;
 use axum::Router;
@@ -139,6 +181,23 @@ mod tests {
         assert_eq!(v["data"], json!([]));
         // null, not 0: "unknown" must never render as "all read".
         assert!(v["unreadCount"].is_null());
+    }
+
+    #[test]
+    fn mark_read_seam_is_honest_501_never_fake_success() {
+        let err = mark_read_seam();
+        assert_eq!(err.0.status, 501);
+        const { assert!(!SUPPORTED) }
+    }
+
+    #[test]
+    fn unknown_role_is_rejected() {
+        let ctx = Some(Extension(OperatorContext {
+            id: "op-2".into(),
+            role: "TENANT".into(),
+            ..Default::default()
+        }));
+        assert!(require_operator(&ctx).is_err());
     }
 
     #[test]

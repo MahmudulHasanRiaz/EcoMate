@@ -76,7 +76,9 @@ export function WhatIfPage() {
 
   async function run(event: React.FormEvent) {
     event.preventDefault();
-    if (busy || !planVersionId) return;
+    // Enter-key submit bypasses the disabled button: re-check bounds
+    // (negative/NaN/all-empty) and double-submit here too.
+    if (busy || !isWhatIfValid({ planVersionId, baseFee, rate, unitCost })) return;
     setBusy(true);
     setError(null);
     try {
@@ -101,19 +103,22 @@ export function WhatIfPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Pricing"
         title="What-if simulation"
         description="Fleet margin impact before publish. Simulation only — nothing is saved or published here."
       />
       {error ? <ErrorNote message={error} /> : null}
       {loading ? (
         <Skeleton />
+      ) : plans.length === 0 ? (
+        <p className="muted-note">No tenant plan to simulate yet.</p>
       ) : (
         <>
           <form onSubmit={run}>
             <div className="inline-form">
               <label>
                 Plan
-                <select value={planVersionId} onChange={(event) => setPlanVersionId(event.target.value)} required>
+                <select value={planVersionId} onChange={(event) => { setPlanVersionId(event.target.value); setResult(null); }} required>
                   {plans.map((plan) => (
                     <option key={plan.planVersionId!} value={plan.planVersionId!}>
                       {plan.planName ?? plan.planVersionId} ({plan.tenantName})
@@ -123,15 +128,15 @@ export function WhatIfPage() {
               </label>
               <label>
                 New base fee (BDT, empty = unchanged)
-                <input type="number" min={0} step="0.01" value={baseFee} onChange={(event) => setBaseFee(event.target.value)} placeholder="—" />
+                <input type="number" min={0} step="0.01" value={baseFee} onChange={(event) => { setBaseFee(event.target.value); setResult(null); }} placeholder="—" />
               </label>
               <label>
                 New per-order rate (BDT, empty = unchanged)
-                <input type="number" min={0} step="0.01" value={rate} onChange={(event) => setRate(event.target.value)} placeholder="—" />
+                <input type="number" min={0} step="0.01" value={rate} onChange={(event) => { setRate(event.target.value); setResult(null); }} placeholder="—" />
               </label>
               <label>
                 New orders unit cost (BDT, empty = unchanged)
-                <input type="number" min={0} step="0.000001" value={unitCost} onChange={(event) => setUnitCost(event.target.value)} placeholder="—" />
+                <input type="number" min={0} step="0.000001" value={unitCost} onChange={(event) => { setUnitCost(event.target.value); setResult(null); }} placeholder="—" />
               </label>
             </div>
             <div className="button-row">
@@ -150,10 +155,10 @@ export function WhatIfPage() {
               >
                 Simulate
               </button>
-{[baseFee, rate, unitCost].some((v) => v.trim() !== '' && Number(v) < 0) ? (
-                <span className="field-error" role="alert">Values cannot be negative — enter zero or more.</span>
-              ) : !isWhatIfValid({ planVersionId, baseFee, rate, unitCost }) ? (
-                <span className="muted-note">Enter at least one change to simulate.</span>
+              {!isWhatIfValid({ planVersionId, baseFee, rate, unitCost }) ? (
+                <span className="muted-note">
+                  Enter at least one change to simulate.
+                </span>
               ) : null}
             </div>
           </form>

@@ -20,7 +20,7 @@ import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { UserBadge } from '@/components/user-badge'
-import { MOVEMENT_TYPE_LABELS } from './utils/movement-type-labels'
+import { cleanMovementNote, movementTypeLabel } from './utils/movement-type-labels'
 
 /** Client-side CSV download (same helper shape as the reports page). */
 function downloadCsv(
@@ -195,13 +195,13 @@ export function MovementHistory() {
           log.productName,
           log.sku,
           ...(ledgerMode === 'PHYSICAL' ? [log.warehouseName ?? ''] : []),
-          MOVEMENT_TYPE_LABELS[log.type] ?? log.type,
+          movementTypeLabel(log.type),
           log.direction,
           log.quantity,
           log.stockBefore,
           log.stockAfter,
           log.performedBy ?? '',
-          log.reason || log.note || '',
+          cleanMovementNote(log.reason || log.note) === '—' ? '' : cleanMovementNote(log.reason || log.note),
         ]),
       )
       if (p > totalPages) {
@@ -413,6 +413,13 @@ export function MovementHistory() {
           </Button>
         </div>
 
+        {isError && logs.length > 0 && (
+          <div role='alert' className='flex items-center justify-between gap-2 rounded-[4px] border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive'>
+            <span>Could not refresh — showing the last loaded movements.</span>
+            <Button variant='outline' size='sm' onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
+
         {/* Ledger Table */}
         <Card>
           <CardContent className="overflow-x-auto p-0">
@@ -443,7 +450,7 @@ export function MovementHistory() {
                       </div>
                     </TableCell>
                   </TableRow>
-                ) : isError ? (
+                ) : isError && logs.length === 0 ? (
                   <TableRow>
                     <TableCell
                       colSpan={ledgerMode === 'PHYSICAL' ? 12 : 10}
@@ -489,7 +496,7 @@ export function MovementHistory() {
                       )}
                       <TableCell>
                         <Badge variant="outline" className="capitalize text-[10px]">
-                          {log.type.replace('_', ' ')}
+                          {movementTypeLabel(log.type)}
                         </Badge>
                       </TableCell>
                       <TableCell
@@ -529,8 +536,8 @@ export function MovementHistory() {
                           <Badge variant="secondary" className="text-[10px] h-4">System</Badge>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[200px] truncate" title={log.reason || log.note}>
-                        {log.reason || log.note || '—'}
+                      <TableCell className="text-xs text-muted-foreground max-w-[200px] truncate" title={cleanMovementNote(log.reason || log.note)}>
+                        {cleanMovementNote(log.reason || log.note)}
                       </TableCell>
                     </TableRow>
                   ))

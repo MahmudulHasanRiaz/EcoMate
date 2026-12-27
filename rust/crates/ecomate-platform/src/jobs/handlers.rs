@@ -9,10 +9,10 @@ use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
 
-use super::dto::{JOBS, job_name_ok, job_spec, job_status, run_counts_errors, tls_alert_days};
+use super::dto::{JOBS, job_name_ok, job_spec, job_status, tls_alert_days};
 use super::repo;
 use crate::error::{ApiError, HandlerResult};
-use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
+use crate::operator::{OperatorContext, SUPERADMIN_ONLY, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
 
 fn env_of(var: &str) -> Option<String> {
@@ -53,38 +53,26 @@ pub async fn list_jobs(
         .read(&op, "jobs.read", |conn| {
             Box::pin(async move {
                 let counts = repo::job_counts(conn).await?;
-                let history = repo::job_history(conn, 200).await?;
+                // History is best-effort display data: an AuditLog
+                // read failure must not blank the jobs page.
+                let history = repo::job_history(conn, 20).await.unwrap_or_default();
                 Ok::<_, ApiError>((counts, history))
             })
         })
         .await?;
     let mut jobs: Vec<Value> = JOBS.iter().map(|spec| job_status(spec, &env_of)).collect();
+    // Last run per job from history (newest first) — the registry
+    // itself stores no run state, so this was always "Never".
     for job in &mut jobs {
         let name = job["name"].as_str().unwrap_or_default().to_string();
-        if let Some(last) = history.iter().find(|h| h["job"].as_str() == Some(&name)) {
-            job["lastRunAt"] = last["ranAt"].clone();
-            job["lastResult"] = json!({
-                "job": name,
-                "ranAt": last["ranAt"],
-                "counts": last["counts"],
-                "errors": last["errors"],
-            });
-            let errs = last["errors"].as_array().cloned().unwrap_or_default();
-            job["lastError"] = if errs.is_empty() {
-                Value::Null
-            } else {
-                json!(
-                    errs.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                )
-            };
+        if let Some(entry) = history.iter().find(|h| h["job"].as_str() == Some(&name)) {
+            job["lastRunAt"] = entry["ranAt"].clone();
+            job["lastRunBy"] = entry["actor"].clone();
         }
     }
-    Ok(Json(json!({
-        "jobs": jobs, "counts": counts, "history": history,
-    })))
+    Ok(Json(
+        json!({ "jobs": jobs, "counts": counts, "history": history }),
+    ))
 }
 
 /// Run the TLS probe leg: read hosts, probe outside any tx,
@@ -135,36 +123,18 @@ async fn run_one(
     op: &OperatorContext,
     name: &str,
 ) -> Result<Value, ApiError> {
-    let result = if name == "tls-health" {
-        run_tls_probe(state, op).await?
-    } else if name == "usage-refresh" {
-        // Real refresh leg (same as POST /api/usage/refresh), not
-        // the freshness check that used to stand in for it.
-        crate::usage::refresh_all(state, op).await?
-    } else {
-        let name_owned = name.to_string();
-        let retention = retention_days();
-        state
-            .read(op, "jobs.run.check", |conn| {
-                Box::pin(async move { repo::run_sweep(conn, &name_owned, retention).await })
-            })
-            .await?
-    };
-    // History row (AuditLog jobs.run) in its own write tx; the
-    // central audit writer inserts it with counts/errors/result.
-    let (counts, errors) = run_counts_errors(&result);
-    let event = crate::audit::record::AuditEvent {
-        entity: Some("Job".into()),
-        entity_id: Some(name.to_string()),
-        after: Some(json!({
-            "counts": counts, "errors": errors, "result": result,
-        })),
-        ..Default::default()
-    };
-    let recorded = result.clone();
+    if name == "tls-health" {
+        return run_tls_probe(state, op).await;
+    }
+    let name_owned = name.to_string();
+    let retention = retention_days();
+    // Write tx (sweeps are SELECTs, but the run itself is an
+    // operator action): purpose `jobs.run.<name>` is what the
+    // durable audit sink records as the history row.
+    let purpose = format!("jobs.run.{name}");
     state
-        .write_audited(op, "jobs.run", event, |_conn| {
-            Box::pin(async move { Ok::<_, ApiError>(recorded) })
+        .write(op, &purpose, |conn| {
+            Box::pin(async move { repo::run_sweep(conn, &name_owned, retention).await })
         })
         .await
 }
@@ -175,7 +145,15 @@ pub async fn run_job(
     ctx: Option<Extension<OperatorContext>>,
     Path(name): Path<String>,
 ) -> HandlerResult {
-    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    // Tenant purge can hard-delete: SUPERADMIN only (cycle-11).
+    // Other sweeps keep WRITE_ROLES; the console additionally
+    // requires a typed confirmation for every manual run.
+    let roles: &[&str] = if name == "tenant-purge" {
+        &SUPERADMIN_ONLY
+    } else {
+        &WRITE_ROLES
+    };
+    let op = require_roles(&ctx, roles)?;
     if !job_name_ok(&name) || job_spec(&name).is_none() {
         return Err(ApiError(HttpError::not_found("Job not found")));
     }
@@ -183,35 +161,27 @@ pub async fn run_job(
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
     let result = run_one(&state, &op, &name).await?;
-    let (counts, errors) = run_counts_errors(&result);
     Ok(Json(json!({
         "name": name,
-        "job": name,
         "startedAt": started,
-        "ranAt": started,
-        "counts": counts,
-        "errors": errors,
         "result": result,
     })))
 }
 
-/// POST /api/jobs/all/run (WRITE_ROLES): every registry job;
-/// per-job failures are reported, never masked as success.
+/// POST /api/jobs/all/run (SUPERADMIN only — includes tenant
+/// purge): every registry job; per-job failures are reported,
+/// never masked as success.
 pub async fn run_all(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
-    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let op = require_roles(&ctx, &SUPERADMIN_ONLY)?;
     let mut results: Vec<Value> = Vec::with_capacity(JOBS.len());
     for spec in JOBS {
         match run_one(&state, &op, spec.name).await {
-            Ok(result) => {
-                let (counts, errors) = run_counts_errors(&result);
-                results.push(json!({
-                    "name": spec.name, "ok": true,
-                    "counts": counts, "errors": errors, "result": result,
-                }));
-            }
+            Ok(result) => results.push(json!({
+                "name": spec.name, "ok": true, "result": result,
+            })),
             Err(e) => results.push(json!({
                 "name": spec.name, "ok": false,
                 "error": e.0.message.clone(),
@@ -247,24 +217,6 @@ pub async fn run_tls(
     ctx: Option<Extension<OperatorContext>>,
 ) -> HandlerResult {
     let op = require_roles(&ctx, &WRITE_ROLES)?;
-    let result = run_one(&state, &op, "tls-health").await?;
-    let (counts, errors) = run_counts_errors(&result);
-    Ok(Json(json!({
-        "name": "tls-health", "counts": counts, "errors": errors,
-        "result": result,
-    })))
-}
-
-/// GET /api/jobs/history (READ_ROLES): recent manual run rows.
-pub async fn job_history(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-) -> HandlerResult {
-    let op = require_read(&ctx)?;
-    let history = state
-        .read(&op, "jobs.history.read", |conn| {
-            Box::pin(async move { repo::job_history(conn, 100).await })
-        })
-        .await?;
-    Ok(Json(json!({ "history": history })))
+    let result = run_tls_probe(&state, &op).await?;
+    Ok(Json(json!({ "name": "tls-health", "result": result })))
 }

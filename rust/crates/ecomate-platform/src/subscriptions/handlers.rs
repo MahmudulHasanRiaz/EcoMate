@@ -14,6 +14,7 @@ use super::dto::{
     normalise_status, opt_trimmed, search_term, validate_create_coupon, validate_method_fields,
 };
 use super::{repo, repo_money};
+use crate::audit::record::AuditEvent;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
@@ -750,11 +751,7 @@ pub async fn create_credit_note(
         .write_audited(
             &op,
             "billing.credit_note.create",
-            crate::audit::record::AuditEvent::tenant(
-                tenant_id.clone(),
-                "CreditNote",
-                applied.clone().unwrap_or_default(),
-            ),
+            AuditEvent::tenant(tenant_id.clone(), "Tenant", tenant_id.clone()),
             |conn| {
                 Box::pin(async move {
                     repo_money::create_credit_note(
@@ -798,16 +795,27 @@ async fn grant_revoke(
         "billing.postpaid.revoked"
     };
     let out = state
-        .write(&op, purpose, |conn| {
-            Box::pin(async move {
-                if grant {
-                    repo_money::grant_postpaid(conn, &tenant_id, &metric, &actor, reason.as_deref())
+        .write_audited(
+            &op,
+            purpose,
+            AuditEvent::tenant(tenant_id.clone(), "Tenant", tenant_id.clone()),
+            |conn| {
+                Box::pin(async move {
+                    if grant {
+                        repo_money::grant_postpaid(
+                            conn,
+                            &tenant_id,
+                            &metric,
+                            &actor,
+                            reason.as_deref(),
+                        )
                         .await
-                } else {
-                    repo_money::revoke_postpaid(conn, &tenant_id, &metric, &actor).await
-                }
-            })
-        })
+                    } else {
+                        repo_money::revoke_postpaid(conn, &tenant_id, &metric, &actor).await
+                    }
+                })
+            },
+        )
         .await?;
     Ok(Json(out))
 }

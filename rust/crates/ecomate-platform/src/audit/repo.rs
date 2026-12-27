@@ -11,8 +11,16 @@ use super::record::action_label;
 use crate::error::ApiError;
 use crate::rowjson::fetch_json;
 
-const ACTOR_JSON: &str = r#"CASE WHEN pu.id IS NULL THEN NULL ELSE
-    jsonb_build_object('id', pu.id::text, 'name', pu.name, 'email', pu.email) END"#;
+/// Actor display: PlatformUser join first, else the name/email
+/// stamped into `after` at record time (central users without a
+/// mirrored PlatformUser row rendered as System/hash).
+const ACTOR_JSON: &str = r#"CASE
+    WHEN pu.id IS NOT NULL THEN
+      jsonb_build_object('id', pu.id::text, 'name', pu.name, 'email', pu.email)
+    WHEN a.after->>'actorName' IS NOT NULL OR a.after->>'actorEmail' IS NOT NULL THEN
+      jsonb_build_object('id', a."actorId", 'name', a.after->>'actorName',
+                         'email', a.after->>'actorEmail')
+    ELSE NULL END"#;
 const TENANT_JSON: &str = r#"CASE WHEN t.id IS NULL THEN NULL ELSE
     jsonb_build_object('id', t.id::text, 'name', t.name, 'slug', t.slug) END"#;
 /// Joins for actor/tenant display objects + search filter.
@@ -21,6 +29,7 @@ const AUDIT_JOINS: &str = r#"LEFT JOIN "PlatformUser" pu
       ON pu.id::text = a."actorId"::text
     LEFT JOIN "Tenant" t ON t.id::text = COALESCE(
       a."tenantId"::text,
+      a.after->>'tenantId',
       CASE WHEN a.entity = 'Tenant' OR a.action LIKE 'tenant.%'
            THEN a."entityId" END)"#;
 
@@ -48,6 +57,26 @@ fn some(s: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// ILIKE pattern: word separators (space/dot/dash) become `%` so
+/// "tenant created" matches stored `tenants.create`; LIKE
+/// metacharacters in the term stay literal.
+fn like_pattern(term: &str) -> String {
+    let mut pattern = String::with_capacity(term.len() + 2);
+    pattern.push('%');
+    for c in term.chars() {
+        match c {
+            '%' | '_' | '\\' => {
+                pattern.push('\\');
+                pattern.push(c);
+            }
+            ' ' | '.' | '-' => pattern.push('%'),
+            _ => pattern.push(c),
+        }
+    }
+    pattern.push('%');
+    pattern
+}
+
 struct Filters {
     where_sql: String,
     binds: Vec<Option<String>>,
@@ -60,11 +89,20 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
         binds.push(bind);
         clauses.push(clause.replace("{n}", &binds.len().to_string()));
     };
-    if let Some(v) = q.action.as_deref().filter(|s| !s.is_empty()) {
-        add("a.action = ${n}".into(), some(v));
+    // Action/entity filter inputs are free text in the console
+    // ("tenant created", "tenant"): exact equality silently
+    // matched nothing. ILIKE with word separators as wildcards.
+    if let Some(v) = q.action.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        add(
+            "a.action ILIKE ${n} ESCAPE '\\'".into(),
+            Some(like_pattern(v)),
+        );
     }
-    if let Some(v) = q.entity.as_deref().filter(|s| !s.is_empty()) {
-        add("a.entity = ${n}".into(), some(v));
+    if let Some(v) = q.entity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        add(
+            "a.entity ILIKE ${n} ESCAPE '\\'".into(),
+            Some(like_pattern(v)),
+        );
     }
     if let Some(v) = q.entity_id.as_deref().filter(|s| !s.is_empty()) {
         add("a.\"entityId\" = ${n}".into(), some(v));
@@ -76,21 +114,32 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
         add("a.\"actorType\" = ${n}::\"AuditActorType\"".into(), some(v));
     }
     if let Some(v) = q.tenant_uuid()? {
-        add("a.\"tenantId\"::text = ${n}::text".into(), Some(v));
+        // Activity (tenantId filter) must also see rows recorded
+        // before tenantId was stamped: after.tenantId, and legacy
+        // Tenant-entity rows carrying the id in entityId.
+        add(
+            "(a.\"tenantId\"::text = ${n}::text \
+              OR a.after->>'tenantId' = ${n}::text \
+              OR ((a.entity = 'Tenant' OR a.action LIKE 'tenant.%') \
+                  AND a.\"entityId\" = ${n}::text))"
+                .into(),
+            Some(v),
+        );
     }
     if let Some(v) = q.search_term() {
-        let mut pattern = String::with_capacity(v.len() + 2);
-        pattern.push('%');
-        for c in v.chars() {
-            if matches!(c, '%' | '_' | '\\') {
-                pattern.push('\\');
-            }
-            pattern.push(c);
-        }
-        pattern.push('%');
+        // Search covers action, entity, actor (join + stamped
+        // after + raw id) and tenant (joined name/slug) —
+        // previously entity/actor-id terms matched nothing.
+        let pattern = like_pattern(v);
         add(
-            "(a.action ILIKE ${n} ESCAPE '\\' OR pu.email ILIKE ${n} ESCAPE '\\' \
-              OR pu.name ILIKE ${n} ESCAPE '\\' OR t.name ILIKE ${n} ESCAPE '\\' \
+            "(a.action ILIKE ${n} ESCAPE '\\' OR a.entity ILIKE ${n} ESCAPE '\\' \
+              OR a.\"actorId\" ILIKE ${n} ESCAPE '\\' \
+              OR a.\"entityId\" ILIKE ${n} ESCAPE '\\' \
+              OR pu.email ILIKE ${n} ESCAPE '\\' \
+              OR pu.name ILIKE ${n} ESCAPE '\\' \
+              OR a.after->>'actorName' ILIKE ${n} ESCAPE '\\' \
+              OR a.after->>'actorEmail' ILIKE ${n} ESCAPE '\\' \
+              OR t.name ILIKE ${n} ESCAPE '\\' \
               OR t.slug ILIKE ${n} ESCAPE '\\')"
                 .into(),
             Some(pattern),
@@ -164,4 +213,16 @@ pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Val
         actor_tenant_json()
     );
     crate::rowjson::fetch_json_one(conn, &sql, &[some(id)]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like_pattern;
+
+    #[test]
+    fn search_pattern_word_separators() {
+        assert_eq!(like_pattern("tenant created"), "%tenant%created%");
+        assert_eq!(like_pattern("tenants.create"), "%tenants%create%");
+        assert_eq!(like_pattern("100%_x"), "%100\\%\\_x%");
+    }
 }

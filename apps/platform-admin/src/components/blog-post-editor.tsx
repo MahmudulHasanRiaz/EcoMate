@@ -15,7 +15,7 @@ import {
 } from '../lib/content-media';
 import { resolveAbsoluteMediaUrl, type MediaAsset } from '../lib/media';
 import { ContentMediaFields } from './media-fields';
-import { ErrorNote, InfoTooltip } from './ui';
+import { ErrorNote } from './ui';
 import { MediaPicker } from './media-picker';
 import { RichTextEditor } from './rich-text-editor';
 
@@ -102,6 +102,10 @@ export function BlogPostEditor({
   const editorInsertRef = useRef<((url: string) => void) | null>(null);
 
   const isNew = post === null;
+  const contentEnText = contentEn.replace(/<[^>]*>/g, '').trim();
+  const canSave =
+    !!titleEn.trim() && !!titleBn.trim() && !!contentEnText &&
+    (status !== 'scheduled' || !!publishedAt.trim());
   const flatCategories = flattenCategories(categories);
 
   const onTitleEnChange = (value: string) => {
@@ -190,6 +194,7 @@ export function BlogPostEditor({
           <input
             type="text"
             value={titleEn}
+            required
             onChange={(event) => onTitleEnChange(event.target.value)}
             maxLength={200}
             autoFocus={isNew}
@@ -200,13 +205,13 @@ export function BlogPostEditor({
           <input
             type="text"
             value={titleBn}
+            required
             onChange={(event) => setTitleBn(event.target.value)}
             maxLength={200}
           />
         </label>
         <label>
           Slug
-          <InfoTooltip text="Blank slug: a new post gets one from the English title; editing keeps the stored slug. Slugs must be unique among live posts — deleting a post frees its slug." />
           <input
             type="text"
             value={slug}
@@ -229,6 +234,11 @@ export function BlogPostEditor({
           />
         </label>
       </div>
+      <p className="muted-note">
+        Blank slug: a new post gets one from the English title; editing
+        keeps the stored slug. Slugs must be unique among live posts —
+        deleting a post frees its slug.
+      </p>
 
       <div className="inline-form">
         <label>
@@ -265,10 +275,7 @@ export function BlogPostEditor({
         }}
       />
 
-      <h3 className="blog-editor-section">
-        Content (Bangla)
-        <InfoTooltip text="Empty Bangla content falls back to the English article on the public site." />
-      </h3>
+      <h3 className="blog-editor-section">Content (Bangla)</h3>
       <RichTextEditor
         key={`bn-${post?.id ?? 'new'}`}
         value={contentBn}
@@ -280,6 +287,10 @@ export function BlogPostEditor({
           setPickerFor('editor');
         }}
       />
+      <p className="muted-note">
+        Empty Bangla content falls back to the English article on the
+        public site.
+      </p>
 
       <h3 className="blog-editor-section">Category &amp; tags</h3>
       <div className="inline-form">
@@ -329,10 +340,7 @@ export function BlogPostEditor({
         }}
       />
 
-      <h3 className="blog-editor-section">
-        Publishing
-        <InfoTooltip text="Scheduled posts go live automatically when their publish time arrives. Publishing without a date stamps now. Blank read time is computed from the English content (~200 words/minute)." />
-      </h3>
+      <h3 className="blog-editor-section">Publishing</h3>
       <div className="inline-form">
         <label>
           Status
@@ -365,6 +373,11 @@ export function BlogPostEditor({
           />
         </label>
       </div>
+      <p className="muted-note">
+        Scheduled posts go live automatically when their publish time
+        arrives. Publishing without a date stamps now. Blank read time
+        is computed from the English content (~200 words/minute).
+      </p>
 
       <h3 className="blog-editor-section">SEO</h3>
       <div className="inline-form">
@@ -418,12 +431,12 @@ export function BlogPostEditor({
         </label>
       </div>
 
-      <div className="form-actions">
+      <div className="form-actions form-actions--sticky">
         <button
           type="button"
           className="button button--accent"
           onClick={handleSave}
-          disabled={busy}
+          disabled={busy || !canSave}
         >
           {busy ? 'Saving…' : isNew ? 'Create post' : 'Save changes'}
         </button>

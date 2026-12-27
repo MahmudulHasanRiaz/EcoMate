@@ -12,7 +12,7 @@ describe('admin Bangla layer', () => {
 
   it('translates compound labels word by word', () => {
     expect(translateText('Total Orders')).toBe('মোট অর্ডার')
-    expect(translateText('Search products')).toBe('খুঁজুন প্রোডাক্ট')
+    expect(translateText('Search products')).toBe('প্রোডাক্ট খুঁজুন')
   })
 
   it('loading phrases are fully Bangla, never mixed', () => {

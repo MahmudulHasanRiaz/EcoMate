@@ -4,6 +4,7 @@ import { useAuth } from '../auth';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
 import { normalizeMarginDashboard } from '../lib/metrics';
 import { humanizeKey } from '../lib/lane-a-guards';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatMoney2dp } from '../lib/pricing';
 import type { MarginDashboard } from '../types';
 import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
@@ -89,6 +90,7 @@ export function MarginDashboardPage() {
   return (
     <>
       <PageHeader
+        eyebrow="Pricing"
         title="Margin dashboard"
         description="Loss-making tenants and critical alerts first; fleet summary below. Example figures until the first measured rate card + Boss approval."
       />
@@ -98,6 +100,13 @@ export function MarginDashboardPage() {
       </p>
       {error ? (
         <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : null}
+      {error && !dashboard && !loading ? (
+        <PageErrorState
+          title="Margin dashboard could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
       ) : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       <div className="inline-form">
@@ -155,12 +164,12 @@ export function MarginDashboardPage() {
                 </thead>
                 <tbody>
                   <tr>
-                    <td>{Math.max(summary.tenantCount, dashboard.tenants.length)}</td>
+                    <td>{summary.tenantCount}</td>
                     <td>{summary.lossMakingCount}</td>
                     <td>{summary.marginBreachCount}</td>
                     <td>{money(summary.totalRevenueBdt)}</td>
                     <td>{money(summary.totalCostBdt)}</td>
-                    <td>{summary.totalRevenueBdt > 0 ? margin(summary.fleetMarginPct) : '—'}</td>
+                    <td>{margin(summary.fleetMarginPct)}</td>
                     <td>{summary.minimumMarginPct === null ? '—' : `${summary.minimumMarginPct}%`}</td>
                   </tr>
                 </tbody>
@@ -169,7 +178,7 @@ export function MarginDashboardPage() {
           ) : null}
           <p className="muted-note">
             Rate card v{summary?.rateCardVersion ?? '—'} · commercial config v
-            {summary?.commercialConfigVersion ?? '—'} · {Math.max(summary?.tenantsWithData ?? 0, dashboard.tenants.length)} tenants
+            {summary?.commercialConfigVersion ?? '—'} · {summary?.tenantsWithData ?? 0} tenants
             with margin data. Revenue excludes priced-limit fees (max-held computation is phase
             2C).
           </p>

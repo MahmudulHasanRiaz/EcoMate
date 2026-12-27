@@ -200,6 +200,8 @@ const PHRASES: Record<string, string> = {
   'Quick Presets': 'দ্রুত প্রিসেট',
   Cancel: 'বাতিল',
   'Apply Discount': 'ডিসকাউন্ট দিন',
+  'Add an item before applying a discount.':
+    'ডিসকাউন্ট দেওয়ার আগে কার্টে পণ্য যোগ করুন।',
   'A full discount needs an admin or the Apply Discounts permission.':
     'পুরো ডিসকাউন্ট দিতে অ্যাডমিন, অথবা Apply Discounts অনুমতি লাগবে।',
   // Payment modal

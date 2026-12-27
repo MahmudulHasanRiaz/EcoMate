@@ -9,7 +9,7 @@ import {
   StatusBadge,
 } from '../components/ui';
 import { FeaturePicker } from '../components/feature-picker';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import {
   BLOCKING_AREA_LABELS,
@@ -116,6 +116,15 @@ export function TenantPricingCard({
     useState<BlockingMode>('grace_then_block');
   const [blockingAreas, setBlockingAreas] = useState<BlockingArea[]>([]);
   const [blockingNote, setBlockingNote] = useState('');
+  // Confirm gate (2026-12-27 P0): pricing/blocking writes name the
+  // money consequence before executing; undo restores the previous
+  // override through the same endpoints.
+  const [pending, setPending] = useState<
+    | { kind: 'override-save' | 'override-delete'; key: string }
+    | { kind: 'blocking-save' | 'blocking-delete' }
+    | null
+  >(null);
+  const [undo, setUndo] = useState<{ label: string; run: () => Promise<void> } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -181,7 +190,7 @@ export function TenantPricingCard({
         },
       )
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(plainActionError(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -199,9 +208,11 @@ export function TenantPricingCard({
       setError(`${OVERRIDE_LABELS[key] ?? key} must be a number of 0 or more.`);
       return;
     }
+    const previous = (overrides?.overrides ?? []).find((row) => row.key === key);
     setBusy(`override:${key}`);
     setError(null);
     setNotice(null);
+    setUndo(null);
     try {
       await api(`/tenants/${tenantId}/pricing-overrides`, {
         method: 'POST',
@@ -212,26 +223,66 @@ export function TenantPricingCard({
         }),
       }).then((r) => readJson(r));
       setNotice(`${OVERRIDE_LABELS[key] ?? key} override saved.`);
+      setUndo({
+        label: 'Undo override',
+        run: async () => {
+          if (previous) {
+            await api(`/tenants/${tenantId}/pricing-overrides`, {
+              method: 'POST',
+              body: JSON.stringify({
+                key,
+                value: previous.value,
+                note: previous.note ?? undefined,
+              }),
+            }).then((r) => readJson(r));
+          } else {
+            await api(`/tenants/${tenantId}/pricing-overrides/${key}`, {
+              method: 'DELETE',
+            }).then((r) => readJson(r));
+          }
+          setNotice(`${OVERRIDE_LABELS[key] ?? key} override restored.`);
+          setReload((n) => n + 1);
+        },
+      });
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
   async function deleteOverride(key: string) {
+    const previous = (overrides?.overrides ?? []).find((row) => row.key === key);
     setBusy(`override-del:${key}`);
     setError(null);
     setNotice(null);
+    setUndo(null);
     try {
       await api(`/tenants/${tenantId}/pricing-overrides/${key}`, {
         method: 'DELETE',
       }).then((r) => readJson(r));
       setNotice(`${OVERRIDE_LABELS[key] ?? key} override removed — the plan value applies again.`);
+      if (previous) {
+        setUndo({
+          label: 'Undo remove',
+          run: async () => {
+            await api(`/tenants/${tenantId}/pricing-overrides`, {
+              method: 'POST',
+              body: JSON.stringify({
+                key,
+                value: previous.value,
+                note: previous.note ?? undefined,
+              }),
+            }).then((r) => readJson(r));
+            setNotice(`${OVERRIDE_LABELS[key] ?? key} override restored.`);
+            setReload((n) => n + 1);
+          },
+        });
+      }
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -304,7 +355,7 @@ export function TenantPricingCard({
       setSelling(false);
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -324,16 +375,18 @@ export function TenantPricingCard({
       setCancelling(null);
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
   async function saveBlocking() {
+    const previous = blocking?.override ?? null;
     setBusy('blocking');
     setError(null);
     setNotice(null);
+    setUndo(null);
     try {
       await api(`/tenants/${tenantId}/blocking-override`, {
         method: 'PUT',
@@ -344,26 +397,66 @@ export function TenantPricingCard({
         }),
       }).then((r) => readJson(r));
       setNotice('Blocking override saved — it replaces the plan blocking for this tenant.');
+      setUndo({
+        label: 'Undo blocking change',
+        run: async () => {
+          if (previous) {
+            await api(`/tenants/${tenantId}/blocking-override`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                mode: previous.mode,
+                blockedAreas: previous.blockedAreas,
+                note: previous.note ?? undefined,
+              }),
+            }).then((r) => readJson(r));
+          } else {
+            await api(`/tenants/${tenantId}/blocking-override`, {
+              method: 'DELETE',
+            }).then((r) => readJson(r));
+          }
+          setNotice('Blocking override restored.');
+          setReload((n) => n + 1);
+        },
+      });
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
   async function deleteBlocking() {
+    const previous = blocking?.override ?? null;
     setBusy('blocking-del');
     setError(null);
     setNotice(null);
+    setUndo(null);
     try {
       await api(`/tenants/${tenantId}/blocking-override`, {
         method: 'DELETE',
       }).then((r) => readJson(r));
       setNotice('Blocking override removed — the plan blocking applies again.');
+      if (previous) {
+        setUndo({
+          label: 'Undo revert',
+          run: async () => {
+            await api(`/tenants/${tenantId}/blocking-override`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                mode: previous.mode,
+                blockedAreas: previous.blockedAreas,
+                note: previous.note ?? undefined,
+              }),
+            }).then((r) => readJson(r));
+            setNotice('Blocking override restored.');
+            setReload((n) => n + 1);
+          },
+        });
+      }
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -418,7 +511,31 @@ export function TenantPricingCard({
       {error ? <ErrorNote message={error} /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
-          {notice}
+          {notice}{' '}
+          {undo ? (
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              disabled={!!busy}
+              onClick={() => {
+                const action = undo;
+                setUndo(null);
+                void action.run().catch((err) => setError(plainActionError(err)));
+              }}
+            >
+              {undo.label}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              setNotice(null);
+              setUndo(null);
+            }}
+          >
+            ×
+          </button>
         </div>
       ) : null}
       {loading ? (
@@ -426,7 +543,11 @@ export function TenantPricingCard({
       ) : (
         <>
           <h3 className="subhead">Effective pricing</h3>
-          {!version ? null : (
+          {!version ? (
+            <p className="muted-note">
+              This tenant has no plan version yet — assign a plan first.
+            </p>
+          ) : (
             <>
               <dl className="facts">
                 <div>
@@ -583,7 +704,7 @@ export function TenantPricingCard({
                     <button
                       type="button"
                       className="button button--accent"
-                      onClick={() => void saveOverride(key)}
+                      onClick={() => setPending({ kind: 'override-save', key })}
                       disabled={busy === `override:${key}` || input.value.trim() === '' || (() => { const cur = (overrides?.overrides ?? []).find((r) => r.key === key); return cur ? String(cur.value) === input.value.trim() && (cur.note ?? '') === input.note : false; })()}
                     >
                       {busy === `override:${key}` ? 'Saving…' : 'Save override'}
@@ -592,7 +713,7 @@ export function TenantPricingCard({
                       <button
                         type="button"
                         className="button button--ghost"
-                        onClick={() => void deleteOverride(key)}
+                        onClick={() => setPending({ kind: 'override-delete', key })}
                         disabled={busy === `override-del:${key}`}
                       >
                         Remove override
@@ -765,7 +886,7 @@ export function TenantPricingCard({
               <button
                 type="button"
                 className="button button--accent"
-                onClick={() => void saveBlocking()}
+                onClick={() => setPending({ kind: 'blocking-save' })}
                 disabled={busy === 'blocking' || (blockingMode === (blocking?.override?.mode ?? blocking?.planBlocking?.mode ?? 'grace_then_block') && blockingNote === (blocking?.override?.note ?? '') && blockingAreas.slice().sort().join() === ((blocking?.override?.blockedAreas ?? blocking?.planBlocking?.blockedAreas ?? []).filter((a) => SELECTABLE_BLOCKING_AREAS.includes(a))).slice().sort().join())}
               >
                 {busy === 'blocking' ? 'Saving…' : 'Save blocking override'}
@@ -774,7 +895,7 @@ export function TenantPricingCard({
                 <button
                   type="button"
                   className="button button--ghost"
-                  onClick={() => void deleteBlocking()}
+                  onClick={() => setPending({ kind: 'blocking-delete' })}
                   disabled={busy === 'blocking-del'}
                 >
                   Revert to plan blocking
@@ -921,6 +1042,20 @@ export function TenantPricingCard({
             </>
           )}
         </div>
+        <p className="muted-note">
+          {sellMode === 'fee'
+            ? (() => {
+                const fee = planFees.find((f) => f.key === sellFeeKey);
+                return fee
+                  ? `Creates a one-time invoice of ${formatMoney(fee.amount, 'BDT')} for "${fee.label}". `
+                  : '';
+              })()
+            : customAmount.trim() !== '' && Number(customAmount) >= 0
+              ? `Creates a one-time invoice of ${formatMoney(Number(customAmount), 'BDT')}${customLabel.trim() ? ` for "${customLabel.trim()}"` : ''}. `
+              : ''}
+          The effect applies once the payment proof is approved — paying
+          never extends the subscription.
+        </p>
         <div className="form-actions">
           <button
             type="button"
@@ -941,11 +1076,62 @@ export function TenantPricingCard({
         </div>
       </Modal>
 
+      {pending ? (
+        <ConfirmDialog
+          open
+          title={
+            pending.kind === 'override-save'
+              ? `Save ${OVERRIDE_LABELS[pending.key] ?? pending.key} override?`
+              : pending.kind === 'override-delete'
+                ? `Remove ${OVERRIDE_LABELS[pending.key] ?? pending.key} override?`
+                : pending.kind === 'blocking-save'
+                  ? 'Save blocking override?'
+                  : 'Revert to plan blocking?'
+          }
+          body={(() => {
+            const currency = version?.currency ?? 'BDT';
+            if (pending.kind === 'override-save') {
+              const input = overrideInputs[pending.key] ?? { value: '', note: '' };
+              const planValue = overrides?.planValues[pending.key as keyof OverridesResponse['planValues']];
+              return `${OVERRIDE_LABELS[pending.key] ?? pending.key} becomes ${formatMoney2dp(Number(input.value) || 0, currency)} for this tenant only (plan: ${planValue === null || planValue === undefined ? 'no value' : formatMoney2dp(planValue, currency)}), from the next invoice.`;
+            }
+            if (pending.kind === 'override-delete') {
+              const planValue = overrides?.planValues[pending.key as keyof OverridesResponse['planValues']];
+              return `The tenant returns to the plan value (${planValue === null || planValue === undefined ? 'no value' : formatMoney2dp(planValue, currency)}) from the next invoice.`;
+            }
+            if (pending.kind === 'blocking-save') {
+              return `When past due, this tenant ${blockingMode === 'block_immediately' ? 'blocks immediately' : 'blocks after the grace period'}${blockingAreas.length > 0 ? ` in: ${blockingAreas.map((area) => BLOCKING_AREA_LABELS[area]).join(', ')}` : ' with no areas blocked'}. This replaces the plan blocking for this tenant only.`;
+            }
+            return 'The plan blocking applies again for this tenant.';
+          })()}
+          confirmLabel={
+            pending.kind === 'override-save'
+              ? 'Save override'
+              : pending.kind === 'override-delete'
+                ? 'Remove override'
+                : pending.kind === 'blocking-save'
+                  ? 'Save blocking override'
+                  : 'Revert to plan blocking'
+          }
+          danger={pending.kind.endsWith('delete')}
+          busy={!!busy}
+          onConfirm={() => {
+            const target = pending;
+            setPending(null);
+            if (target.kind === 'override-save') void saveOverride(target.key);
+            else if (target.kind === 'override-delete') void deleteOverride(target.key);
+            else if (target.kind === 'blocking-save') void saveBlocking();
+            else void deleteBlocking();
+          }}
+          onClose={() => setPending(null)}
+        />
+      ) : null}
+
       {cancelling ? (
         <ConfirmDialog
           open
           title={`Cancel "${cancelling.label}"?`}
-          body="The purchase is cancelled and its open invoice voided. Only pending purchases can be cancelled."
+          body={`The purchase (${formatMoney(cancelling.amount, cancelling.currency)}) is cancelled and its open invoice${cancelling.invoice ? ` ${cancelling.invoice.number}` : ''} voided. Only pending purchases can be cancelled.`}
           confirmLabel="Cancel purchase"
           danger
           busy={busy === `cancel:${cancelling.id}`}

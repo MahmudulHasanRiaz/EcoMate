@@ -13,20 +13,33 @@ export function useStorefrontSettings() {
   })
 
   const [values, setValues] = useState<Record<string, string>>({})
+  const valuesRef = useRef<Record<string, string>>({})
+  valuesRef.current = values
   const originalRef = useRef<Record<string, string>>({})
   const [lastSavedMap, setLastSavedMap] = useState<Record<string, Date | null>>({})
 
-  const initialLoadDone = useRef(false)
+  // Unset and empty are the same saved state. Comparing them as
+  // different made Discard leave the section dirty ('' vs undefined),
+  // so a following Save persisted the emptied Address/Tagline.
+  const norm = (v: string | undefined) => v ?? ''
 
   useEffect(() => {
-    if (rawData) {
-      const extracted = { ...rawData }
-      if (!initialLoadDone.current) {
-        setValues(extracted)
-        initialLoadDone.current = true
-      }
-      originalRef.current = extracted
+    if (!rawData) return
+    // Merge, never replace: a refetch payload missing a key must not
+    // drop that key from the saved baseline (Discard then restored
+    // '' instead of the saved Address/Tagline). Dirty fields keep
+    // their in-progress value; clean fields follow the server.
+    const prevOriginal = originalRef.current
+    const current = valuesRef.current
+    const nextOriginal = { ...prevOriginal }
+    const nextValues = { ...current }
+    for (const [key, value] of Object.entries(rawData)) {
+      const dirty = norm(current[key]) !== norm(prevOriginal[key])
+      nextOriginal[key] = value
+      if (!dirty) nextValues[key] = value
     }
+    originalRef.current = nextOriginal
+    setValues(nextValues)
   }, [rawData])
 
   const setValue = useCallback((key: string, value: string) => {
@@ -38,13 +51,13 @@ export function useStorefrontSettings() {
   }, [])
 
   const isDirty = useCallback((key: string): boolean => {
-    return values[key] !== originalRef.current[key]
+    return (values[key] ?? '') !== (originalRef.current[key] ?? '')
   }, [values])
 
   const dirtyKeys = useMemo(() => {
     const keys = new Set<string>()
     for (const key of Object.keys(values)) {
-      if (values[key] !== originalRef.current[key]) {
+      if ((values[key] ?? '') !== (originalRef.current[key] ?? '')) {
         keys.add(key)
       }
     }
@@ -53,12 +66,12 @@ export function useStorefrontSettings() {
 
   const isSectionDirty = useCallback((sectionId: SectionId): boolean => {
     const fields = getFieldsInSection(sectionId)
-    return fields.some(f => values[f] !== originalRef.current[f])
+    return fields.some(f => (values[f] ?? '') !== (originalRef.current[f] ?? ''))
   }, [values])
 
   const dirtyKeysInSection = useCallback((sectionId: SectionId): string[] => {
     const fields = getFieldsInSection(sectionId)
-    return fields.filter(f => values[f] !== originalRef.current[f])
+    return fields.filter(f => (values[f] ?? '') !== (originalRef.current[f] ?? ''))
   }, [values])
 
   const setMut = useMutation({
@@ -67,7 +80,7 @@ export function useStorefrontSettings() {
     onSuccess: (_data, variables) => {
       originalRef.current = {
         ...originalRef.current,
-        [variables.key]: values[variables.key],
+        [variables.key]: variables.value,
       }
       setLastSavedMap(prev => ({ ...prev, [variables.key]: new Date() }))
     },
@@ -80,7 +93,7 @@ export function useStorefrontSettings() {
     try {
       await Promise.all(
         changedKeys.map(key =>
-          setMut.mutateAsync({ key, value: values[key] })
+          setMut.mutateAsync({ key, value: values[key] ?? '' })
         )
       )
       queryClient.invalidateQueries({ queryKey: ['system-settings'] })
@@ -95,7 +108,10 @@ export function useStorefrontSettings() {
     setValues(prev => {
       const next = { ...prev }
       for (const field of fields) {
-        next[field] = originalRef.current[field] ?? ''
+        // Restore the saved value; a never-saved field goes back to
+        // unset, not to a dirty '' that a later Save would persist.
+        if (field in originalRef.current) next[field] = originalRef.current[field]
+        else delete next[field]
       }
       return next
     })

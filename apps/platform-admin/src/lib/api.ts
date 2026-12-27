@@ -42,6 +42,29 @@ export function errorMessage(error: unknown): string {
 }
 
 /**
+ * Plain operator-facing error (console P0, 2026-12-27): backend
+ * internals must never reach a banner — the tenant Export failure
+ * leaked "APP_ENCRYPTION_KEY AES-256-GCM leg not yet ported to
+ * Rust" verbatim. A message naming an env var, a cipher, a porting
+ * seam or a stack/SQL detail is replaced wholesale with `fallback`;
+ * specific business messages (validation, SMTP auth, …) pass
+ * through untouched.
+ */
+const INTERNAL_LEAK =
+  /\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b|AES-\d|not yet ported|not_ported|\bseam\b|openssl|sqlx|panic|stack trace|\.rs:\d|INTERNAL_SERVICE/i;
+
+export function plainActionError(
+  error: unknown,
+  fallback = 'Something went wrong. Please try again.',
+): string {
+  const raw = errorMessage(error);
+  if (INTERNAL_LEAK.test(raw)) return fallback;
+  if (/^internal server error$/i.test(raw.trim())) return fallback;
+  if (/^request failed \(\d+\)$/i.test(raw.trim())) return fallback;
+  return raw;
+}
+
+/**
  * Lane A: frame a load failure as a load failure. The raw backend text
  * "Internal server error" was rendered as page content (Inbox, Users,
  * Console inbox — 2026-12-26 audit); pages now show

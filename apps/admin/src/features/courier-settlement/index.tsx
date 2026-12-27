@@ -15,6 +15,7 @@ import { ExceptionsPanel } from './exceptions-panel'
 import { BalancesPanel } from './balances-panel'
 import { SettingsPanel } from './settings-panel'
 import { ImportWizard } from './import-wizard'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 /**
  * Courier settlement workspace (§10). Read-model only: every figure traces to a
@@ -26,6 +27,16 @@ import { ImportWizard } from './import-wizard'
  * (Balances) → the work queue (Exceptions) → versioned rules (Rules).
  */
 export function CourierSettlementPage() {
+  // Rules are plan-gated server-side (admin_courier_settlement + its
+  // admin_accounting/admin_orders dependencies): absent = hidden, never a
+  // form that only fails with "not included in your plan" on save.
+  const loaded = useEntitlementsStore((s) => s.loaded)
+  const hasFeature = useEntitlementsStore((s) => s.hasFeature)
+  const showRules = !loaded || (
+    hasFeature('admin_courier_settlement') &&
+    hasFeature('admin_accounting') &&
+    hasFeature('admin_orders')
+  )
   const [importOpen, setImportOpen] = useState(false)
   const [resumeDraftId, setResumeDraftId] = useState<string | null>(null)
 
@@ -69,7 +80,7 @@ export function CourierSettlementPage() {
           <TabsTrigger value="reconciliation" className="tap-h">Reconciliation</TabsTrigger>
           <TabsTrigger value="balances" className="tap-h">Balances</TabsTrigger>
           <TabsTrigger value="exceptions" className="tap-h">Exceptions</TabsTrigger>
-          <TabsTrigger value="settings" className="tap-h">Rules</TabsTrigger>
+          {showRules && <TabsTrigger value="settings" className="tap-h">Rules</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview" className="mt-4">
@@ -92,9 +103,11 @@ export function CourierSettlementPage() {
         <TabsContent value="exceptions" className="mt-4">
           <ExceptionsPanel />
         </TabsContent>
-        <TabsContent value="settings" className="mt-4">
-          <SettingsPanel />
-        </TabsContent>
+        {showRules && (
+          <TabsContent value="settings" className="mt-4">
+            <SettingsPanel />
+          </TabsContent>
+        )}
       </Tabs>
 
       <ImportWizard

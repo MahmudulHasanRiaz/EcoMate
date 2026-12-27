@@ -2,7 +2,7 @@ import { Component, useEffect, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { ConfirmDialog, ErrorNote, InfoTip, Pager, Skeleton, StatusBadge } from '../components/ui';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import type {
   EmailBalance,
@@ -109,6 +109,8 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
   const [adjustReason, setAdjustReason] = useState('');
   const [adjustBusy, setAdjustBusy] = useState(false);
   const [confirmAdjust, setConfirmAdjust] = useState(false);
+  const [confirmTopUp, setConfirmTopUp] = useState(false);
+  const [undoAdjust, setUndoAdjust] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -150,7 +152,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
         setError(null);
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(plainActionError(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -180,7 +182,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
       );
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setTopUpBusy(false);
     }
@@ -210,9 +212,10 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
       setNotice(
         `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} emails (now ${(result.balance ?? 0).toLocaleString('en-BD')}).`,
       );
+      setUndoAdjust(delta);
       setReload((n) => n + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setAdjustBusy(false);
     }
@@ -244,9 +247,47 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
       {error ? <ErrorNote message={error} /> : null}
       {notice ? (
         <p className="muted-note" role="status">
-          {notice}
+          {notice}{' '}
+          {undoAdjust !== null ? (
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              disabled={adjustBusy}
+              onClick={() => {
+                const delta = undoAdjust;
+                setUndoAdjust(null);
+                void api(`/tenants/${tenantId}/email-balance/adjust`, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    delta: -delta,
+                    reason: 'Undo manual adjustment',
+                  }),
+                })
+                  .then((r) => readJson(r))
+                  .then(() => {
+                    setNotice('Adjustment undone.');
+                    setReload((n) => n + 1);
+                  })
+                  .catch((err) => setError(plainActionError(err)));
+              }}
+            >
+              Undo adjustment
+            </button>
+          ) : null}
         </p>
       ) : null}
+      <ConfirmDialog
+        open={confirmTopUp}
+        title="Create top-up invoice?"
+        body={`Invoice ${formatMoney(Number(topUpAmount) || 0, 'BDT')} for ${previewEmails.toLocaleString('en-BD')} emails. The emails land in the balance once the payment proof is approved. Non-refundable.`}
+        confirmLabel="Create top-up invoice"
+        busy={topUpBusy}
+        onConfirm={() => {
+          setConfirmTopUp(false);
+          void createTopUp();
+        }}
+        onClose={() => setConfirmTopUp(false)}
+      />
       {loading ? (
         <Skeleton />
       ) : balance ? (
@@ -312,7 +353,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                 <button
                   type="button"
                   className="button button--accent"
-                  onClick={() => void createTopUp()}
+                  onClick={() => setConfirmTopUp(true)}
                   disabled={topUpBusy || previewEmails < 1}
                   title={
                     !rate?.pricePerUnit
@@ -337,7 +378,12 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                   the current rate. Non-refundable — unused emails are
                   not refunded.
                 </p>
-              )  : null}
+              ) : (
+                <p className="muted-note">
+                  Enter an amount to see how many emails it buys.
+                  Non-refundable.
+                </p>
+              )}
             </>
           ) : null}
 
@@ -345,6 +391,11 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
             <>
               <div className="section-divider" aria-hidden="true" />
               <h3 className="subsection-title">Manual adjustment</h3>
+              <p className="muted-note">
+                Operator error only — for example, refunding emails lost to
+                a platform-side send failure. Adjusts the email count, never
+                money; there is no refund path.
+              </p>
               <div className="domain-config-grid">
                 <label className="inline-field">
                   <span>Emails (+ add / − remove)</span>

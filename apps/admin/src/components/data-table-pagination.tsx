@@ -19,7 +19,7 @@ export function DataTablePagination({ page, totalPages, total, onPageChange }: P
   const current = Math.min(Math.max(page, 1), totalPages)
   return (
     <div className='flex items-center justify-between px-2 py-2'>
-      <p className='text-sm text-muted-foreground tabular-nums'>{total} total</p>
+      <p className='text-sm text-muted-foreground tabular-nums'>{`${total} total`}</p>
       <div className='flex items-center gap-2'>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -36,7 +36,7 @@ export function DataTablePagination({ page, totalPages, total, onPageChange }: P
           <TooltipContent>Previous page</TooltipContent>
         </Tooltip>
         <span className='text-sm text-muted-foreground tabular-nums' aria-live='polite'>
-          Page {current} of {totalPages}
+          {`Page ${current} of ${totalPages}`}
         </span>
         <Tooltip>
           <TooltipTrigger asChild>

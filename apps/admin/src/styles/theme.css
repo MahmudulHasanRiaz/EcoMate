@@ -6,6 +6,9 @@
    ============================================================ */
 
 :root {
+  /* Native controls (date/select/scrollbar) match the theme — without
+     this, dark mode rendered light UA chrome (dated + jarring). */
+  color-scheme: light;
   /* ---- Neutral surfaces (tinted, never stark white/black) ---- */
   --canvas: #f4f6fb;
   --surface: #ffffff;
@@ -44,7 +47,9 @@
   --muted-foreground: var(--ink-muted);
   --destructive: var(--danger-strong);
   --destructive-foreground: #ffffff;
-  --input: #aeb8d0;
+  /* Input boundary must hit 3:1 non-text contrast vs sunken/white
+     (was #aeb8d0 = 1.8:1, field edge nearly invisible in light). */
+  --input: #7c89ad;
   --skeleton: #d9dfee;
 
   /* ---- Semantic hues: solid / soft (12%) / border (25%) / ink ---- */
@@ -128,12 +133,13 @@
 }
 
 .dark {
+  color-scheme: dark;
   --canvas: #070a1a;
   --surface: #0d1226;
   --surface-raised: #131a33;
   --sunken: #0a0f22;
   --border: #2a3460;
-  --input: #3a4670;
+  --input: #5f6fa6; /* 3.8:1 vs surface (was 2.0:1) */
   --skeleton: #2a3766;
   --ink: #e8ecfa;
   --ink-muted: #aab4d4;

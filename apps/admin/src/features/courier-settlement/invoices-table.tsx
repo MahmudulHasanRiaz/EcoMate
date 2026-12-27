@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { formatMoney } from '@/lib/format'
 import { Link } from '@tanstack/react-router'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Input } from '@/components/ui/input'
@@ -35,7 +36,7 @@ const STATES: (InvoiceState | 'all' | 'DRAFTS')[] = [
 ]
 
 const money = (v: number | null | undefined) =>
-  v === null || v === undefined ? '—' : `৳${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+  v === null || v === undefined ? '—' : formatMoney(v, 2)
 
 export function InvoicesTable({ onResumeDraft }: { onResumeDraft?: (id: string) => void } = {}) {
   const [search, setSearch] = useState('')

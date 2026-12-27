@@ -49,3 +49,15 @@ export function getMovementTypeBadgeVariant(
   }
   return 'outline'
 }
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+/** Notes embed raw ids (order/transfer UUIDs) — never show them. */
+export function cleanMovementNote(note?: string | null): string {
+  if (!note) return '—'
+  const cleaned = note.replace(UUID_RE, '').replace(/\s{2,}/g, ' ').replace(/^[\s:—-]+|[\s:—-]+$/g, '').trim()
+  return cleaned || '—'
+}
+export function movementTypeLabel(type: string): string {
+  return MOVEMENT_TYPE_LABELS[type] ?? MOVEMENT_TYPE_LABELS[type.toUpperCase()] ??
+    type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+}

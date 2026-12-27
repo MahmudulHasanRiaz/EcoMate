@@ -17,9 +17,9 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw, Search } from 'lucide-react';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { featureInfoText, humanFeatureName } from '../lib/features';
-import { ErrorNote, InfoTip, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, InfoTip, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 type ApiFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -84,6 +84,10 @@ export function TenantDetailFeaturesSection({
   // Per-toggle save feedback: the page-level notice sits far above
   // a ~100-row list, so the row itself confirms the save.
   const [savedKey, setSavedKey] = useState<string | null>(null);
+  // Turning a feature OFF hides it in the tenant admin and blocks
+  // the backend — confirm first (2026-12-27 P0). Turning on and
+  // resetting an override stay one-click: instantly reversible.
+  const [confirmOff, setConfirmOff] = useState<TenantFeatureRow | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -97,7 +101,7 @@ export function TenantDetailFeaturesSection({
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(plainActionError(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -143,7 +147,7 @@ export function TenantDetailFeaturesSection({
       );
     } catch (err) {
       setState(previous);
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusyKey(null);
     }
@@ -207,12 +211,12 @@ export function TenantDetailFeaturesSection({
         <div className="td-kpi td-kpi--3" data-tone={state.overrides.enabled.length > 0 ? 'warning' : undefined}>
           <span className="td-kpi-label">Override on</span>
           <strong>{state.overrides.enabled.length}</strong>
-          
+          <small>granted beyond the plan</small>
         </div>
         <div className="td-kpi td-kpi--4" data-tone={state.overrides.disabled.length > 0 ? 'danger' : undefined}>
           <span className="td-kpi-label">Override off</span>
           <strong>{state.overrides.disabled.length}</strong>
-          
+          <small>hidden from this tenant</small>
         </div>
       </div>
       {!canWrite ? (
@@ -350,9 +354,10 @@ export function TenantDetailFeaturesSection({
                     className="tf-switch"
                     data-on={row.enabled}
                     disabled={!canWrite || busyKey === row.key}
-                    onClick={() =>
-                      void put({ key: row.key, enabled: !row.enabled })
-                    }
+                    onClick={() => {
+                      if (row.enabled) setConfirmOff(row);
+                      else void put({ key: row.key, enabled: true });
+                    }}
                   >
                     <span className="tf-switch-thumb" aria-hidden="true" />
                     <span className="tf-switch-text">
@@ -365,6 +370,22 @@ export function TenantDetailFeaturesSection({
           </div>
         ))
       )}
+      {confirmOff ? (
+        <ConfirmDialog
+          open
+          title={`Turn off ${humanFeatureName(confirmOff.label)}?`}
+          body="It disappears from the tenant admin and the backend blocks it, from the next registry refresh. Turning it back on here restores it."
+          confirmLabel="Turn off feature"
+          danger
+          busy={busyKey === confirmOff.key}
+          onConfirm={() => {
+            const row = confirmOff;
+            setConfirmOff(null);
+            void put({ key: row.key, enabled: false });
+          }}
+          onClose={() => setConfirmOff(null)}
+        />
+      ) : null}
     </section>
   );
 }

@@ -17,7 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import {
   formatDate,
   formatDateTime,
@@ -110,6 +110,10 @@ type ConfirmKind =
   | 'cancel'
   | 'plan'
   | 'unbind'
+  | 'extend'
+  | 'reset'
+  | 'repair'
+  | 'restore'
   | null;
 
 const EXTERNAL_STORE_PROVIDERS: Record<string, string> = {
@@ -149,6 +153,18 @@ export function TenantDetailPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [impersonationUrl, setImpersonationUrl] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // Export failure is its own dismissible banner: sanitized plain
+  // text only, cleared on tab/tenant switch so it never follows the
+  // operator around (2026-12-27 P0).
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [usageConfirm, setUsageConfirm] = useState<{
+    metric: UsageMetricRow;
+    kind: 'save' | 'clear';
+  } | null>(null);
+  const [usageUndo, setUsageUndo] = useState<{
+    label: string;
+    run: () => Promise<void>;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -179,6 +195,10 @@ export function TenantDetailPage() {
   // left the viewport mid-page (or clamped past the new content).
   function switchTab(next: TabKey) {
     setMenuOpen(false);
+    setExportError(null);
+    setActionError(null);
+    setNotice(null);
+    setImpersonationUrl(null);
     setTab(next);
     requestAnimationFrame(() => {
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -212,6 +232,9 @@ export function TenantDetailPage() {
   // and route change (tenantId) — it used to stay open over Billing.
   useEffect(() => {
     setMenuOpen(false);
+    setExportError(null);
+    setActionError(null);
+    setNotice(null);
   }, [tenantId]);
   useEffect(() => {
     if (!menuOpen) return;
@@ -243,7 +266,7 @@ export function TenantDetailPage() {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(plainActionError(err, 'Tenant could not be loaded. Please try again.'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -325,7 +348,7 @@ export function TenantDetailPage() {
         );
       })
       .catch((err) => {
-        if (!cancelled) setUsageError(errorMessage(err));
+        if (!cancelled) setUsageError(plainActionError(err));
       })
       .finally(() => {
         if (!cancelled) setUsageLoading(false);
@@ -425,7 +448,7 @@ export function TenantDetailPage() {
       setNotice(success);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setActionError(errorMessage(err));
+      setActionError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -455,7 +478,7 @@ export function TenantDetailPage() {
       applyUsage(await readJson<TenantUsage>(response));
       setUsageNotice('Live usage collected and snapshotted.');
     } catch (err) {
-      setUsageError(errorMessage(err));
+      setUsageError(plainActionError(err));
     } finally {
       setUsageBusy(null);
     }
@@ -475,9 +498,11 @@ export function TenantDetailPage() {
       return;
     }
 
+    const previousOverride = metric.override;
     setUsageBusy(`save:${metric.key}`);
     setUsageError(null);
     setUsageNotice(null);
+    setUsageUndo(null);
     try {
       const response = await api(
         `/usage/tenants/${tenantId}/overrides/${metric.key}`,
@@ -495,9 +520,26 @@ export function TenantDetailPage() {
           ? `${metric.label} override saved. The tenant registry was refreshed immediately.`
           : `${metric.label} override saved. Immediate tenant refresh failed (${result.refresh.error}); it applies on the next 60s registry poll.`,
       );
+      setUsageUndo({
+        label: 'Undo override',
+        run: async () => {
+          if (previousOverride === null) {
+            await api(`/usage/tenants/${tenantId}/overrides/${metric.key}`, {
+              method: 'DELETE',
+            }).then((r) => readJson(r));
+          } else {
+            await api(`/usage/tenants/${tenantId}/overrides/${metric.key}`, {
+              method: 'PUT',
+              body: JSON.stringify({ value: previousOverride }),
+            }).then((r) => readJson(r));
+          }
+          setUsageNotice(`${metric.label} override restored.`);
+          setUsageReload((current) => current + 1);
+        },
+      });
       setUsageReload((current) => current + 1);
     } catch (err) {
-      setUsageError(errorMessage(err));
+      setUsageError(plainActionError(err));
     } finally {
       setUsageBusy(null);
     }
@@ -505,9 +547,11 @@ export function TenantDetailPage() {
 
   async function clearOverride(metric: UsageMetricRow) {
     if (usageBusy) return;
+    const previousOverride = metric.override;
     setUsageBusy(`clear:${metric.key}`);
     setUsageError(null);
     setUsageNotice(null);
+    setUsageUndo(null);
     try {
       const response = await api(
         `/usage/tenants/${tenantId}/overrides/${metric.key}`,
@@ -522,9 +566,22 @@ export function TenantDetailPage() {
           ? `${metric.label} override cleared; the plan value applies again.`
           : `${metric.label} override cleared. Immediate tenant refresh failed (${result.refresh.error}); it applies on the next 60s registry poll.`,
       );
+      if (previousOverride !== null) {
+        setUsageUndo({
+          label: 'Undo clear',
+          run: async () => {
+            await api(`/usage/tenants/${tenantId}/overrides/${metric.key}`, {
+              method: 'PUT',
+              body: JSON.stringify({ value: previousOverride }),
+            }).then((r) => readJson(r));
+            setUsageNotice(`${metric.label} override restored.`);
+            setUsageReload((current) => current + 1);
+          },
+        });
+      }
       setUsageReload((current) => current + 1);
     } catch (err) {
-      setUsageError(errorMessage(err));
+      setUsageError(plainActionError(err));
     } finally {
       setUsageBusy(null);
     }
@@ -677,35 +734,46 @@ export function TenantDetailPage() {
       );
       setImpersonationUrl(data.url);
     } catch (err) {
-      setActionError(errorMessage(err));
+      setActionError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
   async function exportTenant() {
-    if (!tenant) return;
-    await runAction(
-      'export',
-      async () => {
-        const response = await api(`/tenants/${tenantId}/export`);
-        if (!response.ok) {
-          await readJson<unknown>(response);
-          return;
-        }
-        const blob = await response.blob();
-        const filename =
-          filenameFrom(response.headers.get('content-disposition')) ||
-          `${tenant.slug}-export.json`;
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = filename;
-        anchor.click();
-        URL.revokeObjectURL(url);
-      },
-      'Export downloaded.',
-    );
+    if (!tenant || busy) return;
+    setBusy('export');
+    setExportError(null);
+    setNotice(null);
+    try {
+      const response = await api(`/tenants/${tenantId}/export`);
+      if (!response.ok) {
+        await readJson<unknown>(response);
+        return;
+      }
+      const blob = await response.blob();
+      const filename =
+        filenameFrom(response.headers.get('content-disposition')) ||
+        `${tenant.slug}-export.json`;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setNotice('Export downloaded.');
+    } catch (err) {
+      // Plain message only — backend internals (encryption key /
+      // porting state) never reach the banner.
+      setExportError(
+        plainActionError(
+          err,
+          'Export is unavailable right now. Please try again later.',
+        ),
+      );
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function deleteTenant() {
@@ -986,7 +1054,7 @@ export function TenantDetailPage() {
                           <button
                             type="button"
                             className="button button--ghost button--sm"
-                            onClick={() => saveOverride(metric)}
+                            onClick={() => setUsageConfirm({ metric, kind: 'save' })}
                             disabled={
                               !!usageBusy ||
                               (overrideInputs[metric.key] ?? '').trim() === '' ||
@@ -1004,7 +1072,7 @@ export function TenantDetailPage() {
                             <button
                               type="button"
                               className="button button--danger button--sm"
-                              onClick={() => clearOverride(metric)}
+                              onClick={() => setUsageConfirm({ metric, kind: 'clear' })}
                               disabled={!!usageBusy}
                             >
                               {usageBusy === `clear:${metric.key}`
@@ -1073,7 +1141,10 @@ export function TenantDetailPage() {
     else if (kind === 'plan') await changePlan();
     else if (kind === 'unbind' && storeId) {
       await forceUnbindExternalStore(storeId);
-    }
+    } else if (kind === 'extend') await extendTrial();
+    else if (kind === 'reset') await resetOwnerPassword();
+    else if (kind === 'repair') await repairOwner();
+    else if (kind === 'restore') await restoreTenant();
   }
 
   const suspending = tenant.status !== 'SUSPENDED';
@@ -1107,15 +1178,15 @@ export function TenantDetailPage() {
         }
       : {
           title: 'Reactivate tenant',
-          body: `Reactivate "${tenant.name}"? The store and its subscription resume.`,
+          body: `Reactivate "${tenant.name}"? The store and its subscription resume${nextBill ? `; next bill ${formatDate(nextBill)}` : ''}.`,
           confirmLabel: 'Reactivate',
           danger: false,
         },
     cancel: {
       title: 'Cancel subscription',
       body: cancelAtPeriodEnd
-        ? 'The subscription cancels at the end of the current period; the tenant keeps access until then.'
-        : 'Cancels immediately — the tenant loses access now.',
+        ? `The subscription cancels at the end of the current period${nextBill ? ` (${formatDate(nextBill)})` : ''}; the tenant keeps access until then and is not billed again.`
+        : 'Cancels immediately — the tenant loses access now and no further period is billed.',
       confirmLabel: 'Cancel subscription',
       danger: true,
     },
@@ -1123,8 +1194,8 @@ export function TenantDetailPage() {
       title: 'Change plan',
       body: selectedPlan
         ? planEffectiveAt === 'next_period'
-          ? `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} at the next billing period. Nothing changes until renewal.`
-          : `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} immediately. Unused paid days become credit and a new billing period starts.`
+          ? `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} (${formatMoney(selectedPlan.version.price, selectedPlan.version.currency)}) at the next billing period${nextBill ? ` on ${formatDate(nextBill)}` : ''}. Nothing changes until renewal.`
+          : `Switch "${tenant.name}" to ${selectedPlan.planName} v${selectedPlan.version.version} (${formatMoney(selectedPlan.version.price, selectedPlan.version.currency)}) immediately. Unused paid days become credit and a new billing period starts.`
         : 'Switch the plan for this tenant.',
       confirmLabel: 'Change plan',
       danger: false,
@@ -1136,6 +1207,40 @@ export function TenantDetailPage() {
         : 'Release this external-store binding? The store identity becomes claimable by another tenant.',
       confirmLabel: 'Force-unbind',
       danger: true,
+    },
+    extend: {
+      title: 'Extend trial',
+      body: (() => {
+        const value = Math.floor(Number(days));
+        const base = Math.max(
+          tenant.trialEndsAt ? new Date(tenant.trialEndsAt).getTime() : 0,
+          Date.now(),
+        );
+        const next = new Date(base + value * 86400000);
+        return `Extend "${tenant.name}" trial by ${value} day${value === 1 ? '' : 's'}? The trial then ends ${formatDate(next.toISOString())}. No charge now; billing starts when the trial converts.`;
+      })(),
+      confirmLabel: 'Extend trial',
+      danger: false,
+    },
+    reset: {
+      title: 'Send password reset',
+      body: `Send a 6-digit reset code to ${tenant.ownerEmail}? The owner can set a new password with it; the current password keeps working until they do.`,
+      confirmLabel: 'Send reset code',
+      danger: false,
+    },
+    repair: {
+      title: 'Repair owner access',
+      body: repairPassword
+        ? `Repair owner access for "${tenant.name}" and set the owner password you entered? The owner signs in with it immediately.`
+        : `Repair owner access for "${tenant.name}"? This creates/relinks the owner account and organization so the owner can sign in.`,
+      confirmLabel: 'Repair owner access',
+      danger: true,
+    },
+    restore: {
+      title: 'Restore tenant',
+      body: `Restore "${tenant.name}"? Routing and the subscription resume${nextBill ? `; next bill ${formatDate(nextBill)}` : ''}.`,
+      confirmLabel: 'Restore tenant',
+      danger: false,
     },
   };
 
@@ -1208,7 +1313,7 @@ export function TenantDetailPage() {
               <button
                 type="button"
                 className="button"
-                onClick={restoreTenant}
+                onClick={() => setConfirm('restore')}
                 disabled={!!busy}
               >
                 {busy === 'restore' ? 'Restoring…' : 'Restore'}
@@ -1338,7 +1443,30 @@ export function TenantDetailPage() {
         </div>
       ) : null}
 
-      {actionError ? <ErrorNote message={actionError} /> : null}
+      {exportError ? (
+        <div className="notice notice--error" role="alert">
+          {exportError}{' '}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setExportError(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+      {actionError ? (
+        <div className="notice notice--error" role="alert">
+          {actionError}{' '}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setActionError(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
@@ -1350,7 +1478,17 @@ export function TenantDetailPage() {
               </a>
               .
             </>
-          ) : null}
+          ) : null}{' '}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              setNotice(null);
+              setImpersonationUrl(null);
+            }}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -1657,7 +1795,14 @@ export function TenantDetailPage() {
             <button
               type="button"
               className="button"
-              onClick={extendTrial}
+              onClick={() => {
+                const value = Number(days);
+                if (!Number.isFinite(value) || value < 1 || value > 365) {
+                  setActionError('Trial extension must be between 1 and 365 days.');
+                  return;
+                }
+                setConfirm('extend');
+              }}
               disabled={!!busy}
             >
               {busy === 'trial' ? 'Extending…' : 'Extend trial'}
@@ -1674,7 +1819,7 @@ export function TenantDetailPage() {
             <button
               type="button"
               className="button"
-              onClick={resetOwnerPassword}
+              onClick={() => setConfirm('reset')}
               disabled={!!busy}
             >
               {busy === 'reset' ? 'Sending…' : 'Send password reset'}
@@ -1695,7 +1840,7 @@ export function TenantDetailPage() {
             <button
               type="button"
               className="button"
-              onClick={repairOwner}
+              onClick={() => setConfirm('repair')}
               disabled={!!busy}
             >
               {busy === 'repair-owner' ? 'Repairing…' : 'Repair owner access'}
@@ -2040,8 +2185,61 @@ export function TenantDetailPage() {
         {usageError ? <ErrorNote message={usageError} /> : null}
         {usageNotice ? (
           <div className="notice notice--success" role="status">
-            {usageNotice}
+            {usageNotice}{' '}
+            {usageUndo ? (
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                disabled={!!usageBusy}
+                onClick={() => {
+                  const action = usageUndo;
+                  setUsageUndo(null);
+                  void action
+                    .run()
+                    .catch((err) => setUsageError(plainActionError(err)));
+                }}
+              >
+                {usageUndo.label}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => {
+                setUsageNotice(null);
+                setUsageUndo(null);
+              }}
+            >
+              ×
+            </button>
           </div>
+        ) : null}
+        {usageConfirm ? (
+          <ConfirmDialog
+            open
+            title={
+              usageConfirm.kind === 'save'
+                ? `Set ${usageConfirm.metric.label} override?`
+                : `Clear ${usageConfirm.metric.label} override?`
+            }
+            body={
+              usageConfirm.kind === 'save'
+                ? `${usageConfirm.metric.label} limit becomes ${formatLimit(Number(overrideInputs[usageConfirm.metric.key]))} for this tenant (plan: ${formatLimit(usageConfirm.metric.planLimit)}), effective on the next registry refresh.`
+                : `${usageConfirm.metric.label} returns to the plan limit (${formatLimit(usageConfirm.metric.planLimit)}) on the next registry refresh.`
+            }
+            confirmLabel={
+              usageConfirm.kind === 'save' ? 'Save override' : 'Clear override'
+            }
+            danger={usageConfirm.kind === 'clear'}
+            busy={!!usageBusy}
+            onConfirm={() => {
+              const target = usageConfirm;
+              setUsageConfirm(null);
+              if (target.kind === 'save') void saveOverride(target.metric);
+              else void clearOverride(target.metric);
+            }}
+            onClose={() => setUsageConfirm(null)}
+          />
         ) : null}
         {usageLoading ? (
           <p className="td-loading" role="status">

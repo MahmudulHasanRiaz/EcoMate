@@ -58,6 +58,7 @@ import { StoreReconnectDialog } from './store-reconnect-dialog'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { PushToStoreDialog } from './push-to-store-dialog'
+import { visibleStatuses } from '@/features/order-statuses/api'
 
 const TABS = ['Overview', 'Products', 'Orders', 'Sync', 'Activity'] as const
 
@@ -783,7 +784,7 @@ function StoreOrdersTab({ storeId }: { storeId: string }) {
   })
   const statusOptions = useMemo(() => [
     { id: 'all', label: 'All statuses' },
-    ...((Array.isArray(statuses) ? statuses : []).map((s) => ({ id: s.id, label: s.name }))),
+    ...visibleStatuses(statuses).map((s) => ({ id: s.id, label: s.name })),
   ], [statuses])
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({

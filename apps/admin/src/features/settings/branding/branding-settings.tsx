@@ -124,7 +124,6 @@ export function BrandingSettings() {
                 onChange={e => setAdminTitle(e.target.value)}
                 placeholder='EcoMate Admin'
               />
-              <p className='text-xs text-muted-foreground'>Shown in the browser tab. Leave blank to use the default.</p>
             </div>
             <div className='space-y-2'>
               <Label htmlFor='admin-tagline'>Admin Tagline</Label>
@@ -134,7 +133,6 @@ export function BrandingSettings() {
                 onChange={e => setAdminTagline(e.target.value)}
                 placeholder='Admin Dashboard'
               />
-              <p className='text-xs text-muted-foreground'>Used in meta description and SEO tags.</p>
             </div>
           </div>
           <div className='space-y-2'>
@@ -203,7 +201,6 @@ export function BrandingSettings() {
                     </Button>
                   )}
                 </div>
-                <p className='text-xs text-muted-foreground'>Used in the browser tab and as the storefront app icon.</p>
               </div>
             </div>
           </div>
@@ -251,7 +248,6 @@ export function BrandingSettings() {
                     </Button>
                   )}
                 </div>
-                <p className='text-xs text-muted-foreground'>Shown in the storefront header when no brand systems are configured. Use a horizontal logo for best results.</p>
               </div>
             </div>
           </div>

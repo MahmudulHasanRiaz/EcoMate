@@ -77,6 +77,7 @@ export function RetentionSection({
       <div className="card-head">
         <div>
           <h2>Media retention</h2>
+          <p>Platform media library lifetime.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">{months || '—'} months</SxChip>

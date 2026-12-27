@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { mediaKindIcon } from '../components/media-picker';
+import { LaneAErrorBoundary } from '../components/lane-a-error';
 import {
   ConfirmDialog,
   EmptyState,
@@ -662,6 +663,12 @@ export function MediaPage() {
         </div>
       ) : null}
 
+      {/* Per-panel boundary (cycle-12 P0): a stats-shape throw stays in
+          this panel; scope/tenant selection above survives Retry. */}
+      <LaneAErrorBoundary
+        title="Media summary could not be displayed"
+        resetKey={`${scope}:${tenantId}`}
+      >
       {scope === 'platform' && stats ? (
         <section className="metric-grid">
           <article className="metric metric--tint-1">
@@ -685,8 +692,8 @@ export function MediaPage() {
               <ImageIcon size={16} strokeWidth={2} />
             </span>
             <span>Images</span>
-            <strong>{stats.byKind.image.files}</strong>
-            <small>{formatBytes(stats.byKind.image.bytes)}</small>
+            <strong>{stats.byKind?.image?.files ?? 0}</strong>
+            <small>{formatBytes(stats.byKind?.image?.bytes ?? 0)}</small>
           </article>
           <article className="metric metric--tint-4">
             <span className="metric-icon" aria-hidden="true">
@@ -722,19 +729,20 @@ export function MediaPage() {
               <ImageIcon size={16} strokeWidth={2} />
             </span>
             <span>Images</span>
-            <strong>{tenantFolders.byKind.image}</strong>
-            <small>Videos {tenantFolders.byKind.video}</small>
+            <strong>{tenantFolders.byKind?.image ?? 0}</strong>
+            <small>Videos {tenantFolders.byKind?.video ?? 0}</small>
           </article>
           <article className="metric metric--tint-4">
             <span className="metric-icon" aria-hidden="true">
               <FolderOpen size={16} strokeWidth={2} />
             </span>
             <span>Folders</span>
-            <strong>{tenantFolders.folders.length}</strong>
+            <strong>{tenantFolders.folders?.length ?? 0}</strong>
             <small>Derived from file paths</small>
           </article>
         </section>
       ) : null}
+      </LaneAErrorBoundary>
 
       <div className="toolbar">
         {(scope === 'platform'
@@ -853,8 +861,8 @@ export function MediaPage() {
             if (kind === k) return true;
             const count =
               scope === 'platform'
-                ? stats?.byKind[k].files
-                : tenantFolders && k in tenantFolders.byKind
+                ? stats?.byKind?.[k]?.files
+                : tenantFolders?.byKind && k in tenantFolders.byKind
                   ? tenantFolders.byKind[k as 'image' | 'video' | 'audio' | 'other']
                   : undefined;
             return count === undefined || count > 0;
@@ -870,8 +878,8 @@ export function MediaPage() {
             }}
           >
             {MEDIA_KIND_LABELS[k]}
-            {scope === 'platform' && stats ? ` (${stats.byKind[k].files})` : ''}
-            {scope === 'tenant' && tenantFolders && k in tenantFolders.byKind
+            {scope === 'platform' && stats ? ` (${stats.byKind?.[k]?.files ?? 0})` : ''}
+            {scope === 'tenant' && tenantFolders?.byKind && k in tenantFolders.byKind
               ? ` (${tenantFolders.byKind[k as 'image' | 'video' | 'audio' | 'other']})`
               : ''}
           </button>

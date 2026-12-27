@@ -159,6 +159,7 @@ export function SmtpSection({
       <div className="card-head">
         <div>
           <h2>SMTP and email</h2>
+          <p>Verification, welcome and billing mail.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={settings.smtp.configured ? 'ready' : 'incomplete'}>

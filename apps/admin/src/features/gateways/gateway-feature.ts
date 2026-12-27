@@ -11,6 +11,7 @@ export function gatewayFeatureFor(g: {
   const type = String(g.type ?? '').trim().toLowerCase()
   const option = String(g.paymentOptionType ?? '').trim().toUpperCase()
   if (code === 'cash' || code === 'cod' || type === 'cash' || option === 'CASH_ON_DELIVERY') return 'gateway_cod'
+  if (type === 'manual') return 'gateway_manual'
   // Seeded rows use plain codes (bkash/nagad/… — same map as the
   // Rust gateway_feature); *_api/*_pgw are legacy aliases. Plain
   // codes previously fell through to gateway_manual, so entitled

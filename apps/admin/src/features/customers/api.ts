@@ -13,6 +13,9 @@ export interface CustomerResponse {
   role?: string
   address?: string
   linkedPhones?: string[]
+  name?: string | null
+  phone?: string | null
+  totalOrders?: number
   createdAt: string
   updatedAt?: string
 }

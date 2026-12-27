@@ -72,7 +72,7 @@ function MenuButton({
       className="rte-menu-btn"
       data-on={active || undefined}
       onClick={onClick}
-      data-tooltip={title}
+      title={title}
       aria-label={title}
       disabled={disabled}
     >

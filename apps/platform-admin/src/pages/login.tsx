@@ -554,6 +554,10 @@ export function LoginPage() {
           {step === 'code' ? (
             <form onSubmit={submitCode}>
               <h2 className="auth-step-title">Enter your code</h2>
+              <p className="muted-note">
+                Enter the 6-digit code from your authenticator app. Lost your
+                device? Use one of your recovery codes instead.
+              </p>
               <label className="field auth-field">
                 <span>Code</span>
                 <input
@@ -598,6 +602,10 @@ export function LoginPage() {
                 {setupPolicy === 'required'
                   ? 'Two-factor authentication is required for your role. Add this account to your authenticator app, then enter a code to finish signing in.'
                   : 'Protect your account with two-factor authentication. Add this account to your authenticator app, then enter a code to finish signing in.'}
+              </p>
+              <p className="muted-note">
+                Scan the code with your authenticator app, or enter the key
+                manually:
               </p>
               <QrCode
                 value={setup.otpauthUrl}
@@ -705,6 +713,10 @@ export function LoginPage() {
           {step === 'setup-code' ? (
             <form onSubmit={submitSetupCode}>
               <h2 className="auth-step-title">Confirm the setup</h2>
+              <p className="muted-note">
+                Enter the 6-digit code your authenticator app shows for
+                EcoMate to prove the setup works.
+              </p>
               <label className="field auth-field">
                 <span>Code</span>
                 <input
@@ -754,6 +766,11 @@ export function LoginPage() {
           {step === 'recovery' ? (
             <div>
               <h2 className="auth-step-title">Save your recovery codes</h2>
+              <p className="muted-note">
+                MFA is on. Keep these codes somewhere safe — each one signs
+                you in once if you lose your authenticator. They are shown
+                only this once.
+              </p>
               <ul className="recovery-codes">
                 {recoveryCodes.map((rc) => (
                   <li key={rc}>{rc}</li>

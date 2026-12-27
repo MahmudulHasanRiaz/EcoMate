@@ -181,14 +181,13 @@ function BinFormDialog({
           <div className='flex items-center justify-between'>
             <div>
               <Label>Active</Label>
-              <p className='text-xs text-muted-foreground'>Inactive bins are hidden from stock operations.</p>
             </div>
             <Switch checked={isActive} onCheckedChange={setIsActive} />
           </div>
         </div>
         <DialogFooter>
           <Button variant='outline' onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
-          <Button onClick={handleSubmit} disabled={pending}>
+          <Button onClick={handleSubmit} disabled={pending || !code.trim()}>
             {pending && <EcoMateLoader size='sm' />}
             {isEdit ? 'Update' : 'Create'}
           </Button>
@@ -291,7 +290,6 @@ function WarehouseDetailsForm({ warehouse }: { warehouse: any }) {
         <div className='flex items-center justify-between'>
           <div>
             <Label>Active</Label>
-            <p className='text-xs text-muted-foreground'>Inactive warehouses are hidden from stock operations.</p>
           </div>
           <Switch checked={form.isActive} onCheckedChange={(v) => setForm(f => ({ ...f, isActive: v }))} />
         </div>

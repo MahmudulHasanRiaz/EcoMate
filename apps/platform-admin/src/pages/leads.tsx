@@ -203,6 +203,19 @@ export function LeadsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, status, search, overdueOnly, page, limit]);
 
+  // Live search (cycle-12: was button-only, unlike Media/Usage).
+  // Debounced like Media; clearing the box clears at once via the
+  // same timer path (250ms), Enter still submits immediately.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch((current) =>
+        current === searchInput.trim() ? current : searchInput.trim(),
+      );
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
   useEffect(() => {
     if (view === 'kanban') loadKanban();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -578,21 +591,11 @@ export function LeadsPage() {
         >
           <input
             value={searchInput}
-            onChange={(event) => {
-              const next = event.target.value;
-              setSearchInput(next);
-              // Same as Tenants (F12): clearing the box clears the filter.
-              if (next.trim() === '' && search !== '') {
-                setSearch('');
-                setPage(1);
-              }
-            }}
+            onChange={(event) => setSearchInput(event.target.value)}
             placeholder="Name, contact, or message…"
             aria-label="Search leads"
+            autoComplete="off"
           />
-          <button type="submit" className="button">
-            Search
-          </button>
         </form>
         {search ? (
           <span className="filter-chip">

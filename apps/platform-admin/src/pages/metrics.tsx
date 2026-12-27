@@ -89,7 +89,6 @@ export function MetricsPage() {
       <PageHeader
         eyebrow="Metrics"
         title="Recurring revenue, trials and churn"
-        description="Every figure is derived from stored subscriptions, tenants, payments and invoices — currencies are reported separately, never summed."
         actions={
           <div className="segmented" role="group" aria-label="Window">
             {WINDOW_PRESETS.map((preset) => (
@@ -294,8 +293,8 @@ export function MetricsPage() {
                 <span className="muted-note">{statusTotal} total</span>
               </div>
               <ul className="status-list">
-                {STATUS_ORDER.map((status) => {
-                  const count = overview.subscriptions.counts[status];
+                {[...STATUS_ORDER, ...((overview.subscriptions.counts.OTHER ?? 0) > 0 ? ['OTHER' as const] : [])].map((status) => {
+                  const count = overview.subscriptions.counts[status] ?? 0;
                   const share = sharePercent(count, statusTotal);
                   return (
                     <li key={status}>
@@ -334,7 +333,7 @@ export function MetricsPage() {
             <section className="card">
               <div className="card-head">
                 <div>
-                  <h2>Collections · {rangeLabel(overview.windowDays)}</h2>
+                  <h2>Collections · {rangeLabel(window)}</h2>
                   <p>Payments received inside the window, per currency.</p>
                 </div>
                 <span className="muted-note">
@@ -497,7 +496,7 @@ export function MetricsPage() {
             <section className="card">
               <div className="card-head">
                 <div>
-                  <h2>Churn · {rangeLabel(overview.windowDays)}</h2>
+                  <h2>Churn · {rangeLabel(window)}</h2>
                   <p>
                     Subscriptions that ended or were cancelled inside the
                     window.

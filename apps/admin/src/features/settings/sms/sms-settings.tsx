@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { isSyntheticStatus } from '@/features/order-statuses/api'
 import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 import { PageInfo } from '@/components/page-info'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -278,7 +279,10 @@ function SettingsTab() {
           }
         : d,
     )
-  const enabledCount = draft.statuses.filter((s) => s.enabled).length
+  const visibleDraftStatuses = draft.statuses.filter(
+    (s) => !isSyntheticStatus({ name: s.status }),
+  )
+  const enabledCount = visibleDraftStatuses.filter((s) => s.enabled).length
 
   return (
     <div className="space-y-4">
@@ -289,14 +293,14 @@ function SettingsTab() {
         <div className="flex items-baseline justify-between pt-2">
           <h3 className="text-sm font-medium">Order status messages</h3>
           <span className="text-[11px] text-muted-foreground">
-            {enabledCount} of {draft.statuses.length} on
+            {enabledCount} of {visibleDraftStatuses.length} on
           </span>
         </div>
         <p className="pb-1 text-xs text-muted-foreground">
           Switch each status on or off and customise its message. Tap a status
           to edit its text.
         </p>
-        {draft.statuses.map((s) => (
+        {visibleDraftStatuses.map((s) => (
           <TemplateRow
             key={s.status}
             setting={s}

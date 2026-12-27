@@ -60,6 +60,7 @@ export function TaxSection({
       <div className="card-head">
         <div>
           <h2>Tax</h2>
+          <p>Default tax for new invoices.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone={hasRate ? 'ready' : 'off'}>

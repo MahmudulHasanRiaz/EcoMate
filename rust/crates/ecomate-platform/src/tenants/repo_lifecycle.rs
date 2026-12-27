@@ -143,9 +143,6 @@ pub async fn create_tenant(
             );
             let row = fetch_one_json(conn, &sql, &[Some(pv_id.to_string())]).await?;
             match row {
-                Some(v) if !v.get("archivedAt").is_none_or(Value::is_null) => {
-                    return Err(bad("This plan version is archived".to_string()));
-                }
                 Some(v) => Some(v),
                 None => return Err(ApiError::not_found("Plan version")),
             }

@@ -184,7 +184,7 @@ export function MarketingAttribution() {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Failed to save cost allocation method'),
   })
 
-  const { data } = useQuery({
+  const { data, isError: attributionsError, refetch: refetchAttributions } = useQuery({
     queryKey: ['marketing-attributions', page],
     queryFn: () => marketingApi.attribution.list({ page, perPage }).then(r => r.data),
   })
@@ -247,7 +247,20 @@ export function MarketingAttribution() {
                 How daily campaign spend is split across attributed orders. Existing allocations keep their recorded method.
               </p>
             </div>
-            <Button size="sm" disabled={saveModeMut.isPending} onClick={() => saveModeMut.mutate(allocationMode)}>
+            <Button
+              size="sm"
+              disabled={
+                saveModeMut.isPending ||
+                allocationMode ===
+                  ((settings?.marketing_allocation_mode as AllocationMode | undefined) &&
+                  ALLOCATION_MODES.includes(
+                    settings?.marketing_allocation_mode as AllocationMode,
+                  )
+                    ? (settings?.marketing_allocation_mode as AllocationMode)
+                    : 'product_value')
+              }
+              onClick={() => saveModeMut.mutate(allocationMode)}
+            >
               {saveModeMut.isPending ? (
                 <RefreshCw className="mr-1 h-4 w-4 animate-spin" />
               ) : (
@@ -278,7 +291,12 @@ export function MarketingAttribution() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(data?.data ?? []).length === 0 && (
+                    {attributionsError && !data ? (
+                      <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm">
+                        <p className="mb-2 text-destructive">Could not load attributions.</p>
+                        <Button variant="outline" size="sm" onClick={() => refetchAttributions()}>Retry</Button>
+                      </TableCell></TableRow>
+                    ) : (data?.data ?? []).length === 0 && (
                       <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">
                         No attributions yet. They appear automatically when an order lands with a matched campaign.
                       </TableCell></TableRow>
@@ -286,27 +304,27 @@ export function MarketingAttribution() {
                     {(data?.data ?? []).map((a) => (
                       <TableRow key={a.id}>
                         <TableCell>
-                          <p className="font-medium">{a.order.displayId}</p>
-                          <p className="text-xs text-muted-foreground">{fmtDate(a.order.createdAt)}</p>
+                          <p className="font-medium">{a.order?.displayId ?? '—'}</p>
+                          <p className="text-xs text-muted-foreground">{fmtDate(a.order?.createdAt ?? a.attributedAt)}</p>
                         </TableCell>
                         <TableCell className="text-sm">{a.campaign?.name ?? '—'}</TableCell>
                         <TableCell>
                           <Badge variant={METHOD_BADGE[a.method] ?? 'outline'}>{a.method}</Badge>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{a.confidence}%</TableCell>
-                        <TableCell className="text-right tabular-nums">{money(Number(a.order.total))}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(Number(a.order?.total ?? 0))}</TableCell>
                         <TableCell className="max-w-xs truncate text-xs text-muted-foreground" title={a.explanation ?? ''}>{a.explanation}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
                 <div className="flex items-center justify-between border-t p-3">
-                  <p className="text-sm text-muted-foreground">Page {page} of {data?.totalPages ?? 1} · {data?.total ?? 0}</p>
+                  <p className="text-sm text-muted-foreground">{`Page ${page} of ${data?.totalPages ?? 1} · ${data?.total ?? 0}`}</p>
                   <Button variant="outline" size="sm" disabled={(data?.data ?? []).length === 0}
                     onClick={() => downloadCsv('attribution.csv', toCsv(
                       ['Order', 'Date', 'Campaign', 'Method', 'Confidence %', 'Order total'],
-                      (data?.data ?? []).map((a) => [a.order.displayId, String(a.order.createdAt).slice(0, 10),
-                        a.campaign?.name ?? '', a.method, a.confidence, a.order.total]),
+                      (data?.data ?? []).map((a) => [a.order?.displayId ?? '', String(a.order?.createdAt ?? a.attributedAt).slice(0, 10),
+                        a.campaign?.name ?? '', a.method, a.confidence, a.order?.total ?? '']),
                     ))}>
                     <Download className="me-1 h-3.5 w-3.5" aria-hidden /> Export
                   </Button>
@@ -349,7 +367,7 @@ export function MarketingAttribution() {
                   </TableBody>
                 </Table>
                 <div className="flex items-center justify-between border-t p-3">
-                  <p className="text-sm text-muted-foreground">Page {sessionPage} of {sessions?.totalPages ?? 1} · {sessions?.total ?? 0}</p>
+                  <p className="text-sm text-muted-foreground">{`Page ${sessionPage} of ${sessions?.totalPages ?? 1} · ${sessions?.total ?? 0}`}</p>
                   <div className="flex gap-2">
                     <Button variant="outline" size="sm" aria-label="Previous page" disabled={sessionPage <= 1} onClick={() => setSessionPage(sessionPage - 1)}>Prev</Button>
                     <Button variant="outline" size="sm" aria-label="Next page" disabled={sessionPage >= (sessions?.totalPages ?? 1)} onClick={() => setSessionPage(sessionPage + 1)}>Next</Button>

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { formatMoney } from '@/lib/format'
 import { apiClient } from '@/lib/api-client'
 import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { useInventoryManagement } from './hooks/use-inventory-management'
@@ -79,7 +80,7 @@ function formatTimeAgo(dateStr: string): string {
 }
 
 function formatCurrency(value: number): string {
-  return `৳${value.toLocaleString('en-BD', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return formatMoney(value, 2)
 }
 
 // Every query below is keyed ['inventory', ...], which the inventory
@@ -198,7 +199,6 @@ export function StockOverview() {
               </CardHeader>
               <CardContent>
                 <div className='text-2xl font-bold text-amber-600'>{lowStockCount}</div>
-                <p className='text-xs text-muted-foreground'>Distinct products below minimum threshold</p>
               </CardContent>
             </Card>
 
@@ -216,11 +216,9 @@ export function StockOverview() {
             <Card>
               <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
                 <CardTitle className='text-sm font-medium'>Total Inventory Value</CardTitle>
-                <span className='text-base font-bold leading-none text-muted-foreground'>৳</span>
               </CardHeader>
               <CardContent>
                 <div className='text-2xl font-bold'>{formatCurrency(totalValue)}</div>
-                <p className='text-xs text-muted-foreground'>Aggregated across all warehouses</p>
               </CardContent>
             </Card>
           </div>

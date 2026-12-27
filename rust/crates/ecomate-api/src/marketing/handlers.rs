@@ -317,6 +317,9 @@ pub async fn remove_connection(
 
 macro_rules! paged_list {
     ($name:ident, $table:literal, $extra:literal, $bind:expr) => {
+        paged_list!($name, $table, $extra, $bind, r#"t."createdAt" DESC"#);
+    };
+    ($name:ident, $table:literal, $extra:literal, $bind:expr, $order:literal) => {
         pub async fn $name(
             State(s): State<MarketingState>,
             ctx: Option<Extension<TenantContext>>,
@@ -327,17 +330,7 @@ macro_rules! paged_list {
             let binds: Vec<Option<String>> = $bind(&q);
             let (data, total) = with_tenant(&s.db, t, ro(), |conn| {
                 Box::pin(async move {
-                    repo::page(
-                        conn,
-                        t,
-                        $table,
-                        $extra,
-                        r#"t."createdAt" DESC"#,
-                        page,
-                        pp,
-                        &binds,
-                    )
-                    .await
+                    repo::page(conn, t, $table, $extra, $order, page, pp, &binds).await
                 })
             })
             .await?;
@@ -363,12 +356,62 @@ paged_list!(
     r#"AND ($2::text IS NULL OR t."utmCampaign"=$2)"#,
     |q: &PageQuery| vec![q.utm_campaign.clone()]
 );
-paged_list!(
-    list_attributions,
-    "OrderAttribution",
-    r#"AND ($2::text IS NULL OR t."campaignId"::text=$2)"#,
-    |q: &PageQuery| vec![q.campaign_id.clone()]
-);
+/// GET /api/marketing/attributions — page shape with nested
+/// order/campaign (the admin table reads a.order.displayId /
+/// a.campaign.name; a raw row_to_json has neither and crashed it).
+/// OrderAttribution has attributedAt/updatedAt, NO createdAt —
+/// ordering by createdAt 500'd every list (cycle-13).
+pub async fn list_attributions(
+    State(s): State<MarketingState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<PageQuery>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let (page, pp) = page_of(&q)?;
+    let campaign_id = q.campaign_id.clone();
+    let (data, total) = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let rows: Vec<(Value, i64)> = sqlx::query_as(
+                r#"SELECT jsonb_build_object(
+                     'id', a.id::text, 'orderId', a."orderId"::text,
+                     'campaignId', a."campaignId"::text,
+                     'confidence', a.confidence,
+                     'method', a.method::text,
+                     'explanation', a.explanation,
+                     'attributedAt', to_char(a."attributedAt" AT TIME ZONE 'UTC',
+                       'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                     'order', CASE WHEN o.id IS NULL THEN NULL ELSE
+                       jsonb_build_object('id', o.id, 'displayId', o."displayId",
+                         'total', o.total::text,
+                         'createdAt', to_char(o."createdAt" AT TIME ZONE 'UTC',
+                           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) END,
+                     'campaign', CASE WHEN c.id IS NULL THEN NULL ELSE
+                       jsonb_build_object('id', c.id::text, 'name', c.name) END
+                   ) AS j, count(*) OVER () AS total
+                   FROM "OrderAttribution" a
+                   LEFT JOIN "Order" o
+                     ON o.tenant_id=$1::uuid AND o.id=a."orderId"::text
+                   LEFT JOIN "MarketingCampaign" c
+                     ON c.tenant_id=$1::uuid AND c.id=a."campaignId"
+                   WHERE a.tenant_id=$1::uuid
+                     AND ($2::text IS NULL OR a."campaignId"::text=$2)
+                   ORDER BY a."attributedAt" DESC, a.id DESC
+                   LIMIT $3 OFFSET $4"#,
+            )
+            .bind(t)
+            .bind(&campaign_id)
+            .bind(pp)
+            .bind((page - 1) * pp)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let total = rows.first().map(|r| r.1).unwrap_or(0);
+            Ok::<_, ApiError>((rows.into_iter().map(|r| r.0).collect::<Vec<_>>(), total))
+        })
+    })
+    .await?;
+    Ok(paged(data, total, page, pp))
+}
 paged_list!(list_audit, "MarketingAuditLog", "", |_q: &PageQuery| vec![]);
 paged_list!(
     list_funding,

@@ -110,6 +110,15 @@ const NAV_GROUPS: {
 
 let savedNavScrollTop = 0;
 
+/** Deploy stamp (cycle-12: no version anywhere made verify-after-
+ *  deploy ambiguous). Baked at image build from the commit SHA
+ *  (Dockerfile ARG VITE_BUILD_SHA ← CI github.sha); local dev shows
+ *  'dev'. Short form matches the GHCR image tag. */
+const BUILD_STAMP = (() => {
+  const sha = (import.meta.env.VITE_BUILD_SHA as string | undefined)?.trim();
+  return sha ? sha.slice(0, 7) : 'dev';
+})();
+
 function BrandMark() {
   const { platformName, logoUrl } = useBranding();
   if (logoUrl) {
@@ -212,7 +221,7 @@ export function AppShell({
     saveRecentPage(pathname);
   }, [pathname]);
   const { platformName } = useBranding();
-  const { t } = useLanguage();
+  const { lang, setLang, t } = useLanguage();
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() =>
@@ -293,6 +302,9 @@ export function AppShell({
       data-flyout-suppressed={flyoutSuppressed ? 'true' : 'false'}
       onFocus={() => setFlyoutSuppressed(false)}
     >
+      <a className="skip-link" href="#console-main">
+        {lang === 'bn' ? 'কন্টেন্টে যান' : 'Skip to content'}
+      </a>
       <button
         type="button"
         className="sidebar-backdrop"
@@ -436,6 +448,15 @@ export function AppShell({
             >
               <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
             </button>
+            <button
+              type="button"
+              className="search-trigger search-trigger--lang"
+              aria-label={t('Language')}
+              title={t('Language')}
+              onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
+            >
+              {lang === 'bn' ? 'EN' : 'বাংলা'}
+            </button>
             <Link
               to="/help"
 className="search-trigger search-trigger--help"
@@ -451,14 +472,17 @@ className="search-trigger search-trigger--help"
         {secondaryNav ? (
           <div className="shell-body">
             {secondaryNav}
-            <main className="main">{children}</main>
+            <main className="main" id="console-main" tabIndex={-1}>{children}</main>
           </div>
         ) : (
-          <main className="main">{children}</main>
+          <main className="main" id="console-main" tabIndex={-1}>{children}</main>
         )}
         <footer className="shell-footer">
           <span>
             {platformName} · {t('SaaS console')}
+          </span>
+          <span className="shell-footer-version" title={BUILD_STAMP}>
+            {BUILD_STAMP}
           </span>
         </footer>
       </div>

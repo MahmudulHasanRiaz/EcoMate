@@ -15,7 +15,9 @@ const summary: PayslipListSummary = {
 
 describe('PayrollSummaryBar', () => {
   it('renders all seven summary stats with tabular numbers', async () => {
-    const { getByText } = await render(<PayrollSummaryBar summary={summary} />)
+    const { getByText } = await render(
+      <PayrollSummaryBar summary={summary} employeeCount={12} />,
+    )
 
     await expect.element(getByText('Employees')).toBeInTheDocument()
     await expect.element(getByText('12', { exact: true })).toBeInTheDocument()
@@ -31,6 +33,11 @@ describe('PayrollSummaryBar', () => {
     await expect.element(getByText('৳300,000')).toBeInTheDocument()
     await expect.element(getByText('Outstanding')).toBeInTheDocument()
     await expect.element(getByText('৳140,000')).toBeInTheDocument()
+  })
+
+  it('unknown headcount shows —, never the payslip-derived count', async () => {
+    const { getByText } = await render(<PayrollSummaryBar summary={summary} />)
+    await expect.element(getByText('—', { exact: true })).toBeInTheDocument()
   })
 
   it('headcount comes from the employees list, zeros are neutral ৳0', async () => {

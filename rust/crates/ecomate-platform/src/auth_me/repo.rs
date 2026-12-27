@@ -81,34 +81,3 @@ pub async fn update_me(
     .map_err(db_err)?;
     me_by_id(conn, &row_id).await
 }
-
-/// Stamp lastLoginAt for the authenticated operator (login is
-/// central-auth, so nothing else updates this column — profile
-/// showed a months-old date). Throttled: only when null or
-/// older than 5 minutes. Returns the fresh row when stamped.
-pub async fn touch_last_login(
-    conn: &mut PgConnection,
-    id: &str,
-    email: &str,
-) -> Result<Option<Value>, ApiError> {
-    let Some(current) = me_by_id_or_email(conn, id, email).await? else {
-        return Ok(None);
-    };
-    let row_id = current["id"].as_str().unwrap_or(id).to_string();
-    let stamped = sqlx::query(
-        r#"UPDATE "PlatformUser" SET "lastLoginAt" = $2::timestamp
-           WHERE id::text = $1::text
-             AND ("lastLoginAt" IS NULL
-                  OR "lastLoginAt" < $2::timestamp - interval '5 minutes')"#,
-    )
-    .bind(&row_id)
-    .bind(wall_now())
-    .execute(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    if stamped.rows_affected() > 0 {
-        me_by_id(conn, &row_id).await
-    } else {
-        Ok(Some(current))
-    }
-}

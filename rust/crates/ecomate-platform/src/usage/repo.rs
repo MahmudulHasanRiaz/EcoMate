@@ -46,8 +46,7 @@ async fn read_with<T, F>(
     f: F,
 ) -> Result<T, ApiError>
 where
-    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
-    T: Send,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
 {
     match identity {
         UsageIdentity::Operator(op) => state.read(op, purpose, f).await,
@@ -62,8 +61,7 @@ async fn write_with<T, F>(
     f: F,
 ) -> Result<T, ApiError>
 where
-    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError> + Send,
-    T: Send,
+    F: for<'c> FnOnce(&'c mut PgConnection) -> TxFuture<'c, T, ApiError>,
 {
     match identity {
         UsageIdentity::Operator(op) => state.write(op, purpose, f).await,

@@ -15,14 +15,6 @@ use crate::state::PlatformState;
 
 pub use repo::spawn_usage_refresh;
 
-/// Operator-triggered full usage refresh (billing jobs leg).
-pub(crate) async fn refresh_all(
-    state: &PlatformState,
-    op: &crate::operator::OperatorContext,
-) -> Result<serde_json::Value, crate::error::ApiError> {
-    repo::refresh_all(state, &repo::UsageIdentity::Operator(op.clone())).await
-}
-
 /// usage router (6 routes).
 pub fn router(state: PlatformState) -> Router {
     Router::new()

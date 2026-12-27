@@ -82,7 +82,7 @@ export function Referrals() {
         {meta && meta.totalPages > 1 && (
           <div className='flex items-center justify-center gap-2'>
             <Button variant='outline' size='sm' disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
-            <span className='text-sm text-muted-foreground'>Page {meta.page} of {meta.totalPages}</span>
+            <span className='text-sm text-muted-foreground'>{`Page ${meta.page} of ${meta.totalPages}`}</span>
             <Button variant='outline' size='sm' disabled={page >= meta.totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
           </div>
         )}
@@ -92,7 +92,7 @@ export function Referrals() {
 }
 
 function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string, unknown>; expanded: boolean; onToggle: () => void }) {
-  const ref = referral as { id: string; code: string; totalReferrals: number; totalReward: string; isActive: boolean; referrer: { id: string; firstName: string; lastName: string; email: string; phoneNumber: string }; _count: { leads: number } }
+  const ref = referral as { id: string; code: string; totalReferrals: number; totalReward: string; isActive: boolean; referrer: { id: string; firstName: string; lastName: string; email: string; phoneNumber: string } | null; _count: { leads: number } }
 
   const queryClient = useQueryClient()
   const toggleActive = useMutation({
@@ -123,8 +123,12 @@ function ExpandedRow({ referral, expanded, onToggle }: { referral: Record<string
     <>
       <TableRow className='cursor-pointer' onClick={onToggle}>
         <TableCell>{expanded ? <ChevronDown className='h-4 w-4' /> : <ChevronRight className='h-4 w-4' />}</TableCell>
-        <TableCell className='font-medium'>{ref.referrer.firstName} {ref.referrer.lastName}</TableCell>
-        <TableCell>{ref.referrer.email}</TableCell>
+        <TableCell className='font-medium'>
+          {ref.referrer
+            ? `${ref.referrer.firstName ?? ''} ${ref.referrer.lastName ?? ''}`.trim() || '—'
+            : '—'}
+        </TableCell>
+        <TableCell>{ref.referrer?.email ?? '—'}</TableCell>
         <TableCell className='font-mono font-medium'>{ref.code}</TableCell>
         <TableCell>{ref.totalReferrals}</TableCell>
         <TableCell>৳{ref.totalReward}</TableCell>
@@ -266,7 +270,6 @@ function ReferralSettingsCard() {
       <div className='flex items-center justify-between gap-3'>
         <div>
           <p className='text-sm font-medium'>Referral program</p>
-          <p className='text-xs text-muted-foreground'>Customers share a link from their account page. Rewards are single-use coupons issued on a qualifying order. Set an amount to 0 for no reward.</p>
         </div>
         <Switch checked={form.enabled} onCheckedChange={(v) => setForm({ ...form, enabled: v })} aria-label='Referral program enabled' />
       </div>
@@ -289,6 +292,13 @@ function ReferralSettingsCard() {
         </Select>
         <p className='text-xs text-muted-foreground'>Delivered is safer for cash on delivery: a placed order can still be refused or returned unpaid.</p>
       </div>
+      {form.enabled &&
+        takaToPoisha(form.reward, MAX_REWARD_BDT) === 0 &&
+        takaToPoisha(form.friendReward, MAX_REWARD_BDT) === 0 && (
+          <p className='text-xs text-amber-600 dark:text-amber-400' role='alert'>
+            The program is on but both rewards are ৳0 — referrals will earn nothing.
+          </p>
+        )}
       <Button size='sm' disabled={save.isPending || !isDirty} onClick={handleSave}>Save settings</Button>
     </CardContent></Card>
   )

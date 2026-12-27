@@ -150,7 +150,6 @@ function PurchaseForm({
           placeholder='e.g. INV-2024-001'
           className='h-9'
         />
-        <p className='text-xs text-muted-foreground'>System PO number (PO-YYMMDD-XXXX) auto-generated on save.</p>
         </div>
 
       <div className='space-y-1.5'>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { formatMoney } from '@/lib/format'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Dialog,
@@ -34,9 +35,7 @@ import type { InvoicePreview, UploadResult } from './api'
 export const SUPPORTED_COURIERS = ['pathao', 'steadfast', 'redx', 'carrybee'] as const
 
 const money = (v: number | null | undefined) =>
-  v === null || v === undefined
-    ? '—'
-    : `৳${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  v === null || v === undefined ? '—' : formatMoney(v, 2)
 
 /**
  * Import wizard: Upload → Analyze → Preview → Decision.

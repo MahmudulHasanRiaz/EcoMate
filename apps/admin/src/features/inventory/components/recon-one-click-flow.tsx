@@ -18,12 +18,14 @@ export function ReconPreviewCard({
   confirmed,
   onConfirmedChange,
   onConfirm,
+  onCancel,
   isPending,
 }: {
   preview: ReconPreview
   confirmed: boolean
   onConfirmedChange: (v: boolean) => void
   onConfirm: () => void
+  onCancel?: () => void
   isPending: boolean
 }) {
   return (
@@ -68,6 +70,11 @@ export function ReconPreviewCard({
           )}
           Fix
         </Button>
+        {onCancel && (
+          <Button variant='outline' disabled={isPending} onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
       </CardContent>
     </Card>
   )
@@ -164,8 +171,9 @@ export function ReconFixAllResultCard({
         <p>
           {idempotency.ok
             ? 'Re-check: all good — the fixed rows have no more problems.'
-            : `Re-check: ${remainingTotal} still left — do not fix again. Contact support with the backup ID below to restore from the backup.`}
+            : `Re-check: ${remainingTotal} still left — see the skipped rows above.`}
         </p>
+        {result.backupId ? (
         <div className='space-y-1 rounded-[4px] border p-3'>
           <p className='text-xs font-medium text-muted-foreground'>
             Backup (created automatically)
@@ -181,6 +189,7 @@ export function ReconFixAllResultCard({
                 The backup ID above is what support needs to restore. */}
           </div>
         </div>
+        ) : null}
         {isRefreshingReport && <p className='text-muted-foreground'>Running a new check…</p>}
         <Button variant='outline' onClick={onRestart}>
           Check again

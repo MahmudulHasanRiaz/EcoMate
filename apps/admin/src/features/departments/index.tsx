@@ -186,7 +186,7 @@ export default function DepartmentsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!deleteTarget} onOpenChange={o => { if (!o) setDeleteTarget(null) }}>
+      <Dialog open={!!deleteTarget} onOpenChange={o => { if (!o && !deleteDepartment.isPending) setDeleteTarget(null) }}>
         <DialogContent className='sm:max-w-[400px]'>
           <DialogHeader>
             <DialogTitle>Delete Department</DialogTitle>
@@ -195,8 +195,8 @@ export default function DepartmentsPage() {
             Are you sure you want to delete <strong>{deleteTarget?.name}</strong>? This action cannot be undone.
           </p>
           <DialogFooter>
-            <Button variant='outline' onClick={() => setDeleteTarget(null)}>Cancel</Button>
-            <Button variant='destructive' onClick={() => deleteTarget && deleteDepartment.mutate(deleteTarget.id)} disabled={deleteDepartment.isPending}>
+            <Button variant='outline' onClick={() => setDeleteTarget(null)} disabled={deleteDepartment.isPending}>Cancel</Button>
+            <Button variant='destructive' onClick={() => deleteTarget && !deleteDepartment.isPending && deleteDepartment.mutate(deleteTarget.id, { onSuccess: () => setDeleteTarget(null) })} disabled={deleteDepartment.isPending}>
               Delete
             </Button>
           </DialogFooter>

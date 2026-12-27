@@ -249,6 +249,7 @@ export function InboxChannelsSection({
       <div className="card-head">
         <div>
           <h2>Inbox channels</h2>
+          <p>One shared app per provider — tenants just approve.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">Messenger</SxChip>

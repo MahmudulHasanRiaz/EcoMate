@@ -5,7 +5,6 @@ use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
 use ecomate_core::user_activity::{activity_lookup, merge_activity};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::dto::{OperatorListQuery, role_matrix};
 use super::repo;
@@ -119,14 +118,15 @@ pub async fn detail_operator(
     Path(id): Path<String>,
 ) -> HandlerResult {
     let op = require_superadmin(&ctx)?;
-    let id = id.parse::<Uuid>().map_err(|_| {
-        ApiError(HttpError::bad_request(
-            "Validation failed (uuid is expected)",
-        ))
-    })?;
+    // Central ids are 32-char alphanumeric, not uuids — never
+    // UUID-gate this lookup (see OperatorContext note).
+    if id.trim().is_empty() || id.len() > 200 {
+        return Err(ApiError(HttpError::bad_request("Invalid user id")));
+    }
+    let detail_id = id.clone();
     let mut user = state
         .read(&op, "users.detail", |conn| {
-            Box::pin(async move { repo::detail_operator(conn, id).await })
+            Box::pin(async move { repo::detail_operator(conn, &detail_id).await })
         })
         .await?
         .ok_or_else(|| ApiError::not_found("User"))?;

@@ -105,8 +105,8 @@ pub async fn overview(
     entitled_channels: &[String],
 ) -> RepoResult<Value> {
     let by_status: Vec<(String, i64)> = sqlx::query_as(
-        r#"SELECT status, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
+        r#"SELECT status::text, count(*)::bigint FROM "InboxConversation"
+           WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
            GROUP BY status ORDER BY status"#,
     )
     .bind(tenant_id)
@@ -115,8 +115,8 @@ pub async fn overview(
     .await
     .map_err(db_err)?;
     let by_channel: Vec<(String, i64)> = sqlx::query_as(
-        r#"SELECT channel, count(*)::bigint FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
+        r#"SELECT channel::text, count(*)::bigint FROM "InboxConversation"
+           WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
            GROUP BY channel ORDER BY channel"#,
     )
     .bind(tenant_id)
@@ -127,7 +127,7 @@ pub async fn overview(
     let by_connection: Vec<(Option<String>, i64, Option<i64>)> = sqlx::query_as(
         r#"SELECT "connectionId", count(*)::bigint, sum("unreadCount")::bigint
            FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND channel = ANY($2::text[])
+           WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
            GROUP BY "connectionId" ORDER BY "connectionId" ASC NULLS LAST"#,
     )
     .bind(tenant_id)
@@ -137,13 +137,13 @@ pub async fn overview(
     .map_err(db_err)?;
     let counts: (Option<i64>, i64, i64, i64, i64) = sqlx::query_as(
         r#"SELECT sum("unreadCount")::bigint,
-             count(*) FILTER (WHERE status IN ('OPEN','PENDING') AND "unreadCount" > 0)::bigint,
-             count(*) FILTER (WHERE status IN ('OPEN','PENDING') AND "assignedToUserId" IS NULL)::bigint,
+             count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "unreadCount" > 0)::bigint,
+             count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "assignedToUserId" IS NULL)::bigint,
              count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
              count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
-                                AND status IN ('OPEN','PENDING'))::bigint
+                                AND status::text IN ('OPEN','PENDING'))::bigint
            FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND channel = ANY($3::text[])"#,
+           WHERE tenant_id = $1::uuid AND channel::text = ANY($3::text[])"#,
     )
     .bind(tenant_id)
     .bind(current_user_id)

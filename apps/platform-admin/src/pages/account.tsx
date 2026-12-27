@@ -7,9 +7,9 @@ import { errorMessage, readJson } from '../lib/api';
 import type { BaClientError } from '../lib/ba-auth-errors';
 import { baErrorMessage } from '../lib/ba-auth-errors';
 import { authClient } from '../lib/better-auth-client';
+import { formatDateTime } from '../lib/format';
 import {
   deriveMfaSetupState,
-  profileMfaState,
   extractTotpSecret,
   groupSecret,
   type MfaPolicy,
@@ -54,7 +54,6 @@ export function AccountPage() {
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
 
-  const [nameDraft, setNameDraft] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -71,7 +70,6 @@ export function AccountPage() {
         readJson<PlatformUser>(r),
       );
       setProfile(next);
-      setNameDraft(next.name);
       // /auth/me is the status source — the shim derives
       // mfaEnabled from BA twoFactorEnabled.
       const derived = deriveMfaSetupState(next);
@@ -104,24 +102,6 @@ export function AccountPage() {
     const target = document.getElementById(hash);
     if (target) target.scrollIntoView({ block: 'start' });
   }, [location.hash, profile, mfaStatus]);
-
-  async function saveName() {
-    const name = nameDraft.trim();
-    if (!name || !profile || name === profile.name) return;
-    setBusy('name');
-    setError(null);
-    setNotice(null);
-    try {
-      const { error } = await authClient.updateUser({ name });
-      throwBaError(error, 'Could not save your name.');
-      await load();
-      setNotice('Name updated.');
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
 
   async function changePassword(event: React.FormEvent) {
     event.preventDefault();
@@ -295,6 +275,7 @@ export function AccountPage() {
   return (
     <div>
       <PageHeader
+        eyebrow="Platform"
         title="My account"
         description="Your operator profile and password."
       />
@@ -310,25 +291,7 @@ export function AccountPage() {
             <dt>Email</dt>
             <dd>{user.email}</dd>
             <dt>Name</dt>
-            <dd>
-              <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  aria-label="Name"
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  disabled={busy === 'name'}
-                  style={{ minWidth: 180 }}
-                />
-                <button
-                  type="button"
-                  className="button button--sm"
-                  disabled={busy === 'name' || !nameDraft.trim() || nameDraft.trim() === user.name}
-                  onClick={() => void saveName()}
-                >
-                  {busy === 'name' ? 'Saving…' : 'Save'}
-                </button>
-              </span>
-            </dd>
+            <dd>{user.name}</dd>
             <dt>Role</dt>
             <dd>{roleLabel(user.role)}</dd>
             {user.status ? (
@@ -339,22 +302,17 @@ export function AccountPage() {
                 </dd>
               </>
             ) : null}
+            <dt>Last login</dt>
+            <dd>{formatDateTime(user.lastLoginAt)}</dd>
           </dl>
         </section>
       ) : null}
 
       {!(mfaStatus && !mfaStatus.enabled && mfaStatus.policy === 'disabled') ? (
-      <section className="card" id="two-factor">
+      <section className="card">
         <h2>Two-factor authentication</h2>
         {mfaStatus ? (
           <>
-            {profile ? (
-              <p>
-                <span className={`badge badge--${profileMfaState(profile).tone}`}>
-                  {profileMfaState(profile).badge}
-                </span>
-              </p>
-            ) : null}
             <p className="muted-note">
               {mfaStatus.enabled
                 ? 'Enabled.'
@@ -385,6 +343,10 @@ export function AccountPage() {
             ) : null}
             {!mfaStatus.enabled && mfaSetup ? (
               <>
+                <p className="muted-note">
+                  Scan the code with your authenticator app, or add the key
+                  manually, then enter a code to confirm:
+                </p>
                 <QrCode
                   value={mfaSetup.otpauthUrl}
                   label="Scan this QR code with your authenticator app"
@@ -461,7 +423,13 @@ export function AccountPage() {
                     </button>
                   </div>
                 </form>
-                {mfaStatus.required ? null : (
+                {mfaStatus.required ? (
+                  <p className="muted-note">
+                    Two-factor authentication is required for your role and
+                    cannot be turned off. If you lose your device, a
+                    superadmin can reset it from the users list.
+                  </p>
+                ) : (
                   <div className="form-actions">
                     <button
                       type="button"
@@ -478,6 +446,11 @@ export function AccountPage() {
         ) : null}
         {mfaRecoveryCodes.length > 0 ? (
           <>
+            <p className="muted-note">
+              Save these recovery codes somewhere safe — each one signs you in
+              once if you lose your authenticator. They are shown only this
+              once.
+            </p>
             <ul className="recovery-codes">
               {mfaRecoveryCodes.map((rc) => (
                 <li key={rc}>{rc}</li>
@@ -520,6 +493,10 @@ export function AccountPage() {
         title="Disable two-factor authentication?"
         onClose={() => setDisableOpen(false)}
       >
+        <p className="muted-note">
+          Your account will no longer require a code at sign-in. Enter
+          your password and a code to confirm.
+        </p>
         <form className="inline-form" onSubmit={disableMfa}>
                       <label>
               Your password
@@ -570,6 +547,10 @@ export function AccountPage() {
 
       <section className="card" id="password">
         <h2>Change password</h2>
+        <p className="muted-note">
+          At least 12 characters. Changing your password signs out all other
+          sessions.
+        </p>
         <form className="inline-form" onSubmit={changePassword}>
           <label>
             Current password

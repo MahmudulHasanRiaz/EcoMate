@@ -55,22 +55,7 @@ pub fn router(state: PlatformState) -> Router {
             "/api/billing/invoices",
             get(handlers::list_invoices).post(handlers_wave18::create_invoice),
         )
-        .route(
-            "/api/billing/invoices/{id}",
-            get(handlers::invoice_detail).delete(handlers_wave18::delete_invoice),
-        )
-        .route(
-            "/api/billing/invoices/{id}/record-payment",
-            post(handlers_wave18::record_payment),
-        )
-        .route(
-            "/api/billing/invoices/{id}/payments",
-            post(handlers_wave18::record_payment),
-        )
-        .route(
-            "/api/billing/invoices/{id}/void",
-            post(handlers_wave18::void_invoice),
-        )
+        .route("/api/billing/invoices/{id}", get(handlers::invoice_detail))
         .route(
             "/api/billing/invoices/{id}/breakdown",
             get(handlers::invoice_breakdown),

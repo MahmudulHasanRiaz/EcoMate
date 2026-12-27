@@ -83,9 +83,13 @@ pub async fn stock_overview(
                 r#"SELECT {OVERVIEW_ROW} AS j, count(*) OVER() AS total
                    FROM "Product" p
                    LEFT JOIN "Category" c ON c.id=p."categoryId" AND c.tenant_id=$1::uuid
-                   WHERE p.tenant_id=$1::uuid AND p."isActive"=true
+                   WHERE p.tenant_id=$1::uuid
+                     AND ($3::text IS NOT NULL OR p."isActive"=true)
                      AND ($2::text IS NULL OR p."availabilityMode"::text=$2)
-                     AND ($3::text IS NULL OR p.id=$3)
+                     AND ($3::text IS NULL OR p.id=$3
+                          OR EXISTS (SELECT 1 FROM "ProductVariant" vv
+                                     WHERE vv.tenant_id=$1::uuid
+                                       AND vv.id=$3 AND vv."productId"=p.id))
                      AND ($4::text IS NULL OR p.name ILIKE $4 ESCAPE '\' OR p.sku ILIKE $4 ESCAPE '\')
                      AND ($5::text IS NULL OR p."categoryId"=$5)
                      AND ($6::text IS NULL OR p.type=$6)

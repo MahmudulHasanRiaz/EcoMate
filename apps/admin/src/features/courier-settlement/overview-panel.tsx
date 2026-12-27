@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { formatMoney } from '@/lib/format'
 import { Package, TrendingUp } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -7,8 +8,8 @@ import { cn } from '@/lib/utils'
 import { useOverview } from './hooks'
 import { InvoiceStateBadge } from './state-badge'
 
-const bdt = (v: number) =>
-  `৳${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+// formatMoney collapses -0/tiny negatives: never ৳-0.00.
+const bdt = (v: number) => formatMoney(v, 2)
 
 type Period = 'today' | 'month' | 'lastMonth' | '90d' | 'all'
 
@@ -84,7 +85,7 @@ export function OverviewPanel() {
   }
   if (isError || !data) {
     return (
-      <div className="rounded-lg border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
+      <div className="rounded-[4px] border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
         Failed to load the courier settlement overview. The figures below would be incomplete, so
         nothing is shown.
       </div>
@@ -111,16 +112,13 @@ export function OverviewPanel() {
     <div className="space-y-4">
       {/* ── Period selector ── */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          Flow figures follow the selected period; position figures are current.
-        </p>
-        <div className="inline-flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-border/50 bg-muted p-1 sm:flex-nowrap sm:gap-0">
+        <div className="inline-flex min-h-9 flex-wrap items-center gap-1 rounded-[4px] border border-border/50 bg-muted p-1 sm:flex-nowrap sm:gap-0">
           {PERIODS.map((p) => (
             <button
               key={p.value}
               type="button"
               onClick={() => setPeriod(p.value)}
-              className={`rounded-lg px-2.5 py-1.5 min-h-8 text-[11px] font-medium transition-all duration-200 cursor-pointer ${
+              className={`rounded-[4px] px-2.5 py-1.5 min-h-8 text-[11px] font-medium transition-all duration-200 cursor-pointer ${
                 period === p.value
                   ? 'bg-background text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
@@ -150,7 +148,7 @@ export function OverviewPanel() {
           <Kpi title="Courier cost" value={kpis.courierCost} sub="finalized effective charges" tone="bad" />
           <Kpi title="Shipping margin" value={kpis.shippingMargin} />
         </div>
-        <Card className="chart-card rounded-lg">
+        <Card className="chart-card rounded-[4px]">
           <CardHeader className="pb-2">
             <div className="flex items-center gap-2.5">
               <span className="chart-card-header-icon bg-success-soft text-success border border-success/25">
@@ -162,7 +160,7 @@ export function OverviewPanel() {
           <CardContent>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
               {steps.map((s) => (
-                <div key={s.label} className="rounded-lg border border-border/50 bg-muted/20 p-2 text-center transition-colors duration-200">
+                <div key={s.label} className="rounded-[4px] border border-border/50 bg-muted/20 p-2 text-center transition-colors duration-200">
                   <div className="text-xs text-muted-foreground">{s.label}</div>
                   <div className="mt-1 text-sm font-semibold tabular-nums">
                     {s.value < 0 ? `−${bdt(Math.abs(s.value))}` : bdt(s.value)}
@@ -170,9 +168,6 @@ export function OverviewPanel() {
                 </div>
               ))}
             </div>
-            <p className="mt-3 text-xs text-muted-foreground">
-              Cash derives from net (the remittance), not gross collected.
-            </p>
           </CardContent>
         </Card>
       </section>
@@ -218,7 +213,7 @@ export function OverviewPanel() {
             </Card>
           </div>
 
-          <Card className="chart-card rounded-lg">
+          <Card className="chart-card rounded-[4px]">
             <CardHeader className="pb-2">
               <div className="flex items-center gap-2.5">
                 <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">
@@ -235,7 +230,7 @@ export function OverviewPanel() {
                   {Object.entries(invoicesByState).map(([state, count]) => (
                     <div
                       key={state}
-                      className="flex items-center gap-2 rounded-md border px-2.5 py-1.5"
+                      className="flex items-center gap-2 rounded-[4px] border px-2.5 py-1.5"
                     >
                       <InvoiceStateBadge state={state} />
                       <span className="text-sm font-semibold tabular-nums">{count}</span>
@@ -251,7 +246,7 @@ export function OverviewPanel() {
       {/* ── Stock-vs-flow check: basis-aware ── */}
       {scoped ? (
         <div
-          className="rounded-lg border border-border/50 bg-muted/40 p-3 text-sm text-muted-foreground"
+          className="rounded-[4px] border border-border/50 bg-muted/40 p-3 text-sm text-muted-foreground"
           role="status"
         >
           Stock-vs-flow check runs on an <span className="font-medium">All time</span> basis — this
@@ -262,7 +257,7 @@ export function OverviewPanel() {
         </div>
       ) : (
         <div
-          className={`rounded-lg border p-3 text-sm ${
+          className={`rounded-[4px] border p-3 text-sm ${
             invariant.equal
               ? 'border-success/30 bg-success-soft text-success'
               : 'border-danger/30 bg-danger-soft text-danger'

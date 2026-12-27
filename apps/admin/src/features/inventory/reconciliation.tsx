@@ -36,7 +36,12 @@ import {
   ReconFixAllResultCard,
   ReconPreviewCard,
 } from './components/recon-one-click-flow'
-import { buildReconPreview } from './components/recon-helpers'
+import {
+  buildReconPreview,
+  normalizeFixAllResult,
+  normalizeQ8Preview,
+  normalizeReconReport,
+} from './components/recon-helpers'
 
 export { isApplicableReconRow } from './components/recon-helpers'
 
@@ -97,6 +102,10 @@ export interface ReconRow {
   strandedManagedQty?: number
   /** R7 only: the physical quantity on the suspected mirror row. */
   physicalQty?: number
+  /** Rust lot-alignment rows: physical vs costing-lot quantity. */
+  difference?: number
+  lotQty?: number
+  reservedExcess?: number
 }
 
 export interface ReconCheck {
@@ -225,10 +234,14 @@ export function Reconciliation() {
 
   const reportMut = useMutation({
     mutationFn: () =>
-      apiClient.post('/inventory/reconcile', {}, { timeout: 120_000 }).then((r) => r.data as ReconReport),
+      apiClient
+        .post('/inventory/reconcile', {}, { timeout: 120_000 })
+        .then((r) => normalizeReconReport(r.data)),
+    // No success toast here: the one-click flow still has the Q8
+    // preview leg — a success toast followed by its failure read as
+    // contradictory (cycle-13). The flow toasts once preview is ready.
     onSuccess: (data) => {
       setReport(data)
-      toast.success('Reconciliation report loaded — nothing was written.')
     },
     onError: (err: any) =>
       toast.error(err?.response?.data?.message || 'Failed to load the reconciliation report.'),
@@ -240,7 +253,7 @@ export function Reconciliation() {
     mutationFn: () =>
       apiClient
         .post('/inventory/reconciliation/q8-settle', { dryRun: true }, { timeout: 120_000 })
-        .then((r) => r.data as Q8SettleResult),
+        .then((r) => normalizeQ8Preview(r.data)),
     onError: (err: any) =>
       toast.error(err?.response?.data?.message || 'Q8 preview failed.'),
   })
@@ -257,7 +270,7 @@ export function Reconciliation() {
           { confirmed: true },
           { timeout: 300_000 },
         )
-        .then((r) => r.data as ReconFixAllResult),
+        .then((r) => normalizeFixAllResult(r.data)),
     onSuccess: (data) => {
       setFixAllResult(data)
       setFixAllError(null)
@@ -298,6 +311,7 @@ export function Reconciliation() {
       }
     }
     setFlowStep('preview')
+    toast.success('Preview ready — nothing was written yet.')
   }
 
   const preview = useMemo(
@@ -359,6 +373,7 @@ export function Reconciliation() {
                   setFlowStep('executing')
                   fixAllMut.mutate()
                 }}
+                onCancel={resetFlow}
               />
             )}
 

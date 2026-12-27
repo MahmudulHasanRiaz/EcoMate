@@ -222,10 +222,14 @@ pub async fn trial_balance(
     let rows = report(&state, &ctx, q.period_id, "trial").await?;
     let just: Vec<_> = rows.iter().map(|(_, r)| r.clone()).collect();
     let (td, tc) = trial_balance_totals(&just);
+    // Flat account_id/code/name: nesting them under "account" left the
+    // trial-balance code/name cells blank (FE reads the flat contract).
     let accounts: Vec<Value> = rows
         .iter()
         .map(|(a, r)| {
             json!({ "account": a, "type": r.account_type.as_str(),
+                    "account_id": a.get("id"), "account_code": a.get("code"),
+                    "account_name": a.get("name"),
                     "total_debit": r.total_debit.to_string(),
                     "total_credit": r.total_credit.to_string() })
         })
@@ -246,7 +250,12 @@ pub async fn profit_and_loss(
     let shape = |want: &str| -> Vec<Value> {
         rows.iter()
             .filter(|(_, r)| r.account_type.as_str() == want)
-            .map(|(a, r)| json!({ "account": a, "type": want, "balance": r.balance().to_string() }))
+            .map(|(a, r)| {
+                json!({ "account": a, "type": want,
+                    "account_id": a.get("id"), "account_code": a.get("code"),
+                    "account_name": a.get("name"),
+                    "balance": r.balance().to_string() })
+            })
             .collect()
     };
     Ok(Json(json!({
@@ -268,7 +277,12 @@ pub async fn balance_sheet(
     let shape = |want: &str| -> Vec<Value> {
         rows.iter()
             .filter(|(_, r)| r.account_type.as_str() == want)
-            .map(|(a, r)| json!({ "account": a, "type": want, "balance": r.balance().to_string() }))
+            .map(|(a, r)| {
+                json!({ "account": a, "type": want,
+                    "account_id": a.get("id"), "account_code": a.get("code"),
+                    "account_name": a.get("name"),
+                    "balance": r.balance().to_string() })
+            })
             .collect()
     };
     Ok(Json(json!({

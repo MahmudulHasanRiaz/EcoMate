@@ -9,13 +9,17 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
 pub(super) const COLS: &str = r#"jsonb_build_object('tenantId',d.tenant_id,'id',d.id,'orderId',d."orderId",'courier',d.courier::text,'courierInvoiceRef',d."courierInvoiceRef",'consignmentId',d."consignmentId",'trackingCode',d."trackingCode",'trackingUrl',d."trackingUrl",'status',d.status::text,'courierStatus',d."courierStatus",'courierStatusAt',d."courierStatusAt",'courierAmount',d."courierAmount"::text,'courierCancelRef',d."courierCancelRef",'courierCancelAt',d."courierCancelAt",'courierCancelResponse',d."courierCancelResponse",'courierCancelMode',d."courierCancelMode"::text,'panelCancelConfirmedAt',d."panelCancelConfirmedAt",'panelCancelConfirmedBy',d."panelCancelConfirmedBy",'panelCancelPending',(d."courierCancelMode"::text='MANUAL' AND d."panelCancelConfirmedAt" IS NULL),'credentialSetId',d."credentialSetId",'courierStoreShopId',d."courierStoreShopId",'lastSyncedAt',d."lastSyncedAt",'handedOverAt',d."handedOverAt",'pickedUpAt',d."pickedUpAt",'deliveredAt',d."deliveredAt",'productMapping',d."productMapping",'notes',d.notes,'flaggedAt',d."flaggedAt",'createdAt',d."createdAt",'updatedAt',d."updatedAt",
  'order',CASE WHEN o.id IS NULL THEN NULL ELSE jsonb_build_object('id',o.id,'displayId',o."displayId",'total',o.total::text,'guestName',o."guestName",'guestPhone',o."guestPhone",'courierStatus',o."courierStatus") END)"#;
 pub(super) const JOINS: &str = r#"LEFT JOIN "Order" o ON o.id=d."orderId" AND o.tenant_id=$1 LEFT JOIN "CustomerProfile" cp ON cp.id=o."customerId" AND cp.tenant_id=$1"#;
-/// Shared WHERE with binds $2..$7 (NULL = no predicate); facet drops courier/status.
+/// Shared WHERE with binds $2..$8 (NULL = no predicate); facet drops courier/status.
+/// Every bind is pinned `::text` at its NULL check: the Rust binds are
+/// Option<String>, and an unpinned `$7::timestamptz` made Postgres infer a
+/// timestamptz parameter for a text bind — list AND metrics (the two
+/// consumers of this WHERE) 500'd while other dispatch reads worked.
 pub(super) const WHERE: &str = r#"d.tenant_id=$1
- AND (CASE WHEN $2 THEN d."orderId" IS NULL WHEN $3::text IS NOT NULL THEN d."orderId"=$3 ELSE TRUE END)
+ AND (CASE WHEN $2 THEN d."orderId" IS NULL WHEN $3::text IS NOT NULL THEN d."orderId"=$3::text ELSE TRUE END)
  AND ($4::text IS NULL OR d.courier::text=$4) AND ($5::text IS NULL OR d.status::text=$5)
  AND ($6::text IS NULL OR d."consignmentId" ILIKE $6 ESCAPE '\' OR d."trackingCode" ILIKE $6 ESCAPE '\' OR o."displayId" ILIKE $6 ESCAPE '\' OR o."guestPhone" ILIKE $6 ESCAPE '\' OR cp.phone ILIKE $6 ESCAPE '\')
- AND ($7::timestamptz IS NULL OR d."createdAt">=($7 AT TIME ZONE 'UTC'))
- AND ($8::timestamptz IS NULL OR d."createdAt"<=($8 AT TIME ZONE 'UTC'))"#;
+ AND ($7::text IS NULL OR d."createdAt">=($7::timestamptz AT TIME ZONE 'UTC'))
+ AND ($8::text IS NULL OR d."createdAt"<=($8::timestamptz AT TIME ZONE 'UTC'))"#;
 pub(super) type Binds = (
     bool,
     Option<String>,
@@ -63,7 +67,7 @@ pub(super) fn valid_filter_date(v: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_filter_date;
+    use super::{WHERE, valid_filter_date};
     #[test]
     fn filter_dates() {
         assert!(valid_filter_date("2026-12-26"));
@@ -71,5 +75,13 @@ mod tests {
         assert!(!valid_filter_date("26/12/2026"));
         assert!(!valid_filter_date(""));
         assert!(!valid_filter_date("2026-1-1"));
+    }
+    #[test]
+    fn where_binds_are_text_pinned() {
+        // Regression (tenant cycle-12): list+metrics 500 root.
+        assert!(WHERE.contains("$7::text IS NULL"));
+        assert!(WHERE.contains("$8::text IS NULL"));
+        assert!(!WHERE.contains("$7::timestamptz IS NULL"));
+        assert!(!WHERE.contains("$8::timestamptz IS NULL"));
     }
 }

@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { orderStatusApi } from './api'
+import { orderStatusApi, visibleStatuses } from './api'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
@@ -24,11 +24,7 @@ export function OrderStatusSettings() {
 
   if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size="lg" /></div>
 
-  // Shadow/synthetic statuses are internal test rows — never in the live list.
-  const isSynthetic = (s: { id: string; name: string }) =>
-    /shadow|synthetic|synth/i.test(`${s.id} ${s.name}`)
-  const sorted = (statuses || [])
-    .filter((s) => !isSynthetic(s))
+  const sorted = visibleStatuses(statuses)
     .sort((a, b) => a.sortOrder - b.sortOrder)
 
   return (

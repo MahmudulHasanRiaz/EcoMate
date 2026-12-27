@@ -82,7 +82,7 @@ pub async fn list(
   let status:Vec<(String,i64)>=q!(conn,fs.as_str(),t,repo::binds(&q,true));
   let fc=format!(r#"SELECT d.courier::text,count(*)::bigint FROM "Dispatch" d {} WHERE {} GROUP BY d.courier"#,repo::JOINS,repo::WHERE);
   let courier:Vec<(String,i64)>=q!(conn,fc.as_str(),t,repo::binds(&q,true));
-  Ok::<_,ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),"meta":{"total":total,"page":pg,"perPage":per,"totalPages":(total+per-1)/per},"facets":{"status":repo::facet_obj(status),"courier":repo::facet_obj(courier)}}))
+  Ok::<_,ApiError>(json!({"data":rows.into_iter().map(|r|r.0).collect::<Vec<_>>(),"meta":{"total":total,"page":pg,"perPage":per,"totalPages":((total+per-1)/per).max(1)},"facets":{"status":repo::facet_obj(status),"courier":repo::facet_obj(courier)}}))
  })).await?;
     Ok(Json(out))
 }

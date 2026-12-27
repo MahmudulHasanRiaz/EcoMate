@@ -271,7 +271,6 @@ export function AvailabilityRules() {
             <div className='flex items-center justify-between'>
               <div>
                 <Label>Inherit from parent</Label>
-                <p className='text-xs text-muted-foreground'>On: this row defers to the nearest parent rule.</p>
               </div>
               <Switch
                 checked={editor?.inheritFromParent ?? false}

@@ -485,9 +485,7 @@ export function ComboForm({ open, onOpenChange, currentRow, mode }: Props) {
                             </div>
                           </div>
 
-                          {item.flexibleMode ? (
-                            <p className='text-xs text-muted-foreground'>All available variants will be unlocked for the customer.</p>
-                          ) : (
+                          {item.flexibleMode ? null : (
                             <div className='flex flex-wrap gap-2'>
                               {attrs.map((attr, ai) => (
                                 <select

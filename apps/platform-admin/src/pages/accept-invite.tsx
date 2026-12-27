@@ -90,6 +90,10 @@ export function AcceptInvitePage() {
           <div className="card login-card">
             <p className="eyebrow">Platform invite</p>
             <h2>Invite accepted</h2>
+            <p className="muted-note">
+              Your account is active. You can now sign in to the platform
+              console.
+            </p>
             <Link to="/login" className="button button--primary">
               Go to sign in
             </Link>
@@ -98,6 +102,10 @@ export function AcceptInvitePage() {
           <form className="card login-card" onSubmit={submit}>
             <p className="eyebrow">Platform invite</p>
             <h2>Set your password</h2>
+            <p className="muted-note">
+              At least 12 characters. Your name is optional — it defaults
+              to the name on the invite.
+            </p>
             {!token ? (
               <div className="notice notice--error" role="alert">
                 This link has no invite token. Open the link from your invite

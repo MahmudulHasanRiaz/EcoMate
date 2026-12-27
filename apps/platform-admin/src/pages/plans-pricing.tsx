@@ -410,11 +410,15 @@ export function MarginPreview({
   }, [api]);
 
   if (unavailable || !config || !card) {
-    return null;
+    return (
+      <p className="muted-note">
+        Margin preview unavailable — no effective commercial config or rate card yet.
+      </p>
+    );
   }
   const entry = card.entries.find((e) => e.meterKey === 'orders_per_month');
   if (!entry) {
-    return;
+    return <p className="muted-note">Margin preview unavailable — the rate card has no orders cost.</p>;
   }
   const lines: { label: string; check: ReturnType<typeof checkRateAgainstFloor> }[] = [];
   if (rate !== null) {
@@ -625,6 +629,10 @@ export function PricingFields({
               )}
             </p>
           ) : null}
+          <p className="muted-note">
+            Calendar-month meters reset on the 1st (Asia/Dhaka), whatever
+            the subscription anchor day is.
+          </p>
           <MarginPreview
             baseFee={baseFee}
             rate={form.meteringEnabled && Number.isFinite(rate) ? rate : null}
@@ -747,6 +755,10 @@ export function PricingFields({
       </div>
 
       <h3 className="subhead">Feature prices in this package</h3>
+      <p className="muted-note">
+        Overrides the catalog feature price for this package only.
+        Included = bundled at no extra charge.
+      </p>
       {form.featurePrices.map((entry, index) => (
         <div className="inline-form" key={index}>
           <div className="feature-picker-field">
@@ -1024,6 +1036,11 @@ export function PricingFields({
       </div>
 
       <h3 className="subhead">Over-limit behaviour</h3>
+      <p className="muted-note">
+        What happens when a tenant passes a plan limit. Block is the default;
+        Charge bills the overage instead (only meaningful for metered
+        metrics).
+      </p>
       <div className="inline-form">
         {LIMIT_KEYS.map((key) => (
           <label key={key}>
@@ -1047,6 +1064,11 @@ export function PricingFields({
       </div>
 
       <h3 className="subhead">Strict blocking</h3>
+      <p className="muted-note">
+        When a subscription is past due, these areas stop working for the
+        tenant until payment lands. Reads are never blocked. Leave all areas
+        unchecked for the default (grace, then nothing blocked).
+      </p>
       <div className="inline-form">
         <label>
           Blocking mode

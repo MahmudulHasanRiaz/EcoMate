@@ -24,6 +24,8 @@ export function StatusBadge({ status }: { status: string }) {
  * subtitle/description garbage under headings). Click toggles a
  * small popover; the text is still reachable, never a wall.
  */
+export function InfoTooltip({ text, label }: { text: string; label?: string }) { return <InfoTip text={text} label={label} />; }
+
 export function InfoTip({ text, label = 'More information' }: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLSpanElement>(null);
@@ -418,7 +420,55 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
 
 export type ToastTone = 'info' | 'success' | 'error';
 
-type ToastItem = { id: number; tone: ToastTone; message: string };
+export type ToastItem = { id: number; tone: ToastTone; message: string; count?: number };
+
+export const TOAST_MAX = 4;
+export const TOAST_TTL_MS: Record<ToastTone, number> = { info: 5000, success: 5000, error: 9000 };
+
+/** Dedupe identical message+tone by bumping count; cap stack. */
+export function upsertToast(list: ToastItem[], message: string, tone: ToastTone, id: number): ToastItem[] {
+  const existing = list.find((t) => t.message === message && t.tone === tone);
+  if (existing) return list.map((t) => (t === existing ? { ...t, count: (t.count ?? 1) + 1 } : t));
+  const next = [...list, { id, tone, message, count: 1 }];
+  return next.length > TOAST_MAX ? next.slice(next.length - TOAST_MAX) : next;
+}
+
+/* Cached paint store: last good payload per key, painted instantly
+   on revisit while fresh data loads. */
+const cachedStore = new Map<string, unknown>();
+export function getCached<T>(key: string): T | undefined { return cachedStore.get(key) as T | undefined; }
+export function setCached(key: string, value: unknown): void { cachedStore.set(key, value); }
+export function clearCached(key?: string): void { if (key) cachedStore.delete(key); else cachedStore.clear(); }
+export function useCachedData<T>(key: string, loader: () => Promise<T>): { data: T | undefined; error: string | null; reload: () => void } {
+  const [data, setData] = useState<T | undefined>(() => getCached<T>(key));
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    loader().then((v) => { if (alive) { setCached(key, v); setData(v); setError(null); } })
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : 'Failed to load'); });
+    return () => { alive = false; };
+    // loader identity intentionally not a dep: key+tick drive reloads
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, tick]);
+  return { data, error, reload: () => setTick((t) => t + 1) };
+}
+
+/** Segment-boundary nav matching (Users highlight bug). */
+export function isNavActive(pathname: string, href: string): boolean {
+  if (href === '/') return pathname === '/';
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Roving tabindex: arrows wrap, Home/End jump, else null. */
+export function nextTabIndex(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null;
+  if (key === 'ArrowRight') return (current + 1) % count;
+  if (key === 'ArrowLeft') return (current - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
 
 const ToastContext = createContext<{
   pushToast: (message: string, tone?: ToastTone) => void;
@@ -428,7 +478,6 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
-const TOAST_TTL_MS = 5000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -436,10 +485,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const pushToast = useCallback((message: string, tone: ToastTone = 'info') => {
     const id = nextId.current++;
-    setToasts((current) => [...current, { id, tone, message }]);
+    setToasts((current) => upsertToast(current, message, tone, id));
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id));
-    }, TOAST_TTL_MS);
+    }, TOAST_TTL_MS[tone]);
   }, []);
 
   const dismiss = useCallback((id: number) => {
@@ -458,7 +507,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className={`toast${toast.tone === 'info' ? '' : ` toast--${toast.tone}`}`}
             role={toast.tone === 'error' ? 'alert' : 'status'}
           >
-            <p>{toast.message}</p>
+            <p>{toast.message}{(toast.count ?? 1) > 1 ? ` ×${toast.count}` : ''}</p>
             <button
               type="button"
               onClick={() => dismiss(toast.id)}
@@ -491,6 +540,7 @@ export function ConfirmDialog({
   danger = false,
   dangerNote,
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: {
@@ -502,6 +552,8 @@ export function ConfirmDialog({
   danger?: boolean;
   dangerNote?: string;
   busy?: boolean;
+  /** Typed-confirmation gate: confirm stays disabled until matched. */
+  confirmDisabled?: boolean;
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
@@ -554,7 +606,7 @@ export function ConfirmDialog({
               danger ? 'button button--danger-solid' : 'button button--accent'
             }
             onClick={() => void onConfirm()}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
           >
             {busy ? 'Working…' : confirmLabel}
           </button>

@@ -140,7 +140,6 @@ export function OrderSummaryCard({
               <CardTitle className='text-sm font-semibold tracking-tight text-foreground'>
                 Order Summary
               </CardTitle>
-              <p className='text-xs text-muted-foreground mt-0.5'>Financial totals and charge breakdown</p>
             </div>
           </div>
         </CardHeader>

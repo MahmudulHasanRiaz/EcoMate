@@ -171,6 +171,10 @@ export function TrackingSection({ onSaved, onError }: SettingsSectionProps) {
       <div className="card-head">
         <div>
           <h2>Tracking</h2>
+          <p>
+            EcoMate&apos;s own tags on the landing page and console — no
+            ID saved, nothing loads.
+          </p>
         </div>
       </div>
 

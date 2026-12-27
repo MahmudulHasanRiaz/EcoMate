@@ -73,8 +73,11 @@ function makeColumns(
       ),
       cell: ({ row }) => {
         const { firstName, lastName, phoneNumber, email, id } = row.original
-        const name = `${firstName ?? ''} ${lastName ?? ''}`.trim()
-        const fallback = phoneNumber || email || `Customer ${String(id).slice(0, 8)}`
+        const name =
+          `${firstName ?? ''} ${lastName ?? ''}`.trim() ||
+          (row.original.name ?? '').trim()
+        const fallback =
+          phoneNumber || row.original.phone || email || `Customer ${String(id).slice(0, 8)}`
         return (
           <span className='font-medium'>{name || fallback}</span>
         )
@@ -86,7 +89,7 @@ function makeColumns(
         <DataTableColumnHeader column={column} title='Phone' />
       ),
       cell: ({ row }) => {
-        const phone = row.getValue('phoneNumber') as string
+        const phone = (row.getValue('phoneNumber') as string) || row.original.phone || ''
         return phone ? (
           <span className='text-nowrap inline-flex items-center gap-1'>
             {phone}
@@ -137,6 +140,7 @@ function makeColumns(
                 navigate({ to: `/op/customers/${row.original.id}` })
               }}
             >
+              {row.original.totalOrders ?? 0}
               <ExternalLink className='h-3.5 w-3.5' />
             </Button>
           </div>
@@ -321,7 +325,7 @@ export function Customers() {
     features: adminTableFeatures,
     data: data?.data || [],
     columns,
-    pageCount: data?.meta?.totalPages || 0,
+    pageCount: Math.max(1, data?.meta?.totalPages || 1),
     state: {
       pagination,
       sorting,

@@ -51,9 +51,13 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
       ? capped >= MAX_PERCENT
       : maxFlat !== undefined && maxFlat > 0 && capped >= maxFlat)
   const fullDiscountBlocked = isFullDiscount && !canFullDiscount
+  // Empty cart: a flat discount capped to ৳0 and closed as if applied
+  // (silently dropped). Block it with a message instead; clearing an
+  // existing discount (0) stays allowed.
+  const emptyCartBlocked = maxFlat !== undefined && maxFlat <= 0 && parsed > 0
 
   const handleApply = () => {
-    if (fullDiscountBlocked) return
+    if (fullDiscountBlocked || emptyCartBlocked) return
     onApply(capped < 0 ? 0 : capped, type)
   }
 
@@ -112,6 +116,11 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
               autoFocus
             />
           </div>
+          {emptyCartBlocked && (
+            <p className="mt-2 text-center text-[11px] font-bold text-rose-500" role="alert">
+              Add an item before applying a discount.
+            </p>
+          )}
           {fullDiscountBlocked && (
             <p className="mt-2 text-center text-[11px] font-bold text-rose-500" role="alert">
               A full discount needs an admin or the Apply Discounts permission.
@@ -151,8 +160,8 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
             
             <button
               type="button"
-              disabled={fullDiscountBlocked}
-              onClick={() => { handleApply(); if (!fullDiscountBlocked) onOpenChange(false) }}
+              disabled={fullDiscountBlocked || emptyCartBlocked}
+              onClick={() => { handleApply(); if (!fullDiscountBlocked && !emptyCartBlocked) onOpenChange(false) }}
               className="flex-1 rounded-xl bg-emerald-500 py-3 text-xs font-bold text-slate-950 hover:bg-emerald-400 shadow-md border border-emerald-400 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check size={14} />

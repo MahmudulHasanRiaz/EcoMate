@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { formatMoney } from '@/lib/format'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { Main } from '@/components/layout/main'
 import { ArrowLeft, BadgeDollarSign } from 'lucide-react'
@@ -23,9 +24,7 @@ import { courierSettlementApi } from './api'
 import type { ExceptionItem, InvoiceRow } from './api'
 
 const bdt = (v: number | null | undefined) =>
-  v === null || v === undefined
-    ? '—'
-    : `৳${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  v === null || v === undefined ? '—' : formatMoney(v, 2)
 
 const TOTAL_KEYS = ['collected', 'charges', 'net', 'residual', 'cashReceived', 'cashDisbursed'] as const
 const TOTAL_LABEL: Record<string, string> = {

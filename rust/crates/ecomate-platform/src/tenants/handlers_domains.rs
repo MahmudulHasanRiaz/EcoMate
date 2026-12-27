@@ -19,6 +19,7 @@ use super::pure::{now_ms, parse_body, validate_add_domain, validate_redirect};
 use super::repo::setting_value;
 use super::repo_domains;
 use super::repo_lifecycle::tenant_not_found;
+use crate::audit::record::AuditEvent;
 use crate::error::{ApiError, HandlerResult};
 use crate::operator::{OperatorContext, READ_ROLES, WRITE_ROLES, require_read, require_roles};
 use crate::state::PlatformState;
@@ -133,22 +134,27 @@ pub async fn add_domain(
     let host_for_tx = host.clone();
     let type_for_tx = domain_type.clone();
     let domain = state
-        .write(&op, "tenants.domain.add", |conn| {
-            Box::pin(async move {
-                repo_domains::insert_domain(
-                    conn,
-                    id,
-                    &host_for_tx,
-                    &type_for_tx,
-                    token_for_tx.as_deref(),
-                    role,
-                    is_apex,
-                    make_primary,
-                    now,
-                )
-                .await
-            })
-        })
+        .write_audited(
+            &op,
+            "tenants.domain.add",
+            AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_domains::insert_domain(
+                        conn,
+                        id,
+                        &host_for_tx,
+                        &type_for_tx,
+                        token_for_tx.as_deref(),
+                        role,
+                        is_apex,
+                        make_primary,
+                        now,
+                    )
+                    .await
+                })
+            },
+        )
         .await?;
     let dns = token
         .as_deref()
@@ -327,11 +333,16 @@ pub async fn verify_domain(
     let now = now_ms();
     if !verified {
         let pending = state
-            .write(&op, "tenants.domain.verify.failed", |conn| {
-                Box::pin(async move {
-                    repo_domains::mark_checked(conn, id, domain_id, is_apex, now).await
-                })
-            })
+            .write_audited(
+                &op,
+                "tenants.domain.verify.failed",
+                AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+                |conn| {
+                    Box::pin(async move {
+                        repo_domains::mark_checked(conn, id, domain_id, is_apex, now).await
+                    })
+                },
+            )
             .await?;
         return Ok(Json(json!({
             "verified": false, "domain": pending,
@@ -354,11 +365,16 @@ pub async fn verify_domain(
             || domain.get("makePrimaryOnVerify").and_then(Value::as_bool) == Some(true)
             || !has_verified_custom_main);
     let updated = state
-        .write(&op, "tenants.domain.verify", |conn| {
-            Box::pin(async move {
-                repo_domains::verify_domain(conn, id, domain_id, is_apex, promote, now).await
-            })
-        })
+        .write_audited(
+            &op,
+            "tenants.domain.verify",
+            AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_domains::verify_domain(conn, id, domain_id, is_apex, promote, now).await
+                })
+            },
+        )
         .await?;
     Ok(Json(json!({
         "verified": true, "domain": updated,
@@ -397,9 +413,12 @@ pub async fn set_main(
         repo_domains::assert_custom_domain_feature(&gate)?;
     }
     let updated = state
-        .write(&op, "tenants.domain.set_main", |conn| {
-            Box::pin(async move { repo_domains::set_main(conn, id, domain_id, now).await })
-        })
+        .write_audited(
+            &op,
+            "tenants.domain.set_main",
+            AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+            |conn| Box::pin(async move { repo_domains::set_main(conn, id, domain_id, now).await }),
+        )
         .await?;
     Ok(Json(updated))
 }
@@ -447,11 +466,16 @@ pub async fn set_redirect(
         repo_domains::assert_custom_domain_feature(&gate)?;
     }
     let updated = state
-        .write(&op, "tenants.domain.redirect", |conn| {
-            Box::pin(
-                async move { repo_domains::set_redirect(conn, id, domain_id, enabled, now).await },
-            )
-        })
+        .write_audited(
+            &op,
+            "tenants.domain.redirect",
+            AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_domains::set_redirect(conn, id, domain_id, enabled, now).await
+                })
+            },
+        )
         .await?;
     Ok(Json(updated))
 }
@@ -466,11 +490,16 @@ pub async fn remove_domain(
     let id = parse_id(&id)?;
     let domain_id = parse_id(&domain_id)?;
     let out = state
-        .write(&op, "tenants.domain.remove", |conn| {
-            Box::pin(
-                async move { repo_domains::remove_domain(conn, id, domain_id, now_ms()).await },
-            )
-        })
+        .write_audited(
+            &op,
+            "tenants.domain.remove",
+            AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+            |conn| {
+                Box::pin(
+                    async move { repo_domains::remove_domain(conn, id, domain_id, now_ms()).await },
+                )
+            },
+        )
         .await?;
     Ok(Json(out))
 }

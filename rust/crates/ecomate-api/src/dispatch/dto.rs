@@ -48,14 +48,20 @@ pub type HandlerResult = Result<Json<Value>, ApiError>;
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchQuery {
+    #[serde(alias = "order_id")]
     pub order_id: Option<String>,
     pub unmatched: Option<String>,
     pub courier: Option<String>,
     pub status: Option<String>,
     pub search: Option<String>,
+    #[serde(alias = "start_date")]
     pub start_date: Option<String>,
+    #[serde(alias = "end_date")]
     pub end_date: Option<String>,
     pub page: Option<String>,
+    // FE sends per_page; Node sent perPage. Accept both — silently
+    // ignoring per_page made the server page at 20 while UI asked 10.
+    #[serde(alias = "per_page")]
     pub per_page: Option<String>,
 }
 #[derive(Debug, Default, Deserialize)]

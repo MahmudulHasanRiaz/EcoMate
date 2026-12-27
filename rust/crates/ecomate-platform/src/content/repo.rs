@@ -70,18 +70,6 @@ pub(crate) fn cast_for(field: &str) -> &'static str {
     }
 }
 
-/// Bind placeholder for one field. galleryUrls is a text[]
-/// column but travels as a JSON array bind: casting the JSON text
-/// '[]' to text[] is invalid Postgres array syntax (blog create
-/// 500 root), so expand via jsonb_array_elements_text instead.
-pub(crate) fn placeholder_for(field: &str, index: usize) -> String {
-    if field == "galleryUrls" {
-        format!("ARRAY(SELECT jsonb_array_elements_text(${index}::jsonb))")
-    } else {
-        format!("${index}{}", cast_for(field))
-    }
-}
-
 /// INSERT row from (field, value) pairs + id/timestamps.
 pub(crate) async fn insert_row(
     conn: &mut PgConnection,
@@ -109,7 +97,7 @@ pub(crate) async fn insert_row(
     let placeholders = names
         .iter()
         .enumerate()
-        .map(|(i, n)| placeholder_for(n, i + 1))
+        .map(|(i, n)| format!("${}{}", i + 1, cast_for(n)))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
@@ -135,10 +123,7 @@ pub(crate) async fn update_row(
     let mut binds: Binds = Vec::new();
     for (name, value) in fields {
         binds.push(bind_value(value));
-        sets.push(format!(
-            "\"{name}\" = {}",
-            placeholder_for(name, binds.len())
-        ));
+        sets.push(format!("\"{name}\" = ${}{}", binds.len(), cast_for(name)));
     }
     binds.push(some(&wall_now()));
     sets.push(format!("\"updatedAt\" = ${}::timestamp", binds.len()));

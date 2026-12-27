@@ -3,7 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Download, Plus, Trash2, Eye, FileText, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
-import { accountingApi, periodLabel, type JournalEntryResponse, type JournalEntryLineResponse } from './api'
+import { accountingApi, periodLabel, pickDefaultPeriod, type JournalEntryResponse, type JournalEntryLineResponse } from './api'
+import { toDhakaDateString } from '@/lib/dhaka-time'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -99,7 +100,20 @@ export function JournalEntries() {
   }
 
   function openCreate() {
-    resetForm()
+    // Fewest clicks: current period + today (Dhaka) + two blank lines
+    // (double entry minimum) prefilled; user only picks accounts/amounts.
+    const def = pickDefaultPeriod(periods, toDhakaDateString(new Date()))
+    setForm({
+      periodId: def?.id ?? '',
+      entryDate: toDhakaDateString(new Date()),
+      description: '',
+      referenceNo: '',
+      lines: [
+        { accountId: '', debit: '', credit: '', description: '' },
+        { accountId: '', debit: '', credit: '', description: '' },
+      ],
+    })
+    setFormError('')
     setDialogOpen(true)
   }
 
@@ -120,14 +134,23 @@ export function JournalEntries() {
 
   const totalDebit = form.lines.reduce((sum, l) => sum + (parseFloat(l.debit) || 0), 0)
   const totalCredit = form.lines.reduce((sum, l) => sum + (parseFloat(l.credit) || 0), 0)
-  const isBalanced = Math.abs(totalDebit - totalCredit) < 0.01 && form.lines.length > 0
+  // 0 = 0 is NOT balanced: a journal needs a real amount on both sides,
+  // at least two lines, every line accounted and single-sided.
+  const linesValid = form.lines.length >= 2 && form.lines.every((l) => {
+    const d = parseFloat(l.debit) || 0
+    const c = parseFloat(l.credit) || 0
+    return !!l.accountId && d >= 0 && c >= 0 && (d > 0) !== (c > 0)
+  })
+  const isBalanced = totalDebit > 0 && Math.abs(totalDebit - totalCredit) < 0.005
+  const canCreate = !!form.periodId && !!form.entryDate && !!form.description.trim() && linesValid && isBalanced
 
   function handleCreate() {
     const missing = !form.periodId ? 'Select a period.' : !form.entryDate ? 'Pick the entry date.'
       : !form.description.trim() ? 'Write a description.'
-      : form.lines.length === 0 ? 'Add at least one line.'
+      : form.lines.length < 2 ? 'Add at least two lines.'
       : form.lines.some((l) => !l.accountId) ? 'Pick an account for every line.'
-      : !isBalanced ? 'Debit and credit must balance.' : ''
+      : !linesValid ? 'Every line needs a debit or a credit amount (not both).'
+      : !isBalanced ? 'Debit and credit must balance above zero.' : ''
     if (missing) {
       setFormError(missing)
       document.querySelector<HTMLElement>('[data-journal-form] [aria-invalid="true"], [data-journal-form] input, [data-journal-form] button')?.focus()
@@ -402,7 +425,7 @@ export function JournalEntries() {
                 <div>
                   {isBalanced ? (
                     <Badge variant='success'>Balanced</Badge>
-                  ) : form.lines.length > 0 ? (
+                  ) : totalDebit > 0 || totalCredit > 0 ? (
                     <Badge variant='outline' className='text-destructive border-destructive/50'>Unbalanced</Badge>
                   ) : null}
                 </div>
@@ -412,7 +435,7 @@ export function JournalEntries() {
           {formError && <p role='alert' className='text-xs text-destructive'>{formError}</p>}
           <DialogFooter>
             <Button variant='outline' onClick={() => setDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleCreate} disabled={createMut.isPending}>
+            <Button onClick={handleCreate} disabled={createMut.isPending || !canCreate}>
               Create Entry
             </Button>
           </DialogFooter>

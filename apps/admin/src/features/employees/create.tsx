@@ -642,7 +642,6 @@ export default function CreateEmployeePage() {
                 <div className='flex items-center justify-between rounded-lg border p-3'>
                   <div>
                     <p className='text-sm font-medium'>Set a salary structure now</p>
-                    <p className='text-xs text-muted-foreground'>You can also add one later from the employee detail page.</p>
                   </div>
                   <Switch checked={addSalary} onCheckedChange={setAddSalary} />
                 </div>
@@ -704,7 +703,6 @@ export default function CreateEmployeePage() {
                 <div className='flex items-center justify-between rounded-lg border p-3'>
                   <div>
                     <p className='text-sm font-medium'>Add a bank account now</p>
-                    <p className='text-xs text-muted-foreground'>You can also add one later from the employee detail page.</p>
                   </div>
                   <Switch checked={addBank} onCheckedChange={setAddBank} />
                 </div>

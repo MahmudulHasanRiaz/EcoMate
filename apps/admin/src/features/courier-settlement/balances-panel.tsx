@@ -1,12 +1,13 @@
 import { Wallet } from 'lucide-react'
+import { formatMoney } from '@/lib/format'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { CountUp, riseStyle } from '@/components/ui/dashboard'
 import { cn } from '@/lib/utils'
 import { useBalances } from './hooks'
 
-const bdt = (v: number) =>
-  `৳${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+// formatMoney collapses -0/tiny negatives: never ৳-0.00.
+const bdt = (v: number) => formatMoney(v, 2)
 
 function Kpi({
   title,
@@ -55,7 +56,7 @@ export function BalancesPanel() {
         <Kpi
           title="COD outstanding"
           value={kpis?.outstandingCod ?? 0}
-          hint="Cash we have not received yet"
+          hint={`awaiting settlement ${bdt(kpis?.awaitingSettlement ?? 0)}`}
           accent="kpi-accent-warning"
         />
         <Kpi
@@ -91,7 +92,7 @@ export function BalancesPanel() {
         </Card>
       </div>
 
-      <Card className="chart-card rounded-lg animate-rise" style={riseStyle(2)}>
+      <Card className="chart-card rounded-[4px] animate-rise" style={riseStyle(2)}>
         <CardHeader className="pb-2">
           <div className="flex items-center gap-2.5">
             <span className="chart-card-header-icon bg-success-soft text-success border border-success/25">

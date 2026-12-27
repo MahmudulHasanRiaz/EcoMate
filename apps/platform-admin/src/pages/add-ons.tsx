@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Puzzle } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import type {
   AddOn,
@@ -237,13 +237,15 @@ export function AddOnsPage() {
   const [convertDescription, setConvertDescription] = useState('');
   const [convertPreview, setConvertPreview] =
     useState<ConvertFeatureResult | null>(null);
+  const [confirmConvert, setConfirmConvert] = useState(false);
+  const [confirmPriceEdit, setConfirmPriceEdit] = useState(false);
 
   const load = () => {
     setLoading(true);
     api('/add-ons')
       .then((response) => readJson<AddOn[]>(response))
       .then((result) => setAddOns(result))
-      .catch((err) => setError(errorMessage(err)))
+      .catch((err) => setError(plainActionError(err)))
       .finally(() => setLoading(false));
   };
 
@@ -284,7 +286,7 @@ export function AddOnsPage() {
       setCreating(false);
       load();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -292,6 +294,22 @@ export function AddOnsPage() {
 
   async function submitEdit(event: React.FormEvent) {
     event.preventDefault();
+    if (!editing) return;
+    // A catalogue price change reprices every attached tenant from
+    // the next invoice — confirm the old → new price first.
+    if (Number(form.price) !== Number(editing.price)) {
+      const parsedCheck = parseForm(form, false);
+      if ('error' in parsedCheck) {
+        setError(parsedCheck.error);
+        return;
+      }
+      setConfirmPriceEdit(true);
+      return;
+    }
+    await doEdit();
+  }
+
+  async function doEdit() {
     if (!editing) return;
     const parsed = parseForm(form, false);
     if ('error' in parsed) {
@@ -309,7 +327,7 @@ export function AddOnsPage() {
       setEditing(null);
       load();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -328,7 +346,7 @@ export function AddOnsPage() {
       setArchiving(null);
       load();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -366,7 +384,7 @@ export function AddOnsPage() {
         })),
       );
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
       setAttachedFor(null);
     } finally {
       setAttachedLoading(false);
@@ -383,7 +401,7 @@ export function AddOnsPage() {
       );
       setAttachTenants(Array.isArray(result?.data) ? result.data : []);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
       setAttachTenants([]);
     } finally {
       setAttachTenantsLoading(false);
@@ -441,7 +459,7 @@ export function AddOnsPage() {
         if (addOn) void fetchAttached(addOn);
       }
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -474,7 +492,7 @@ export function AddOnsPage() {
       }).then((r) => readJson<ConvertFeatureResult>(r));
       setConvertPreview(result);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -507,7 +525,7 @@ export function AddOnsPage() {
       setConvertDescription('');
       load();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -1082,7 +1100,7 @@ export function AddOnsPage() {
               <button
                 type="button"
                 className="button button--accent"
-                onClick={() => void convertApply()}
+                onClick={() => setConfirmConvert(true)}
                 disabled={busy === 'convert-apply'}
               >
                 {busy === 'convert-apply'
@@ -1128,7 +1146,11 @@ export function AddOnsPage() {
                   : attaching.interval === 'CUSTOM'
                     ? `/${attaching.intervalDays ?? 30}d`
                     : '/mo'}
-              {Number(attaching.price) === 0 ? ' — no invoice will be created.' : ''}
+              {Number(attaching.price) === 0
+                ? ' — no invoice will be created.'
+                : attachEffectiveAt === 'immediate'
+                  ? ' Attaching now creates a prorated invoice for the tenant immediately.'
+                  : ' Scheduled for the next period — no invoice now; it bills from then.'}
             </p>
             <div className="inline-form">
               <label>
@@ -1203,6 +1225,38 @@ export function AddOnsPage() {
           </form>
         ) : null}
       </Modal>
+
+      {confirmConvert && convertPreview ? (
+        <ConfirmDialog
+          open
+          title={`Convert "${convertPreview.featureKey}" to a paid add-on?`}
+          body={`At ${formatMoney(Number(convertPrice) || 0, 'BDT')}/month: ${convertPreview.affectedTenants ?? 0} tenant${(convertPreview.affectedTenants ?? 0) === 1 ? '' : 's'} get it attached and ${convertPreview.affectedPlans?.length ?? 0} plan${(convertPreview.affectedPlans?.length ?? 0) === 1 ? '' : 's'} are re-versioned without the feature. Attached tenants bill from their next renewal.`}
+          confirmLabel="Apply conversion"
+          danger
+          busy={busy === 'convert-apply'}
+          onConfirm={() => {
+            setConfirmConvert(false);
+            void convertApply();
+          }}
+          onClose={() => setConfirmConvert(false)}
+        />
+      ) : null}
+
+      {confirmPriceEdit && editing ? (
+        <ConfirmDialog
+          open
+          title={`Change "${editing.name}" price?`}
+          body={`${formatMoney(editing.price, editing.currency)} → ${formatMoney(Number(form.price) || 0, form.currency || editing.currency)} ${form.interval === 'ONE_TIME' ? 'one-time' : form.interval === 'YEARLY' ? 'per year' : form.interval === 'CUSTOM' ? `every ${form.intervalDays || 30} days` : 'per month'}. Tenants already attached bill at the new price from their next invoice (per-tenant overrides keep their own price).`}
+          confirmLabel="Save new price"
+          danger={Number(form.price) > Number(editing.price)}
+          busy={busy === 'edit'}
+          onConfirm={() => {
+            setConfirmPriceEdit(false);
+            void doEdit();
+          }}
+          onClose={() => setConfirmPriceEdit(false)}
+        />
+      ) : null}
 
       {archiving ? (
         <ConfirmDialog

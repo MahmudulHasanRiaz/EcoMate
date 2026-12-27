@@ -757,6 +757,7 @@ export interface MetricsOverview {
       CANCELLED: number;
       EXPIRED: number;
       PAYMENT_PENDING: number;
+      OTHER?: number;
     };
   };
   tenants: {
@@ -1282,7 +1283,11 @@ export interface SmsBalanceOverview {
 
 export interface JobRun {
   name: string;
+  description?: string;
+  enabled?: boolean;
+  intervalMs?: number | null;
   lastRunAt: string | null;
+  lastRunBy?: string | null;
   lastResult: {
     job: string;
     ranAt: string;
@@ -1292,8 +1297,16 @@ export interface JobRun {
   lastError: string | null;
 }
 
+export interface JobHistoryEntry {
+  job: string;
+  actor: string | null;
+  ranAt: string;
+}
+
 export interface JobsStatus {
   jobs: JobRun[];
+  counts?: Record<string, number>;
+  history?: JobHistoryEntry[];
 }
 
 export type LeadStatus =

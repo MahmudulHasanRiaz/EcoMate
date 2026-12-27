@@ -48,7 +48,7 @@ pub async fn operator_profile(
     operator_id: &str,
 ) -> RepoResult<Option<(String, String, String, String)>> {
     sqlx::query_as(
-        r#"SELECT id, "firstName", "lastName", status::text AS status FROM "User"
+        r#"SELECT id::text, "firstName", "lastName", status::text AS status FROM "User"
            WHERE tenant_id = $1::uuid AND "betterAuthUserId" = $2 LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -68,7 +68,7 @@ pub async fn heal_operator_profile(
     sqlx::query(
         r#"UPDATE "User" SET "firstName" = $3, "lastName" = $4,
              status = 'active', "updatedAt" = now()
-           WHERE tenant_id = $1::uuid AND id = $2"#,
+           WHERE tenant_id = $1::uuid AND id::text = $2::text"#,
     )
     .bind(tenant_id)
     .bind(id)
@@ -128,7 +128,7 @@ pub async fn operator_profiles(
     username_prefix: &str,
 ) -> RepoResult<Vec<Value>> {
     sqlx::query_scalar(
-        r#"SELECT jsonb_build_object('id', id, 'firstName', "firstName",
+        r#"SELECT jsonb_build_object('id', id::text, 'firstName', "firstName",
              'lastName', "lastName", 'betterAuthUserId', "betterAuthUserId",
              'email', email)
            FROM "User"

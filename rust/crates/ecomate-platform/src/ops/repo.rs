@@ -41,15 +41,21 @@ pub async fn overview(conn: &mut PgConnection, window_days: i64) -> Result<Value
     let sql = format!(
         r#"SELECT jsonb_build_object(
           'tenants', jsonb_build_object(
-            'total', (SELECT count(*) FROM "Tenant"),
+            'total', (SELECT count(*) FROM "Tenant" WHERE "isSystem" = false),
             'byStatus', COALESCE((SELECT jsonb_object_agg(status, n) FROM
               (SELECT status::text AS status, count(*) AS n FROM "Tenant"
+               WHERE "isSystem" = false
                GROUP BY status) s), '{{}}'::jsonb)),
           'subscriptions', jsonb_build_object(
-            'total', (SELECT count(*) FROM "Subscription"),
+            'total', (SELECT count(*) FROM "Subscription" s
+              LEFT JOIN "Tenant" t ON t.id = s."tenantId"
+              WHERE COALESCE(t."isSystem", false) = false),
             'byStatus', COALESCE((SELECT jsonb_object_agg(status, n) FROM
-              (SELECT status::text AS status, count(*) AS n
-               FROM "Subscription" GROUP BY status) s), '{{}}'::jsonb)),
+              (SELECT s.status::text AS status, count(*) AS n
+               FROM "Subscription" s
+               LEFT JOIN "Tenant" t ON t.id = s."tenantId"
+               WHERE COALESCE(t."isSystem", false) = false
+               GROUP BY s.status) s), '{{}}'::jsonb)),
           'invoices', jsonb_build_object(
             'open', (SELECT count(*) FROM "Invoice" WHERE status::text = 'OPEN'),
             'openTotal', (SELECT {MONEY_SUM} FROM "Invoice" WHERE status::text = 'OPEN'),
@@ -478,7 +484,8 @@ async fn overview_contract(
          FROM \"Subscription\" s \
          LEFT JOIN \"Tenant\" t ON t.id = s.\"tenantId\" \
          LEFT JOIN \"PlanVersion\" pv ON pv.id = s.\"planVersionId\" \
-         LEFT JOIN \"Plan\" p ON p.id = pv.\"planId\""
+         LEFT JOIN \"Plan\" p ON p.id = pv.\"planId\" \
+         WHERE COALESCE(t.\"isSystem\", false) = false"
     );
     let subs = fetch_json(conn, &subs_sql, &[]).await?;
     // Billed add-ons are recurring revenue billing actually
@@ -554,7 +561,8 @@ async fn overview_contract(
            'day', to_char(\"createdAt\" AT TIME ZONE 'UTC', 'YYYY-MM-DD'), \
            'n', count(*)) AS j \
          FROM \"Tenant\" \
-         WHERE \"createdAt\" >= CURRENT_TIMESTAMP - interval '200 days' \
+         WHERE \"isSystem\" = false \
+           AND \"createdAt\" >= CURRENT_TIMESTAMP - interval '200 days' \
          GROUP BY 1",
         &[],
     )
@@ -577,8 +585,8 @@ async fn overview_contract(
     let mut paying_ids: Vec<String> = Vec::new();
     let mut at_risk = 0i64;
     let mut basis = [0i64; 4]; // paySub, payTenant, riskSub, riskTenant
-    // ACTIVE TRIAL PAST_DUE SUSPENDED CANCELLED EXPIRED PAYMENT_PENDING
-    let mut counts = [0i64; 7];
+    // ACTIVE TRIAL PAST_DUE SUSPENDED CANCELLED EXPIRED PAYMENT_PENDING OTHER
+    let mut counts = [0i64; 8];
     let (mut trial_active, mut trial_soon, mut trial_expired) = (0i64, 0i64, 0i64);
     let (mut churned, mut churn_base) = (0i64, 0i64);
     let mut churn_tenants: Vec<(String, Value)> = Vec::new();
@@ -600,9 +608,9 @@ async fn overview_contract(
     for sub in &subs {
         let status = sub["status"].as_str().unwrap_or_default();
         let tenant_status = sub["tenantStatus"].as_str().unwrap_or_default();
-        if let Some(bucket) = count_bucket(status) {
-            counts[bucket] += 1;
-        }
+        // Unknown stored statuses land in OTHER so bucket sum
+        // always equals total (cycle-11: total 3, every bucket 0).
+        counts[count_bucket(status).unwrap_or(7)] += 1;
         let cents = monthly_cents(
             &sub["price"],
             sub["interval"].as_str().unwrap_or("MONTHLY"),
@@ -912,7 +920,7 @@ async fn overview_contract(
         "counts": {
             "ACTIVE": counts[0], "TRIAL": counts[1], "PAST_DUE": counts[2],
             "SUSPENDED": counts[3], "CANCELLED": counts[4], "EXPIRED": counts[5],
-            "PAYMENT_PENDING": counts[6],
+            "PAYMENT_PENDING": counts[6], "OTHER": counts[7],
         },
         "byStatus": legacy["subscriptions"]["byStatus"].clone(),
     });

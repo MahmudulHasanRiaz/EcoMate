@@ -285,6 +285,12 @@ export function Transfers() {
     setNotes('')
   }
 
+  const transferQty = parseInt(quantity)
+  const canCreateTransfer =
+    !!selectedProduct && !!formSource && !!formDest && formSource !== formDest &&
+    Number.isInteger(transferQty) && transferQty >= 1 &&
+    transferQty <= (selectedProduct?.available ?? 0)
+
   const handleCreateTransfer = () => {
     if (!selectedProduct) { toast.error('Select a product'); return }
     if (!formSource) { toast.error('Select source warehouse'); return }
@@ -336,11 +342,6 @@ export function Transfers() {
           </TabsList>
 
           <TabsContent value='requests' className='flex flex-col gap-4'>
-            <p className='text-sm text-muted-foreground'>
-              Stock requests raised from the POS app when a showroom is out of stock.
-              Nothing moves until you approve.
-            </p>
-
             <div className='rounded-[4px] border bg-card'>
               <Table>
                 <TableHeader>
@@ -746,9 +747,6 @@ export function Transfers() {
             <DialogTitle className="flex items-center gap-2 text-base sm:text-lg">
               <Truck className="h-5 w-5 shrink-0" /> Initiate Stock Transfer
             </DialogTitle>
-            <DialogDescription className="text-xs sm:text-sm">
-              Select source and destination locations to begin transferring physical stock.
-            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 sm:gap-6 py-2 sm:py-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -878,7 +876,7 @@ export function Transfers() {
           </div>
           <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button variant="outline" className="w-full sm:w-auto cursor-pointer" onClick={() => { setNewTransferOpen(false); resetForm() }}>Cancel</Button>
-            <Button className="w-full sm:w-auto cursor-pointer" onClick={handleCreateTransfer} disabled={createTransferMut.isPending}>
+            <Button className="w-full sm:w-auto cursor-pointer" onClick={handleCreateTransfer} disabled={createTransferMut.isPending || !canCreateTransfer}>
               {createTransferMut.isPending && <EcoMateLoader size="sm" className="text-white dark:text-white mr-2" />}
               Confirm & Dispatch Transfer
             </Button>

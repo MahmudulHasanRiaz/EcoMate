@@ -220,6 +220,7 @@ mod tests {
             "'payments'",
             "'dispatches'",
             "'timeline'",
+            "'attributeValues'",
         ] {
             assert!(j.contains(key), "detail shape missing {key}");
         }

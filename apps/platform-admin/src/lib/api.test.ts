@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, errorMessage, readJson } from './api';
+import { ApiError, errorMessage, plainActionError, readJson } from './api';
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -72,6 +72,33 @@ describe('errorMessage', () => {
     expect(errorMessage(undefined)).toBe(
       'Something went wrong. Please try again.',
     );
+  });
+});
+
+describe('plainActionError', () => {
+  it('never leaks backend internals into a banner (export P0)', () => {
+    const leak = new ApiError(
+      'Tenant export encryption (APP_ENCRYPTION_KEY AES-256-GCM leg) not yet ported to Rust',
+      501,
+    );
+    expect(
+      plainActionError(leak, 'Export is unavailable right now. Please try again later.'),
+    ).toBe('Export is unavailable right now. Please try again later.');
+    expect(plainActionError(new ApiError('Internal server error', 500))).toBe(
+      'Something went wrong. Please try again.',
+    );
+    expect(plainActionError(new ApiError('Request failed (502)', 502))).toBe(
+      'Something went wrong. Please try again.',
+    );
+  });
+
+  it('keeps specific business messages intact', () => {
+    expect(
+      plainActionError(new ApiError('Coupon code already exists', 409)),
+    ).toBe('Coupon code already exists');
+    expect(
+      plainActionError(new ApiError('SMTP authentication failed: Invalid login', 502)),
+    ).toBe('SMTP authentication failed: Invalid login');
   });
 });
 

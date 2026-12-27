@@ -34,7 +34,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
     queryFn: () => apiClient.get('/order-statuses').then(r => r.data as any[]),
   })
 
-  const orders = (data?.data || []).filter((o: any) => !/shadow|synthetic/i.test(String(o.status ?? '')))
+  const orders = (data?.data || []).filter((o: any) => !/shadow|synthetic|synth/i.test(String(o.status ?? '')))
 
   // Status transitions. The lifecycle status is 'Shipping' — there is no
   // status named 'Shipped', so looking it up always missed and the Ship

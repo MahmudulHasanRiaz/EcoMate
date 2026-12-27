@@ -81,4 +81,23 @@ describe('console shell viewport safety', () => {
     expect(css).toContain(':not(.sx-toggle)');
     expect(css).not.toContain('var(--em-muted)');
   });
+  it('360px tables + modern native controls (lane B 2026-12-27)', () => {
+    const tokens = readFileSync(
+      new URL('./styles/tokens.css', import.meta.url),
+      'utf8',
+    );
+    // Accent-as-text uses the AA ink step, never the 4.26:1 fill step.
+    expect(tokens).toContain('--em-accent-ink: #9296f8');
+    expect(css).not.toMatch(/(?<![-\w])color: ?var\(--em-accent\)/);
+    expect(css).toContain('color: var(--em-accent-ink)');
+    // Native select chevron + accent-coloured radio/range.
+    expect(css).toContain(':root select {');
+    expect(css).toContain('accent-color: var(--em-accent)');
+    // Denser table cells at 360px; plan grid cannot force 300px.
+    expect(css).toContain('minmax(min(300px, 100%), 1fr)');
+    expect(css).toMatch(/@media \(max-width: 640px\) \{[\s\S]*?\.data-table td/);
+    // Radius cap: no token above the 6px dialog step.
+    expect(tokens).not.toMatch(/--em-radius-(sm|md|lg): (8|10|12)px/);
+    expect(tokens).toContain('--em-radius-dialog: 6px');
+  });
 });

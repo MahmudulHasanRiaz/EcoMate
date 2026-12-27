@@ -4,6 +4,9 @@ FROM node:24.22.1-alpine AS builder
 # so no origin is baked into the image).
 ARG VITE_PLATFORM_API_URL=
 ENV VITE_PLATFORM_API_URL=${VITE_PLATFORM_API_URL}
+# Deploy stamp shown in the console footer (short SHA = image tag).
+ARG VITE_BUILD_SHA=
+ENV VITE_BUILD_SHA=${VITE_BUILD_SHA}
 WORKDIR /app
 COPY package*.json ./
 COPY apps/platform-admin/package.json apps/platform-admin/package.json

@@ -117,6 +117,66 @@ export interface PaginatedResponse<T> {
   meta: { total: number; page: number; perPage: number; totalPages: number }
 }
 
+/**
+ * Rust report contract: money totals arrive as exact-decimal STRINGS and
+ * older builds nested the account under `account`. Reading them as numbers
+ * made "0" !== "00" (liabilities+equity string-concat) render a 0=0 balance
+ * sheet as red "Unbalanced", and blanked code/name cells. Normalize once
+ * here so every tab sees flat rows + numeric totals.
+ */
+const num = (v: unknown): number => {
+  const n = typeof v === 'string' ? Number(v) : (v as number)
+  return typeof n === 'number' && Number.isFinite(n) ? n : 0
+}
+const flatRow = (r: any) => ({
+  ...r,
+  account_id: r?.account_id ?? r?.account?.id ?? '',
+  account_code: r?.account_code ?? r?.account?.code ?? '',
+  account_name: r?.account_name ?? r?.account?.name ?? '',
+  type: r?.type ?? r?.account?.type ?? '',
+})
+export function normalizeTrialBalance(raw: any): TrialBalanceResponse {
+  return {
+    accounts: (Array.isArray(raw?.accounts) ? raw.accounts : []).map(flatRow),
+    totalDebit: num(raw?.totalDebit),
+    totalCredit: num(raw?.totalCredit),
+  }
+}
+export function normalizeProfitAndLoss(raw: any): PLResponse {
+  const rows = (v: any) => (Array.isArray(v) ? v : []).map((r: any) => ({ ...flatRow(r), balance: num(r?.balance) }))
+  return {
+    incomeAccounts: rows(raw?.incomeAccounts),
+    expenseAccounts: rows(raw?.expenseAccounts),
+    totalIncome: num(raw?.totalIncome),
+    totalExpense: num(raw?.totalExpense),
+    netProfit: num(raw?.netProfit),
+  }
+}
+export function normalizeBalanceSheet(raw: any): BalanceSheetResponse {
+  const rows = (v: any) => (Array.isArray(v) ? v : []).map((r: any) => ({ ...flatRow(r), balance: num(r?.balance) }))
+  return {
+    assetAccounts: rows(raw?.assetAccounts),
+    liabilityAccounts: rows(raw?.liabilityAccounts),
+    equityAccounts: rows(raw?.equityAccounts),
+    totalAssets: num(raw?.totalAssets),
+    totalLiabilities: num(raw?.totalLiabilities),
+    totalEquity: num(raw?.totalEquity),
+  }
+}
+export function normalizeLedger(raw: any): LedgerResponse {
+  return {
+    account: raw?.account ?? { id: '', code: '', name: '', type: '' },
+    entries: (Array.isArray(raw?.entries) ? raw.entries : []).map((e: any) => ({
+      ...e,
+      debit: num(e?.debit),
+      credit: num(e?.credit),
+      entry: e?.entry ?? { entryNo: '', entryDate: e?.createdAt ?? '', description: e?.description ?? '' },
+    })),
+    totalDebit: num(raw?.totalDebit),
+    totalCredit: num(raw?.totalCredit),
+  }
+}
+
 export const accountingApi = {
   getAccountTree: () => apiClient.get<AccountResponse[]>('/accounts/tree'),
 
@@ -173,16 +233,20 @@ export const accountingApi = {
   deleteJournalEntry: (id: string) => apiClient.delete(`/accounting/entries/${id}`),
 
   trialBalance: (periodId: string) =>
-    apiClient.get<TrialBalanceResponse>('/accounting/reports/trial-balance', { params: { periodId } }),
+    apiClient.get('/accounting/reports/trial-balance', { params: { periodId } })
+      .then((r) => ({ ...r, data: normalizeTrialBalance(r.data) })),
 
   profitAndLoss: (periodId: string) =>
-    apiClient.get<PLResponse>('/accounting/reports/profit-and-loss', { params: { periodId } }),
+    apiClient.get('/accounting/reports/profit-and-loss', { params: { periodId } })
+      .then((r) => ({ ...r, data: normalizeProfitAndLoss(r.data) })),
 
   balanceSheet: (periodId: string) =>
-    apiClient.get<BalanceSheetResponse>('/accounting/reports/balance-sheet', { params: { periodId } }),
+    apiClient.get('/accounting/reports/balance-sheet', { params: { periodId } })
+      .then((r) => ({ ...r, data: normalizeBalanceSheet(r.data) })),
 
   accountLedger: (accountId: string, periodId?: string) =>
-    apiClient.get<LedgerResponse>(`/accounting/reports/ledger/${accountId}`, { params: periodId ? { periodId } : {} }),
+    apiClient.get(`/accounting/reports/ledger/${accountId}`, { params: periodId ? { periodId } : {} })
+      .then((r) => ({ ...r, data: normalizeLedger(r.data) })),
 }
 
 /**

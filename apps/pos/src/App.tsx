@@ -10,6 +10,7 @@ import { authClient } from './lib/better-auth-client'
 import { checkPosAccess } from './lib/pos-access'
 import { LanguageProvider, LanguageSwitch } from './lib/language'
 import { EcoMateLoader } from './components/ecomate-loader'
+import { isStaleSession } from './lib/pos-contract'
 
 type Page = 'login' | 'session-select' | 'session-open' | 'pos' | 'session-close'
 type Gate = 'checking' | 'allowed' | 'denied' | 'error'
@@ -26,7 +27,7 @@ function PosApp() {
   const [page, setPage] = useState<Page>('login')
   const [gate, setGate] = useState<Gate>('checking')
   const [loginError, setLoginError] = useState('')
-  const { sessionId, clearAccess } = useSessionStore()
+  const { sessionId, openedAt, clearAccess, clearSession } = useSessionStore()
   // Phase 3: the BA session cookie is the credential — there is no
   // `pos_access_token` in localStorage anymore.
   const { data: session, isPending: sessionPending } = authClient.useSession()
@@ -74,6 +75,16 @@ function PosApp() {
   useEffect(() => {
     if (sessionPending || !signedIn || gate !== 'allowed') return
     if (sessionId) {
+      // A persisted drawer from a previous day / long shift must never
+      // silently resume selling (cycle-13: 492h session). Drop the
+      // local resume; session-open surfaces the stale drawer and its
+      // close-first flow. The server session stays open until closed
+      // there — no silent auto-close of a cash drawer.
+      if (isStaleSession(openedAt)) {
+        clearSession()
+        setPage('session-select')
+        return
+      }
       setPage((prev) => (prev === 'session-close' ? prev : 'pos'))
       return
     }
@@ -87,7 +98,7 @@ function PosApp() {
       if (prev === 'session-open' && sessionId === null) return 'session-select'
       return prev
     })
-  }, [signedIn, sessionPending, sessionId, gate])
+  }, [signedIn, sessionPending, sessionId, openedAt, gate, clearSession])
 
   // Closing the drawer signs the cashier out of the terminal. The
   // close screen's Back button returns here WITHOUT signing out.

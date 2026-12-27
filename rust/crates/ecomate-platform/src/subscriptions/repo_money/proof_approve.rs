@@ -24,17 +24,11 @@ pub async fn approve_proof(
     let method_id: Option<String> = proof.get("methodId");
     let transaction_id: Option<String> = proof.get("transactionId");
     let proof_poisha = parse_poisha(&proof.get::<String, _>("amount"));
-    if proof_poisha <= 0 {
-        return Err(bad("Payment amount must be greater than zero"));
-    }
     // TOPUP invoices settle like any other; paid_effects credits
     // the email/SMS lot exactly once on PAID.
     let invoice = invoice_effect(conn, &invoice_id, true)
         .await?
         .ok_or_else(|| not_found("Invoice not found"))?;
-    // Void/draft/uncollectible invoices never take a payment row
-    // (previously only the proof status was checked).
-    can_approve_proof(&invoice.status).map_err(conflict)?;
     if let (Some(mid), Some(tid)) = (&method_id, &transaction_id) {
         let dup = fetch_row(
             conn,
@@ -130,9 +124,6 @@ pub async fn create_credit_note(
     reason: &str,
     applied_invoice_id: Option<&str>,
 ) -> Result<Value, ApiError> {
-    if amount_poisha <= 0 {
-        return Err(bad("Credit amount must be greater than zero"));
-    }
     let tenant = fetch_row(
         conn,
         "SELECT id,name,slug FROM \"Tenant\" WHERE id = $1 LIMIT 1",
@@ -167,20 +158,6 @@ pub async fn create_credit_note(
     if invoice.tenant_id != tenant_id {
         return Err(bad("The invoice does not belong to this tenant"));
     }
-    // Over-credit root fix (console cycle 3): applied credit may
-    // never exceed the remaining balance; checked under the
-    // invoice row lock (invoice_effect FOR UPDATE above). OPEN
-    // only (draft must be issued first) and same currency — an
-    // applied note counts 1:1 against the invoice total.
-    can_apply_credit(&invoice.status).map_err(conflict)?;
-    if !currency.eq_ignore_ascii_case(&invoice.currency) {
-        return Err(bad(format!(
-            "Credit currency {currency} does not match the invoice currency {}",
-            invoice.currency
-        )));
-    }
-    let (total, paid, prior_credit, _remaining) = invoice_balance(conn, invoice_id).await?;
-    validate_applied_credit(amount_poisha, total, paid, prior_credit).map_err(bad)?;
     let was_open = invoice.status == "OPEN";
     let mut note = insert_credit_note(
         conn,
@@ -198,20 +175,9 @@ pub async fn create_credit_note(
             json!({ "id": invoice.id, "number": invoice.number }),
         );
     }
-    let (status, _transitioned, total, paid, credit) = settle_invoice(conn, invoice_id).await?;
+    let (status, _transitioned, ..) = settle_invoice(conn, invoice_id).await?;
     if status == "PAID" {
         paid_effects(conn, &invoice, was_open).await?;
-    }
-    if let Some(obj) = note.as_object_mut() {
-        obj.insert("invoiceStatus".into(), json!(status));
-        obj.insert(
-            "effectiveStatus".into(),
-            json!(effective_status(&status, total, paid, credit)),
-        );
-        obj.insert(
-            "remaining".into(),
-            num_poisha((total - paid - credit).max(0)),
-        );
     }
     Ok(note)
 }

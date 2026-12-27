@@ -8,7 +8,7 @@ import {
   TicketPercent,
 } from 'lucide-react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatDateTime, formatMoney, formatStatus } from '../lib/format';
 import {
   formatMoney2dp,
@@ -24,7 +24,19 @@ import {
   requestedAddOnsSummary,
   type PlanChangeEffectiveAt,
 } from '../lib/plan-change-requests';
-import { subscriptionAddOnsSummary } from '../lib/subscriptions';
+import { isPlanChangeDisabled, subscriptionAddOnsSummary } from '../lib/subscriptions';
+import {
+  canRunBillingJobs,
+  jobConfirmPhrase,
+  jobCountsLabel,
+  jobLabel,
+  jobScheduleLabel,
+  normalizeJobRunResult,
+  paymentMethodTypeLabel,
+  recordedByLabel,
+} from '../lib/billing-jobs';
+import { typedConfirmMatches } from '../lib/danger-confirm';
+import { creditExcess, invoiceBalance, invoiceSettledLabel, validateCreditAmount } from '../lib/invoice-credit';
 import type {
   BillingSummary,
   Coupon,
@@ -312,7 +324,20 @@ export function BillingPage() {
     useState<PlanChangeEffectiveAt>('immediate');
   const [requestRejectReason, setRequestRejectReason] = useState('');
   const [confirmCoupon, setConfirmCoupon] = useState<Coupon | null>(null);
+  // Cycle-11: job runs are typed-confirm + SUPERADMIN only;
+  // null name = run all. Credit issue gets a confirm step too.
+  const [confirmJob, setConfirmJob] = useState<{ name: string | null } | null>(null);
+  const [jobConfirmTyped, setJobConfirmTyped] = useState('');
+  const [confirmCredit, setConfirmCredit] = useState(false);
   const [deleteCouponTarget, setDeleteCouponTarget] = useState<Coupon | null>(null);
+  // Confirm gate (2026-12-27 P0): every billing mutation names its
+  // money consequence in a modal before executing.
+  const [confirmRejectProof, setConfirmRejectProof] =
+    useState<PaymentProof | null>(null);
+  const [confirmCreateInvoice, setConfirmCreateInvoice] = useState(false);
+  const [confirmCreateCoupon, setConfirmCreateCoupon] = useState(false);
+  const [confirmSubPlan, setConfirmSubPlan] = useState<Subscription | null>(null);
+  const [undoCoupon, setUndoCoupon] = useState<Coupon | null>(null);
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [invoiceFormOpen, setInvoiceFormOpen] = useState(false);
   useEffect(() => {
@@ -418,7 +443,7 @@ export function BillingPage() {
         | PromiseRejectedResult
         | undefined;
       setError(
-        `Could not load: ${failed.join(', ')}.${first ? ` ${errorMessage(first.reason)}` : ''}`,
+        `Could not load: ${failed.join(', ')}.${first ? ` ${plainActionError(first.reason)}` : ''}`,
       );
     }
     setBusy(null);
@@ -447,7 +472,7 @@ export function BillingPage() {
         | PromiseRejectedResult
         | undefined;
       setError(
-        `Could not load: ${failed.join(', ')}.${first ? ` ${errorMessage(first.reason)}` : ''}`,
+        `Could not load: ${failed.join(', ')}.${first ? ` ${plainActionError(first.reason)}` : ''}`,
       );
     }
   }, [api]);
@@ -474,7 +499,7 @@ export function BillingPage() {
       setSelectedProof(null);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -498,7 +523,7 @@ export function BillingPage() {
       setRejectReason('');
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -526,7 +551,7 @@ export function BillingPage() {
       );
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -552,7 +577,7 @@ export function BillingPage() {
       setRequestRejectReason('');
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -565,7 +590,7 @@ export function BillingPage() {
       const response = await api(`/billing/invoices/${invoice.id}`);
       setSelectedInvoice(await readJson<Invoice>(response));
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -588,7 +613,7 @@ export function BillingPage() {
       URL.revokeObjectURL(url);
       setNotice(`Invoice ${invoice.number} downloaded as PDF.`);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -624,7 +649,7 @@ export function BillingPage() {
       setInvoiceDueAt('');
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -636,19 +661,14 @@ export function BillingPage() {
     setNotice(null);
     try {
       const response = await api(`/jobs/${name}/run`, { method: 'POST' });
-      const result = await readJson<{
-        counts: Record<string, number>;
-        errors: string[];
-      }>(response);
-      const counts = Object.entries(result.counts)
-        .map(([key, value]) => `${key} ${value}`)
-        .join(', ');
+      const result = normalizeJobRunResult(await readJson<unknown>(response));
+      const counts = jobCountsLabel(result.counts);
       setNotice(
-        `Job ${name} finished${counts ? `: ${counts}` : ''}${result.errors.length > 0 ? ` — ${result.errors.length} error(s)` : ''}.`,
+        `${jobLabel(name)} finished${counts ? `: ${counts}` : ''}${result.errors.length > 0 ? ` — ${result.errors.length} error(s)` : ''}.`,
       );
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -660,11 +680,16 @@ export function BillingPage() {
     setNotice(null);
     try {
       const response = await api('/jobs/all/run', { method: 'POST' });
-      await readJson(response);
-      setNotice('All billing jobs finished.');
+      const payload = await readJson<{ results?: { ok: boolean }[] }>(response);
+      const failed = (payload.results ?? []).filter((r) => !r.ok).length;
+      setNotice(
+        failed > 0
+          ? `All billing jobs ran — ${failed} failed, see Last result.`
+          : 'All billing jobs finished.',
+      );
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -703,17 +728,20 @@ export function BillingPage() {
       setNotice('Subscription plan changed and entitlement snapshot refreshed.');
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
   async function issueCreditNote() {
-    if (!selectedInvoice) return;
+    // Double-click guard + over-credit bound (credit > balance was
+    // accepted client-side; §4 P0). Server remains the authority.
+    if (!selectedInvoice || busy) return;
     const amount = Number(creditAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setError('Enter a credit amount greater than zero.');
+    const boundError = validateCreditAmount(creditAmount, invoiceBalance(selectedInvoice));
+    if (boundError) {
+      setError(boundError);
       return;
     }
     if (creditReason.trim().length < 3) {
@@ -740,7 +768,7 @@ export function BillingPage() {
       await openInvoice(selectedInvoice);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -779,13 +807,13 @@ export function BillingPage() {
       setCouponFormOpen(false);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
   }
 
-  async function toggleCoupon(coupon: Coupon) {
+  async function toggleCoupon(coupon: Coupon, offerUndo = true) {
     setBusy(`coupon:${coupon.id}`);
     setError(null);
     try {
@@ -794,10 +822,11 @@ export function BillingPage() {
         body: JSON.stringify({ isActive: !coupon.isActive }),
       });
       await readJson<unknown>(response);
-      pushToast(coupon.isActive ? 'Coupon disabled.' : 'Coupon enabled.', 'success');
+      setNotice(coupon.isActive ? 'Coupon disabled.' : 'Coupon enabled.');
+      setUndoCoupon(offerUndo ? { ...coupon, isActive: !coupon.isActive } : null);
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -818,7 +847,7 @@ export function BillingPage() {
       pushToast(`Coupon ${coupon.code} deleted.`, 'success');
       setRefresh((value) => value + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -849,7 +878,31 @@ export function BillingPage() {
       {error ? <ErrorNote message={error} /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
-          {notice}
+          {notice}{' '}
+          {undoCoupon ? (
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              disabled={!!busy}
+              onClick={() => {
+                const coupon = undoCoupon;
+                setUndoCoupon(null);
+                void toggleCoupon(coupon, false);
+              }}
+            >
+              Undo
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              setNotice(null);
+              setUndoCoupon(null);
+            }}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -1197,7 +1250,13 @@ export function BillingPage() {
                 <button
                   type="button"
                   className="button button--danger"
-                  onClick={() => rejectProof(selectedProof)}
+                  onClick={() => {
+                    if (rejectReason.trim().length < 3) {
+                      setError('Enter a rejection reason (at least 3 characters).');
+                      return;
+                    }
+                    setConfirmRejectProof(selectedProof);
+                  }}
                   disabled={!!busy || !canDecideProofs}
                 >
                   {busy === `reject:${selectedProof.id}`
@@ -1264,7 +1323,7 @@ export function BillingPage() {
               <div className="form-row">
                 <label className="inline-field">
                   <span>Tenant</span>
-                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((rawPage) => { const page = cleanPage(rawPage); if (!page) return; setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t?.id === invoiceTenantId && !page.data.some((p) => p?.id === t?.id)); return { ...page, data: [...keep, ...page.data] }; }); }).catch((err) => setError(errorMessage(err))); }} options={nonNullRows<Tenant>(tenants?.data).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
+                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((rawPage) => { const page = cleanPage(rawPage); if (!page) return; setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t?.id === invoiceTenantId && !page.data.some((p) => p?.id === t?.id)); return { ...page, data: [...keep, ...page.data] }; }); }).catch((err) => setError(plainActionError(err))); }} options={nonNullRows<Tenant>(tenants?.data).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
               </label>
               <label className="inline-field">
                 <span>Description</span>
@@ -1299,7 +1358,7 @@ export function BillingPage() {
               <button
                 type="button"
                 className="button button--accent"
-                onClick={() => void createInvoice()}
+                onClick={() => setConfirmCreateInvoice(true)}
                 disabled={!!busy || !canWrite || !createInvoiceValid}
                 title={
                   createInvoiceValid
@@ -1320,7 +1379,23 @@ export function BillingPage() {
               </div>
             </div>
             {invoices && invoices.data.length === 0 ? (
-              <EmptyState icon={Receipt} title="No invoices yet">Create one above or wait for the next billing cycle.</EmptyState>
+              search || invoiceStatus || invoiceKind ? (
+                <EmptyState icon={Receipt} title="No invoices match">
+                  <button
+                    type="button"
+                    className="button button--accent"
+                    onClick={() => {
+                      setSearchInput('');
+                      setInvoiceStatus('');
+                      setInvoiceKind('');
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                </EmptyState>
+              ) : (
+                <EmptyState icon={Receipt} title="No invoices yet">Create one above or wait for the next billing cycle.</EmptyState>
+              )
             ) : null}
             {invoices && invoices.data.length > 0 ? (
               <div className="table-wrap">
@@ -1453,12 +1528,19 @@ export function BillingPage() {
             <div>
               <dt>Balance</dt>
               <dd>
-                {formatMoney(
-                  selectedInvoice.remaining ??
-                    Number(selectedInvoice.total) -
-                      (selectedInvoice.paidAmount ?? 0),
-                  selectedInvoice.currency,
-                )}
+                {formatMoney(invoiceBalance(selectedInvoice), selectedInvoice.currency)}
+                {invoiceSettledLabel(selectedInvoice) ? (
+                  <span className="badge">{invoiceSettledLabel(selectedInvoice)}</span>
+                ) : null}
+                {creditExcess(selectedInvoice) > 0 ? (
+                  <span className="badge badge--warning">
+                    Over-credited by{' '}
+                    {formatMoney(
+                      creditExcess(selectedInvoice),
+                      selectedInvoice.currency,
+                    )}
+                  </span>
+                ) : null}
               </dd>
             </div>
             <div>
@@ -1586,10 +1668,12 @@ export function BillingPage() {
               </table>
             </div>
           )}
+          {invoiceBalance(selectedInvoice) > 0 ? (
           <div className="credit-form">
             <input
               type="number"
               min="0.01"
+              max={invoiceBalance(selectedInvoice)}
               step="0.01"
               placeholder="Amount"
               aria-label="Credit amount"
@@ -1605,12 +1689,28 @@ export function BillingPage() {
             <button
               type="button"
               className="button"
-              onClick={issueCreditNote}
+              onClick={() => {
+                const boundError = validateCreditAmount(
+                  creditAmount,
+                  invoiceBalance(selectedInvoice),
+                );
+                if (boundError) {
+                  setError(boundError);
+                  return;
+                }
+                if (creditReason.trim().length < 3) {
+                  setError('Enter a credit note reason.');
+                  return;
+                }
+                setError(null);
+                setConfirmCredit(true);
+              }}
               disabled={!!busy || !canWrite}
             >
               {busy === 'credit' ? 'Issuing…' : 'Issue credit note'}
             </button>
           </div>
+          ) : null}
           {invoices ? (
             <Pager page={pageOf('invoices')} totalPages={invoices.meta.totalPages} total={invoices.meta.total} limit={pageLimit} onPage={(page) => setPageOf('invoices', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
           ) : null}
@@ -1666,7 +1766,7 @@ export function BillingPage() {
                       <td>{payment.method?.name ?? '—'}</td>
                       <td className="mono">{payment.reference || '—'}</td>
                       <td>{formatMoney(payment.amount, payment.currency)}</td>
-                      <td className="mono">{payment.recordedBy || 'system'}</td>
+                      <td>{recordedByLabel(payment.recordedBy)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1761,8 +1861,22 @@ export function BillingPage() {
                           <button
                             type="button"
                             className="button button--ghost"
-                            onClick={() => changeSubscriptionPlan(subscription)}
-                            disabled={!!busy || !canWrite}
+                            onClick={() => setConfirmSubPlan(subscription)}
+                            disabled={isPlanChangeDisabled({
+                              currentPlanVersionId: subscription.planVersionId,
+                              targetPlanVersionId:
+                                planChoices[subscription.id] ??
+                                subscription.planVersionId,
+                              busy: !!busy,
+                              canWrite,
+                            })}
+                            title={
+                              (planChoices[subscription.id] ??
+                                subscription.planVersionId) ===
+                              subscription.planVersionId
+                                ? 'Pick a different plan first'
+                                : undefined
+                            }
                           >
                             {busy === `plan:${subscription.id}`
                               ? 'Changing…'
@@ -2069,7 +2183,7 @@ export function BillingPage() {
               <button
                 type="button"
                 className="button button--accent"
-                onClick={createCoupon}
+                onClick={() => setConfirmCreateCoupon(true)}
                 disabled={!!busy || !canWrite || !couponValid}
                 title={couponValid ? undefined : 'Enter a code and a value greater than zero'}
               >
@@ -2176,21 +2290,24 @@ export function BillingPage() {
           <section className="card">
             <div className="card-head">
               <div>
-                <h2>Billing jobs</h2>
-                <p>
-                  The lifecycle runs on a schedule (hourly by default). Each
-                  job is idempotent — running it twice changes nothing the
-                  second time.
-                </p>
+                <h2>
+                  Billing jobs
+                  <InfoTip text="Lifecycle jobs run on schedule. A manual run needs a typed confirmation and a superadmin role; every run is recorded below." />
+                </h2>
               </div>
-              <button
-                type="button"
-                className="button"
-                onClick={() => void runAllJobs()}
-                disabled={!!busy || !canWrite}
-              >
-                {busy === 'job:all' ? 'Running…' : 'Run all jobs'}
-              </button>
+              {canRunBillingJobs(role) ? (
+                <button
+                  type="button"
+                  className="button button--danger"
+                  onClick={() => {
+                    setJobConfirmTyped('');
+                    setConfirmJob({ name: null });
+                  }}
+                  disabled={!!busy}
+                >
+                  {busy === 'job:all' ? 'Running…' : 'Run all jobs'}
+                </button>
+              ) : null}
             </div>
             {!jobs ? (
               <p className="muted-note">Loading job status…</p>
@@ -2200,6 +2317,7 @@ export function BillingPage() {
                   <thead>
                     <tr>
                       <th>Job</th>
+                      <th>Schedule</th>
                       <th>Last run</th>
                       <th>Last result</th>
                       <th aria-label="Actions" />
@@ -2208,17 +2326,29 @@ export function BillingPage() {
                   <tbody>
                     {jobs.jobs.map((job) => (
                       <tr key={job.name}>
-                        <td className="mono">{job.name}</td>
+                        <td>
+                          {jobLabel(job.name)}
+                          <span className="sub mono">{job.name}</span>
+                        </td>
+                        <td>
+                          {job.enabled === false ? (
+                            <span className="badge badge--neutral">Disabled</span>
+                          ) : (
+                            (jobScheduleLabel(job.intervalMs) ?? 'Scheduled')
+                          )}
+                        </td>
                         <td>
                           {job.lastRunAt
                             ? formatDateTime(job.lastRunAt)
                             : 'Never'}
+                          {job.lastRunBy ? (
+                            <span className="sub">{job.lastRunBy}</span>
+                          ) : null}
                         </td>
                         <td>
                           {job.lastResult
-                            ? Object.entries(job.lastResult.counts)
-                                .map(([key, value]) => `${key} ${value}`)
-                                .join(', ') || 'No changes'
+                            ? jobCountsLabel(job.lastResult.counts) ||
+                              'No changes'
                             : '—'}
                           {job.lastError ? (
                             <span className="sub error-text">
@@ -2227,14 +2357,19 @@ export function BillingPage() {
                           ) : null}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="button button--ghost"
-                            onClick={() => void runJob(job.name)}
-                            disabled={!!busy || !canWrite}
-                          >
-                            {busy === `job:${job.name}` ? 'Running…' : 'Run'}
-                          </button>
+                          {canRunBillingJobs(role) ? (
+                            <button
+                              type="button"
+                              className="button button--ghost button--danger"
+                              onClick={() => {
+                                setJobConfirmTyped('');
+                                setConfirmJob({ name: job.name });
+                              }}
+                              disabled={!!busy}
+                            >
+                              {busy === `job:${job.name}` ? 'Running…' : 'Run'}
+                            </button>
+                          ) : null}
                         </td>
                       </tr>
                     ))}
@@ -2243,19 +2378,47 @@ export function BillingPage() {
               </div>
             )}
           </section>
+          {jobs?.history && jobs.history.length > 0 ? (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h2>Run history</h2>
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Job</th>
+                      <th>Run by</th>
+                      <th>When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jobs.history.map((entry, index) => (
+                      <tr key={`${entry.job}-${entry.ranAt}-${index}`}>
+                        <td>{jobLabel(entry.job)}</td>
+                        <td>{entry.actor ?? 'System'}</td>
+                        <td>{formatDateTime(entry.ranAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
         </>
       ) : null}
+
 
       {tab === 'methods' ? (
         <section className="card">
           <div className="card-head">
             <div>
-              <h2>Payment methods</h2>
-              <p>
-                Manual payment methods. Public ones are what tenants see
-                at checkout and signup; admin-only ones stay in this
-                console. Methods are managed in Settings.
-              </p>
+              <h2>
+                Payment methods
+                <InfoTip text="Public methods are what tenants see at checkout and signup; admin-only ones stay in this console." />
+              </h2>
             </div>
             <Link to="/settings" className="button">
               Manage in Settings
@@ -2274,7 +2437,7 @@ export function BillingPage() {
                     <th>Name</th>
                     <th>Type</th>
                     <th>Account</th>
-                    <th>QR</th>
+                    {methods.some((m) => m.qrMediaUrl) ? <th>QR</th> : null}
                     <th>Visibility</th>
                     <th>Status</th>
                   </tr>
@@ -2283,13 +2446,14 @@ export function BillingPage() {
                   {methods.map((method) => (
                     <tr key={method.id}>
                       <td>{method.name}</td>
-                      <td>{method.type}</td>
+                      <td>{paymentMethodTypeLabel(method.type)}</td>
                       <td>
                         {method.accountNumber || '—'}
                         {method.accountName ? (
                           <span className="sub">{method.accountName}</span>
                         ) : null}
                       </td>
+                      {methods.some((m) => m.qrMediaUrl) ? (
                       <td>
                         {method.qrMediaUrl ? (
                           <img
@@ -2303,10 +2467,9 @@ export function BillingPage() {
                               borderRadius: 4,
                             }}
                           />
-                        ) : (
-                          '—'
-                        )}
+                        ) : null}
                       </td>
+                      ) : null}
                       <td>
                         <span
                           className={`badge ${method.visibility === 'ADMIN_ONLY' ? 'badge--neutral' : 'badge--accent'}`}
@@ -2330,6 +2493,144 @@ export function BillingPage() {
             </div>
           )}
         </section>
+      ) : null}
+
+      {confirmRejectProof ? (
+        <ConfirmDialog
+          open
+          title="Reject payment proof?"
+          body={`Reject ${formatMoney(confirmRejectProof.amount, confirmRejectProof.invoice?.currency)} from ${confirmRejectProof.tenant?.name ?? 'the tenant'} for invoice ${confirmRejectProof.invoice?.number}? The invoice stays open and the tenant sees the reason: "${rejectReason.trim()}".`}
+          confirmLabel="Reject proof"
+          danger
+          busy={busy === `reject:${confirmRejectProof.id}`}
+          onConfirm={async () => {
+            const proof = confirmRejectProof;
+            setConfirmRejectProof(null);
+            await rejectProof(proof);
+          }}
+          onClose={() => setConfirmRejectProof(null)}
+        />
+      ) : null}
+
+      {confirmCreateInvoice ? (
+        <ConfirmDialog
+          open
+          title="Create invoice?"
+          body={`Invoice ${tenants?.data.find((t) => t.id === invoiceTenantId)?.name ?? 'the tenant'} ${formatMoney(Number(invoiceAmount) || 0, 'BDT')} for "${invoiceDescription.trim()}"${invoiceDueAt ? `, due ${formatDate(invoiceDueAt)}` : ''}. Open credit applies automatically; a fully covered invoice is marked paid.`}
+          confirmLabel="Create invoice"
+          busy={busy === 'create-invoice'}
+          onConfirm={async () => {
+            setConfirmCreateInvoice(false);
+            await createInvoice();
+          }}
+          onClose={() => setConfirmCreateInvoice(false)}
+        />
+      ) : null}
+
+      {confirmCreateCoupon ? (
+        <ConfirmDialog
+          open
+          title="Create coupon?"
+          body={`Coupon ${couponCode.trim().toUpperCase()} gives ${couponType === 'PERCENT' ? `${couponValue}%` : formatMoney(Number(couponValue) || 0, 'BDT')} off ${couponDuration === 'FOREVER' ? 'every period, forever' : couponDuration === 'MONTHS' ? `for ${couponMonths} months` : 'once'}${couponMax ? `, up to ${couponMax} redemptions` : ', unlimited redemptions'}${couponExpires ? `, expiring ${formatDate(couponExpires)}` : ''}. Anyone with the code can redeem it.`}
+          confirmLabel="Create coupon"
+          danger={couponDuration === 'FOREVER'}
+          busy={busy === 'coupon:create'}
+          onConfirm={async () => {
+            setConfirmCreateCoupon(false);
+            await createCoupon();
+          }}
+          onClose={() => setConfirmCreateCoupon(false)}
+        />
+      ) : null}
+
+      {confirmSubPlan ? (
+        (() => {
+          const targetId =
+            planChoices[confirmSubPlan.id] ?? confirmSubPlan.planVersionId;
+          const target = planOptions.find((o) => o.version.id === targetId);
+          return (
+            <ConfirmDialog
+              open
+              title="Change subscription plan?"
+              body={`Move ${confirmSubPlan.tenant?.name ?? 'the tenant'} to ${target ? `${target.planName} v${target.version.version} (${formatMoney(target.version.price, target.version.currency)})` : 'the selected plan'} immediately. Unused paid days become credit and a new billing period starts; the current period ends ${formatDate(confirmSubPlan.currentPeriodEnd)}.`}
+              confirmLabel="Change plan"
+              busy={busy === `plan:${confirmSubPlan.id}`}
+              onConfirm={async () => {
+                const subscription = confirmSubPlan;
+                setConfirmSubPlan(null);
+                await changeSubscriptionPlan(subscription);
+              }}
+              onClose={() => setConfirmSubPlan(null)}
+            />
+          );
+        })()
+      ) : null}
+
+      {confirmJob ? (
+        <ConfirmDialog
+          open
+          title={
+            confirmJob.name
+              ? `Run ${jobLabel(confirmJob.name)}?`
+              : 'Run all billing jobs?'
+          }
+          body={
+            <>
+              <p>
+                {confirmJob.name === 'tenant-purge'
+                  ? 'This can hard-delete soft-deleted tenants past retention. '
+                  : 'This runs the lifecycle sweep now, outside its schedule. '}
+                Type{' '}
+                <strong className="mono">
+                  {jobConfirmPhrase(confirmJob.name)}
+                </strong>{' '}
+                to confirm.
+              </p>
+              <label className="inline-field">
+                <span>Confirmation</span>
+                <input
+                  value={jobConfirmTyped}
+                  onChange={(event) => setJobConfirmTyped(event.target.value)}
+                  placeholder={jobConfirmPhrase(confirmJob.name)}
+                  aria-label="Type to confirm job run"
+                  autoComplete="off"
+                />
+              </label>
+            </>
+          }
+          confirmLabel={confirmJob.name ? 'Run job' : 'Run all jobs'}
+          danger
+          confirmDisabled={
+            !typedConfirmMatches(
+              jobConfirmTyped,
+              jobConfirmPhrase(confirmJob.name),
+            )
+          }
+          busy={busy === (confirmJob.name ? `job:${confirmJob.name}` : 'job:all')}
+          onConfirm={async () => {
+            const name = confirmJob.name;
+            setConfirmJob(null);
+            setJobConfirmTyped('');
+            if (name) await runJob(name);
+            else await runAllJobs();
+          }}
+          onClose={() => setConfirmJob(null)}
+        />
+      ) : null}
+
+      {confirmCredit && selectedInvoice ? (
+        <ConfirmDialog
+          open
+          title="Issue credit note?"
+          body={`Issue ${formatMoney(Number(creditAmount) || 0, selectedInvoice.currency)} credit against ${selectedInvoice.number} (${selectedInvoice.tenant?.name ?? 'tenant'})? Balance after: ${formatMoney(Math.max(0, invoiceBalance(selectedInvoice) - (Number(creditAmount) || 0)), selectedInvoice.currency)}.`}
+          confirmLabel="Issue credit note"
+          busy={busy === 'credit'}
+          onConfirm={async () => {
+            setConfirmCredit(false);
+            await issueCreditNote();
+          }}
+          onClose={() => setConfirmCredit(false)}
+        />
       ) : null}
 
       {confirmApprove ? (

@@ -101,3 +101,17 @@ describe('subscriptionAddOnsSummary', () => {
     ).toBe('addon-1');
   });
 });
+
+import { isPlanChangeDisabled } from './subscriptions';
+describe('isPlanChangeDisabled (cycle-11)', () => {
+  const base = { currentPlanVersionId: 'v1', busy: false, canWrite: true };
+  it('disabled when target is the current plan', () => {
+    expect(isPlanChangeDisabled({ ...base, targetPlanVersionId: 'v1' })).toBe(true);
+    expect(isPlanChangeDisabled({ ...base, targetPlanVersionId: '' })).toBe(true);
+  });
+  it('enabled for a different plan, disabled busy/read-only', () => {
+    expect(isPlanChangeDisabled({ ...base, targetPlanVersionId: 'v2' })).toBe(false);
+    expect(isPlanChangeDisabled({ ...base, targetPlanVersionId: 'v2', busy: true })).toBe(true);
+    expect(isPlanChangeDisabled({ ...base, targetPlanVersionId: 'v2', canWrite: false })).toBe(true);
+  });
+});

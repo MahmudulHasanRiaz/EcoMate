@@ -204,11 +204,8 @@ pub async fn list_invoices(
         page_binds,
     )
     .await?;
-    let pages = if total == 0 {
-        0
-    } else {
-        (total + p.limit - 1) / p.limit
-    };
+    // Never "page 1 of 0": an empty list is one empty page.
+    let pages = ((total + p.limit - 1) / p.limit).max(1);
     Ok(json!({
         "data": items,
         "meta": { "page": p.page, "limit": p.limit, "total": total, "pages": pages },

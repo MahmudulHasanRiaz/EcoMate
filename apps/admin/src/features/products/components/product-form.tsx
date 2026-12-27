@@ -1766,7 +1766,6 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   <div className='bg-muted/20 rounded-[4px] p-5 space-y-5'>
                     <div>
                       <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1'>Step 1: Select Attributes & Values</h3>
-                      <p className='text-xs text-muted-foreground mb-4'>Choose attributes and pick specific values for variant generation.</p>
                       <div className='space-y-3'>
                         {(attrs || []).map((attr: any) => (
                           <div key={attr.id} className='border rounded-[4px] overflow-hidden'>
@@ -2001,7 +2000,6 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
             <TabsContent value='payments' className='mt-0 space-y-6'>
               <div className='bg-muted/20 rounded-[4px] p-5 space-y-4'>
                 <h3 className='text-sm font-semibold text-muted-foreground uppercase tracking-wider'>Payment Options</h3>
-                <p className='text-xs text-muted-foreground'>Override global payment option settings for this product.</p>
                 {!isEdit ? (
                   <p className='text-sm text-muted-foreground py-4'>Save the product first to configure payment overrides.</p>
                 ) : (

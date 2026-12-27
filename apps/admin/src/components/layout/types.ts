@@ -19,6 +19,8 @@ type BaseNavItem = {
   feature?: string
   /** Any-of gate: shown when ANY listed feature is entitled. */
   anyFeatures?: string[]
+  /** All-of gate: shown only when EVERY listed feature is entitled. */
+  allFeatures?: string[]
   permissions?: string[]
   panel?: 'operational' | 'monitoring' | 'hr' | 'inbox'
   /** Presentational section label. No hue: one tenant brand accent only. */

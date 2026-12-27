@@ -3,7 +3,6 @@
 
 use serde_json::Value;
 use sqlx::PgConnection;
-use uuid::Uuid;
 
 use crate::error::ApiError;
 use ecomate_core::error::HttpError;
@@ -14,7 +13,7 @@ pub(super) fn db_err(e: sqlx::Error) -> ApiError {
 }
 
 pub(super) const OPERATOR_JSON: &str = r#"jsonb_build_object(
-    'id', u.id, 'email', COALESCE(u.email, ''), 'name', COALESCE(u.name, ''), 'role', u.role::text,
+    'id', u.id::text, 'email', COALESCE(u.email, ''), 'name', COALESCE(u.name, ''), 'role', u.role::text,
     'status', u.status::text, 'avatarKey', u."avatarKey",
     'lastLoginAt', to_char(u."lastLoginAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(u."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
@@ -34,9 +33,9 @@ pub async fn list_operators(
            FROM "PlatformUser" u
            WHERE ($1::text IS NULL OR u.role::text = $1)
              AND ($2::text IS NULL OR u.status::text = $2)
-             AND ($3::text IS NULL OR u.name ILIKE $3 ESCAPE '\'
-                  OR u.email ILIKE $3 ESCAPE '\')
-           ORDER BY u."createdAt" DESC, u.id DESC
+             AND ($3::text IS NULL OR COALESCE(u.name, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(u.email, '') ILIKE $3 ESCAPE '\')
+           ORDER BY u."createdAt" DESC, u.id::text DESC
            LIMIT $4 OFFSET $5"#,
         json = OPERATOR_JSON
     );
@@ -54,13 +53,17 @@ pub async fn list_operators(
 }
 
 /// Single operator.
-pub async fn detail_operator(conn: &mut PgConnection, id: Uuid) -> Result<Option<Value>, ApiError> {
+pub async fn detail_operator(conn: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
+    // id::text both sides: PlatformUser.id is the central id
+    // (32-char, not always a uuid) and may be uuid-typed in DDL;
+    // a bare `u.id = $1` text bind 500s on uuid columns and a
+    // Uuid parse 400s central ids (cycle-11 /users).
     let sql = format!(
-        r#"SELECT {json} AS j FROM "PlatformUser" u WHERE u.id = $1 LIMIT 1"#,
+        r#"SELECT {json} AS j FROM "PlatformUser" u WHERE u.id::text = $1::text LIMIT 1"#,
         json = OPERATOR_JSON
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id.to_string())
+        .bind(id)
         .fetch_optional(conn)
         .await
         .map_err(db_err)?;

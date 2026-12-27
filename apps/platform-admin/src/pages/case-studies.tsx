@@ -271,6 +271,7 @@ export function CaseStudiesPage() {
   return (
     <div>
       <PageHeader
+        eyebrow="Website"
         title="Case studies"
         description="Customer stories for the public /case-studies pages. Only published studies appear on the landing and in the sitemap."
         actions={
@@ -418,9 +419,10 @@ export function CaseStudiesPage() {
         {editing !== null && (
           <div>
             <label className="field">
-              Title
+              Title *
               <input
                 value={form.title}
+                required
                 onChange={(event) => setField('title', event.target.value)}
                 disabled={saving || !canManage}
                 maxLength={200}
@@ -429,9 +431,10 @@ export function CaseStudiesPage() {
               />
             </label>
             <label className="field">
-              Slug
+              Slug *
               <input
                 value={form.slug}
+                required
                 onChange={(event) => setField('slug', event.target.value)}
                 disabled={saving || !canManage}
                 maxLength={100}
@@ -456,9 +459,10 @@ export function CaseStudiesPage() {
               </small>
             </label>
             <label className="field">
-              Client
+              Client *
               <input
                 value={form.client}
+                required
                 onChange={(event) => setField('client', event.target.value)}
                 disabled={saving || !canManage}
                 maxLength={200}
@@ -466,9 +470,10 @@ export function CaseStudiesPage() {
               />
             </label>
             <label className="field">
-              Business type
+              Business type *
               <input
                 value={form.businessType}
+                required
                 onChange={(event) =>
                   setField('businessType', event.target.value)
                 }
@@ -478,9 +483,10 @@ export function CaseStudiesPage() {
               />
             </label>
             <label className="field">
-              Problem
+              Problem *
               <textarea
                 value={form.problem}
+                required
                 onChange={(event) => setField('problem', event.target.value)}
                 disabled={saving || !canManage}
                 rows={4}
@@ -488,9 +494,10 @@ export function CaseStudiesPage() {
               />
             </label>
             <label className="field">
-              Solution
+              Solution *
               <textarea
                 value={form.solution}
+                required
                 onChange={(event) => setField('solution', event.target.value)}
                 disabled={saving || !canManage}
                 rows={4}
@@ -498,9 +505,10 @@ export function CaseStudiesPage() {
               />
             </label>
             <label className="field">
-              Outcome
+              Outcome *
               <textarea
                 value={form.outcome}
+                required
                 onChange={(event) => setField('outcome', event.target.value)}
                 disabled={saving || !canManage}
                 rows={4}
@@ -585,7 +593,7 @@ export function CaseStudiesPage() {
               </label>
             </div>
             {formError ? <ErrorNote message={formError} /> : null}
-            <div className="form-actions">
+            <div className="form-actions form-actions--sticky">
               <button
                 type="button"
                 className="button"
@@ -598,7 +606,16 @@ export function CaseStudiesPage() {
                 <button
                   type="button"
                   className="button button--accent"
-                  disabled={saving}
+                  disabled={
+                    saving ||
+                    !form.title.trim() ||
+                    !form.slug.trim() ||
+                    !form.client.trim() ||
+                    !form.businessType.trim() ||
+                    !form.problem.trim() ||
+                    !form.solution.trim() ||
+                    !form.outcome.trim()
+                  }
                   onClick={() => void save()}
                 >
                   {saving

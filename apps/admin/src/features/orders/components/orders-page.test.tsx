@@ -6,8 +6,6 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
-  // Header → OrgSwitcher subscribes to navigation to close its menu.
-  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
@@ -15,6 +13,13 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@/components/search', () => ({ Search: () => null }))
+// Page is the unit under test: stub the shell Header (OrgSwitcher /
+// notifications / user menu pull router + auth + query chrome the partial
+// router mock deliberately omits, and fire real better-auth requests).
+// Header chrome itself is covered by admin-section-layout.test.tsx.
+vi.mock('@/components/layout/header', () => ({
+  Header: ({ children }: { children?: React.ReactNode }) => <header>{children}</header>,
+}))
 vi.mock('@/components/global-search-bar', () => ({ GlobalSearchBar: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   Building,
@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { PageErrorState } from '../components/lane-a-error';
 import { formatDateTime } from '../lib/format';
 import {
   barWidth,
@@ -19,7 +20,7 @@ import {
   usageTone,
 } from '../lib/usage';
 import type { UsageMetricRow, UsageOverview } from '../types';
-import { ErrorNote, PageHeader, Skeleton, StatusBadge, useCachedData } from '../components/ui';
+import { ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 
 function MetricCell({ metric }: { metric: UsageMetricRow }) {
   const tone = usageTone(metric);
@@ -48,24 +49,34 @@ function MetricCell({ metric }: { metric: UsageMetricRow }) {
 
 export function UsagePage() {
   const { api } = useAuth();
+  const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Cached paint: repeat visits show the last overview instantly and
-  // refetch behind it — no skeleton flash on nav (first visit only).
-  const {
-    data: overview,
-    loading,
-    error: loadError,
-    reload: reloadOverview,
-  } = useCachedData<UsageOverview>('usage-overview-30', () =>
+  const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
     api('/usage/overview?days=30')
       .then((response) => readJson<unknown>(response))
-      .then((payload) => normalizeUsageOverview(payload))
+      .then((payload) => {
+        if (!cancelled) {
+          setOverview(normalizeUsageOverview(payload));
+          setError(null);
+        }
+      })
       .catch((err) => {
-        throw new Error(loadErrorMessage(err, 'Usage'));
-      }),
-  );
+        if (!cancelled) setError(loadErrorMessage(err, 'Usage'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, reload]);
 
   async function refreshAll() {
     if (busy) return;
@@ -94,7 +105,7 @@ export function UsagePage() {
           `Collected live usage from ${result.refreshed}/${result.total} tenants.`,
         );
       }
-      reloadOverview();
+      setReload((value) => value + 1);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -114,6 +125,7 @@ export function UsagePage() {
   return (
     <>
       <PageHeader
+        eyebrow="Usage"
         title="Plan consumption across tenants"
         description="Effective limits include per-tenant overrides. Counters come from each tenant runtime and are stored per Dhaka day."
         actions={
@@ -127,8 +139,15 @@ export function UsagePage() {
           </button>
         }
       />
-      {error || loadError ? (
-        <ErrorNote message={error ?? loadError} onRetry={reloadOverview} />
+      {error ? (
+        <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} />
+      ) : null}
+      {error && !overview && !loading ? (
+        <PageErrorState
+          title="Usage could not be loaded"
+          message={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
       ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
@@ -153,7 +172,7 @@ export function UsagePage() {
             </span>
             <span>Over limit</span>
             <strong>{totals.overLimitMetrics}</strong>
-            
+            <small>Metric rows above their effective limit</small>
           </article>
           <article className="metric metric--tint-3">
             <span className="metric-icon" aria-hidden="true">
@@ -161,7 +180,7 @@ export function UsagePage() {
             </span>
             <span>Warnings</span>
             <strong>{totals.warningMetrics}</strong>
-            
+            <small>At 80% or more, still under the limit</small>
           </article>
           <article className="metric metric--tint-4">
             <span className="metric-icon" aria-hidden="true">
@@ -169,7 +188,7 @@ export function UsagePage() {
             </span>
             <span>Not collected</span>
             <strong>{totals.missing}</strong>
-            <small>No snapshot in the last {overview?.windowDays} days</small>
+            <small>No snapshot in the last {overview.windowDays} days</small>
           </article>
         </section>
       ) : null}
@@ -178,6 +197,10 @@ export function UsagePage() {
         <div className="card-head">
           <div>
             <h2>Per-tenant usage</h2>
+            <p>
+              Over-limit and missing rows sort first. Last collected is the
+              latest snapshot write, not a real-time counter.
+            </p>
           </div>
           {overview ? (
             <span className="muted-note">
@@ -198,7 +221,7 @@ export function UsagePage() {
           <p className="muted-note">No tenants match this search.</p>
         ) : null}
         {overview && overview.tenants.length > 0 ? (
-          <div className="table-wrap" style={{ overflowX: 'auto', maxWidth: '100%' }}>
+          <div className="table-wrap">
             <table className="usage-table">
               <thead>
                 <tr>

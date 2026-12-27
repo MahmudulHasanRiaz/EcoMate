@@ -82,13 +82,18 @@ vi.mock('@/components/ui/sidebar', () => ({
   SidebarTrigger: () => null,
   Separator: () => null,
 }))
+// Page is the unit under test: stub the shell Header (OrgSwitcher /
+// notifications / user menu pull router + auth + query chrome the partial
+// router mock deliberately omits, and fire real better-auth requests).
+// Header chrome itself is covered by admin-section-layout.test.tsx.
+vi.mock('@/components/layout/header', () => ({
+  Header: ({ children }: { children?: React.ReactNode }) => <header>{children}</header>,
+}))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ id: 'store-1' }),
   useNavigate: () => vi.fn(),
-  // Header → OrgSwitcher subscribes to navigation to close its menu.
-  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ pathname: '/op/channels/stores/store-1/import' }),
   Link: ({ to, search, params, children, ...rest }: any) => (
     // eslint-disable-next-line jsx-a11y/anchor-has-content

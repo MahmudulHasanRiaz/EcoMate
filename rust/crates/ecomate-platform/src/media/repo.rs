@@ -138,13 +138,9 @@ pub async fn stats(conn: &mut PgConnection) -> Result<Value, ApiError> {
         &[],
     )
     .await?;
-    // folders() always lists the root "" plus each distinct
-    // non-empty folder; the stat must count the same set
-    // (was: distinct only, so 2 shown vs Folders=1).
     let folder_count = crate::rowjson::fetch_count(
         conn,
-        "SELECT (count(DISTINCT folder) FILTER (WHERE folder <> '') + 1)::text \
-         FROM \"MediaAsset\"",
+        "SELECT count(DISTINCT folder)::text FROM \"MediaAsset\"",
         &[],
     )
     .await?;
@@ -177,7 +173,6 @@ pub async fn stats(conn: &mut PgConnection) -> Result<Value, ApiError> {
         "totalBytes": total_bytes,
         "byKind": by_kind,
         "folderCount": folder_count,
-        "folders": folder_count,
     }))
 }
 

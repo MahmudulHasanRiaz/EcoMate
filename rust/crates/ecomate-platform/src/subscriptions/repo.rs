@@ -558,11 +558,14 @@ pub async fn list_invoices(
         wheres.push(format!("i.\"tenantId\"::text = ${}::text", binds.len()));
     }
     if let Some(q) = search {
-        // Node SQL leg searches number only (service OR also has
-        // tenant name/slug on the Prisma leg — named divergence
-        // inherited from Node's own SQL path).
+        // Number + tenant name/slug (the console placeholder
+        // promises tenant search; number-only made tenant terms
+        // look like a no-op — cycle-11).
         binds.push(some(&crate::tenants::dto::like_pattern(q)));
-        wheres.push(format!("i.number ILIKE ${} ESCAPE '\\'", binds.len()));
+        let n = binds.len();
+        wheres.push(format!(
+            "(i.number ILIKE ${n} ESCAPE '\\' OR t.name ILIKE ${n} ESCAPE '\\' OR t.slug ILIKE ${n} ESCAPE '\\')"
+        ));
     }
     let where_sql = if wheres.is_empty() {
         String::new()
@@ -584,34 +587,18 @@ pub async fn list_invoices(
         binds.len() + 1,
         binds.len() + 2,
     );
-    let count = format!("SELECT count(*)::text FROM \"Invoice\" i {where_sql}");
+    let count = format!(
+        "SELECT count(*)::text FROM \"Invoice\" i LEFT JOIN \"Tenant\" t ON t.id = i.\"tenantId\" {where_sql}"
+    );
     let (mut data, total) = paged(conn, select, count, &binds, limit, skip).await?;
     for inv in &mut data {
         let paid: f64 = inv["_payments"]
             .as_array()
             .map(|rows| rows.iter().map(|r| money_f64(&r["amount"])).sum())
             .unwrap_or(0.0);
-        let credit = money_f64(&inv["_credit"]);
-        let total = money_f64(&inv["total"]);
-        let status = inv["status"].as_str().unwrap_or_default().to_string();
         if let Some(obj) = inv.as_object_mut() {
             obj.remove("_payments");
-            obj.remove("_credit");
-            obj.insert("paidAmount".into(), num(round2(paid)));
-            obj.insert("creditAmount".into(), num(round2(credit)));
-            obj.insert(
-                "remaining".into(),
-                num(round2((total - paid - credit).max(0.0))),
-            );
-            obj.insert(
-                "effectiveStatus".into(),
-                serde_json::json!(super::repo_money::effective_status(
-                    &status,
-                    (total * 100.0).round() as i128,
-                    (paid * 100.0).round() as i128,
-                    (credit * 100.0).round() as i128,
-                )),
-            );
+            obj.insert("paidAmount".into(), num(paid));
         }
     }
     Ok((data, total))
@@ -657,7 +644,6 @@ pub async fn invoice_detail(conn: &mut PgConnection, id: &str) -> Result<Option<
     let total = money_f64(&invoice["total"]);
     let paid: f64 = payments.iter().map(|p| money_f64(&p["amount"])).sum();
     let credit: f64 = credit_notes.iter().map(|c| money_f64(&c["amount"])).sum();
-    let status = invoice["status"].as_str().unwrap_or_default().to_string();
     if let Some(obj) = invoice.as_object_mut() {
         obj.insert("lines".into(), Value::Array(lines));
         obj.insert("payments".into(), Value::Array(payments));
@@ -669,15 +655,6 @@ pub async fn invoice_detail(conn: &mut PgConnection, id: &str) -> Result<Option<
         obj.insert(
             "remaining".into(),
             num(round2((total - paid - credit).max(0.0))),
-        );
-        obj.insert(
-            "effectiveStatus".into(),
-            serde_json::json!(super::repo_money::effective_status(
-                &status,
-                (total * 100.0).round() as i128,
-                (paid * 100.0).round() as i128,
-                (credit * 100.0).round() as i128,
-            )),
         );
     }
     Ok(Some(invoice))

@@ -45,9 +45,7 @@ enum Actor {
 impl Actor {
     async fn read<T, F>(&self, state: &PlatformState, purpose: &str, f: F) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut sqlx::PgConnection) -> ecomate_db::TxFuture<'c, T, ApiError>
-            + Send,
-        T: Send,
+        F: for<'c> FnOnce(&'c mut sqlx::PgConnection) -> ecomate_db::TxFuture<'c, T, ApiError>,
     {
         match self {
             Actor::Op(op) => state.read(op, purpose, f).await,
@@ -57,9 +55,7 @@ impl Actor {
 
     async fn write<T, F>(&self, state: &PlatformState, purpose: &str, f: F) -> Result<T, ApiError>
     where
-        F: for<'c> FnOnce(&'c mut sqlx::PgConnection) -> ecomate_db::TxFuture<'c, T, ApiError>
-            + Send,
-        T: Send,
+        F: for<'c> FnOnce(&'c mut sqlx::PgConnection) -> ecomate_db::TxFuture<'c, T, ApiError>,
     {
         match self {
             Actor::Op(op) => state.write(op, purpose, f).await,

@@ -271,7 +271,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
       ? knownStatusFallback
       : []
 
-  const tiles: KpiTile[] = statusCounts.filter((s) => !/shadow|synthetic/i.test(s.name))
+  const tiles: KpiTile[] = statusCounts.filter((s) => !/shadow|synthetic|synth/i.test(s.name))
     .slice()
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((s) => {

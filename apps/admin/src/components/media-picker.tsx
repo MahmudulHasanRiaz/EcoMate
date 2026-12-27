@@ -291,7 +291,7 @@ export function MediaPicker({
         </DialogHeader>
 
         <div className='flex flex-wrap items-center gap-2 mb-3'>
-          <div className='relative flex-1 min-w-[220px]'>
+          <div className='relative flex-1 min-w-[min(220px,100%)]'>
             <Search className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
             <Input
               type='search' name='media-search' autoComplete='off' placeholder='Search files…'
@@ -300,7 +300,7 @@ export function MediaPicker({
               className='pl-8'
             />
           </div>
-          <div className='flex items-center gap-2 min-w-[280px]'>
+          <div className='flex flex-1 items-center gap-2 min-w-[min(280px,100%)]'>
             <div className='relative flex-1'>
               <Link2 className='absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
               <Input

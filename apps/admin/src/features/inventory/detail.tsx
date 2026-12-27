@@ -154,7 +154,10 @@ export function InventoryDetail() {
         </Header>
         <Main className='flex flex-col gap-6'>
           <div className="text-center py-20 text-muted-foreground">
-            Product not found.
+            <p>Product not found.</p>
+            <Button variant='outline' size='sm' className='mt-4' asChild>
+              <Link to='/op/inventory'>Back to inventory</Link>
+            </Button>
           </div>
         </Main>
       </>

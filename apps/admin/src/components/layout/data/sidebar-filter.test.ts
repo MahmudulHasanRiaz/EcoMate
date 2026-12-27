@@ -43,6 +43,15 @@ describe('filterNavItems', () => {
     expect(result).toHaveLength(0)
   })
 
+  it('allFeatures: Dispatch hidden when plan excludes admin_courier', () => {
+    const operational = sidebarData.navGroups.find((g) => g.panel === 'operational')!
+    const titles = (features: string[]) =>
+      filterNavItems(operational.items, features, []).map((i) => i.title)
+    expect(titles(['admin_dispatch'])).not.toContain('Dispatch')
+    expect(titles(['admin_courier'])).not.toContain('Dispatch')
+    expect(titles(['admin_dispatch', 'admin_courier'])).toContain('Dispatch')
+  })
+
   it('shows everything with wildcard feature', () => {
     const result = filterNavItems(flatItems, [EVERYTHING_FEATURE], ownPermissions)
     expect(result).toHaveLength(2)

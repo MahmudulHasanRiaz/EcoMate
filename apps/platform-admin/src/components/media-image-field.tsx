@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { resolveAbsoluteMediaUrl, type MediaKind } from '../lib/media';
 import { MediaPicker } from './media-picker';
-import { InfoTooltip } from './ui';
 
 /**
  * MediaImageField — the ONLY way an image is configured in the
@@ -94,7 +93,7 @@ export function MediaImageField({
               Clear
             </button>
           ) : null}
-          {hint ? <InfoTooltip text={hint} /> : null}
+          {hint ? <span className="muted-note">{hint}</span> : null}
         </span>
       </div>
       <MediaPicker

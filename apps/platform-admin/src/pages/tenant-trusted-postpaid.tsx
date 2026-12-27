@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../auth';
 import { ConfirmDialog, ErrorNote, InfoTip, Skeleton } from '../components/ui';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
 import {
   canWriteTrustedPostpaid,
@@ -38,6 +38,7 @@ export function TenantTrustedPostpaidCard({
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState<'enable' | 'disable' | null>(null);
   const [confirmDisable, setConfirmDisable] = useState(false);
+  const [confirmEnable, setConfirmEnable] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,7 +53,7 @@ export function TenantTrustedPostpaidCard({
         setError(null);
       })
       .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setError(plainActionError(err));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -88,7 +89,7 @@ export function TenantTrustedPostpaidCard({
       setReason('');
       setNotice(trustedPostpaidEnableNotice(result.invoice, wasEnabled));
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -111,7 +112,7 @@ export function TenantTrustedPostpaidCard({
         'Trusted postpaid disabled. Deposit held stays — refund manually after dues are clear.',
       );
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(null);
     }
@@ -224,11 +225,21 @@ export function TenantTrustedPostpaidCard({
                   />
                 </label>
               </div>
+              <p className="muted-note">
+                Example: month bill BDT 1,200 with BDT 900 held → pays BDT 1,500.
+              </p>
               <div className="progress-actions">
                 <button
                   type="button"
                   className="button button--accent"
-                  onClick={() => void enable()}
+                  onClick={() => {
+                    const amountError = depositAmountError(amount, status);
+                    if (amountError) {
+                      setError(amountError);
+                      return;
+                    }
+                    setConfirmEnable(true);
+                  }}
                   disabled={busy !== null || !amount.trim()}
                 >
                   {busy === 'enable'
@@ -251,6 +262,22 @@ export function TenantTrustedPostpaidCard({
                 ) : null}
               </div>
               <ConfirmDialog
+                open={confirmEnable}
+                title={enabled ? 'Raise required deposit?' : 'Enable trusted postpaid?'}
+                body={
+                  enabled
+                    ? `Required deposit becomes ${formatMoney(Number(amount) || 0, status.currency)} (held now: ${formatMoney(status.depositHeld, status.currency)}). Any shortfall is invoiced as deposit due.`
+                    : `The tenant pays monthly in arrears against a ${formatMoney(Number(amount) || 0, status.currency)} deposit. The deposit invoice must be paid before postpaid billing starts.`
+                }
+                confirmLabel={enabled ? 'Raise required deposit' : 'Enable trusted postpaid'}
+                busy={busy === 'enable'}
+                onConfirm={() => {
+                  setConfirmEnable(false);
+                  void enable();
+                }}
+                onClose={() => setConfirmEnable(false)}
+              />
+              <ConfirmDialog
                 open={confirmDisable}
                 title="Disable trusted postpaid?"
                 body={
@@ -269,7 +296,12 @@ export function TenantTrustedPostpaidCard({
                 onClose={() => setConfirmDisable(false)}
               />
             </>
-          )  : null}
+          ) : (
+            <p className="muted-note">
+              Read-only for your role — SUPERADMIN or BILLING can change
+              this.
+            </p>
+          )}
         </>
       ) : null}
     </section>

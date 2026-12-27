@@ -274,7 +274,6 @@ export function Attributes() {
                 </SelectContent>
               </Select>
             </div>
-            <p className='text-xs text-muted-foreground -mt-1'>How value images render as color swatches on the storefront. Values without an image fall back to their color code.</p>
 
             <div className='space-y-3 py-2'>
               {editingAttr && editingAttr.values.length > 0 ? (

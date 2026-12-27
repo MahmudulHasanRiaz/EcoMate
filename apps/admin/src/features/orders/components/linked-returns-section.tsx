@@ -173,7 +173,6 @@ export function LinkedReturnsSection({
             <CardTitle className='text-sm font-semibold tracking-tight text-foreground flex items-center gap-2'>
               Returns &amp; Exchanges
             </CardTitle>
-            <p className='text-xs text-muted-foreground mt-0.5'>Every return and exchange leg raised against this order</p>
           </div>
         </div>
       </CardHeader>

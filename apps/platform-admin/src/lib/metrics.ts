@@ -138,6 +138,8 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
         CANCELLED: count('CANCELLED') + count('CANCELED'),
         EXPIRED: count('EXPIRED'),
         PAYMENT_PENDING: count('PAYMENT_PENDING'),
+        // Unknown stored statuses must not vanish from the total.
+        OTHER: count('OTHER'),
       },
     },
     tenants: (() => {

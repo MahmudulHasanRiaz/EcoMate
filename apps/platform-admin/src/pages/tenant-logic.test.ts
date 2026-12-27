@@ -9,6 +9,8 @@ import {
   tenantPlanName,
   tlsSummary,
   validateTenantCreate,
+  tenantStatusAction,
+  bulkStatusTargets,
 } from './tenant-logic';
 import type { Plan, Tenant } from '../types';
 
@@ -243,5 +245,23 @@ describe('new-tenant validation', () => {
         trialDays: '',
       }),
     ).toEqual({});
+  });
+});
+
+describe('tenant row/bulk status actions (Lane D)', () => {
+  it('suspend/reactivate by status; terminal states have no action', () => {
+    expect(tenantStatusAction('ACTIVE')).toBe('suspend');
+    expect(tenantStatusAction('TRIAL')).toBe('suspend');
+    expect(tenantStatusAction('SUSPENDED')).toBe('reactivate');
+    for (const s of ['DELETED', 'PROVISIONING', 'CANCELLED', '']) {
+      expect(tenantStatusAction(s)).toBeNull();
+    }
+    const rows = [
+      { id: '1', status: 'ACTIVE' }, { id: '2', status: 'SUSPENDED' },
+      { id: '3', status: 'DELETED' }, { id: '4', status: 'ACTIVE' },
+    ];
+    expect(bulkStatusTargets(rows, ['1', '2', '3'], 'suspend').map((t) => t.id)).toEqual(['1']);
+    expect(bulkStatusTargets(rows, [], 'suspend')).toEqual([]);
+    expect(bulkStatusTargets(rows, ['2'], 'reactivate').map((t) => t.id)).toEqual(['2']);
   });
 });

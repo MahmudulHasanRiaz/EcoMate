@@ -5,13 +5,18 @@ import { ReturnDetail } from './detail'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
-  // Header → OrgSwitcher subscribes to navigation to close its menu.
-  useRouter: () => ({ subscribe: () => () => {} }),
   useLocation: () => ({ href: '/admin/op/overview', pathname: '/op/overview' }),
   useParams: () => ({ id: 'ret-1' }),
   Link: ({ children, to, ...rest }: { children?: React.ReactNode; to: string }) => (
     <a href={to} {...rest}>{children}</a>
   ),
+}))
+// Page is the unit under test: stub the shell Header (OrgSwitcher /
+// notifications / user menu pull router + auth + query chrome the partial
+// router mock deliberately omits, and fire real better-auth requests).
+// Header chrome itself is covered by admin-section-layout.test.tsx.
+vi.mock('@/components/layout/header', () => ({
+  Header: ({ children }: { children?: React.ReactNode }) => <header>{children}</header>,
 }))
 vi.mock('@/components/global-search-bar', () => ({ GlobalSearchBar: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))

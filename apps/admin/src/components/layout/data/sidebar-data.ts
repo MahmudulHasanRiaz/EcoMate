@@ -71,7 +71,9 @@ export const sidebarData: SidebarData = {
           ],
         }, 'Sell'),
         inSection({
-          title: 'Dispatch', icon: Truck, feature: 'admin_dispatch',
+          // Dispatch is courier work: admin_dispatch alone (plan
+          // without admin_courier) must not surface the nav.
+          title: 'Dispatch', icon: Truck, allFeatures: ['admin_dispatch', 'admin_courier'],
           items: [
             { title: 'Dispatch List', url: '/op/dispatch' },
             { title: 'Duplication Review', url: '/op/dispatch/duplicate-review' },

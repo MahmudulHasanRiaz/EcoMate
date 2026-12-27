@@ -110,6 +110,61 @@ describe('useStorefrontSettings', () => {
     expect(result.current.values.seo_title).toBe('New SEO')
   })
 
+  it('discard restores saved Address/Tagline and never persists empty', async () => {
+    vi.mocked(systemSettingsApi.set).mockResolvedValue({} as any)
+    const { result, act } = await renderHook(() => useStorefrontSettings(), {
+      wrapper: createWrapper(),
+    })
+    await vi.waitFor(() => {
+      expect(result.current.values.store_address).toBe('Dhaka')
+    })
+    await act(() => {
+      result.current.setValue('store_address', '')
+      result.current.setValue('store_tagline', '')
+    })
+    await act(() => {
+      result.current.resetSection('identity-store')
+    })
+    expect(result.current.values.store_address).toBe('Dhaka')
+    expect(result.current.values.store_tagline).toBe('Shop Green')
+    expect(result.current.isSectionDirty('identity-store')).toBe(false)
+    await act(async () => {
+      await result.current.saveSection('identity-store')
+    })
+    expect(systemSettingsApi.set).not.toHaveBeenCalled()
+  })
+
+  it('a refetch missing keys does not drop the saved baseline', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result, act } = await renderHook(() => useStorefrontSettings(), {
+      wrapper,
+    })
+    await vi.waitFor(() => {
+      expect(result.current.values.store_tagline).toBe('Shop Green')
+    })
+    // Partial refetch payload without Address/Tagline.
+    vi.mocked(systemSettingsApi.getAll).mockResolvedValue({
+      data: { store_name: 'EcoMate' },
+    } as any)
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['system-settings'] })
+    })
+    await act(() => {
+      result.current.setValue('store_name', 'Changed')
+    })
+    await act(() => {
+      result.current.resetSection('identity-store')
+    })
+    expect(result.current.values.store_address).toBe('Dhaka')
+    expect(result.current.values.store_tagline).toBe('Shop Green')
+    expect(result.current.isSectionDirty('identity-store')).toBe(false)
+  })
+
   it('saveSection calls API for changed keys only', async () => {
     vi.mocked(systemSettingsApi.set).mockResolvedValue({} as any)
     const { result, act } = await renderHook(() => useStorefrontSettings(), {

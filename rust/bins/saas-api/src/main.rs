@@ -6,8 +6,8 @@
 //! no OperatorContext extension = platform handlers 401 fail-closed.
 //! Internal routes keep their own service-token guard.
 //!
-//! Gaps (named): audit sink logs intent/completion — durable audit
-//! table write is the platform lane's remaining slice; billing
+//! Audit sink writes durable AuditLog rows for operator writes
+//! (cycle-11). Gaps (named): billing
 //! `routes()` overlaps subscriptions module paths and is not merged
 //! (pricing/add-ons routes missing until lanes reconcile).
 
@@ -333,16 +333,11 @@ async fn main() -> anyhow::Result<()> {
     PoolConfig::check_budget(std::slice::from_ref(&pool_config))?;
     let db = Arc::new(DbPool::connect_lazy(pool_config)?);
 
-    // Audit sink: structured log intent/completion. Durable audit
-    // rows are the platform lane's remaining slice — without a sink
-    // every platform tx would fail closed, so assembly provides one
-    // and names the gap.
-    let audit: AuditSink = Arc::new(|phase| {
-        Box::pin(async move {
-            tracing::info!(?phase, "platform audit");
-            Ok(())
-        })
-    });
+    // Audit sink: durable AuditLog rows for successful operator
+    // writes (billing mutations, job runs, …). The previous
+    // log-only sink left the console Audit page stale for days
+    // while billing mutated (cycle-11 root).
+    let audit: AuditSink = ecomate_platform::durable_audit_sink(Arc::clone(&db));
 
     let state = PlatformState {
         db: Arc::clone(&db),

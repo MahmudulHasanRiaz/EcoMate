@@ -59,7 +59,7 @@ body {
 }
 
 a {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   text-decoration: none;
 }
 a:hover {
@@ -196,7 +196,7 @@ button {
   height: 28px;
   border-radius: var(--em-radius-md);
   background: var(--em-accent-soft);
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -261,7 +261,7 @@ button {
 }
 
 .nav-link--active svg {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 /* Collapse/extend toggle — sidebar BOTTOM corner (the spot the account
@@ -550,7 +550,7 @@ kbd,
   height: 28px;
   border-radius: var(--em-radius-md);
   background: var(--em-accent-soft);
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -674,7 +674,7 @@ kbd,
   white-space: nowrap;
 }
 .menu-item-check {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   display: inline-flex;
   flex: none;
 }
@@ -801,7 +801,7 @@ kbd,
   font-weight: 600;
 }
 .settings-nav-link--active svg {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 /* "Back to admin" — pinned at the bottom of the settings nav
@@ -997,7 +997,7 @@ kbd,
 }
 
 .search-result-icon {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   display: inline-flex;
   flex: none;
 }
@@ -1424,7 +1424,7 @@ kbd,
    pills below complete the system; neutral grey is the inert tone. */
 .badge--accent {
   background: var(--em-accent-soft);
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 .badge--success {
@@ -1558,8 +1558,8 @@ kbd,
    for Save / Create / Confirm. */
 .button--accent-outline {
   background: var(--em-btn-accent-bg);
-  border-color: var(--em-accent);
-  color: var(--em-accent);
+  border-color: var(--em-accent-ink);
+  color: var(--em-accent-ink);
 }
 
 .button--accent-outline:hover:not(:disabled) {
@@ -2130,7 +2130,7 @@ input[type='file']::file-selector-button:hover {
   );
 }
 .tabs-scroll-btn:hover {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 .tab {
@@ -2154,8 +2154,8 @@ input[type='file']::file-selector-button:hover {
 }
 
 .tab[data-active='true'] {
-  color: var(--em-accent);
-  border-bottom-color: var(--em-accent);
+  color: var(--em-accent-ink);
+  border-bottom-color: var(--em-accent-ink);
 }
 
 .tab span {
@@ -2350,7 +2350,7 @@ td time,
 
 .table-link {
   font-weight: 700;
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 /* A <button> wearing .table-link (the lead name) needs the native button
@@ -2481,7 +2481,7 @@ button.table-link {
 
 .plan-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 18px;
 }
 
@@ -2515,7 +2515,7 @@ button.table-link {
   cursor: pointer;
 }
 .plan-title:hover:not(:disabled) {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -2813,7 +2813,7 @@ button.table-link {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 .usage-override-form {
@@ -2942,7 +2942,7 @@ button.table-link {
   height: 40px;
   border-radius: var(--em-radius-md);
   background: var(--em-accent-soft);
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   margin-bottom: 12px;
 }
 
@@ -3508,8 +3508,8 @@ input[type='checkbox'] {
   vertical-align: middle;
 }
 input[type='checkbox']:checked {
-  background-color: var(--em-accent);
-  border-color: var(--em-accent);
+  background-color: var(--em-accent-ink);
+  border-color: var(--em-accent-ink);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
   background-size: 14px 14px;
   background-position: center;
@@ -3826,8 +3826,8 @@ button.media-card:hover,
   color: var(--em-text);
 }
 .media-kind-chip--active {
-  color: var(--em-accent);
-  border-color: var(--em-accent);
+  color: var(--em-accent-ink);
+  border-color: var(--em-accent-ink);
   background: var(--em-accent-10);
 }
 
@@ -3848,12 +3848,12 @@ button.media-card:hover,
   font-weight: 600;
 }
 .media-dropzone--dragover {
-  border-color: var(--em-accent);
+  border-color: var(--em-accent-ink);
   background: var(--em-accent-04);
 }
 .media-dropzone-hint {
   text-align: center;
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   font-size: 13px;
   font-weight: 600;
   margin: 12px 0 0;
@@ -4021,7 +4021,7 @@ button.media-card:hover,
 }
 .media-tree-node--active {
   background: var(--em-accent-10, var(--em-surface-muted));
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   font-weight: 600;
 }
 .media-tree-count {
@@ -4160,8 +4160,8 @@ button.media-card:hover,
 /* Active filter chip (overdue): accent text + border + translucent
    bg, same pattern as the media kind chips. */
 .filter-chip--active {
-  color: var(--em-accent);
-  border-color: var(--em-accent);
+  color: var(--em-accent-ink);
+  border-color: var(--em-accent-ink);
   background: var(--em-accent-08);
 }
 
@@ -4212,7 +4212,7 @@ button.media-card:hover,
   justify-content: center;
   border-radius: 999px;
   background: var(--em-accent-10);
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
@@ -4437,7 +4437,7 @@ tr[data-deleted] {
 }
 
 .rte-content a {
-  color: var(--em-accent);
+  color: var(--em-accent-ink);
 }
 
 /* Tiptap placeholder (empty editor). */
@@ -4663,7 +4663,7 @@ tr[data-deleted] {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; flex: none;
   border-radius: var(--em-radius-md);
-  background: var(--em-accent-soft); color: var(--em-accent);
+  background: var(--em-accent-soft); color: var(--em-accent-ink);
   font-size: 13px; font-weight: 700;
 }
 .sx-panel--ready .sx-glyph { background: var(--em-success-bg); color: var(--em-success-text); }
@@ -4741,7 +4741,7 @@ tr[data-deleted] {
 .sx-step-num {
   display: inline-flex; align-items: center; justify-content: center;
   width: 19px; height: 19px; flex: none; margin-top: 1px;
-  border-radius: 999px; background: var(--em-accent-soft); color: var(--em-accent);
+  border-radius: 999px; background: var(--em-accent-soft); color: var(--em-accent-ink);
   font-size: 11px; font-weight: 700;
 }
 .sx-copy-row {
@@ -4758,7 +4758,7 @@ tr[data-deleted] {
 .sx-copy-btn {
   display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; font-weight: 600; cursor: pointer;
-  color: var(--em-accent); background: var(--em-accent-soft);
+  color: var(--em-accent-ink); background: var(--em-accent-soft);
   border: 0; border-radius: var(--em-radius-sm); padding: 5px 9px;
 }
 .sx-copy-btn svg { width: 13px; height: 13px; }
@@ -5172,7 +5172,7 @@ fieldset.readonly-fieldset:disabled{opacity:.75}
 .tf-deps{flex-basis:100%;font-size:12px;color:var(--em-text-muted)}
 .tf-switch{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--em-border);border-radius:999px;padding:3px 10px 3px 3px;background:var(--em-surface-muted);color:var(--em-text-muted);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .tf-switch-thumb{width:18px;height:18px;border-radius:999px;background:var(--em-surface);border:1px solid var(--em-border);transition:transform .15s ease}
-.tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent)}
+.tf-switch[data-on='true']{background:var(--em-accent-soft);color:var(--em-accent-ink)}
 .tf-switch[data-on='true'] .tf-switch-thumb{transform:translateX(2px);background:var(--em-accent)}
 .tf-switch:disabled{opacity:.55;cursor:not-allowed}
 
@@ -5509,3 +5509,86 @@ html[data-lang='bn'] .sx-chip {
 html[data-lang='bn'] h1,
 html[data-lang='bn'] h2,
 html[data-lang='bn'] h3 { line-height: 1.45; }
+
+/* ---- Lane B 2026-12-27: 360px + modern native controls (systemic) ---- */
+/* Native radio/range wear the accent, not UA blue/grey. */
+input[type='radio'],
+input[type='range'],
+progress {
+  accent-color: var(--em-accent);
+}
+/* One chevron for every native select: appearance none + token-coloured
+   chevron (currentColor via mask, so light/dark both read correctly).
+   !important on padding-right only: several select rules use the padding
+   shorthand, and text must never slide under the chevron.
+   :root prefix ties .field select specificity so their background
+   shorthand cannot erase the chevron. */
+:root select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+@media (max-width: 640px) {
+  /* Table cells: 16px side padding x2 eats 32px of a 360px row before
+     content; denser cells keep more columns readable before scroll. */
+  th,
+  td {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  th:first-child,
+  td:first-child {
+    padding-left: 12px;
+  }
+  th:last-child,
+  td:last-child {
+    padding-right: 12px;
+  }
+  .data-table th,
+  .data-table td {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
+/* ---------- Lane H cycle-12 ---------- */
+/* Word-spacing collapse root: Anek Bangla space advance is 0.175em,
+   so words read joined at label sizes (Totalfiles/Acrossallfolders).
+   Same fix as tenant admin (0.07em). */
+body { word-spacing: 0.07em; }
+
+/* Skip link: first Tab stop, visible only on focus. */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 200;
+  padding: 8px 14px;
+  border-radius: 4px;
+  background: var(--em-surface);
+  color: var(--em-text);
+  border: 1px solid var(--em-border-strong);
+  transform: translateY(-200%);
+}
+.skip-link:focus-visible { transform: none; }
+
+/* Footer deploy stamp + topbar language toggle. */
+.shell-footer { display: flex; justify-content: space-between; gap: 12px; }
+.shell-footer-version { font-family: var(--em-font-mono); font-size: 11px; }
+.search-trigger--lang { width: auto; min-width: 40px; height: 40px; padding: 0 10px; justify-content: center; flex: none; font-weight: 600; }
+
+/* Sticky form actions: Create/Save reachable without scrolling the
+   whole modal/page (blog editor, case studies, reviews, blog
+   category/tag). Radius 4px per Boss rule. */
+.form-actions--sticky {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  padding: 10px 0;
+  background: var(--em-bg);
+  border-top: 1px solid var(--em-border);
+}
+.dialog .form-actions--sticky { background: var(--em-dialog-bg); }

@@ -190,8 +190,6 @@ mod proof_approve;
 pub use proof_approve::*;
 mod postpaid_reviews;
 pub use postpaid_reviews::*;
-mod invoice_ops;
-pub use invoice_ops::*;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

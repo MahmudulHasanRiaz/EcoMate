@@ -41,17 +41,17 @@ let systemListener: MediaQueryList | null = null;
 
 function onSystemPreferenceChange(): void {
   if (resolveThemeChoice() !== 'system') return;
-  const effective = resolveEffectiveTheme('system');
-  document.documentElement.setAttribute('data-theme', effective);
-  document.documentElement.style.colorScheme = effective;
+  document.documentElement.setAttribute(
+    'data-theme',
+    resolveEffectiveTheme('system'),
+  );
 }
 
 export function applyTheme(choice: ThemeChoice): void {
-  const effective = resolveEffectiveTheme(choice);
-  document.documentElement.setAttribute('data-theme', effective);
-  // Native controls (select popups, scrollbars, date pickers) follow
-  // the theme instead of rendering in the opposite scheme.
-  document.documentElement.style.colorScheme = effective;
+  document.documentElement.setAttribute(
+    'data-theme',
+    resolveEffectiveTheme(choice),
+  );
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, choice);
   } catch {

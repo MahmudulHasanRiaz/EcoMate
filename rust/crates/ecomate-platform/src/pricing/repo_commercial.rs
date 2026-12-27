@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use super::dto::{RATE_NOTICE_MS, config_action_allowed, validate_rate_notice};
+use super::dto::config_action_allowed;
 use super::repo;
 use super::repo_write::{bad, conflict, decimal_of, decimal_text, some};
 use crate::error::ApiError;
@@ -37,30 +37,6 @@ async fn config_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Value>
 async fn effective_config(conn: &mut PgConnection) -> Result<Option<Value>, ApiError> {
     let rows = repo::commercial_configs(conn, "effective", None).await?;
     Ok(rows.into_iter().next())
-}
-
-/// Wall text (YYYY-MM-DDTHH:MM:SS.mmm, UTC) -> unix ms.
-fn wall_ms(wall: &str) -> Option<i64> {
-    let parsed = time::OffsetDateTime::parse(
-        &format!("{}Z", wall.trim_end_matches('Z')),
-        &time::format_description::well_known::Rfc3339,
-    )
-    .ok()?;
-    Some(parsed.unix_timestamp() * 1000)
-}
-
-fn wall_of_ms(ms: i64) -> String {
-    let t = time::OffsetDateTime::from_unix_timestamp(ms / 1000)
-        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000",
-        t.year(),
-        u8::from(t.month()),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        t.second()
-    )
 }
 
 fn parse_wall(raw: &str) -> Option<String> {
@@ -103,19 +79,11 @@ pub async fn propose_config(
     if immediate && emergency_reason.is_none() {
         return Err(bad("emergencyReason is required for an immediate config"));
     }
-    // 30-day notice enforced server-side (was FE text only):
-    // absent effectiveFrom defaults to the earliest legal date.
-    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
     let effective_from = match body["effectiveFrom"].as_str() {
         Some(raw) => {
-            let wall =
-                parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            let effective_ms =
-                wall_ms(&wall).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            validate_rate_notice(effective_ms, now_ms).map_err(bad)?;
-            wall
+            parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?
         }
-        None => wall_of_ms(now_ms + RATE_NOTICE_MS),
+        None => wall_now(),
     };
     let effective = effective_config(conn).await?;
     // Field values: body wins, else inherit effective, else default.
@@ -463,19 +431,11 @@ pub async fn create_rate_card(
     actor_id: &str,
     body: &Value,
 ) -> Result<Value, ApiError> {
-    // 30-day notice enforced server-side (was FE text only):
-    // absent effectiveFrom defaults to the earliest legal date.
-    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
     let effective_from = match body["effectiveFrom"].as_str() {
         Some(raw) => {
-            let wall =
-                parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            let effective_ms =
-                wall_ms(&wall).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?;
-            validate_rate_notice(effective_ms, now_ms).map_err(bad)?;
-            wall
+            parse_wall(raw).ok_or_else(|| bad("effectiveFrom must be an ISO date-time"))?
         }
-        None => wall_of_ms(now_ms + RATE_NOTICE_MS),
+        None => wall_now(),
     };
     let source = body["source"]
         .as_str()

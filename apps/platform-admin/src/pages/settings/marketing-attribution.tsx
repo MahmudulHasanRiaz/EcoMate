@@ -246,6 +246,7 @@ export function MarketingAttributionSection({
       <div className="card-head">
         <div>
           <h2>Marketing attribution</h2>
+          <p>One shared app per provider — tenants just approve their ad account.</p>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">Separate from Inbox channels</SxChip>

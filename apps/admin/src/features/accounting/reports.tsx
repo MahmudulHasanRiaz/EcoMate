@@ -81,7 +81,7 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
         <ExportButton filename='trial-balance.csv' headers={['Account Code', 'Account Name', 'Type', 'Debit', 'Credit']}
           rows={rows.map((r) => [r.account_code, r.account_name, r.type, parseFloat(r.total_debit) || 0, parseFloat(r.total_credit) || 0])} />
       </div>
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardContent className='p-0'>
           <Table className='dash-table'>
             <TableHeader>
@@ -120,7 +120,7 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
           </Table>
         </CardContent>
       </Card>
-      {totalDebit === totalCredit ? (
+      {Math.abs(totalDebit - totalCredit) < 0.005 ? (
         <p className='text-sm text-success text-center'>Trial balance is balanced.</p>
       ) : (
         <p className='text-sm text-destructive text-center'>Trial balance is unbalanced!</p>
@@ -165,7 +165,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
             ['Net', netProfit >= 0 ? 'Profit' : 'Loss', netProfit],
           ]} />
       </div>
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardHeader><CardTitle className='text-base'>Income</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -195,7 +195,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardHeader><CardTitle className='text-base'>Expenses</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -225,7 +225,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className={netProfit >= 0 ? 'chart-card rounded-lg border-success/30' : 'chart-card rounded-lg border-danger/30'}>
+      <Card className={netProfit >= 0 ? 'chart-card rounded-[4px] border-success/30' : 'chart-card rounded-[4px] border-danger/30'}>
         <CardContent className='py-4'>
           <div className='flex justify-between items-center'>
             <span className='font-semibold text-lg'>Net {netProfit >= 0 ? 'Profit' : 'Loss'}</span>
@@ -276,7 +276,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
             ...equity.map((r) => ['Equity', r.account_name, Math.abs(Number(r.balance) || 0)] as (string | number)[]),
           ]} />
       </div>
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardHeader><CardTitle className='text-base'>Assets</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -306,7 +306,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardHeader><CardTitle className='text-base'>Liabilities</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -336,7 +336,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardHeader><CardTitle className='text-base'>Equity</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -366,7 +366,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-lg border-success/30'>
+      <Card className='chart-card rounded-[4px] border-success/30'>
         <CardContent className='py-4'>
           <div className='flex justify-between items-center'>
             <span className='font-semibold'>Total Liabilities & Equity</span>
@@ -374,8 +374,8 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
           </div>
           <div className='flex justify-between items-center mt-1 text-sm text-muted-foreground'>
             <span>Assets must equal Liabilities + Equity</span>
-            <span className={totalAssets === totalLiabilities + totalEquity ? 'text-success' : 'text-destructive'}>
-              {totalAssets === totalLiabilities + totalEquity ? 'Balanced' : 'Unbalanced'}
+            <span className={Math.abs(totalAssets - (totalLiabilities + totalEquity)) < 0.005 ? 'text-success' : 'text-destructive'}>
+              {Math.abs(totalAssets - (totalLiabilities + totalEquity)) < 0.005 ? 'Balanced' : 'Unbalanced'}
             </span>
           </div>
         </CardContent>
@@ -385,6 +385,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
 }
 
 function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId: string; accountId: string }) {
+  const [search, setSearch] = useState('')
   const { data, isLoading } = useQuery({
     queryKey: ['account-ledger', selectedAccountId, periodId],
     queryFn: () => accountingApi.accountLedger(selectedAccountId, periodId || undefined).then(r => r.data),
@@ -404,7 +405,11 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
     return <div className='flex justify-center py-12'><EcoMateLoader size='md' /></div>
   }
 
-  const entries = data?.entries || []
+  const allEntries = data?.entries || []
+  const q = search.trim().toLowerCase()
+  const entries = q
+    ? allEntries.filter((e) => `${e.entry.entryNo} ${e.entry.description} ${e.description ?? ''}`.toLowerCase().includes(q))
+    : allEntries
   const totalDebit = data?.totalDebit || 0
   const totalCredit = data?.totalCredit || 0
   let runningBalance = 0
@@ -417,11 +422,15 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
         <span className='font-medium'>{data?.account?.code} - {data?.account?.name}</span>
         <Badge variant='secondary' className='ml-2'>{data?.account?.type}</Badge>
         </span>
+        <span className='flex items-center gap-2'>
+        <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder='Search entries…'
+          aria-label='Search ledger entries' className='h-8 w-52 text-xs' />
         <ExportButton filename='account-ledger.csv' headers={['Date', 'Entry No.', 'Description', 'Debit', 'Credit']}
           rows={entries.map((e) => [String(e.entry.entryDate).slice(0, 10), e.entry.entryNo, e.entry.description, e.debit, e.credit])} />
+        </span>
       </div>
 
-      <Card className='chart-card rounded-lg'>
+      <Card className='chart-card rounded-[4px]'>
         <CardContent className='p-0'>
           <Table className='dash-table'>
             <TableHeader>
@@ -492,6 +501,14 @@ export function Reports() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [periodsData])
   const accountsList = Array.isArray(accountsData?.data) ? accountsData.data : []
+  // Ledger lands on the first postable account instead of an empty picker.
+  useEffect(() => {
+    if (!selectedLedgerAccountId && accountsList.length > 0) {
+      const first = accountsList.find((a) => !a.isGroup)
+      if (first) setSelectedLedgerAccountId(first.id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountsData])
 
   return (
     <>

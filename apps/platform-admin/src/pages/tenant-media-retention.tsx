@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../auth';
-import { errorMessage, readJson } from '../lib/api';
+import { plainActionError, readJson } from '../lib/api';
 import {
   MEDIA_RETENTION_MAX_DAYS,
   MEDIA_RETENTION_MIN_DAYS,
@@ -8,7 +8,7 @@ import {
   parseMediaRetentionInput,
 } from '../lib/retention';
 import type { Tenant } from '../types';
-import { InfoTip } from '../components/ui';
+import { ConfirmDialog, InfoTip } from '../components/ui';
 
 /**
  * Media retention card for the tenant detail page (Slice 3): the
@@ -34,6 +34,7 @@ export function TenantMediaRetentionCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmShorten, setConfirmShorten] = useState<number | null>(null);
 
   const planVersion =
     tenant.subscription?.planVersion ?? tenant.planVersion ?? null;
@@ -76,7 +77,7 @@ export function TenantMediaRetentionCard({
       );
       onChanged();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(plainActionError(err));
     } finally {
       setBusy(false);
     }
@@ -125,7 +126,23 @@ export function TenantMediaRetentionCard({
         <button
           type="button"
           className="button button--accent"
-          onClick={() => void save()}
+          onClick={() => {
+            const parsed = parseMediaRetentionInput(days);
+            if (!parsed.ok) {
+              setError(parsed.error);
+              return;
+            }
+            const nextEffective = effectiveMediaRetentionDays({
+              tenantOverrideDays: parsed.days,
+              planDays,
+            }).days;
+            // Shortening retention can expire media sooner — confirm.
+            if (nextEffective < effective.days) {
+              setConfirmShorten(nextEffective);
+              return;
+            }
+            void save();
+          }}
           disabled={busy || days.trim() === (tenant.mediaRetentionDays == null ? '' : String(tenant.mediaRetentionDays))}
           title={
             days.trim() === (tenant.mediaRetentionDays == null ? '' : String(tenant.mediaRetentionDays))
@@ -136,6 +153,21 @@ export function TenantMediaRetentionCard({
           {busy ? 'Saving…' : 'Save media retention'}
         </button>
       </div>
+      {confirmShorten !== null ? (
+        <ConfirmDialog
+          open
+          title="Shorten media retention?"
+          body={`Retention drops from ${effective.days} to ${confirmShorten} days. Media older than ${confirmShorten} days expires on the next cleanup run; message text stays.`}
+          confirmLabel="Shorten retention"
+          danger
+          busy={busy}
+          onConfirm={() => {
+            setConfirmShorten(null);
+            void save();
+          }}
+          onClose={() => setConfirmShorten(null)}
+        />
+      ) : null}
     </section>
   );
 }
