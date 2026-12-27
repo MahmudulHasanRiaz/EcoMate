@@ -45,8 +45,8 @@ describe('fetchLandingSettings', () => {
     await expect(fetchLandingSettings()).resolves.toEqual({
       defaultLocale: 'en',
       seoIndexingEnabled: true,
-      landingUrl: 'https://www.ecomate.bd',
-      tenantDomain: 'faah.net',
+      landingUrl: '',
+      tenantDomain: '',
     });
   });
 

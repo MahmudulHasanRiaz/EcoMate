@@ -1,4 +1,9 @@
 import { headers } from "next/headers";
+import {
+  cacheNamespaceParams,
+  scopedCacheTags,
+  type CacheIdentity,
+} from "./cache-identity";
 
 const API = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
 
@@ -18,6 +23,9 @@ async function requestTenantContext(): Promise<{
   host?: string;
   tenantId?: string;
   slug?: string;
+  websiteId?: string;
+  templateId?: string;
+  templateVersion?: string;
 }> {
   try {
     const requestHeaders = await headers();
@@ -25,6 +33,9 @@ async function requestTenantContext(): Promise<{
       host: requestHeaders.get("x-tenant-host") || requestHeaders.get("host") || undefined,
       tenantId: requestHeaders.get("x-tenant-id") || undefined,
       slug: requestHeaders.get("x-tenant-slug") || undefined,
+      websiteId: requestHeaders.get("x-website-id") || undefined,
+      templateId: requestHeaders.get("x-template-id") || undefined,
+      templateVersion: requestHeaders.get("x-template-version") || undefined,
     };
   } catch {
     return {};
@@ -74,14 +85,20 @@ export async function serverFetch<T = unknown>(
   // "unresolved" namespace keeps cross-tenant entries apart.
   const tenantScope =
     tenantContext.tenantId || tenantContext.slug || "unresolved";
+  const identity: CacheIdentity = {
+    tenantScope,
+    websiteId: tenantContext.websiteId,
+    templateId: tenantContext.templateId,
+    templateVersion: tenantContext.templateVersion,
+  };
   // Next's Data Cache key is the URL (headers are NOT part of it). The tenant
   // must therefore be in the URL itself, or the first tenant to warm
   // /system-settings/storefront would serve its config to every host. The
   // backend ignores the extra param; scoped tags below handle invalidation.
-  const scopedPath = `${path}${path.includes("?") ? "&" : "?"}__tenant=${encodeURIComponent(tenantScope)}`;
+  const scopedPath = `${path}${path.includes("?") ? "&" : "?"}${cacheNamespaceParams(identity)}`;
   const requestedTags = tags ?? callerNext?.tags;
-  const scopedTags = requestedTags?.map((tag) =>
-    tag.startsWith("t:") ? tag : `t:${tenantScope}:${tag}`,
+  const scopedTags = requestedTags?.flatMap((tag) =>
+    scopedCacheTags(identity, tag),
   );
 
   const nextOptions = {

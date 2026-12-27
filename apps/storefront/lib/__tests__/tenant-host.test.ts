@@ -89,14 +89,12 @@ describe('storefront base-domain alias resolution', () => {
     expect(aliasRedirectTarget('shop.example.com', '/', '', config)).toBeNull();
   });
 
-  it('defaults to ecomate.bd when the env is absent', () => {
+  it('fails closed when the env is absent (no literal domain)', () => {
     const defaults = readDomainConfig({} as NodeJS.ProcessEnv);
-    expect(defaults.primaryDomain).toBe('ecomate.bd');
-    expect(defaults.baseDomains).toEqual(['ecomate.bd']);
-    expect(resolveBaseDomainAlias('acme.ecomate.bd', defaults)).toMatchObject({
-      canonicalHost: 'acme.ecomate.bd',
-      isAlias: false,
-    });
+    expect(defaults.primaryDomain).toBe('');
+    expect(defaults.baseDomains).toEqual([]);
+    expect(defaults.customDomainCname).toBe('');
+    expect(resolveBaseDomainAlias('acme.secondary.example', defaults)).toBeNull();
   });
 
   it('treats an explicitly allowed external fallback as an alias base', () => {

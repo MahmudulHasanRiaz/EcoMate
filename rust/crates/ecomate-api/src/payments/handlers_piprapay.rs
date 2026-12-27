@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::dto::{ApiError, ProviderCreateBody};
 use super::handlers::{HandlerResult, PaymentsState, actor_parts, tenant_uuid};
 use super::handlers_provider::{
-    app_url, assert_surface, bind, decrypt_credentials, http_client, load_config, mark_failed,
-    pending_redirect, redirect, reserve, storefront_url,
+    assert_surface, bind, decrypt_credentials, http_client, load_config, mark_failed,
+    pending_redirect, redirect, reserve, website_origin,
 };
 use super::repo_provider::{self, SettleOutcome};
 use crate::orders::OrderActor;
@@ -79,6 +79,7 @@ pub(crate) async fn piprapay_create(
     Json(body): Json<ProviderCreateBody>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
+    let origin = website_origin(&ctx)?;
     assert_surface(&state, tenant_id, "piprapay").await?;
     let creds = pipra_creds(&state, tenant_id).await?;
     let (user_id, _) = actor_parts(&actor);
@@ -92,8 +93,8 @@ pub(crate) async fn piprapay_create(
             "mobile_number": reserved.mobile,
             "amount": format!("{:.2}", reserved.amount),
             "currency": "BDT",
-            "return_url": format!("{}/api/payments/piprapay/return", app_url()),
-            "webhook_url": format!("{}/api/payments/piprapay/webhook", app_url()),
+            "return_url": format!("{origin}/api/payments/piprapay/return"),
+            "webhook_url": format!("{origin}/api/payments/piprapay/webhook"),
             "metadata": {
                 "payment_id": reserved.payment_id,
                 "order_id": reserved.order_id,
@@ -230,12 +231,9 @@ pub(crate) async fn piprapay_return(
         Ok(SettleOutcome::Paid {
             order_id,
             view_token: Some(token),
-        }) => redirect(format!(
-            "{}/checkout/thank-you?orderId={order_id}&t={token}",
-            storefront_url()
-        )),
+        }) => redirect(format!("/checkout/thank-you?orderId={order_id}&t={token}")),
         Ok(SettleOutcome::Paid { .. }) | Ok(SettleOutcome::Duplicate) => {
-            redirect(format!("{}/checkout/thank-you", storefront_url()))
+            redirect("/checkout/thank-you".to_string())
         }
         _ => pending_redirect(),
     }

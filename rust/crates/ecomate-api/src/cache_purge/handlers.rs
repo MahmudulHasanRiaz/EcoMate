@@ -241,6 +241,7 @@ async fn revalidate_storefront(
     storefront_url: &str,
     tenant_id: Uuid,
     canonical_host: Option<&str>,
+    website: Option<(&str, Option<&str>, Option<&str>)>,
 ) -> Value {
     let Some(secret) = env("REVALIDATION_SECRET") else {
         return layer(
@@ -258,10 +259,7 @@ async fn revalidate_storefront(
         .clone()
         .unwrap_or_else(|| storefront_url.to_string());
     let base = base.trim_end_matches('/');
-    let env_hosts = vec![
-        env("STOREFRONT_URL"),
-        env("CLIENT_DOMAIN").map(|d| format!("https://{d}")),
-    ];
+    let env_hosts: Vec<Option<String>> = Vec::new();
     if !is_trusted_revalidate_base(
         base,
         internal_url.is_some(),
@@ -277,10 +275,19 @@ async fn revalidate_storefront(
                 .into(),
         );
     }
-    let url = format!(
+    let mut url = format!(
         "{base}/api/revalidate?tags=products,config&tenantId={}",
         percent_encode(&tenant_id.to_string())
     );
+    if let Some((website_id, template_id, template_version)) = website {
+        url.push_str(&format!("&websiteId={}", percent_encode(website_id)));
+        if let Some(v) = template_id {
+            url.push_str(&format!("&templateId={}", percent_encode(v)));
+        }
+        if let Some(v) = template_version {
+            url.push_str(&format!("&templateVersion={}", percent_encode(v)));
+        }
+    }
     match client
         .post(&url)
         .header("x-revalidation-secret", secret)
@@ -317,7 +324,12 @@ async fn revalidate_storefront(
 /// Node resolveStorefrontUrl: stored `storefront_url` setting,
 /// then STOREFRONT_URL, then https://CLIENT_DOMAIN, then local.
 /// A failed settings read falls back to env (never aborts purge).
-async fn resolve_storefront_url(s: &CachePurgeState, t: Uuid) -> String {
+async fn resolve_storefront_url(
+    s: &CachePurgeState,
+    t: Uuid,
+    website_origin: Option<String>,
+    is_default_website: bool,
+) -> String {
     let stored = with_tenant(
         &s.db,
         t,
@@ -330,11 +342,17 @@ async fn resolve_storefront_url(s: &CachePurgeState, t: Uuid) -> String {
     .await
     .ok()
     .flatten();
-    stored
-        .filter(|v| !v.is_empty())
-        .or_else(|| env("STOREFRONT_URL"))
-        .or_else(|| env("CLIENT_DOMAIN").map(|d| format!("https://{d}")))
-        .unwrap_or_else(|| "http://localhost:3000".into())
+    if let Some(origin) = website_origin {
+        return origin;
+    }
+    if is_default_website && let Some(stored) = stored.filter(|v| !v.is_empty()) {
+        return stored;
+    }
+    if env("NODE_ENV").as_deref() == Some("production") {
+        String::new()
+    } else {
+        "http://localhost:3000".into()
+    }
 }
 
 /// Node purgeAll: each layer independent; version bump last and
@@ -345,9 +363,22 @@ pub async fn purge_all(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    let canonical_host = ctx
-        .as_ref()
-        .and_then(|Extension(c)| c.canonical_host.clone());
+    let canonical_host = ctx.as_ref().and_then(|Extension(c)| {
+        c.website_canonical_host
+            .clone()
+            .or_else(|| c.canonical_host.clone())
+    });
+    let website_origin = ecomate_domain::tenancy::website_origin(canonical_host.as_deref());
+    let is_default_website = ctx.as_ref().is_none_or(|Extension(c)| c.is_default_website);
+    let website_identity = ctx.as_ref().and_then(|Extension(c)| {
+        c.website_id.as_deref().map(|id| {
+            (
+                id.to_string(),
+                c.template_id.clone(),
+                c.template_version.clone(),
+            )
+        })
+    });
     let purged_at = {
         let now = time::OffsetDateTime::now_utc();
         format!(
@@ -361,7 +392,7 @@ pub async fn purge_all(
             now.millisecond()
         )
     };
-    let storefront_url = resolve_storefront_url(&s, t).await;
+    let storefront_url = resolve_storefront_url(&s, t, website_origin, is_default_website).await;
     // Node FETCH_TIMEOUT_MS = 10_000 per layer call.
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -370,8 +401,16 @@ pub async fn purge_all(
 
     let backend_cache = purge_backend_cache();
     let cloudflare = purge_cloudflare(&client).await;
-    let storefront =
-        revalidate_storefront(&client, &storefront_url, t, canonical_host.as_deref()).await;
+    let storefront = revalidate_storefront(
+        &client,
+        &storefront_url,
+        t,
+        canonical_host.as_deref(),
+        website_identity
+            .as_ref()
+            .map(|(id, tpl, ver)| (id.as_str(), tpl.as_deref(), ver.as_deref())),
+    )
+    .await;
 
     let bump = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move { repo::bump_cache_version(conn, t).await })

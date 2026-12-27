@@ -175,8 +175,6 @@ pub const DEFAULT_ALLOWED_HOSTS: &[&str] = &[
     "*.faah.net",
     "em.commercians.com",
     "*.em.commercians.com",
-    "ecomate.bd",
-    "*.ecomate.bd",
 ];
 
 /// Node `DEFAULT_TRUSTED_HOSTS` (config.ts).
@@ -188,7 +186,6 @@ pub const DEFAULT_TRUSTED_HOSTS: &[&str] = &[
     "console.em.commercians.com",
     "saas.em.commercians.com",
     "saas.staging.em.commercians.com",
-    "ecomate.bd",
 ];
 
 fn split_list(env: &HashMap<String, String>, name: &str, fallback: &[&str]) -> Vec<String> {

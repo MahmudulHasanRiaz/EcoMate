@@ -13,10 +13,21 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ecomate_domain::tenancy::{
-    GateDecision, HostResolution, TenantDomainConfig, TenantRecord, is_private_ip, normalise_host,
-    resolve_tenant_host,
+    GateDecision, HostResolution, TenantDomainConfig, TenantRecord, WebsiteRecord, is_private_ip,
+    normalise_host, resolve_tenant_host,
 };
 use serde_json::json;
+
+/// Exact host-row binding: host -> (tenant, website, role).
+/// The row is authoritative — a website fallback subdomain row
+/// wins over slug classification of the same host string.
+#[derive(Debug, Clone)]
+pub struct HostBinding {
+    pub record: Arc<TenantRecord>,
+    pub website_id: Option<String>,
+    pub website_role: Option<String>,
+    pub is_redirect: bool,
+}
 
 /// In-memory registry snapshot; replaced atomically on each poll
 /// (Node: TenantRegistryService.replace). Lookup = hashmap, zero IO.
@@ -24,6 +35,7 @@ use serde_json::json;
 pub struct RegistrySnapshot {
     pub by_slug: HashMap<String, Arc<TenantRecord>>,
     pub by_host: HashMap<String, Arc<TenantRecord>>,
+    pub by_host_binding: HashMap<String, HostBinding>,
     pub by_id: HashMap<String, Arc<TenantRecord>>,
     pub domain_config: Option<TenantDomainConfig>,
 }
@@ -51,9 +63,49 @@ impl RegistrySnapshot {
                 .map(|h| normalise_host(h))
                 .filter(|h| !h.is_empty())
                 .collect();
+            for website in &mut record.websites {
+                website.main_host = website
+                    .main_host
+                    .as_deref()
+                    .map(normalise_host)
+                    .filter(|h| !h.is_empty());
+                for host in &mut website.hosts {
+                    host.host = normalise_host(&host.host);
+                }
+                website.hosts.retain(|h| !h.host.is_empty());
+            }
             let record = Arc::new(record);
             for host in &record.hosts {
                 snap.by_host.insert(host.clone(), Arc::clone(&record));
+                // Legacy host rows bind to the default website
+                // when website identity is published; website
+                // host rows below refine the binding per host.
+                snap.by_host_binding.insert(
+                    host.clone(),
+                    HostBinding {
+                        record: Arc::clone(&record),
+                        website_id: record.default_website().map(|w| w.id.clone()),
+                        website_role: None,
+                        is_redirect: record.redirect_hosts.contains(host),
+                    },
+                );
+            }
+            for website in &record.websites {
+                for host in &website.hosts {
+                    snap.by_host
+                        .entry(host.host.clone())
+                        .or_insert_with(|| Arc::clone(&record));
+                    snap.by_host_binding.insert(
+                        host.host.clone(),
+                        HostBinding {
+                            record: Arc::clone(&record),
+                            website_id: Some(website.id.clone()),
+                            website_role: host.role.clone(),
+                            is_redirect: host.is_redirect
+                                || record.redirect_hosts.contains(&host.host),
+                        },
+                    );
+                }
             }
             snap.by_id.insert(record.id.clone(), Arc::clone(&record));
             snap.by_slug.insert(record.slug.clone(), record);
@@ -232,6 +284,47 @@ pub struct TenantContext {
     pub is_alias: bool,
     pub is_system: bool,
     pub record: Arc<TenantRecord>,
+    /// Resolved EcoMate Website (Phase 2). None only for the
+    /// legacy registry shape / dev default tenant, where the
+    /// tenant is its one implicit website.
+    pub website_id: Option<String>,
+    pub website_slug: Option<String>,
+    pub website_status: Option<String>,
+    pub website_role: Option<String>,
+    pub website_canonical_host: Option<String>,
+    pub template_id: Option<String>,
+    pub template_version: Option<String>,
+    pub is_default_website: bool,
+}
+
+impl TenantContext {
+    fn website_fields(
+        website: Option<&WebsiteRecord>,
+        role: Option<String>,
+    ) -> (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) {
+        match website {
+            Some(w) => (
+                Some(w.id.clone()),
+                Some(w.slug.clone()),
+                Some(w.status.clone()),
+                role,
+                w.main_host.clone(),
+                Some(w.template_id.clone()),
+                w.template_version.clone(),
+                w.is_default,
+            ),
+            None => (None, None, None, role, None, None, None, true),
+        }
+    }
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -307,49 +400,134 @@ pub async fn tenant_middleware(
             .domain_config
             .clone()
             .unwrap_or_else(|| state.env_domain_config.clone());
-        match resolve_tenant_host(host, &config) {
-            HostResolution::Tenant {
-                slug,
-                base_domain,
-                canonical_host,
+        let normalised = normalise_host(host);
+        let resolution = resolve_tenant_host(host, &config);
+        // Exact registry host row first (Phase 2): a website
+        // primary/alias/fallback row is authoritative for its
+        // host, including a fallback subdomain whose label is
+        // not the tenant slug. Platform hosts never bind.
+        let binding = match &resolution {
+            HostResolution::Platform { .. } => None,
+            _ => snapshot.by_host_binding.get(&normalised),
+        };
+        if let Some(binding) = binding {
+            let record = &binding.record;
+            let website = binding
+                .website_id
+                .as_deref()
+                .and_then(|id| record.website(id))
+                .or_else(|| record.default_website());
+            let website_main = website
+                .and_then(|w| w.main_host.clone())
+                .or_else(|| record.main_host.clone());
+            // Alias determination: explicit redirect row, an
+            // ALIAS website role, or a non-primary base-domain
+            // slug host. A default website's subdomain fallback
+            // keeps serving (legacy single-website behaviour);
+            // a non-default website's fallback canonicalises to
+            // that website's own main host.
+            let base_alias = match &resolution {
+                HostResolution::Tenant { is_alias, .. } => *is_alias,
+                _ => false,
+            };
+            let role_alias = binding.website_role.as_deref() == Some("ALIAS");
+            let fallback_of_non_default = binding.website_role.as_deref()
+                == Some("SUBDOMAIN_FALLBACK")
+                && website.is_some_and(|w| !w.is_default)
+                && website_main.as_deref() != Some(normalised.as_str());
+            let is_alias =
+                binding.is_redirect || role_alias || base_alias || fallback_of_non_default;
+            let canonical_host = if is_alias {
+                match &resolution {
+                    // Base-domain alias of the default website:
+                    // canonical is the primary-base slug host
+                    // (unchanged legacy behaviour), unless this
+                    // host row belongs to another website.
+                    HostResolution::Tenant { canonical_host, .. }
+                        if website.is_none_or(|w| w.is_default)
+                            && !binding.is_redirect
+                            && !role_alias =>
+                    {
+                        canonical_host.clone()
+                    }
+                    _ => website_main.clone().unwrap_or_else(|| normalised.clone()),
+                }
+            } else {
+                normalised.clone()
+            };
+            noindex = is_alias;
+            let (
+                website_id,
+                website_slug,
+                website_status,
+                website_role,
+                website_canonical_host,
+                template_id,
+                template_version,
+                is_default_website,
+            ) = TenantContext::website_fields(website, binding.website_role.clone());
+            request.extensions_mut().insert(TenantContext {
+                tenant_id: record.id.clone(),
+                slug: record.slug.clone(),
+                status: record.status.clone(),
+                base_domain: match &resolution {
+                    HostResolution::Tenant { base_domain, .. } => Some(base_domain.clone()),
+                    _ => None,
+                },
+                canonical_host: Some(canonical_host),
                 is_alias,
-            } => {
-                if let Some(record) = snapshot.by_slug.get(&slug) {
-                    noindex = is_alias;
-                    request.extensions_mut().insert(TenantContext {
-                        tenant_id: record.id.clone(),
-                        slug: record.slug.clone(),
-                        status: record.status.clone(),
-                        base_domain: Some(base_domain),
-                        canonical_host: Some(canonical_host),
-                        is_alias,
-                        is_system: record.is_system,
-                        record: Arc::clone(record),
-                    });
-                }
+                is_system: record.is_system,
+                record: Arc::clone(record),
+                website_id,
+                website_slug,
+                website_status,
+                website_role,
+                website_canonical_host: website_canonical_host.or(website_main),
+                template_id,
+                template_version,
+                is_default_website,
+            });
+        } else if let HostResolution::Tenant {
+            slug,
+            base_domain,
+            canonical_host,
+            is_alias,
+        } = resolution
+        {
+            // Slug host with no exact row (subdomain row not yet
+            // published): the tenant's default website.
+            if let Some(record) = snapshot.by_slug.get(&slug) {
+                noindex = is_alias;
+                let website = record.default_website();
+                let (
+                    website_id,
+                    website_slug,
+                    website_status,
+                    website_role,
+                    website_canonical_host,
+                    template_id,
+                    template_version,
+                    is_default_website,
+                ) = TenantContext::website_fields(website, None);
+                request.extensions_mut().insert(TenantContext {
+                    tenant_id: record.id.clone(),
+                    slug: record.slug.clone(),
+                    status: record.status.clone(),
+                    base_domain: Some(base_domain),
+                    canonical_host: Some(canonical_host),
+                    is_alias,
+                    is_system: record.is_system,
+                    record: Arc::clone(record),
+                    website_id,
+                    website_slug,
+                    website_status,
+                    website_role,
+                    website_canonical_host,
+                    template_id,
+                    template_version,
+                    is_default_website,
+                });
             }
-            HostResolution::Custom { .. } => {
-                if let Some(record) = snapshot.by_host.get(&normalise_host(host)) {
-                    let normalised = normalise_host(host);
-                    let is_redirect = record.redirect_hosts.contains(&normalised);
-                    noindex = is_redirect;
-                    request.extensions_mut().insert(TenantContext {
-                        tenant_id: record.id.clone(),
-                        slug: record.slug.clone(),
-                        status: record.status.clone(),
-                        base_domain: None,
-                        canonical_host: Some(if is_redirect {
-                            record.main_host.clone().unwrap_or(normalised)
-                        } else {
-                            normalised
-                        }),
-                        is_alias: is_redirect,
-                        is_system: record.is_system,
-                        record: Arc::clone(record),
-                    });
-                }
-            }
-            HostResolution::Platform { .. } | HostResolution::Unknown { .. } => {}
         }
     }
 
@@ -371,6 +549,14 @@ pub async fn tenant_middleware(
             is_alias: false,
             is_system: false,
             record,
+            website_id: None,
+            website_slug: None,
+            website_status: None,
+            website_role: None,
+            website_canonical_host: None,
+            template_id: None,
+            template_version: None,
+            is_default_website: true,
         });
     }
 
@@ -425,6 +611,71 @@ mod tests {
     use axum::routing::get;
     use tower::ServiceExt;
 
+    fn two_website_state() -> TenantMiddlewareState {
+        use ecomate_domain::tenancy::{WebsiteHost, WebsiteRecord};
+        let registry = TenantRegistry::default();
+        registry.replace(RegistrySnapshot::from_records(
+            vec![TenantRecord {
+                id: "t-zammam".into(),
+                slug: "zammam".into(),
+                status: "ACTIVE".into(),
+                hosts: vec![
+                    "a.example.com".into(),
+                    "b.example.com".into(),
+                    "zammam.faah.net".into(),
+                ],
+                main_host: Some("a.example.com".into()),
+                websites: vec![
+                    WebsiteRecord {
+                        id: "w-a".into(),
+                        slug: "zammam".into(),
+                        status: "ACTIVE".into(),
+                        is_default: true,
+                        template_id: "classic".into(),
+                        main_host: Some("a.example.com".into()),
+                        hosts: vec![
+                            WebsiteHost {
+                                host: "a.example.com".into(),
+                                role: Some("PRIMARY".into()),
+                                is_redirect: false,
+                            },
+                            WebsiteHost {
+                                host: "zammam.faah.net".into(),
+                                role: Some("SUBDOMAIN_FALLBACK".into()),
+                                is_redirect: false,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    WebsiteRecord {
+                        id: "w-b".into(),
+                        slug: "zammam-b".into(),
+                        status: "DISABLED".into(),
+                        template_id: "essential".into(),
+                        template_version: Some("2".into()),
+                        main_host: Some("b.example.com".into()),
+                        hosts: vec![WebsiteHost {
+                            host: "b.example.com".into(),
+                            role: Some("PRIMARY".into()),
+                            is_redirect: false,
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            None,
+        ));
+        let mut config = TenantDomainConfig::from_primary("faah.net");
+        config.base_domains = vec!["faah.net".into()];
+        TenantMiddlewareState {
+            registry,
+            env_domain_config: config,
+            internal_secret: Some("test-secret".into()),
+            default_tenant: None,
+        }
+    }
+
     fn state() -> TenantMiddlewareState {
         let registry = TenantRegistry::default();
         registry.replace(RegistrySnapshot::from_records(
@@ -447,6 +698,47 @@ mod tests {
             internal_secret: Some("test-secret".into()),
             default_tenant: None,
         }
+    }
+
+    async fn probe_with(
+        state: TenantMiddlewareState,
+        headers: &[(&str, &str)],
+        peer: &str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let app = Router::new()
+            .route(
+                "/api/products",
+                get(|req: Request| async move {
+                    match req.extensions().get::<TenantContext>() {
+                        Some(ctx) => format!(
+                            "tenant:{} website:{} status:{} canonical:{}",
+                            ctx.tenant_id,
+                            ctx.website_id.as_deref().unwrap_or("-"),
+                            ctx.website_status.as_deref().unwrap_or("-"),
+                            ctx.canonical_host.as_deref().unwrap_or("-")
+                        ),
+                        None => "none".to_string(),
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                tenant_middleware,
+            ));
+        let mut builder = HttpRequest::builder().uri("/api/products");
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let mut req = builder.body(Body::empty()).expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().expect("peer")));
+        let res = app.oneshot(req).await.expect("response");
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = axum::body::to_bytes(res.into_body(), 4096)
+            .await
+            .expect("body");
+        (status, headers, String::from_utf8_lossy(&body).to_string())
     }
 
     async fn probe(headers: &[(&str, &str)], peer: &str) -> (StatusCode, HeaderMap, String) {
@@ -478,6 +770,33 @@ mod tests {
             .await
             .expect("body");
         (status, headers, String::from_utf8_lossy(&body).to_string())
+    }
+
+    #[tokio::test]
+    async fn two_websites_resolve_to_their_own_identity() {
+        // Website B primary host -> website B (disabled status
+        // carried, canonical is B's own host, never A's).
+        let (_, _, body) = probe_with(
+            two_website_state(),
+            &[("host", "b.example.com")],
+            "203.0.113.9:1234",
+        )
+        .await;
+        assert_eq!(
+            body,
+            "tenant:t-zammam website:w-b status:DISABLED canonical:b.example.com"
+        );
+        // Default website fallback subdomain serves as website A.
+        let (_, _, body) = probe_with(
+            two_website_state(),
+            &[("host", "zammam.faah.net")],
+            "203.0.113.9:1234",
+        )
+        .await;
+        assert_eq!(
+            body,
+            "tenant:t-zammam website:w-a status:ACTIVE canonical:zammam.faah.net"
+        );
     }
 
     #[tokio::test]

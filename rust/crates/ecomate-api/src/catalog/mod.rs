@@ -192,6 +192,14 @@ mod tests {
                 status: "active".to_string(),
                 ..Default::default()
             }),
+            website_id: None,
+            website_slug: None,
+            website_status: None,
+            website_role: None,
+            website_canonical_host: None,
+            template_id: None,
+            template_version: None,
+            is_default_website: true,
         }));
 
         let res = app

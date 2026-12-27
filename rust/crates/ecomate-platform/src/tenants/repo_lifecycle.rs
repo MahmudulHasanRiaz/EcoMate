@@ -171,6 +171,9 @@ pub async fn create_tenant(
     } else {
         trial_days
     };
+    if input.primary_domain.trim().is_empty() {
+        return Err(bad("Domain config: primaryDomain is not configured"));
+    }
     let now = input.now_ms;
     let trial_ends = now + trial_days * DAY_MS;
     let status = if plan_version.is_some() {
@@ -213,7 +216,7 @@ pub async fn create_tenant(
              "lastCheckedAt", "createdAt", "updatedAt")
            VALUES ($1,$2,$3,'SUBDOMAIN'::"TenantDomainType",$4,true,
              'STANDARD'::"TenantDomainRole",false,false,NULL,
-             'PENDING'::"TenantDomainStatus",NULL,NULL,NULL,
+             'ACTIVE'::"TenantDomainStatus",NULL,$5::timestamp,NULL,
              $5::timestamp,$5::timestamp)
            RETURNING jsonb_build_object(
              'id', d.id, 'tenantId', d."tenantId", 'host', d.host,
@@ -235,6 +238,39 @@ pub async fn create_tenant(
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
+    // Default EcoMate Website + attach seeded subdomain as PRIMARY,
+    // guarded for pre-Phase-1-DDL production.
+    let has_website: (bool,) = sqlx::query_as(r#"SELECT to_regclass('"Website"') IS NOT NULL"#)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    if has_website.0 {
+        sqlx::query(
+            r#"INSERT INTO "Website" (id, "tenantId", slug, name, status,
+                 "isDefault", "templateId", "sortOrder", "createdAt", "updatedAt")
+               VALUES (md5($1 || ':default-website')::uuid::text, $1, $2, $3,
+                 'ACTIVE', true, 'classic', 0, $4::timestamp, $4::timestamp)
+               ON CONFLICT (id) DO NOTHING"#,
+        )
+        .bind(input.id.to_string())
+        .bind(&input.slug)
+        .bind(&input.name)
+        .bind(wall_ms(now))
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            r#"UPDATE "TenantDomain"
+               SET "websiteId" = md5($1 || ':default-website')::uuid::text,
+                   "websiteRole" = 'PRIMARY'
+               WHERE id::text = $2"#,
+        )
+        .bind(input.id.to_string())
+        .bind(domain_id.to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
     let mut subscription = Value::Null;
     if let Some(pv) = &plan_version {
         let free_months = pv

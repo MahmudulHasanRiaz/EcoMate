@@ -262,7 +262,7 @@ async fn send_message_once(
         .rsplit('@')
         .next()
         .filter(|d| d.contains('.') && !d.contains(char::is_whitespace))
-        .unwrap_or("ecomate.bd")
+        .unwrap_or("localhost")
         .to_string();
     let ehlo_name = ehlo_domain.as_str();
     let caps = plain.command(&format!("EHLO {ehlo_name}"), &[250]).await?;
@@ -307,7 +307,7 @@ async fn send_message_once(
     let from_addr = if smtp.from.is_empty() {
         let (_, email) = split_from(&std::env::var("PLATFORM_MAIL_FROM").unwrap_or_default());
         if email.is_empty() {
-            "no-reply@ecomate.bd".to_string()
+            String::new()
         } else {
             email
         }
@@ -355,7 +355,7 @@ async fn send_message_once(
     if !date.is_empty() {
         message.push_str(&format!("Date: {date}\r\n"));
     }
-    let domain = from_addr.rsplit('@').next().unwrap_or("ecomate.bd");
+    let domain = from_addr.rsplit('@').next().unwrap_or("localhost");
     message.push_str(&format!(
         "Message-ID: <{}@{}>\r\n",
         uuid::Uuid::new_v4().simple(),

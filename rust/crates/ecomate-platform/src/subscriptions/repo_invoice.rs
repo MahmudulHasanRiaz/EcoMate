@@ -431,7 +431,7 @@ pub async fn invoice_pdf(
         .get("supportEmail")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
-        .unwrap_or("support@ecomate.bd");
+        .unwrap_or("");
     let tenant = &detail["tenant"];
     let currency = detail["currency"].as_str().unwrap_or("BDT");
     let mut lines: Vec<String> = vec![

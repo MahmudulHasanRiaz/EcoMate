@@ -51,24 +51,34 @@ pub struct TenantDomainConfig {
 }
 
 impl TenantDomainConfig {
-    /// Env fallback, mirroring readTenantDomainConfig defaults.
+    /// Derive from the CONFIGURED primary tenant base domain.
+    /// Phase 2 domain principle: no literal domain is ever a
+    /// default. An empty primary yields an empty config
+    /// (fail-closed): no base domains, no platform hosts, no
+    /// CNAME target — slug hosts then resolve only via an exact
+    /// registry host row, never via an invented base. Platform
+    /// hosts that differ from this derivation (the configured
+    /// platform/app domain) arrive via the registry `domains`
+    /// payload / explicit env hosts, not from a literal here.
     pub fn from_primary(primary: &str) -> Self {
-        let primary_domain = {
-            let p = normalise_domain(primary);
-            if p.is_empty() {
-                "ecomate.bd".to_string()
-            } else {
-                p
-            }
-        };
+        let primary_domain = normalise_domain(primary);
+        if primary_domain.is_empty() {
+            return Self {
+                primary_domain: String::new(),
+                base_domains: Vec::new(),
+                custom_domain_cname: String::new(),
+                platform_hosts: PlatformHosts {
+                    landing: String::new(),
+                    platform_admin: String::new(),
+                    platform_api: String::new(),
+                    webhooks: String::new(),
+                },
+            };
+        }
         Self {
             platform_hosts: PlatformHosts {
                 landing: format!("www.{primary_domain}"),
-                platform_admin: if primary_domain == "ecomate.bd" {
-                    "console.em.commercians.com".to_string()
-                } else {
-                    format!("console.{primary_domain}")
-                },
+                platform_admin: format!("console.{primary_domain}"),
                 platform_api: format!("api.{primary_domain}"),
                 webhooks: format!("api.{primary_domain}"),
             },
@@ -77,6 +87,43 @@ impl TenantDomainConfig {
             primary_domain,
         }
     }
+
+    /// True when a primary base domain is configured. Callers
+    /// that need a base (provisioning a subdomain, building a
+    /// tenant URL) must fail closed when this is false.
+    pub fn is_configured(&self) -> bool {
+        !self.primary_domain.is_empty()
+    }
+}
+
+/// Public origin for a website canonical host, or None when the
+/// host is not a bare public hostname. Payment callback/return
+/// URLs and cache revalidation derive from the resolved
+/// website's canonical host through this — never from a single
+/// deployment-wide APP_URL/STOREFRONT_URL.
+pub fn website_origin(canonical_host: Option<&str>) -> Option<String> {
+    let host = normalise_host(canonical_host?);
+    if host.is_empty()
+        || !host.contains('.')
+        || host.contains(['/', '@', ' ', '_'])
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+    {
+        return None;
+    }
+    Some(format!("https://{host}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +163,13 @@ pub fn resolve_tenant_host(raw_host: &str, config: &TenantDomainConfig) -> HostR
             return HostResolution::Platform { role, host };
         }
     }
-    if host == "saas.em.commercians.com"
-        && config.platform_hosts.platform_admin == "console.em.commercians.com"
+    // Legacy console alias: `saas.{app}` alongside the configured
+    // `console.{app}` platform-admin host (derived, no literal).
+    if let Some(app) = config
+        .platform_hosts
+        .platform_admin
+        .strip_prefix("console.")
+        && host == format!("saas.{app}")
     {
         return HostResolution::Platform {
             role: "platformAdmin",
@@ -162,6 +214,41 @@ pub fn resolve_tenant_host(raw_host: &str, config: &TenantDomainConfig) -> HostR
     HostResolution::Custom { host }
 }
 
+/// One host bound to a website (registry `websites[].hosts[]`).
+/// `role` is the Phase 1 `TenantDomain.websiteRole`
+/// (PRIMARY / ALIAS / SUBDOMAIN_FALLBACK); `is_redirect` mirrors
+/// the legacy TenantDomain role REDIRECT.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebsiteHost {
+    pub host: String,
+    pub role: Option<String>,
+    pub is_redirect: bool,
+}
+
+/// One EcoMate Website of a tenant (Phase 1 `Website` row as
+/// published in the registry payload). `main_host` is the
+/// website's canonical host: verified PRIMARY domain, else the
+/// configured-primary subdomain fallback, else None.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebsiteRecord {
+    pub id: String,
+    pub slug: String,
+    pub name: Option<String>,
+    /// ACTIVE / DISABLED / DELETED / PENDING_PAYMENT.
+    pub status: String,
+    pub is_default: bool,
+    pub template_id: String,
+    pub template_version: Option<String>,
+    pub main_host: Option<String>,
+    pub hosts: Vec<WebsiteHost>,
+}
+
+impl WebsiteRecord {
+    pub fn is_active(&self) -> bool {
+        self.status.eq_ignore_ascii_case("ACTIVE")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TenantRecord {
     pub id: String,
@@ -171,6 +258,10 @@ pub struct TenantRecord {
     pub hosts: Vec<String>,
     pub main_host: Option<String>,
     pub redirect_hosts: Vec<String>,
+    /// Per-website identity (Phase 2). Empty when the platform
+    /// registry predates Phase 1 DDL — callers then treat the
+    /// tenant as one implicit default website (legacy shape).
+    pub websites: Vec<WebsiteRecord>,
     pub is_system: bool,
     pub features: Option<Vec<String>>,
     pub subscription_status: Option<String>,
@@ -207,6 +298,30 @@ impl TenantRecord {
     /// Coerced plan limit for `key`; `None` = unlimited.
     pub fn limit(&self, key: &str) -> Option<i64> {
         self.limits.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+    }
+
+    /// The tenant's default website (slug hosts and legacy
+    /// tenant-level surfaces resolve to it).
+    pub fn default_website(&self) -> Option<&WebsiteRecord> {
+        self.websites
+            .iter()
+            .find(|w| w.is_default)
+            .or_else(|| self.websites.first())
+    }
+
+    pub fn website(&self, website_id: &str) -> Option<&WebsiteRecord> {
+        self.websites.iter().find(|w| w.id == website_id)
+    }
+
+    /// Website + host binding for an exact registry host row.
+    pub fn website_for_host(&self, host: &str) -> Option<(&WebsiteRecord, &WebsiteHost)> {
+        let host = normalise_host(host);
+        self.websites.iter().find_map(|w| {
+            w.hosts
+                .iter()
+                .find(|h| normalise_host(&h.host) == host)
+                .map(|h| (w, h))
+        })
     }
 }
 
@@ -826,6 +941,166 @@ mod tests {
             &HashMap::new(),
             "admin_orders"
         ));
+    }
+
+    #[test]
+    fn empty_primary_fails_closed_no_literal_fallback() {
+        let c = TenantDomainConfig::from_primary("");
+        assert!(!c.is_configured());
+        assert!(c.base_domains.is_empty());
+        assert!(c.custom_domain_cname.is_empty());
+        assert!(c.platform_hosts.landing.is_empty());
+        // A slug host on any base is NOT classified as a tenant
+        // without configured bases; it can only resolve via an
+        // exact registry host row (Custom path).
+        assert_eq!(
+            resolve_tenant_host("shop.primary.example", &c),
+            HostResolution::Custom {
+                host: "shop.primary.example".into()
+            }
+        );
+        assert_eq!(
+            resolve_tenant_host("shop.secondary.example", &c),
+            HostResolution::Custom {
+                host: "shop.secondary.example".into()
+            }
+        );
+    }
+
+    #[test]
+    fn secondary_rename_is_config_only() {
+        // Configured roles: primary + secondary (renamed) bases,
+        // platform/app hosts on their own configured domain.
+        let mut c = TenantDomainConfig::from_primary("primary.example");
+        c.base_domains = vec!["primary.example".into(), "renamed.example".into()];
+        c.platform_hosts.platform_admin = "console.app.example".into();
+        c.platform_hosts.platform_api = "api.app.example".into();
+        c.platform_hosts.webhooks = "api.app.example".into();
+        c.platform_hosts.landing = "www.secondary.example".into();
+        match resolve_tenant_host("shop.renamed.example", &c) {
+            HostResolution::Tenant {
+                canonical_host,
+                is_alias,
+                ..
+            } => {
+                assert!(is_alias);
+                assert_eq!(canonical_host, "shop.primary.example");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            resolve_tenant_host("console.app.example", &c),
+            HostResolution::Platform {
+                role: "platformAdmin",
+                ..
+            }
+        ));
+        assert!(matches!(
+            resolve_tenant_host("saas.app.example", &c),
+            HostResolution::Platform {
+                role: "platformAdmin",
+                ..
+            }
+        ));
+        assert_eq!(c.custom_domain_cname, "cname.primary.example");
+    }
+
+    #[test]
+    fn secondary_down_simulation_core_and_primary_custom_unaffected() {
+        // Secondary DNS down simulation: the secondary base is
+        // unreachable, modelled by its absence from the effective
+        // config a request can arrive through. Platform core,
+        // primary-subdomain and custom-domain resolution must be
+        // identical with and without the secondary base; only a
+        // secondary-subdomain host loses tenant classification
+        // (it never reaches us when its DNS is down, and must
+        // never fall back to another tenant/website).
+        let mut with_secondary = TenantDomainConfig::from_primary("primary.example");
+        with_secondary.base_domains = vec!["primary.example".into(), "secondary.example".into()];
+        with_secondary.platform_hosts.platform_admin = "console.app.example".into();
+        with_secondary.platform_hosts.platform_api = "api.app.example".into();
+        with_secondary.platform_hosts.webhooks = "api.app.example".into();
+        with_secondary.platform_hosts.landing = "www.secondary.example".into();
+
+        let mut secondary_down = with_secondary.clone();
+        secondary_down.base_domains = vec!["primary.example".into()];
+
+        for host in [
+            "console.app.example",
+            "api.app.example",
+            "shop.primary.example",
+            "shop.example.com",
+        ] {
+            assert_eq!(
+                resolve_tenant_host(host, &with_secondary),
+                resolve_tenant_host(host, &secondary_down),
+                "{host} must not depend on the secondary domain"
+            );
+        }
+        // Secondary-subdomain tenant: alias to primary canonical
+        // while secondary is up; unclassified (exact-row only)
+        // when it is down — never another tenant.
+        assert!(matches!(
+            resolve_tenant_host("shop.secondary.example", &with_secondary),
+            HostResolution::Tenant { is_alias: true, .. }
+        ));
+        assert_eq!(
+            resolve_tenant_host("shop.secondary.example", &secondary_down),
+            HostResolution::Custom {
+                host: "shop.secondary.example".into()
+            }
+        );
+        // CNAME target derives from configured primary either way.
+        assert_eq!(secondary_down.custom_domain_cname, "cname.primary.example");
+    }
+
+    #[test]
+    fn website_origin_and_record_lookup() {
+        assert_eq!(
+            website_origin(Some("Shop.Example.com:443")).as_deref(),
+            Some("https://shop.example.com")
+        );
+        assert_eq!(website_origin(Some("localhost:3000")), None);
+        assert_eq!(website_origin(Some("127.0.0.1")), None);
+        assert_eq!(website_origin(Some("")), None);
+        assert_eq!(website_origin(None), None);
+
+        let mut rec = record("ACTIVE", None);
+        rec.websites = vec![
+            WebsiteRecord {
+                id: "w-a".into(),
+                slug: "zammam".into(),
+                status: "ACTIVE".into(),
+                is_default: true,
+                template_id: "classic".into(),
+                main_host: Some("a.example.com".into()),
+                hosts: vec![WebsiteHost {
+                    host: "a.example.com".into(),
+                    role: Some("PRIMARY".into()),
+                    is_redirect: false,
+                }],
+                ..Default::default()
+            },
+            WebsiteRecord {
+                id: "w-b".into(),
+                slug: "zammam-b".into(),
+                status: "DISABLED".into(),
+                template_id: "essential".into(),
+                main_host: Some("b.example.com".into()),
+                hosts: vec![WebsiteHost {
+                    host: "b.example.com".into(),
+                    role: Some("PRIMARY".into()),
+                    is_redirect: false,
+                }],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(rec.default_website().map(|w| w.id.as_str()), Some("w-a"));
+        let (w, h) = rec.website_for_host("B.Example.com").expect("binding");
+        assert_eq!(w.id, "w-b");
+        assert!(!w.is_active());
+        assert_eq!(h.role.as_deref(), Some("PRIMARY"));
+        assert!(rec.website_for_host("unknown.example.com").is_none());
     }
 
     #[test]

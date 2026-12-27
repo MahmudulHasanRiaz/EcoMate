@@ -70,8 +70,7 @@ pub async fn resolve_host(
     guard(&state, &headers)?;
     let host = q.host.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let host = host.ok_or_else(|| ApiError(HttpError::bad_request("host is required")))?;
-    // Primary domain env parity: SAAS_PRIMARY_DOMAIN default ecomate.bd.
-    let primary = std::env::var("SAAS_PRIMARY_DOMAIN").unwrap_or_else(|_| "ecomate.bd".into());
+    let primary = std::env::var("SAAS_PRIMARY_DOMAIN").unwrap_or_default();
     let found = match classify_host(host, &primary) {
         HostKind::Unknown => None,
         HostKind::Slug(slug) => {

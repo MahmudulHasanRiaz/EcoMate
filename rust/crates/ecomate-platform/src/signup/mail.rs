@@ -295,7 +295,7 @@ pub async fn send_verification(
     let from_addr = if cfg.from.is_empty() {
         let (_, email) = split_from(&std::env::var("PLATFORM_MAIL_FROM").unwrap_or_default());
         if email.is_empty() {
-            "no-reply@ecomate.bd".to_string()
+            String::new()
         } else {
             email
         }

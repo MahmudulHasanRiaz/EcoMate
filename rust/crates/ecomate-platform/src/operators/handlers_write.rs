@@ -363,12 +363,20 @@ fn admin_base_url(stored: Option<&Value>) -> String {
     {
         return url.trim_end_matches('/').to_string();
     }
-    let primary = std::env::var("SAAS_PRIMARY_DOMAIN").unwrap_or_else(|_| "ecomate.bd".to_string());
-    let primary = primary.trim().trim_start_matches("www.");
-    if primary == "ecomate.bd" || primary.is_empty() {
-        "https://console.em.commercians.com".to_string()
+    let app = stored
+        .and_then(|v| v.get("appDomain"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("SAAS_APP_DOMAIN").ok())
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("SAAS_PRIMARY_DOMAIN").ok())
+        .unwrap_or_default();
+    let app = app.trim().trim_start_matches("www.");
+    if app.is_empty() {
+        String::new()
     } else {
-        format!("https://console.{primary}")
+        format!("https://console.{app}")
     }
 }
 

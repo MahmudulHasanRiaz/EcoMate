@@ -20,7 +20,7 @@ pub fn system_tenant_owner_email() -> String {
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "support@ecomate.bd".to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

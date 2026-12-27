@@ -23,17 +23,17 @@ use super::repo_provider::{self, GatewayConfig, SettleOutcome};
 use crate::orders::OrderActor;
 use crate::tenant_middleware::TenantContext;
 
-pub(crate) fn app_url() -> String {
-    std::env::var("APP_URL").unwrap_or_else(|_| {
-        format!(
-            "http://localhost:{}",
-            std::env::var("PORT").unwrap_or_else(|_| "4000".into())
-        )
-    })
-}
-
-pub(crate) fn storefront_url() -> String {
-    std::env::var("STOREFRONT_URL").unwrap_or_else(|_| "http://localhost:3000".into())
+/// Per-website public origin for provider callback/return URLs
+/// (Phase 2): resolved website canonical host, never a single
+/// APP_URL/STOREFRONT_URL shared by every website. Fail-closed.
+pub(crate) fn website_origin(ctx: &Option<Extension<TenantContext>>) -> Result<String, ApiError> {
+    let host = ctx.as_ref().and_then(|Extension(c)| {
+        c.website_canonical_host
+            .as_deref()
+            .or(c.canonical_host.as_deref())
+    });
+    ecomate_domain::tenancy::website_origin(host)
+        .ok_or_else(|| ApiError::bad("Website domain is not configured for payment return"))
 }
 
 /// Decrypt gateway credentials (enc:v1: via seam; legacy plaintext
@@ -225,6 +225,7 @@ pub(crate) async fn bkash_create(
     Json(body): Json<ProviderCreateBody>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
+    let origin = website_origin(&ctx)?;
     assert_surface(&state, tenant_id, "bkash_pgw").await?;
     // Exact pre-checks before reserving: enabled + credentials.
     let creds = bkash_creds(&state, tenant_id).await?;
@@ -241,7 +242,7 @@ pub(crate) async fn bkash_create(
             .json(&json!({
                 "mode": "0011",
                 "payerReference": reserved.payment_id,
-                "callbackURL": format!("{}/api/payments/bkash/callback", app_url()),
+                "callbackURL": format!("{origin}/api/payments/bkash/callback"),
                 "amount": reserved.amount.normalize().to_string(),
                 "currency": "BDT",
                 "intent": "sale",
@@ -290,11 +291,9 @@ pub(crate) fn redirect(url: String) -> Response {
     Redirect::to(&url).into_response()
 }
 
+/// Same-host relative: callback arrived on paying website host.
 pub(crate) fn pending_redirect() -> Response {
-    redirect(format!(
-        "{}/checkout/thank-you?pending=true",
-        storefront_url()
-    ))
+    redirect("/checkout/thank-you?pending=true".to_string())
 }
 
 /// GET /api/payments/bkash/callback — generic redirects only; no
@@ -315,13 +314,8 @@ pub(crate) async fn bkash_callback(
         Ok(SettleOutcome::Paid {
             order_id,
             view_token: Some(token),
-        }) => redirect(format!(
-            "{}/checkout/thank-you?orderId={order_id}&t={token}",
-            storefront_url()
-        )),
-        Ok(SettleOutcome::Duplicate) => {
-            redirect(format!("{}/checkout/thank-you", storefront_url()))
-        }
+        }) => redirect(format!("/checkout/thank-you?orderId={order_id}&t={token}")),
+        Ok(SettleOutcome::Duplicate) => redirect("/checkout/thank-you".to_string()),
         _ => pending_redirect(),
     }
 }

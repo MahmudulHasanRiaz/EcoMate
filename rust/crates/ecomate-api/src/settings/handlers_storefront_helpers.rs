@@ -121,7 +121,7 @@ pub(super) fn validate_canonical_domain(raw: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     let invalid =
-        || "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd".to_string();
+        || "canonical_domain must be a valid URL, e.g. https://shop.example.com".to_string();
     if value.chars().any(char::is_whitespace) {
         return Err(invalid());
     }
@@ -162,7 +162,7 @@ pub(super) fn validate_canonical_domain(raw: &str) -> Result<String, String> {
         }
     }
     if host.is_empty() {
-        return Err("canonical_domain must include a domain, e.g. https://demo.ecomate.bd".into());
+        return Err("canonical_domain must include a domain, e.g. https://shop.example.com".into());
     }
     let host_l = host.to_lowercase();
     if host_l == "example.com" || host_l.ends_with(".example.com") {

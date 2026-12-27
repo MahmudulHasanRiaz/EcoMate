@@ -33,7 +33,7 @@ export function siteUrl(): string {
 // The env origin, accepted ONLY when it parses as a public https:// URL
 // with no port. A wrong value (http://, :3001, internal host, example.com)
 // is rejected outright — trusting it blindly is how the sitemap ended up
-// at http://www.demo.ecomate.bd:3001. Sync: for contexts with no request
+// at http://www.shop.example.com:3001. Sync: for contexts with no request
 // (root-layout metadataBase — headers() there would opt every route into
 // dynamic rendering; see canonicalSiteUrl below).
 export function envSiteUrl(): string {

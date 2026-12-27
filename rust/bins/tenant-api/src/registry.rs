@@ -17,8 +17,11 @@ use std::time::Duration;
 use ecomate_api::tenant_middleware::{RegistrySnapshot, TenantRegistry};
 use ecomate_cache::Cache;
 use ecomate_core::config::{env_string, env_u64};
-use ecomate_domain::tenancy::{QuotaPlatform, TenantRecord};
-use serde_json::Value;
+use ecomate_domain::tenancy::{
+    PlatformHosts, QuotaPlatform, TenantDomainConfig, TenantRecord, WebsiteHost, WebsiteRecord,
+    normalise_domain, normalise_host,
+};
+use serde_json::{Value, json};
 
 /// Redis channel for registry-change fanout (TENANT-RESOLUTION.md §3).
 const REGISTRY_CHANGED_CHANNEL: &str = "ecomate:registry:changed";
@@ -64,10 +67,18 @@ fn spawn_poller_at(
         loop {
             let seq = registry.begin_refresh();
             match poll_once(&client, &url, &secret).await {
-                Ok((records, fp)) => {
+                Ok((records, domain_config, fp)) => {
                     let count = records.len();
                     let changed = fp != fingerprint;
-                    registry.replace(RegistrySnapshot::from_records(records, None));
+                    // Registry `domains` is authoritative when
+                    // present (Phase 2 defect 1: it used to be
+                    // dropped, pinning tenant-api to boot env).
+                    // Absent/invalid keeps the last-known-good
+                    // config; boot env is only the pre-first-poll
+                    // fallback in the middleware.
+                    let domain_config =
+                        domain_config.or_else(|| registry.snapshot().domain_config.clone());
+                    registry.replace(RegistrySnapshot::from_records(records, domain_config));
                     if changed {
                         fingerprint = fp;
                         tracing::info!(tenants = count, "tenant registry refreshed (changed)");
@@ -101,7 +112,7 @@ async fn poll_once(
     client: &reqwest::Client,
     url: &str,
     secret: &str,
-) -> anyhow::Result<(Vec<TenantRecord>, u64)> {
+) -> anyhow::Result<(Vec<TenantRecord>, Option<TenantDomainConfig>, u64)> {
     let resp = client
         .get(url)
         .header("x-platform-service-token", secret)
@@ -117,12 +128,135 @@ async fn poll_once(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let domains = body.get("domains").cloned().unwrap_or(Value::Null);
     let mut hasher = DefaultHasher::new();
-    serde_json::to_string(&tenants)
+    // Fingerprint covers tenants AND domain config: a console
+    // domain-config change alone must publish registry:changed.
+    serde_json::to_string(&json!({"tenants": tenants, "domains": domains}))
         .unwrap_or_default()
         .hash(&mut hasher);
     let records = tenants.iter().filter_map(parse_record).collect();
-    Ok((records, hasher.finish()))
+    Ok((records, parse_domain_config(&domains), hasher.finish()))
+}
+
+/// Registry `domains` payload -> tenant domain config. Returns
+/// None when no primary base domain is configured (fail-closed:
+/// caller keeps last-known-good / boot env, never a literal).
+fn parse_domain_config(v: &Value) -> Option<TenantDomainConfig> {
+    let primary = normalise_domain(v.get("primaryDomain")?.as_str()?);
+    if primary.is_empty() {
+        return None;
+    }
+    let mut base_domains: Vec<String> = v
+        .get("baseDomains")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(normalise_domain))
+                .filter(|d| !d.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !base_domains.contains(&primary) {
+        base_domains.insert(0, primary.clone());
+    }
+    let host = |key: &str, fallback: String| -> String {
+        let raw = v
+            .pointer(&format!("/platformHosts/{key}"))
+            .and_then(Value::as_str)
+            .map(normalise_host)
+            .unwrap_or_default();
+        if raw.is_empty() { fallback } else { raw }
+    };
+    let cname = v
+        .get("customDomainCname")
+        .and_then(Value::as_str)
+        .map(normalise_host)
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| format!("cname.{primary}"));
+    Some(TenantDomainConfig {
+        platform_hosts: PlatformHosts {
+            landing: host("landing", format!("www.{primary}")),
+            platform_admin: host("platformAdmin", format!("console.{primary}")),
+            platform_api: host("platformApi", format!("api.{primary}")),
+            webhooks: host("webhooks", format!("api.{primary}")),
+        },
+        custom_domain_cname: cname,
+        base_domains,
+        primary_domain: primary,
+    })
+}
+
+/// Registry `websites[]` for one tenant (Phase 2). Absent on a
+/// pre-Phase-1 platform: empty = legacy implicit website.
+fn parse_websites(v: &Value) -> Vec<WebsiteRecord> {
+    let Some(items) = v.get("websites").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|w| {
+            let id = w.get("id")?.as_str()?.to_string();
+            let hosts = w
+                .get("hosts")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|h| {
+                            // Host entries are objects; a bare
+                            // string host is tolerated (role None).
+                            if let Some(s) = h.as_str() {
+                                return Some(WebsiteHost {
+                                    host: s.to_string(),
+                                    role: None,
+                                    is_redirect: false,
+                                });
+                            }
+                            Some(WebsiteHost {
+                                host: h.get("host")?.as_str()?.to_string(),
+                                role: h.get("role").and_then(Value::as_str).map(str::to_string),
+                                is_redirect: h
+                                    .get("isRedirect")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(WebsiteRecord {
+                id,
+                slug: w
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                name: w.get("name").and_then(Value::as_str).map(str::to_string),
+                status: w
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ACTIVE")
+                    .to_string(),
+                is_default: w.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+                template_id: w
+                    .get("templateId")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("classic")
+                    .to_string(),
+                template_version: w
+                    .get("templateVersion")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string),
+                main_host: w
+                    .get("mainHost")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                hosts,
+            })
+        })
+        .collect()
 }
 
 /// Map one registry payload record (platform `registry_record` shape)
@@ -189,6 +323,7 @@ fn parse_record(v: &Value) -> Option<TenantRecord> {
         blocked_areas: strings("blockedAreas"),
         limits: parse_limits(v),
         quota: parse_quota(v),
+        websites: parse_websites(v),
     })
 }
 
@@ -283,6 +418,23 @@ mod tests {
         assert!(parse_record(&json!({"slug": "x"})).is_none());
     }
 
+    #[test]
+    fn parse_domain_config_fail_closed_and_rename() {
+        // No configured primary: None, never a literal fallback.
+        assert!(parse_domain_config(&json!({})).is_none());
+        assert!(parse_domain_config(&json!({"primaryDomain": ""})).is_none());
+        assert!(parse_domain_config(&Value::Null).is_none());
+        // Secondary renamed in config only: bases follow config.
+        let cfg = parse_domain_config(&json!({
+            "primaryDomain": "primary.example",
+            "baseDomains": ["primary.example", "renamed.example"]
+        }))
+        .expect("config");
+        assert_eq!(cfg.base_domains[1], "renamed.example");
+        assert_eq!(cfg.custom_domain_cname, "cname.primary.example");
+        assert_eq!(cfg.platform_hosts.platform_admin, "console.primary.example");
+    }
+
     /// End-to-end: stub platform registry -> poller -> snapshot.
     /// Boot poll loads pos; console toggle removes it; refresh_now
     /// (the entitlements handler path) reflects it immediately;
@@ -307,10 +459,28 @@ mod tests {
                     "poller must send the platform token: {req}"
                 );
                 let (features, status) = stub_state.lock().expect("lock").clone();
-                let body = json!({"tenants": [{
+                let body = json!({
+                    "domains": {
+                        "primaryDomain": "primary.example",
+                        "baseDomains": ["primary.example", "secondary.example"],
+                        "customDomainCname": "cname.primary.example",
+                        "platformHosts": {
+                            "landing": "www.secondary.example",
+                            "platformAdmin": "console.app.example",
+                            "platformApi": "api.app.example",
+                            "webhooks": "api.app.example"
+                        }
+                    },
+                    "tenants": [{
                     "id": "11111111-1111-4111-8111-111111111111",
                     "slug": "zammam", "name": "ZAMMAM", "status": "ACTIVE",
-                    "hosts": [], "redirectHosts": [], "blockedAreas": [],
+                    "hosts": ["b.example.com"], "redirectHosts": [], "blockedAreas": [],
+                    "websites": [{
+                        "id": "w-b", "slug": "zammam-b", "status": "DISABLED",
+                        "isDefault": false, "templateId": "essential",
+                        "templateVersion": "2", "mainHost": "b.example.com",
+                        "hosts": [{"host": "b.example.com", "role": "PRIMARY", "isRedirect": false}]
+                    }],
                     "plan": {"features": features, "limits": {}}
                 }]})
                 .to_string();
@@ -340,6 +510,23 @@ mod tests {
             registry.snapshot().by_slug["zammam"].features.as_deref(),
             Some(&["storefront".to_string(), "pos".to_string()][..])
         );
+        // Registry domains config is no longer dropped.
+        let snap = registry.snapshot();
+        let cfg = snap.domain_config.as_ref().expect("domains config");
+        assert_eq!(cfg.primary_domain, "primary.example");
+        assert_eq!(
+            cfg.base_domains,
+            vec![
+                "primary.example".to_string(),
+                "secondary.example".to_string()
+            ]
+        );
+        assert_eq!(cfg.platform_hosts.platform_admin, "console.app.example");
+        assert_eq!(cfg.custom_domain_cname, "cname.primary.example");
+        // Website identity rides the snapshot binding.
+        let binding = &snap.by_host_binding["b.example.com"];
+        assert_eq!(binding.website_id.as_deref(), Some("w-b"));
+        assert_eq!(binding.website_role.as_deref(), Some("PRIMARY"));
 
         // Console toggles pos off; push refresh reflects instantly.
         served.lock().expect("lock").0 = vec!["storefront"];

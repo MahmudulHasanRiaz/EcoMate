@@ -22,9 +22,9 @@ env for the real values):
 
 **Conventions used in every runbook:**
 
-- `PLATFORM` = platform-api base URL, e.g. `https://api.ecomate.bd/api`
+- `PLATFORM` = platform-api base URL, e.g. `https://api.{platform}/api`
   (from inside the stack: `http://platform-api:4100/api`).
-- `BACKEND` = tenant-backend base URL, e.g. `https://api.ecomate.bd/api`
+- `BACKEND` = tenant-backend base URL, e.g. `https://api.{platform}/api`
   through Caddy, or `http://backend:4000/api` inside the stack.
 - `$TOKEN` = a platform operator access token (SUPERADMIN unless the step
   says BILLING/SUPPORT is enough). Obtain one by logging in to the console

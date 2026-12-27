@@ -58,16 +58,24 @@ export function normaliseHost(host: string): string {
 export function readDomainConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): TenantDomainConfig {
-  const primaryDomain =
-    normaliseHost(env.SAAS_PRIMARY_DOMAIN ?? '') || 'ecomate.bd';
-  const fallbackDomain =
-    normaliseHost(env.SAAS_FALLBACK_DOMAIN ?? '') || undefined;
-  const allowExternalFallback = env.SAAS_ALLOW_EXTERNAL_FALLBACK === 'true';
-  const configured = (env.SAAS_BASE_DOMAINS ?? primaryDomain)
+  const configuredBases = (env.SAAS_BASE_DOMAINS ?? '')
     .split(',')
     .map(normaliseHost)
     .filter(Boolean);
-  const baseDomains = configured.length > 0 ? configured : [primaryDomain];
+  const primaryDomain =
+    normaliseHost(env.SAAS_PRIMARY_DOMAIN ?? '') || configuredBases[0] || '';
+  const fallbackDomain =
+    normaliseHost(env.SAAS_FALLBACK_DOMAIN ?? '') || undefined;
+  const allowExternalFallback = env.SAAS_ALLOW_EXTERNAL_FALLBACK === 'true';
+  const baseDomains =
+    configuredBases.length > 0
+      ? configuredBases
+      : primaryDomain
+        ? [primaryDomain]
+        : [];
+  if (primaryDomain && !baseDomains.includes(primaryDomain)) {
+    baseDomains.unshift(primaryDomain);
+  }
   // An explicitly allowed external fallback resolves as an alias base too.
   if (
     fallbackDomain &&
@@ -82,7 +90,7 @@ export function readDomainConfig(
     fallbackDomain,
     customDomainCname:
       normaliseHost(env.SAAS_CUSTOM_DOMAIN_CNAME ?? '') ||
-      `cname.${primaryDomain}`,
+      (primaryDomain ? `cname.${primaryDomain}` : ''),
     allowExternalFallback,
     primaryHealthy: env.SAAS_PRIMARY_UNHEALTHY !== 'true',
   };
@@ -101,7 +109,7 @@ export function isBaseOrPlatformHost(
 ): boolean {
   const host = normaliseHost(rawHost);
   if (!host) return false;
-  if (host === config.customDomainCname) return true;
+  if (config.customDomainCname && host === config.customDomainCname) return true;
   for (const baseDomain of config.baseDomains) {
     if (host === baseDomain) return true;
     const suffix = `.${baseDomain}`;
@@ -125,7 +133,7 @@ export function resolveBaseDomainAlias(
 
     const slug = host.slice(0, -suffix.length);
     // A dotted slug means this base matched only as a SUFFIX of a longer
-    // base (e.g. `shop.ecomate.bd` ends with `.ecomate.bd`, leaving the
+    // base (e.g. `shop.secondary.example` ends with `.secondary.example`, leaving the
     // dotted slug `acme.shop`) — try the next, more-specific base instead
     // of giving up. A reserved slug is reserved on every base, so it
     // still resolves as null immediately.

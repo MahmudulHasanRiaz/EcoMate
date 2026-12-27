@@ -2279,14 +2279,14 @@ services:
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
       TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
       # Production-edge TLS ask delegation: on production only, a
-      # staging tenant host (*.staging.faah.net / *.staging.ecomate.bd)
+      # staging tenant hosts on configured staging bases
       # denied locally is
       # asked to the staging saas-api over ecomate-edge, with the
       # staging edge token Boss sets in the prod stack env. Empty
       # token = no delegation (fail closed). Staging never delegates.
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
       EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
-      EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net,.staging.ecomate.bd
+      EDGE_TLS_ASK_DELEGATE_SUFFIXES: ${EDGE_TLS_ASK_DELEGATE_SUFFIXES:-}
       # Exact platform hosts the ask endpoint always allows: the
       # staging landing + apex exact vhosts also match the tenant
       # wildcard / :443 on-demand catch-all automation policies, so
@@ -2326,16 +2326,16 @@ services:
       AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
       AUTH_FACEBOOK_ID: ${AUTH_FACEBOOK_ID:-}
       AUTH_FACEBOOK_SECRET: ${AUTH_FACEBOOK_SECRET:-}
-      PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
+      PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-}
       # SMTP_FROM falls back to PLATFORM_MAIL_FROM in code (?? chain) —
       # an empty value here would BREAK that fallback, so the default
       # chains through PLATFORM_MAIL_FROM explicitly.
-      SMTP_FROM: ${PLATFORM_MAIL_FROM:-EcoMate <no-reply@ecomate.bd>}
+      SMTP_FROM: ${PLATFORM_MAIL_FROM:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       TURNSTILE_VERIFY_URL: ${TURNSTILE_VERIFY_URL:-}
       # No nested defaults here (git deploys): each origin is set explicitly
-      # per environment; the literal ecomate.bd default is production only.
-      PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-https://www.ecomate.bd}
+      # per environment; empty = unconfigured (fail-closed).
+      PLATFORM_LANDING_URL: ${PLATFORM_LANDING_URL:-}
       PLATFORM_ADMIN_URL: ${PLATFORM_ADMIN_URL:-https://console.em.commercians.com}
       TENANT_BACKEND_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api
       # Landing cache purge (Batch 1): the internal landing URL the
@@ -2491,9 +2491,9 @@ services:
       # *.em.commercians.com covers auth.em.commercians.com and
       # auth.staging.em.commercians.com for baseURL; the two exact
       # central hosts are listed for trustedOrigins (exact match only).
-      AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,*.em.commercians.com,ecomate.bd,*.ecomate.bd}
+      AUTH_ALLOWED_HOSTS: ${AUTH_ALLOWED_HOSTS:-faah.net,*.faah.net,em.commercians.com,*.em.commercians.com}
       AUTH_BASE_PROTOCOL: https
-      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,console.em.commercians.com,saas.em.commercians.com,saas.staging.em.commercians.com,ecomate.bd}
+      AUTH_TRUSTED_HOSTS: ${AUTH_TRUSTED_HOSTS:-faah.net,em.commercians.com,auth.em.commercians.com,auth.staging.em.commercians.com,console.em.commercians.com,saas.em.commercians.com,saas.staging.em.commercians.com}
       # Trusted reverse-proxy IPs/CIDR ranges for advanced.ipAddress
       # (BA walks the X-Forwarded-For chain right-to-left past these).
       # Empty = trust single-value X-Forwarded-For only (Caddy as direct
@@ -2649,17 +2649,17 @@ services:
       # Let's Encrypt account email (expiry notices). Caddy rejects an empty
       # email at config load, so the default is baked in here and in the
       # Caddyfile placeholder itself.
-      ACME_EMAIL: ${ACME_EMAIL:-support@ecomate.bd}
+      ACME_EMAIL: ${ACME_EMAIL:-}
       # Own-environment upstream alias prefix for the Caddyfile
       # (production- / staging-). Bare service names collide across
       # stacks on the shared ecomate-edge overlay; see Caddyfile.
       EDGE_UPSTREAM_PREFIX: ${DEPLOYMENT_ENV:-staging}-
       # Platform hosts + primary domain (Caddyfile {$VAR:default}s).
-      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-ecomate.bd}
+      SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
       # No nested defaults here (git deploys): each host is set explicitly
-      # per environment; the literal ecomate.bd defaults are production only.
-      PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-www.ecomate.bd}
-      # Landing apex host (prod: ecomate.bd). NOT SAAS_PRIMARY_DOMAIN
+      # per environment; empty = unconfigured (fail-closed).
+      PLATFORM_LANDING_HOST: ${PLATFORM_LANDING_HOST:-landing.invalid}
+      # Landing apex host (configured secondary). NOT SAAS_PRIMARY_DOMAIN
       # (prod primary is faah.net). Localhost default = no ACME ask
       # from stacks that do not serve the apex (e.g. staging loopback).
       PLATFORM_LANDING_APEX_HOST: ${PLATFORM_LANDING_APEX_HOST:-landing-apex.localhost}
@@ -2681,8 +2681,8 @@ services:
       EDGE_STAGING_API_HOST: ${EDGE_STAGING_API_HOST:-edge-staging-api.localhost}
       EDGE_STAGING_AUTH_HOST: ${EDGE_STAGING_AUTH_HOST:-edge-staging-auth.localhost}
       EDGE_STAGING_TENANT_HOST: ${EDGE_STAGING_TENANT_HOST:-*.edge-staging-tenant.localhost}
-      # Second staging tenant base (prod: *.staging.ecomate.bd;
-      # tenant subdomains exist on both bases, faah.net + ecomate.bd).
+      # Second staging tenant base (configured secondary staging base;
+      # tenant subdomains exist on both configured bases).
       EDGE_STAGING_TENANT_HOST_2: ${EDGE_STAGING_TENANT_HOST_2:-*.edge-staging-tenant-2.localhost}
       # Staging edge token (staging TLS_ASK_TOKEN value), set ONLY in
       # the production stack env by Boss: forward_auth for staging

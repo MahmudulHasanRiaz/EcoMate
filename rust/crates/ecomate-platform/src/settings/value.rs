@@ -362,11 +362,7 @@ pub fn domain_parts(rows: &Rows, env: Env) -> (String, String, String) {
             })
     };
     let env_primary = norm(&env_trim(env, "SAAS_PRIMARY_DOMAIN"));
-    let mut primary = if env_primary.is_empty() {
-        "ecomate.bd".to_string()
-    } else {
-        env_primary
-    };
+    let mut primary = env_primary;
     if let Some(p) = stored.map(|m| norm(as_string(m.get("primaryDomain"))))
         && !p.is_empty()
     {
@@ -390,6 +386,8 @@ pub fn domain_parts(rows: &Rows, env: Env) -> (String, String, String) {
         let env_host = norm(&env_trim(env, "PLATFORM_LANDING_HOST"));
         if valid(&env_host) {
             env_host
+        } else if primary.is_empty() {
+            String::new()
         } else {
             format!("www.{primary}")
         }
@@ -403,6 +401,8 @@ pub fn domain_parts(rows: &Rows, env: Env) -> (String, String, String) {
             let env_url = env_trim(env, "PLATFORM_LANDING_URL");
             if stored.is_none() && (is_https_url(&env_url) || env_url.starts_with("http://")) {
                 env_url.trim_end_matches('/').to_string()
+            } else if landing_host.is_empty() {
+                String::new()
             } else {
                 format!("https://{landing_host}")
             }
@@ -413,7 +413,12 @@ pub fn domain_parts(rows: &Rows, env: Env) -> (String, String, String) {
 
 pub fn central_auth_host(rows: &Rows, env: Env) -> String {
     let (primary, app, _) = domain_parts(rows, env);
-    format!("auth.{}", if app.is_empty() { primary } else { app })
+    let base = if app.is_empty() { primary } else { app };
+    if base.is_empty() {
+        String::new()
+    } else {
+        format!("auth.{base}")
+    }
 }
 
 /// Domains section for getAll: effective domain config (same

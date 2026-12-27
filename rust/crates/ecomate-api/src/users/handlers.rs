@@ -925,8 +925,9 @@ pub async fn invite(
         None => (None, "EcoMate".to_string()),
     };
     let link = host
-        .map(|h| format!("https://{h}/"))
-        .unwrap_or_else(|| "https://ecomate.bd/".to_string());
+        .and_then(|h| ecomate_domain::tenancy::website_origin(Some(&h)))
+        .map(|origin| format!("{origin}/"))
+        .ok_or_else(|| ApiError::bad("Website domain is not configured for invitations"))?;
     let name = str_field(&body, "name").unwrap_or_default();
     let greeting = if name.is_empty() {
         "Hi,".to_string()

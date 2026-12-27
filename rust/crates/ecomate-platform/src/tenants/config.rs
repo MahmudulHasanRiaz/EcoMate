@@ -134,25 +134,28 @@ impl DomainConfig {
     pub fn load(stored: Option<&Value>) -> Self {
         let env = |name: &str| std::env::var(name).unwrap_or_default();
         let primary_env = normalise_domain(&env("SAAS_PRIMARY_DOMAIN"));
-        let mut primary = if primary_env.is_empty() {
-            "ecomate.bd".to_string()
-        } else {
-            primary_env
-        };
+        let mut primary = primary_env;
         let base_raw = std::env::var("SAAS_BASE_DOMAINS").unwrap_or_else(|_| primary.clone());
         let mut base_domains: Vec<String> = base_raw
             .split(',')
             .map(normalise_domain)
             .filter(|d| !d.is_empty())
             .collect();
-        if base_domains.is_empty() {
+        if primary.is_empty() {
+            primary = base_domains.first().cloned().unwrap_or_default();
+        }
+        if base_domains.is_empty() && !primary.is_empty() {
             base_domains = vec![primary.clone()];
         }
         let mut fallback = normalise_domain(&env("SAAS_FALLBACK_DOMAIN"));
         let mut allow_external = env("SAAS_ALLOW_EXTERNAL_FALLBACK") == "true";
         let cname_env = normalise_host(&env("SAAS_CUSTOM_DOMAIN_CNAME"));
         let mut cname = if cname_env.is_empty() {
-            format!("cname.{primary}")
+            if primary.is_empty() {
+                String::new()
+            } else {
+                format!("cname.{primary}")
+            }
         } else {
             cname_env
         };
@@ -231,28 +234,30 @@ impl DomainConfig {
         {
             bases.push(fallback);
         }
-        let primary_or_default = if primary.is_empty() {
-            "ecomate.bd".to_string()
-        } else {
-            primary.clone()
-        };
+        // Empty primary stays empty (fail-closed): derived
+        // hosts/CNAME are empty unless explicitly configured.
+        let primary_or_default = primary.clone();
         if cname.is_empty() || !hostname_re_ok(&cname) {
-            cname = format!("cname.{primary_or_default}");
+            cname = if primary_or_default.is_empty() {
+                String::new()
+            } else {
+                format!("cname.{primary_or_default}")
+            };
         }
         // derivePlatformHosts + stored overrides (valid hosts only)
         let app_base = app_domain.as_deref().unwrap_or(&primary_or_default);
+        let sub = |label: &str, base: &str| {
+            if base.is_empty() {
+                String::new()
+            } else {
+                format!("{label}.{base}")
+            }
+        };
         let derived: [(&str, String); 4] = [
-            ("landing", format!("www.{primary_or_default}")),
-            (
-                "platformAdmin",
-                if app_base == "ecomate.bd" {
-                    "console.em.commercians.com".to_string()
-                } else {
-                    format!("console.{app_base}")
-                },
-            ),
-            ("platformApi", format!("api.{app_base}")),
-            ("webhooks", format!("api.{app_base}")),
+            ("landing", sub("www", &primary_or_default)),
+            ("platformAdmin", sub("console", app_base)),
+            ("platformApi", sub("api", app_base)),
+            ("webhooks", sub("api", app_base)),
         ];
         let mut platform_hosts: Vec<String> = Vec::new();
         for (key, fallback_host) in derived {
@@ -280,11 +285,13 @@ impl DomainConfig {
         if self.platform_hosts.contains(&host) {
             return "platform".to_string();
         }
-        if host == "saas.em.commercians.com"
+        // Legacy console alias: saas.{app} alongside the
+        // configured console.{app} platform host.
+        if let Some(app) = host.strip_prefix("saas.")
             && self
                 .platform_hosts
                 .iter()
-                .any(|h| h == "console.em.commercians.com")
+                .any(|h| h == &format!("console.{app}"))
         {
             return "platform".to_string();
         }
@@ -479,20 +486,20 @@ mod tests {
     #[test]
     fn resolve_kinds() {
         let cfg = DomainConfig {
-            primary_domain: "ecomate.bd".into(),
-            base_domains: vec!["ecomate.bd".into()],
-            custom_domain_cname: "cname.ecomate.bd".into(),
+            primary_domain: "primary.example".into(),
+            base_domains: vec!["primary.example".into()],
+            custom_domain_cname: "cname.primary.example".into(),
             edge_ipv4: vec![],
             edge_ipv6: vec![],
-            platform_hosts: vec!["www.ecomate.bd".into()],
+            platform_hosts: vec!["www.primary.example".into()],
         };
-        assert_eq!(cfg.resolve_kind("shop.ecomate.bd"), "tenant:shop");
-        assert_eq!(cfg.resolve_kind("www.ecomate.bd"), "platform");
-        assert_eq!(cfg.resolve_kind("api.ecomate.bd"), "unknown");
+        assert_eq!(cfg.resolve_kind("shop.primary.example"), "tenant:shop");
+        assert_eq!(cfg.resolve_kind("www.primary.example"), "platform");
+        assert_eq!(cfg.resolve_kind("api.primary.example"), "unknown");
         assert_eq!(cfg.resolve_kind("shop.example.com"), "custom");
         // Node order: base-domain slug check (cname reserved) wins
         // over the customDomainCname platform check.
-        assert_eq!(cfg.resolve_kind("cname.ecomate.bd"), "unknown");
+        assert_eq!(cfg.resolve_kind("cname.primary.example"), "unknown");
     }
 
     #[test]

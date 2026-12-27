@@ -494,7 +494,7 @@ mod tests {
             validate_canonical_domain("shop.example.org")
                 .err()
                 .unwrap_or_default(),
-            "canonical_domain must be a valid URL, e.g. https://demo.ecomate.bd"
+            "canonical_domain must be a valid URL, e.g. https://shop.example.com"
         );
         assert!(validate_canonical_domain("https://example.com").is_err());
         assert!(validate_canonical_domain("https://demo.example.com").is_err());

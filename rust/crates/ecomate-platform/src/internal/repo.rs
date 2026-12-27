@@ -117,14 +117,54 @@ pub async fn registry_payload(
         .filter_map(|b| b["id"].as_str().map(str::to_string))
         .collect();
 
-    let domain_rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
-        r#"SELECT "tenantId"::text, host::text, status::text, "isPrimary"::boolean, role::text
+    // websiteId/websiteRole via to_jsonb so this query also runs
+    // before the Phase 1 DDL (production not yet approved):
+    // absent columns read as NULL, legacy shape preserved.
+    type DomainRow = (
+        String,
+        String,
+        String,
+        bool,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let domain_rows: Vec<DomainRow> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, host::text, status::text, "isPrimary"::boolean,
+                  role::text, type::text,
+                  to_jsonb("TenantDomain")->>'websiteId',
+                  to_jsonb("TenantDomain")->>'websiteRole'
            FROM "TenantDomain" WHERE "tenantId"::text = ANY($1::text[]) ORDER BY id ASC"#,
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
+
+    // Websites (Phase 1 table; absent pre-DDL => empty, guarded
+    // by to_regclass so production keeps the legacy payload).
+    let website_rows: Vec<Value> = sqlx::query_as::<_, (Value,)>(
+        r#"SELECT CASE WHEN to_regclass('"Website"') IS NULL THEN '[]'::jsonb
+             ELSE COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                        'id', w.id::text, 'tenantId', w."tenantId"::text,
+                        'slug', w.slug, 'name', w.name, 'status', w.status,
+                        'isDefault', w."isDefault", 'templateId', w."templateId",
+                        'templateVersion', w."templateVersion",
+                        'sortOrder', w."sortOrder")
+                      ORDER BY w."sortOrder" ASC, w."createdAt" ASC)
+               FROM "Website" w WHERE w."tenantId"::text = ANY($1::text[])
+             ), '[]'::jsonb) END"#,
+    )
+    .bind(&ids)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .0
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
 
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.
@@ -223,16 +263,68 @@ pub async fn registry_payload(
     let mut hosts: HashMap<String, Vec<String>> = HashMap::new();
     let mut main_host: HashMap<String, String> = HashMap::new();
     let mut redirects: HashMap<String, Vec<String>> = HashMap::new();
-    for (tid, host, status, primary, role) in domain_rows {
-        if primary {
+    // website_id -> host entries; tenant -> website payloads
+    let mut website_hosts: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut website_main: HashMap<String, String> = HashMap::new();
+    for (tid, host, status, primary, role, kind, website_id, website_role) in domain_rows {
+        // Platform-owned subdomain rows publish even when a
+        // legacy row is still PENDING (provisioning seeded
+        // PENDING while the registry only published
+        // VERIFIED|ACTIVE, so new tenants never resolved by
+        // host). Custom domains still require verification.
+        let publishable = status == "VERIFIED" || status == "ACTIVE" || kind == "SUBDOMAIN";
+        if primary && publishable {
             main_host.insert(tid.clone(), host.clone());
         }
-        if status == "VERIFIED" || status == "ACTIVE" {
+        if publishable {
             hosts.entry(tid.clone()).or_default().push(host.clone());
             if role == "REDIRECT" {
-                redirects.entry(tid).or_default().push(host);
+                redirects.entry(tid.clone()).or_default().push(host.clone());
+            }
+            if let Some(wid) = &website_id {
+                website_hosts.entry(wid.clone()).or_default().push(json!({
+                    "host": host,
+                    "role": website_role,
+                    "isRedirect": role == "REDIRECT" || website_role.as_deref() == Some("ALIAS"),
+                }));
+                // Website main: PRIMARY row wins, then fallback.
+                let rank = match website_role.as_deref() {
+                    Some("PRIMARY") => 2,
+                    Some("SUBDOMAIN_FALLBACK") => 1,
+                    _ if primary => 1,
+                    _ => 0,
+                };
+                if rank > 0 {
+                    let key = format!("{wid}#{rank}");
+                    website_main.entry(key).or_insert_with(|| host.clone());
+                }
             }
         }
+    }
+    let mut websites_by_tenant: HashMap<String, Vec<Value>> = HashMap::new();
+    for w in &website_rows {
+        let wid = w["id"].as_str().unwrap_or_default().to_string();
+        let main = website_main
+            .get(&format!("{wid}#2"))
+            .or_else(|| website_main.get(&format!("{wid}#1")))
+            .cloned();
+        let mut payload = w.clone();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.remove("tenantId");
+            obj.remove("sortOrder");
+            obj.insert(
+                "mainHost".into(),
+                main.map(Value::String).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "hosts".into(),
+                json!(website_hosts.get(&wid).cloned().unwrap_or_default()),
+            );
+        }
+        websites_by_tenant
+            .entry(w["tenantId"].as_str().unwrap_or_default().to_string())
+            .or_default()
+            .push(payload);
     }
     let mut addon_features: HashMap<String, Vec<String>> = HashMap::new();
     let mut addon_limits: HashMap<String, Vec<(Value, Option<f64>)>> = HashMap::new();
@@ -365,7 +457,11 @@ pub async fn registry_payload(
                 "trialEndsAt": base["trialEndsAt"],
                 "graceEndsAt": base["graceEndsAt"],
                 "hosts": hosts.get(tid).cloned().unwrap_or_default(),
-                "mainHost": main_host.get(tid),
+                "mainHost": websites_by_tenant.get(tid)
+                    .and_then(|ws| ws.iter().find(|w| w["isDefault"] == json!(true)))
+                    .and_then(|w| w["mainHost"].as_str().map(str::to_string))
+                    .or_else(|| main_host.get(tid).cloned()),
+                "websites": websites_by_tenant.get(tid).cloned().unwrap_or_default(),
                 "redirectHosts": redirects.get(tid).cloned().unwrap_or_default(),
                 "subscription": subscription,
                 "plan": plan,

@@ -49,6 +49,15 @@ interface TenantResolvePayload {
   storefrontEnabled?: boolean;
   /** Tenant display name for the branded no-storefront placeholder. */
   tenantName?: string;
+  websiteId?: string;
+  websiteSlug?: string;
+  websiteName?: string;
+  websiteStatus?: string;
+  websiteRole?: string;
+  websiteCanonicalHost?: string;
+  templateId?: string;
+  templateVersion?: string;
+  isDefaultWebsite?: boolean;
 }
 
 interface HostCacheEntry {
@@ -136,7 +145,10 @@ function notFoundHost(): NextResponse {
  * cached — the moment the storefront is enabled, the next request
  * must see the real shop.
  */
-function storefrontDisabledResponse(name: string): NextResponse {
+function storefrontDisabledResponse(
+  name: string,
+  websiteUnavailable = false,
+): NextResponse {
   const safeName = name.replace(/[<>&"]/g, "").trim();
   const title = safeName || "Coming soon";
   // EcoMate V2 Polished three-leaf mark (same paths as
@@ -169,12 +181,14 @@ function storefrontDisabledResponse(name: string): NextResponse {
     "<body><main>",
     `<div class="mark">${mark}</div>`,
     safeName ? `<h1>${safeName}</h1>` : "",
-    "<p>Coming soon. Our online shop is not enabled yet — please check back later.</p>",
+    websiteUnavailable
+      ? "<p>This shop is temporarily unavailable. Please check back later.</p>"
+      : "<p>Coming soon. Our online shop is not enabled yet — please check back later.</p>",
     "</main></body>",
     "</html>",
   ].join("\n");
   return new NextResponse(body, {
-    status: 200,
+    status: websiteUnavailable ? 503 : 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "X-Robots-Tag": "noindex",
@@ -257,6 +271,18 @@ async function lookupTenantHost(
         typeof body.tenantName === "string" && body.tenantName.trim()
           ? body.tenantName.trim()
           : undefined,
+      websiteId:
+        typeof body.websiteId === "string" && body.websiteId
+          ? body.websiteId
+          : undefined,
+      websiteSlug: body.websiteSlug,
+      websiteName: body.websiteName,
+      websiteStatus: body.websiteStatus,
+      websiteRole: body.websiteRole,
+      websiteCanonicalHost: body.websiteCanonicalHost,
+      templateId: body.templateId,
+      templateVersion: body.templateVersion,
+      isDefaultWebsite: body.isDefaultWebsite,
     };
     // A disabled verdict expires fast (DISABLED_HOST_CACHE_TTL_MS) so a
     // freshly paid storefront appears within seconds, not a minute.
@@ -286,7 +312,13 @@ export async function proxy(request: NextRequest) {
   const baseResolution = resolveBaseDomainAlias(host, config);
   const exempt = isAliasExempt(pathname);
 
-  if (baseResolution?.isAlias && !exempt) {
+  // Production verdict canonical wins over local env alias
+  // (non-default website fallback host canonical differs).
+  if (
+    baseResolution?.isAlias &&
+    !exempt &&
+    process.env.NODE_ENV !== "production"
+  ) {
     const redirect = aliasRedirectTarget(host, pathname, search, config, {
       protocol: request.nextUrl.protocol,
       port: redirectPort(request),
@@ -328,18 +360,49 @@ export async function proxy(request: NextRequest) {
   // host the stale env does not know is an alias at all). Exempt paths
   // never reach here with a verdict (no lookup ran for them).
   if (!exempt && resolved) {
-    const canonicalRedirect = canonicalRedirectTarget(
-      normalisedHost,
-      resolved,
-      pathname,
-      search,
-      { protocol: request.nextUrl.protocol, port: redirectPort(request) },
-    );
+    // Website canonical (Phase 2) outranks the tenant canonical: a
+    // non-default website's fallback/alias host canonicalises to that
+    // website's main host, never the default website's slug host.
+    const verdictCanonical =
+      resolved.websiteCanonicalHost || resolved.canonicalHost;
+    const canonicalRedirect =
+      canonicalRedirectTarget(normalisedHost, resolved, pathname, search, {
+        protocol: request.nextUrl.protocol,
+        port: redirectPort(request),
+      }) ||
+      (baseResolution?.isAlias &&
+      verdictCanonical &&
+      normaliseHost(verdictCanonical) !== normalisedHost
+        ? `${request.nextUrl.protocol}//${normaliseHost(verdictCanonical)}${pathname}${search}`
+        : null);
     if (canonicalRedirect) {
       const response = NextResponse.redirect(
         canonicalRedirect,
         resolved.isRedirect && resolved.redirectStatus === 308 ? 308 : 301,
       );
+      response.headers.set("X-Robots-Tag", "noindex");
+      return response;
+    }
+  }
+
+  // Production alias fallback: the verdict carries no canonical host
+  // (registry unreachable or pre-Phase-2 backend), so the local env
+  // alias redirect still applies — an alias must never serve duplicate
+  // content just because the registry lookup failed. A verdict whose
+  // canonical host IS this host (website main on an alias base) serves.
+  if (
+    baseResolution?.isAlias &&
+    !exempt &&
+    process.env.NODE_ENV === "production" &&
+    !resolved?.websiteCanonicalHost &&
+    !resolved?.canonicalHost
+  ) {
+    const redirect = aliasRedirectTarget(host, pathname, search, config, {
+      protocol: request.nextUrl.protocol,
+      port: redirectPort(request),
+    });
+    if (redirect) {
+      const response = NextResponse.redirect(redirect, 301);
       response.headers.set("X-Robots-Tag", "noindex");
       return response;
     }
@@ -358,6 +421,15 @@ export async function proxy(request: NextRequest) {
   // checkout/order calls ride /api, so they keep working too).
   const isLandingPath =
     pathname === "/landing" || pathname.startsWith("/landing/");
+  const websiteUnavailable =
+    resolved?.websiteStatus !== undefined &&
+    resolved.websiteStatus !== "ACTIVE";
+  if (websiteUnavailable && !exempt) {
+    return storefrontDisabledResponse(
+      resolved?.websiteName || resolved?.tenantName || "",
+      true,
+    );
+  }
   if (resolved?.storefrontEnabled === false && !isLandingPath) {
     return storefrontDisabledResponse(resolved.tenantName || "");
   }
@@ -371,6 +443,10 @@ export async function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   if (normalisedHost) requestHeaders.set("x-tenant-host", normalisedHost);
   if (resolved?.tenantId) requestHeaders.set("x-tenant-id", resolved.tenantId);
+  if (resolved?.websiteId) requestHeaders.set("x-website-id", resolved.websiteId);
+  if (resolved?.templateId) requestHeaders.set("x-template-id", resolved.templateId);
+  if (resolved?.templateVersion)
+    requestHeaders.set("x-template-version", resolved.templateVersion);
   const slug = resolved?.slug || baseResolution?.slug;
   if (slug) requestHeaders.set("x-tenant-slug", slug);
 

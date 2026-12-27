@@ -257,17 +257,26 @@ fn inbox_publish(io: socketioxide::SocketIo) -> PublishFn {
     })
 }
 
+/// Boot-env config only until first registry poll; registry
+/// `domains` is authoritative after. Fail-closed: no literal
+/// domain default (exact host rows still resolve).
 fn domain_config_from_env() -> TenantDomainConfig {
-    let primary = env_string("SAAS_PRIMARY_DOMAIN", "ecomate.bd");
-    let mut config = TenantDomainConfig::from_primary(&primary);
     let bases = env_string("SAAS_BASE_DOMAINS", "");
     let parsed: Vec<String> = bases
         .split(',')
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut primary = env_string("SAAS_PRIMARY_DOMAIN", "").trim().to_lowercase();
+    if primary.is_empty() {
+        primary = parsed.first().cloned().unwrap_or_default();
+    }
+    let mut config = TenantDomainConfig::from_primary(&primary);
     if !parsed.is_empty() {
         config.base_domains = parsed;
+        if !config.base_domains.contains(&config.primary_domain) {
+            config.base_domains.insert(0, config.primary_domain.clone());
+        }
     }
     let cname = env_string("SAAS_CUSTOM_DOMAIN_CNAME", "");
     if !cname.trim().is_empty() {

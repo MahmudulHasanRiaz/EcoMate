@@ -19,7 +19,7 @@ Custom-domain lifecycle (platform-api `domains` module):
    domain needs the `custom_domain` plan feature.
 2. Verification requires **both**: a TXT record at
    `_ecomate-verify.<host>` equal to the token, **and** a CNAME pointing
-   at `SAAS_CUSTOM_DOMAIN_CNAME` (default `cname.ecomate.bd`). A
+   at `SAAS_CUSTOM_DOMAIN_CNAME` (default `cname.{primary}`). A
    background poller re-checks every `CUSTOM_DOMAIN_POLL_MS` (default
    60 s) while `CUSTOM_DOMAIN_POLL_ENABLED` is on.
 3. On success the domain becomes `VERIFIED` (+ `tlsStatus: 'PENDING'`)
@@ -51,7 +51,7 @@ fully reflects the change.
    ```
 
    Expected: the TXT value equals the console token; the CNAME equals
-   `SAAS_CUSTOM_DOMAIN_CNAME` (default `cname.ecomate.bd`).
+   `SAAS_CUSTOM_DOMAIN_CNAME` (default `cname.{primary}`).
 3. **Force a re-check** (audited):
 
    ```bash

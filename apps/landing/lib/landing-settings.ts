@@ -51,14 +51,14 @@ export function validatedTenantDomain(
 }
 
 function defaultTenantDomain(): string {
-  return (
-    validatedTenantDomain(process.env.NEXT_PUBLIC_TENANT_DOMAIN) ??
-    'faah.net'
-  );
+  return validatedTenantDomain(process.env.NEXT_PUBLIC_TENANT_DOMAIN) ?? '';
 }
 
 function defaultLandingUrl(): string {
-  return 'https://www.ecomate.bd';
+  const configured = (process.env.NEXT_PUBLIC_LANDING_URL ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  return isValidHttpUrl(configured) ? configured : '';
 }
 
 /**
@@ -128,7 +128,7 @@ export async function fetchLandingSettings(): Promise<LandingSettings> {
         : DEFAULT_LANDING_SETTINGS.landingUrl;
     const tenantDomain =
       (typeof data.tenantDomain === 'string'
-        ? validatedTenantDomain(data.tenantDomain==='ecomate.bd'||String(data.tenantDomain).endsWith('.ecomate.bd')?'faah.net':data.tenantDomain)
+        ? validatedTenantDomain(data.tenantDomain)
         : null) ?? DEFAULT_LANDING_SETTINGS.tenantDomain;
     return withEnvOverride({
       defaultLocale:

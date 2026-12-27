@@ -104,7 +104,7 @@ back; platform rows are reused on retry.
 - `GET /public/signup/status` returns `SUCCEEDED` and the tenant is `TRIAL`
   (or `ACTIVE` for a free plan) in the console.
 - The owner can sign in to the tenant admin at
-  `https://<slug>.ecomate.bd/admin/sign-in`.
+  `https://<slug>.{primary}/admin/sign-in`.
 - Backend registry resolves the tenant (check backend logs for
   `Tenant registry refreshed` including the new slug, within 60 s).
 

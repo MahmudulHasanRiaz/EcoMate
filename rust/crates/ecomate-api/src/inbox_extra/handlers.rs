@@ -119,7 +119,16 @@ pub fn tenant_ctx(tenant_id: Uuid, slug: &str, is_system: bool) -> Arc<TenantCon
             blocked_areas: Vec::new(),
             limits: Vec::new(),
             quota: None,
+            websites: Vec::new(),
         }),
+        website_id: None,
+        website_slug: None,
+        website_status: None,
+        website_role: None,
+        website_canonical_host: None,
+        template_id: None,
+        template_version: None,
+        is_default_website: true,
     })
 }
 

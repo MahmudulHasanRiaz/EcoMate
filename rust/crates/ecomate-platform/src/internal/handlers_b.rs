@@ -238,7 +238,7 @@ pub async fn auth_mail_send(
         })
         .await?;
     let config = domain_config_from_process_env(stored.as_ref());
-    let primary = config["primaryDomain"].as_str().unwrap_or("ecomate.bd");
+    let primary = config["primaryDomain"].as_str().unwrap_or("");
     let app_domain = config["appDomain"].as_str().unwrap_or(primary);
     let base_domains: Vec<String> = config["baseDomains"]
         .as_array()

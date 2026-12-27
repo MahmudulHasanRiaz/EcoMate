@@ -118,19 +118,21 @@ pub fn normalise_edge_ips(values: &[String], family: u8) -> Vec<String> {
 }
 
 fn derive_platform_hosts(primary: &str, app_domain: Option<&str>) -> Map<String, Value> {
+    // Configured domains only: empty primary/app derives empty
+    // hosts (fail-closed), never a literal domain.
     let app_base = app_domain.unwrap_or(primary);
-    let mut hosts = Map::new();
-    hosts.insert("landing".into(), json!(format!("www.{primary}")));
-    hosts.insert(
-        "platformAdmin".into(),
-        json!(if app_base == "ecomate.bd" {
-            "console.em.commercians.com".to_string()
+    let sub = |label: &str, base: &str| {
+        if base.is_empty() {
+            String::new()
         } else {
-            format!("console.{app_base}")
-        }),
-    );
-    hosts.insert("platformApi".into(), json!(format!("api.{app_base}")));
-    hosts.insert("webhooks".into(), json!(format!("api.{app_base}")));
+            format!("{label}.{base}")
+        }
+    };
+    let mut hosts = Map::new();
+    hosts.insert("landing".into(), json!(sub("www", primary)));
+    hosts.insert("platformAdmin".into(), json!(sub("console", app_base)));
+    hosts.insert("platformApi".into(), json!(sub("api", app_base)));
+    hosts.insert("webhooks".into(), json!(sub("api", app_base)));
     hosts
 }
 
@@ -151,24 +153,27 @@ fn string_list(v: Option<&Value>) -> Vec<String> {
 /// fromEnv(): env bootstrap config (pre-normalise shape as map).
 fn from_env(env: Env) -> Map<String, Value> {
     let primary_raw = normalise_domain(&env_or(env, "SAAS_PRIMARY_DOMAIN"));
-    let primary = if primary_raw.is_empty() {
-        "ecomate.bd".to_string()
-    } else {
-        primary_raw
-    };
+    let mut primary = primary_raw;
     let base_raw = env("SAAS_BASE_DOMAINS").unwrap_or_else(|| primary.clone());
     let mut base_domains: Vec<String> = base_raw
         .split(',')
         .map(normalise_domain)
         .filter(|d| !d.is_empty())
         .collect();
-    if base_domains.is_empty() {
+    if primary.is_empty() {
+        primary = base_domains.first().cloned().unwrap_or_default();
+    }
+    if base_domains.is_empty() && !primary.is_empty() {
         base_domains = vec![primary.clone()];
     }
     let fallback = normalise_domain(&env_or(env, "SAAS_FALLBACK_DOMAIN"));
     let cname_raw = normalise_host(&env_or(env, "SAAS_CUSTOM_DOMAIN_CNAME"));
     let cname = if cname_raw.is_empty() {
-        format!("cname.{primary}")
+        if primary.is_empty() {
+            String::new()
+        } else {
+            format!("cname.{primary}")
+        }
     } else {
         cname_raw
     };
@@ -211,7 +216,11 @@ fn from_env(env: Env) -> Map<String, Value> {
     let env_url = |name: &str, host: &str| -> String {
         let raw = normalise_url(&env_or(env, name));
         if raw.is_empty() || !is_valid_http_url(&raw) {
-            format!("https://{host}")
+            if host.is_empty() {
+                String::new()
+            } else {
+                format!("https://{host}")
+            }
         } else {
             raw
         }
@@ -301,11 +310,9 @@ fn normalise(config: Map<String, Value>) -> Value {
     let app_domain = str_field(&config, "appDomain")
         .map(normalise_domain)
         .filter(|d| is_valid_hostname(d));
-    let primary_or_default = if primary.is_empty() {
-        "ecomate.bd"
-    } else {
-        &primary
-    };
+    // Empty primary stays empty: derived hosts/CNAME/URLs are
+    // empty (fail-closed) unless explicitly stored/configured.
+    let primary_or_default = primary.as_str();
     let derived = derive_platform_hosts(primary_or_default, app_domain.as_deref());
     let stored_hosts = config
         .get("platformHosts")
@@ -349,12 +356,15 @@ fn normalise(config: Map<String, Value>) -> Value {
     let cname_raw = normalise_host(str_field(&config, "customDomainCname").unwrap_or_default());
     let cname = if !cname_raw.is_empty() && is_valid_hostname(&cname_raw) {
         cname_raw
+    } else if primary_or_default.is_empty() {
+        String::new()
     } else {
         format!("cname.{primary_or_default}")
     };
     let url_or_derived = |key: &str, host: &str| -> String {
         match str_field(&config, key) {
             Some(u) if !u.is_empty() && is_valid_http_url(u) => normalise_url(u),
+            _ if host.is_empty() => String::new(),
             _ => format!("https://{host}"),
         }
     };
@@ -465,21 +475,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn env_defaults_ecomate_bd() {
+    fn env_unconfigured_fails_closed() {
+        // No configured primary: empty everywhere, no literal
+        // domain invented (secondary rename/down safety).
         let cfg = domain_config_from_map(&HashMap::new(), None);
-        assert_eq!(cfg["primaryDomain"], "ecomate.bd");
-        assert_eq!(cfg["baseDomains"], json!(["ecomate.bd"]));
-        assert_eq!(cfg["customDomainCname"], "cname.ecomate.bd");
-        assert_eq!(cfg["platformHosts"]["landing"], "www.ecomate.bd");
-        // Production console host special case.
-        assert_eq!(
-            cfg["platformHosts"]["platformAdmin"],
-            "console.em.commercians.com"
-        );
-        assert_eq!(cfg["platformHosts"]["platformApi"], "api.ecomate.bd");
-        assert_eq!(cfg["landingUrl"], "https://www.ecomate.bd");
+        assert_eq!(cfg["primaryDomain"], "");
+        assert_eq!(cfg["baseDomains"], json!([]));
+        assert_eq!(cfg["customDomainCname"], "");
+        assert_eq!(cfg["platformHosts"]["landing"], "");
+        assert_eq!(cfg["platformHosts"]["platformAdmin"], "");
+        assert_eq!(cfg["platformHosts"]["platformApi"], "");
+        assert_eq!(cfg["landingUrl"], "");
+        assert_eq!(cfg["adminUrl"], "");
         assert_eq!(cfg["primaryHealthy"], true);
         assert!(cfg.get("appDomain").is_none());
+    }
+
+    #[test]
+    fn configured_roles_derive_from_config_only() {
+        // Boss-confirmed roles as CONFIG (not defaults): primary
+        // tenant base, secondary alias base, platform app domain.
+        let env: HashMap<String, String> = [
+            ("SAAS_PRIMARY_DOMAIN", "primary.example"),
+            ("SAAS_BASE_DOMAINS", "primary.example,secondary.example"),
+            ("SAAS_APP_DOMAIN", "app.example"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let cfg = domain_config_from_map(&env, None);
+        assert_eq!(cfg["customDomainCname"], "cname.primary.example");
+        assert_eq!(cfg["platformHosts"]["platformAdmin"], "console.app.example");
+        assert_eq!(cfg["platformHosts"]["platformApi"], "api.app.example");
     }
 
     #[test]
@@ -521,20 +548,20 @@ mod tests {
         let cfg = domain_config_from_map(&HashMap::new(), Some(&stored));
         assert_eq!(cfg["primaryDomain"], "tenant.example.org");
         assert_eq!(cfg["landingUrl"], "https://landing.example.org");
-        // platformHosts merge from env bootstrap wins over derivation
-        // (Node load() merge order), so adminUrl follows the env host.
-        assert_eq!(cfg["adminUrl"], "https://console.em.commercians.com");
+        // No env/stored platform host: adminUrl re-derives from
+        // the stored primary, never a literal platform domain.
+        assert_eq!(cfg["adminUrl"], "https://console.tenant.example.org");
         assert_eq!(cfg["futureKey"], 1);
         // Non-object stored = env bootstrap.
         let cfg = domain_config_from_map(&HashMap::new(), Some(&json!("junk")));
-        assert_eq!(cfg["primaryDomain"], "ecomate.bd");
+        assert_eq!(cfg["primaryDomain"], "");
     }
 
     #[test]
     fn fallback_external_joins_base_domains() {
         let stored = json!({
-            "primaryDomain": "ecomate.bd",
-            "baseDomains": ["ecomate.bd"],
+            "primaryDomain": "primary.example",
+            "baseDomains": ["primary.example"],
             "fallbackDomain": "fallback.example.com",
             "allowExternalFallback": true,
             "primaryHealthy": false
@@ -542,7 +569,7 @@ mod tests {
         let cfg = domain_config_from_map(&HashMap::new(), Some(&stored));
         assert_eq!(
             cfg["baseDomains"],
-            json!(["ecomate.bd", "fallback.example.com"])
+            json!(["primary.example", "fallback.example.com"])
         );
         assert_eq!(cfg["primaryHealthy"], false);
     }

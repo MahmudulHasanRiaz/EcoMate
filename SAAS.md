@@ -26,25 +26,25 @@ Tenant hosts (subdomain / custom)    ->  backend + storefront + admin/POS
 
 | Item | Default / rule |
 |---|---|
-| Primary domain | `ecomate.bd` |
-| Tenant subdomain | `{slug}.ecomate.bd` |
+| Primary tenant base (configured) | `{primary}` (current: `faah.net`) |
+| Tenant subdomain | `{slug}.{primary}`; optional `{slug}.{secondary}` |
 | Additional base domains | `SAAS_BASE_DOMAINS` (ordered; first must equal primary); can be added at runtime |
 | Fallback domain | `SAAS_FALLBACK_DOMAIN`; a separate registered domain is recommended; must be in the base list unless `SAAS_ALLOW_EXTERNAL_FALLBACK=true` |
-| Custom-domain CNAME | `cname.ecomate.bd` (`SAAS_CUSTOM_DOMAIN_CNAME`) |
-| Platform hosts | `www.ecomate.bd` (landing), `saas.ecomate.bd` (platform admin), `api.ecomate.bd` (platform API/webhooks) |
+| Custom-domain CNAME | `cname.{primary}` (`SAAS_CUSTOM_DOMAIN_CNAME`) |
+| Platform hosts | landing on configured landing host (may be secondary); admin/API/webhooks on configured platform domain (`em.commercians.com` family) |
 | Reserved slugs | `www`, `api`, `saas`, `admin`, `app`, `status`, `docs`, `mail`, `webhooks`, `cname` |
 
-Canonical host preference: a verified custom domain (when the tenant's plan includes `custom_domain`) → `{slug}.ecomate.bd`. Alias hosts 301 to the canonical host for storefront/admin/POS; `/api` answers on aliases. Unknown hosts never fall back to another tenant.
+Canonical host preference: a verified custom domain (when the tenant's plan includes `custom_domain`) → `{slug}.{primary}`. Alias hosts 301 to the canonical host for storefront/admin/POS; `/api` answers on aliases. Unknown hosts never fall back to another tenant.
 
 The bootstrap values live in `.env.example`; runtime values live in the platform DB `PlatformSetting.domains` and are editable from the SaaS admin.
 
 ## Important environment variables
 
 ```bash
-SAAS_PRIMARY_DOMAIN=ecomate.bd
-SAAS_BASE_DOMAINS=ecomate.bd
+SAAS_PRIMARY_DOMAIN={primary}
+SAAS_BASE_DOMAINS={primary},{secondary}
 SAAS_FALLBACK_DOMAIN=
-SAAS_CUSTOM_DOMAIN_CNAME=cname.ecomate.bd
+SAAS_CUSTOM_DOMAIN_CNAME=cname.{primary}
 SAAS_ALLOW_EXTERNAL_FALLBACK=false
 
 PLATFORM_DATABASE_URL=postgresql://.../ecomate_platform

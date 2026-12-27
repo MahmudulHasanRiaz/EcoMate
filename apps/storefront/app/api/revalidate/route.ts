@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import { timingSafeEqual } from "node:crypto";
+import { purgeTag } from "../../../lib/cache-identity";
 
 // On-demand, TENANT-SCOPED cache invalidation (Speed Plan P4 + Phase 4.5).
 //
@@ -47,11 +48,19 @@ function providedSecret(request: Request): string | null {
 
 async function parseRequest(
   request: Request,
-): Promise<{ tags: string[]; tenantId: string | null }> {
+): Promise<{
+  tags: string[];
+  tenantId: string | null;
+  websiteId: string | null;
+  template: string | null;
+}> {
   const tags = new Set<string>();
   const url = new URL(request.url);
   let tenantId =
     url.searchParams.get("tenantId") ?? url.searchParams.get("tenant");
+  let websiteId = url.searchParams.get("websiteId");
+  let templateId = url.searchParams.get("templateId");
+  let templateVersion = url.searchParams.get("templateVersion");
   for (const tag of url.searchParams.getAll("tag")) tags.add(tag);
   for (const tag of url.searchParams.get("tags")?.split(",") ?? []) {
     if (tag.trim()) tags.add(tag.trim());
@@ -62,7 +71,19 @@ async function parseRequest(
       tag?: unknown;
       tenantId?: unknown;
       tenant?: unknown;
+      websiteId?: unknown;
+      templateId?: unknown;
+      templateVersion?: unknown;
     };
+    if (typeof body?.websiteId === "string" && body.websiteId.trim()) {
+      websiteId = body.websiteId;
+    }
+    if (typeof body?.templateId === "string" && body.templateId.trim()) {
+      templateId = body.templateId;
+    }
+    if (typeof body?.templateVersion === "string" && body.templateVersion.trim()) {
+      templateVersion = body.templateVersion;
+    }
     if (
       typeof body?.tenantId === "string" &&
       body.tenantId.trim()
@@ -81,27 +102,36 @@ async function parseRequest(
   } catch {
     // No/invalid JSON body — query params alone are a valid call shape.
   }
+  const clean = (v: string | null) =>
+    v?.trim().replace(/[^A-Za-z0-9._-]/g, "-") || null;
+  const cleanTemplate = clean(templateId);
   return {
     tags: [...tags],
     tenantId: tenantId?.trim() || null,
+    websiteId: clean(websiteId),
+    template: cleanTemplate
+      ? `${cleanTemplate}@${clean(templateVersion) ?? "unversioned"}`
+      : null,
   };
 }
 
 /**
- * Map an input tag to its tenant-scoped form. A tag already scoped to another
- * tenant is rejected (null) instead of being re-scoped.
+ * Scoped purge tag (tenant / website / website+template).
+ * Another tenant/website tag is rejected, never re-scoped.
  */
-function scopeTag(tag: string, tenantId: string): string | null {
-  const scoped = /^t:([^:]+):(.+)$/.exec(tag);
-  if (scoped) {
-    if (scoped[1].toLowerCase() !== tenantId.toLowerCase()) return null;
-    return (ALLOWED_TAGS as readonly string[]).includes(scoped[2])
-      ? `t:${tenantId}:${scoped[2]}`
-      : null;
-  }
-  return (ALLOWED_TAGS as readonly string[]).includes(tag)
-    ? `t:${tenantId}:${tag}`
-    : null;
+function scopeTag(
+  tag: string,
+  tenantId: string,
+  websiteId: string | null,
+  template: string | null,
+): string | null {
+  return purgeTag(
+    tag,
+    tenantId,
+    ALLOWED_TAGS,
+    websiteId ?? undefined,
+    template ?? undefined,
+  );
 }
 
 export async function POST(request: Request) {
@@ -119,7 +149,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { tags, tenantId } = await parseRequest(request);
+  const { tags, tenantId, websiteId, template } = await parseRequest(request);
   if (!tenantId || !TENANT_ID_RE.test(tenantId)) {
     return NextResponse.json(
       {
@@ -133,7 +163,7 @@ export async function POST(request: Request) {
   const scoped = [
     ...new Set(
       tags
-        .map((tag) => scopeTag(tag, tenantId))
+        .map((tag) => scopeTag(tag, tenantId, websiteId, template))
         .filter((tag): tag is string => tag !== null),
     ),
   ];
@@ -155,7 +185,7 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json(
-    { revalidated: true, tenantId, tags: scoped, now: Date.now() },
+    { revalidated: true, tenantId, websiteId, template, tags: scoped, now: Date.now() },
     { headers: { "Cache-Control": "private, no-store" } },
   );
 }

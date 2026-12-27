@@ -1,6 +1,11 @@
 //! Redis cache + pub/sub (PLAN section 5). Versioned tenant keys
 //! `t:{tenant}:v{n}:{namespace}:...` so invalidation is an O(1) version
 //! bump — SCAN is never used anywhere in this crate (audit finding).
+//! Website-scoped data (Phase 2) uses
+//! `t:{tenant}:w:{website}:tpl:{template}@{version}:v{n}:{namespace}:...`
+//! so two websites of one tenant — and two template versions of
+//! one website — can never share an entry, and invalidating one
+//! website never flushes its siblings.
 //! Cache is never correctness: every operation returns a typed
 //! `CacheError`; `get_or_load` degrades to the loader when Redis is down.
 
@@ -79,6 +84,58 @@ pub fn global_key(version: u64, namespace: &str, parts: &[&str]) -> Result<Strin
 /// Version counter key for a tenant namespace (bumped on invalidation).
 fn version_key(tenant_id: &str, namespace: &str) -> Result<String, CacheError> {
     Ok(format!("t:{}:ver:{}", check(tenant_id)?, check(namespace)?))
+}
+
+/// Versioned website key:
+/// `t:{tenant}:w:{website}:tpl:{template}@{template_version}:v{version}:{namespace}:{parts...}`.
+/// `template_version` None renders as `unversioned` — still a
+/// distinct identity from any pinned version. Every segment is
+/// validated like tenant keys, so a website/template id can
+/// never forge another website's namespace.
+#[allow(clippy::too_many_arguments)]
+pub fn website_key(
+    tenant_id: &str,
+    website_id: &str,
+    template_id: &str,
+    template_version: Option<&str>,
+    version: u64,
+    namespace: &str,
+    parts: &[&str],
+) -> Result<String, CacheError> {
+    let template_version = match template_version {
+        Some(v) if !v.trim().is_empty() => check(v.trim())?,
+        _ => "unversioned",
+    };
+    let mut key = format!(
+        "t:{}:w:{}:tpl:{}@{}:v{}:{}",
+        check(tenant_id)?,
+        check(website_id)?,
+        check(template_id)?,
+        template_version,
+        version,
+        check(namespace)?
+    );
+    for p in parts {
+        key.push(':');
+        key.push_str(check(p)?);
+    }
+    Ok(key)
+}
+
+/// Version counter key for a website namespace. Bumping it
+/// invalidates only that website's entries (all templates);
+/// sibling websites and tenant-level keys are untouched.
+fn website_version_key(
+    tenant_id: &str,
+    website_id: &str,
+    namespace: &str,
+) -> Result<String, CacheError> {
+    Ok(format!(
+        "t:{}:w:{}:ver:{}",
+        check(tenant_id)?,
+        check(website_id)?,
+        check(namespace)?
+    ))
 }
 
 /// Jittered TTL: base ± up to `jitter_pct` percent, seeded by caller
@@ -235,6 +292,42 @@ impl Cache {
         Ok(new_version)
     }
 
+    /// Current version for a website namespace (starts at 1).
+    pub async fn current_website_version(
+        &self,
+        tenant_id: &str,
+        website_id: &str,
+        namespace: &str,
+    ) -> Result<u64, CacheError> {
+        let mut conn = self.conn.clone();
+        let v: Option<u64> = conn
+            .get(website_version_key(tenant_id, website_id, namespace)?)
+            .await?;
+        Ok(v.unwrap_or(1))
+    }
+
+    /// O(1) website invalidation: bump only this website's
+    /// namespace version and broadcast with the website id so
+    /// other replicas drop only that website's in-process copies.
+    pub async fn invalidate_website_namespace(
+        &self,
+        tenant_id: &str,
+        website_id: &str,
+        namespace: &str,
+    ) -> Result<u64, CacheError> {
+        let mut conn = self.conn.clone();
+        let new_version: u64 = conn
+            .incr(website_version_key(tenant_id, website_id, namespace)?, 1)
+            .await?;
+        let payload = serde_json::json!({
+            "tenantId": tenant_id, "websiteId": website_id,
+            "namespace": namespace, "version": new_version
+        })
+        .to_string();
+        let _: u64 = conn.publish(INVALIDATE_CHANNEL, payload).await?;
+        Ok(new_version)
+    }
+
     /// Publish to any channel (WS topics / worker signals mirror here).
     pub async fn publish(&self, channel: &str, payload: &str) -> Result<u64, CacheError> {
         let mut conn = self.conn.clone();
@@ -326,6 +419,28 @@ mod tests {
             "t:tenant-1:v3:settings:store:42"
         );
         assert_eq!(global_key(1, "domains", &["x"]).unwrap(), "g:v1:domains:x");
+    }
+
+    #[test]
+    fn website_key_identity_never_collides_across_websites_or_templates() {
+        let a = website_key("t-1", "w-a", "classic", Some("1"), 3, "config", &[]).unwrap();
+        let b = website_key("t-1", "w-b", "classic", Some("1"), 3, "config", &[]).unwrap();
+        let a_v2 = website_key("t-1", "w-a", "classic", Some("2"), 3, "config", &[]).unwrap();
+        let a_essential =
+            website_key("t-1", "w-a", "essential", Some("1"), 3, "config", &[]).unwrap();
+        let a_unversioned = website_key("t-1", "w-a", "classic", None, 3, "config", &[]).unwrap();
+        assert_eq!(a, "t:t-1:w:w-a:tpl:classic@1:v3:config");
+        assert_ne!(a, b, "website B must never share website A's entry");
+        assert_ne!(a, a_v2, "template version is part of identity");
+        assert_ne!(a, a_essential, "template is part of identity");
+        assert_ne!(a, a_unversioned);
+        // Website invalidation counter is per website too.
+        assert_ne!(
+            website_version_key("t-1", "w-a", "config").unwrap(),
+            website_version_key("t-1", "w-b", "config").unwrap()
+        );
+        assert!(website_key("t-1", "w:a", "classic", None, 1, "config", &[]).is_err());
+        assert!(website_key("t-1", "w-a", "classic", Some("1:evil"), 1, "config", &[]).is_err());
     }
 
     #[test]

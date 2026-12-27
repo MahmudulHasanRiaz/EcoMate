@@ -39,12 +39,12 @@
       "name": "DOCKER_REGISTRY_OWNER"
     },
     {
-      "default": "ecomate.bd",
+      "default": "",
       "label": "\u2b50 Primary SaaS domain (tenant canonical host: {slug}.<this>)",
       "name": "SAAS_PRIMARY_DOMAIN"
     },
     {
-      "default": "ecomate.bd",
+      "default": "",
       "label": "Ordered base domains for tenant subdomains (comma-separated; first must equal the primary)",
       "name": "SAAS_BASE_DOMAINS"
     },
@@ -54,7 +54,7 @@
       "name": "SAAS_FALLBACK_DOMAIN"
     },
     {
-      "default": "cname.ecomate.bd",
+      "default": "",
       "label": "CNAME target tenants point custom domains at",
       "name": "SAAS_CUSTOM_DOMAIN_CNAME"
     },
@@ -75,7 +75,7 @@
     },
     {
       "default": "",
-      "label": "Landing host (Caddy; empty = www.ecomate.bd \u2014 set explicitly for staging)",
+      "label": "Landing host (Caddy; set explicitly per environment)",
       "name": "PLATFORM_LANDING_HOST"
     },
     {
@@ -99,7 +99,7 @@
       "name": "PUBLIC_API_BASE_URL"
     },
     {
-      "default": "support@ecomate.bd",
+      "default": "",
       "label": "Let's Encrypt account email for Caddy (expiry notices; Caddy rejects an empty email)",
       "name": "ACME_EMAIL"
     },
@@ -150,7 +150,7 @@
     },
     {
       "default": "",
-      "label": "Public landing origin for verification emails (empty = https://www.ecomate.bd \u2014 set explicitly for staging)",
+      "label": "Public landing origin for verification emails (set explicitly per environment)",
       "name": "PLATFORM_LANDING_URL"
     },
     {
@@ -234,7 +234,7 @@
       "name": "AUTH_SMS_MODE"
     },
     {
-      "default": "EcoMate <no-reply@ecomate.bd>",
+      "default": "",
       "label": "From header for platform mail",
       "name": "PLATFORM_MAIL_FROM"
     },

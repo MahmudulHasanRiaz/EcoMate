@@ -84,7 +84,7 @@ fn landing_url(rows: &Map<String, Value>) -> String {
                     std::env::var("SAAS_PRIMARY_DOMAIN")
                         .ok()
                         .filter(|p| !p.trim().is_empty())
-                        .unwrap_or_else(|| "ecomate.bd".to_string())
+                        .unwrap_or_default()
                 });
             format!("www.{}", primary.trim().trim_start_matches("www."))
         });
@@ -94,7 +94,11 @@ fn landing_url(rows: &Map<String, Value>) -> String {
     {
         return url.trim_end_matches('/').to_string();
     }
-    format!("https://{landing_host}")
+    if landing_host.is_empty() || landing_host == "www." {
+        String::new()
+    } else {
+        format!("https://{landing_host}")
+    }
 }
 
 /// Tenant absolute URL (DomainConfig.absoluteUrl, fallback-aware).
@@ -109,7 +113,7 @@ fn absolute_url(rows: &Map<String, Value>, slug: &str, path: &str) -> String {
             std::env::var("SAAS_PRIMARY_DOMAIN")
                 .ok()
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| "ecomate.bd".to_string())
+                .unwrap_or_default()
         });
     let primary_healthy = std::env::var("SAAS_PRIMARY_UNHEALTHY").as_deref() != Ok("true")
         && domains
@@ -126,7 +130,11 @@ fn absolute_url(rows: &Map<String, Value>, slug: &str, path: &str) -> String {
     } else {
         primary
     };
-    format!("https://{slug}.{base}{path}")
+    if base.is_empty() {
+        String::new()
+    } else {
+        format!("https://{slug}.{base}{path}")
+    }
 }
 
 fn kick_provisioning_seam(signup_id: &str, context: &str) {

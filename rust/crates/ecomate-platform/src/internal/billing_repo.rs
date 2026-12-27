@@ -469,7 +469,7 @@ pub async fn invoice_pdf(
         .get("supportEmail")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
-        .unwrap_or("support@ecomate.bd");
+        .unwrap_or("");
     let currency = detail["currency"].as_str().unwrap_or("BDT").to_string();
     let money = |v: &Value| fmt_poisha(parse_poisha(v.as_str().unwrap_or("0")));
     let date = |v: &Value| {

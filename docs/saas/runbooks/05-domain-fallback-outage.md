@@ -14,8 +14,8 @@ customer-visible.
 
 ## Background
 
-- The primary domain (`SAAS_PRIMARY_DOMAIN`, e.g. `ecomate.bd`) serves
-  tenant subdomains (`<slug>.ecomate.bd`), the platform hosts
+- The primary domain (`SAAS_PRIMARY_DOMAIN`, e.g. `{primary}`) serves
+  tenant subdomains (`<slug>.{primary}`), the platform hosts
   (`www`/`saas`/`api`), and the custom-domain CNAME target.
 - A fallback domain (`SAAS_FALLBACK_DOMAIN`) can be configured. When the
   primary is unhealthy, setting `SAAS_PRIMARY_UNHEALTHY=true` (env on
@@ -35,8 +35,8 @@ customer-visible.
 1. **DNS** for the primary and the fallback:
 
    ```bash
-   dig +short ecomate.bd
-   dig +short <slug>.ecomate.bd
+   dig +short {primary}
+   dig +short <slug>.{primary}
    dig +short <fallback-domain>
    ```
 
@@ -55,7 +55,7 @@ customer-visible.
 
    ```bash
    curl -s -o /dev/null -w '%{http_code}\n' \
-     "http://platform-api:4100/api/internal/tls/allow?domain=<slug>.ecomate.bd&token=$TLS_ASK_TOKEN"
+     "http://platform-api:4100/api/internal/tls/allow?domain=<slug>.{primary}&token=$TLS_ASK_TOKEN"
    ```
 
    2xx expected for any non-DELETED tenant's subdomain.
