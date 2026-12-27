@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::dto::{ApiError, ProductListQuery, StaffContext, WriteBody};
 use super::repo::{self, SimpleTable};
 use crate::tenant_middleware::TenantContext;
+use crate::website_commerce;
 
 /// Catalog handler state.
 #[derive(Clone)]
@@ -60,6 +61,13 @@ pub async fn list_products(
     let (sort, ascending) = normalise_sort(q.sort.as_deref(), q.order.as_deref());
     let sort = sort.map(str::to_string);
     let staff = is_staff(&staff);
+    // Phase 4: per-website visibility/price applies to public
+    // reads only; staff always see the tenant catalogue.
+    let website_id = if staff {
+        None
+    } else {
+        website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c)).map(|c| c.website_id)
+    };
     let (mut data, total) = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
         Box::pin(async move {
             repo::list_products(
@@ -70,6 +78,7 @@ pub async fn list_products(
                 per_page,
                 sort.as_deref(),
                 ascending,
+                website_id,
             )
             .await
         })
@@ -116,8 +125,15 @@ pub async fn get_product_by_slug(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
     let staff = is_staff(&staff);
+    let website_id = if staff {
+        None
+    } else {
+        website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c)).map(|c| c.website_id)
+    };
     let mut product = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { repo::product_by_slug(conn, tenant_id, &slug, staff).await })
+        Box::pin(
+            async move { repo::product_by_slug(conn, tenant_id, &slug, staff, website_id).await },
+        )
     })
     .await?
     .ok_or_else(|| ApiError::not_found("Product"))?;

@@ -13,6 +13,7 @@ use super::handlers_storefront_helpers::*;
 use super::repo;
 use crate::guard::can_use;
 use crate::tenant_middleware::TenantContext;
+use crate::website_commerce;
 use axum::Json;
 use axum::extract::{Extension, State};
 use ecomate_db::with_tenant;
@@ -47,7 +48,24 @@ pub async fn storefront(
         })
     })
     .await?;
-    let map: Map2 = rows.into_iter().collect();
+    let mut map: Map2 = rows.into_iter().collect();
+    // Phase 4: per-website whole-blob overlay (menu_config /
+    // homepage_sections / navigation_* = B, checkout/delivery/
+    // contact/social = C) before any composition reads the map,
+    // so menu, homepage, footer and category presentation all
+    // resolve for the resolved website in one place. Dark
+    // (no context) = map untouched, no extra query.
+    if let Some(site) = website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c)) {
+        let website_rows = with_tenant(&s.db, t, ro(), |conn| {
+            Box::pin(async move {
+                website_commerce::load_website_settings(conn, t, site.website_id)
+                    .await
+                    .map_err(repo::db_err)
+            })
+        })
+        .await?;
+        website_commerce::overlay_website_settings(&mut map, &website_rows);
+    }
     // Shipping/payment sub-reads: Node logs + defaults on failure.
     let shipping_options: Value = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {

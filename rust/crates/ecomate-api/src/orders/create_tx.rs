@@ -141,12 +141,16 @@ async fn create_tx_body(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let mut product_map: HashMap<String, repo::ProductRow> =
-        repo::products(&mut *conn, tid, &product_ids)
-            .await?
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
+    let mut product_map: HashMap<String, repo::ProductRow> = repo::products(
+        &mut *conn,
+        tid,
+        &product_ids,
+        prep.website.as_ref().map(|w| w.website_id),
+    )
+    .await?
+    .into_iter()
+    .map(|p| (p.id.clone(), p))
+    .collect();
     let variant_map: HashMap<String, repo::VariantRow> =
         repo::variants(&mut *conn, tid, &variant_ids)
             .await?
@@ -160,7 +164,14 @@ async fn create_tx_body(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    for p in repo::products(&mut *conn, tid, &missing).await? {
+    for p in repo::products(
+        &mut *conn,
+        tid,
+        &missing,
+        prep.website.as_ref().map(|w| w.website_id),
+    )
+    .await?
+    {
         product_map.insert(p.id.clone(), p);
     }
     let combo_map: HashMap<String, repo::ComboRow> = repo::combos(&mut *conn, tid, &combo_ids)

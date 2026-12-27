@@ -49,17 +49,26 @@ pub async fn find_coupon(
     conn: &mut PgConnection,
     tenant_id: &str,
     code: &str,
+    website_scope: bool,
 ) -> Result<Option<sqlx::postgres::PgRow>, HttpError> {
-    sqlx::query(
+    // Phase 4: website_id selected only when a website context
+    // is resolved (dark path never references the Phase 1
+    // column, so it is safe before DDL lands).
+    let scope_col = if website_scope {
+        "c.website_id"
+    } else {
+        "NULL::uuid"
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, c.code, c.type, c.value::text AS value, \
                 c.\"minOrderValue\"::text AS \"minOrderValue\", \
                 c.\"percentageCap\"::text AS \"percentageCap\", \
                 c.\"isActive\", c.\"maxUses\", c.\"usedCount\", \
-                c.\"maxUsesPerCustomer\", \
+                c.\"maxUsesPerCustomer\", {scope_col} AS website_id, \
                 (c.\"expiresAt\" IS NOT NULL AND now() > c.\"expiresAt\") AS expired, \
                 (c.\"startsAt\" IS NOT NULL AND now() < c.\"startsAt\") AS not_started \
-         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 LIMIT 1",
-    )
+         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 LIMIT 1"
+    )))
     .bind(tenant_id)
     .bind(code)
     .fetch_optional(conn)

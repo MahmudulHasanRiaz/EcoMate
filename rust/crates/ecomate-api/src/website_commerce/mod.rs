@@ -1,0 +1,375 @@
+//! Multiple EcoMate Website — Phase 4 per-website commerce
+//! (dark prep, Lane E).
+//!
+//! Everything here is inert until BOTH gates open:
+//! 1. env `WEBSITE_COMMERCE_ENABLED=true` (default off), and
+//! 2. a resolved website context exists for the request.
+//!
+//! With either gate closed every caller passes `None` and the
+//! generated SQL / settings map is byte-identical to today, so
+//! this can land before the Phase 1 DDL is applied anywhere:
+//! no query references `ProductWebsiteOverride`,
+//! `WebsiteSetting`, `Coupon.website_id` or `Order.website_id`
+//! unless a website context is present.
+//!
+//! ## Lane A interface (adapter filled, Lane E recovery)
+//! Lane A (Phase 2, `phase2.patch` on 3c04aaf) adds to
+//! `TenantContext`: `website_id: Option<String>`,
+//! `website_slug: Option<String>`,
+//! `website_status: Option<String>`,
+//! `website_role: Option<String>`,
+//! `website_canonical_host: Option<String>`,
+//! `template_id: Option<String>`,
+//! `template_version: Option<String>`,
+//! `is_default_website: bool`. There is NO `website_name`
+//! field, so the order name snapshot stays `None` until Lane A
+//! (or a follow-up) publishes the website name on the context
+//! — the slug is deliberately NOT used as the snapshot (an
+//! invoice must not show a slug as the website name).
+//! [`resolve_context`] parses the String id to `Uuid` and
+//! requires status ACTIVE (case-insensitive, matching Lane A's
+//! `WebsiteRecord::is_active`): DISABLED / DELETED /
+//! PENDING_PAYMENT / missing status all resolve to `None`
+//! (branded 503 stays Phase 2's call; commerce never serves a
+//! non-active website's overrides as live). Legacy registry
+//! shape (no website identity) also resolves to `None`.
+//!
+//! ## Price-override semantics (Phase 1 schema)
+//! `ProductWebsiteOverride` is product-level (no variant_id):
+//! - `price_override` replaces `basePrice` for that website;
+//! - `sale_price_override` replaces `salePrice`;
+//! - effective price = COALESCE(sale_price_override,
+//!   price_override, effectivePrice) — an override always wins
+//!   over the tenant-wide effective price (plan Phase 4);
+//! - price_override alone clears the displayed salePrice (the
+//!   tenant sale price must not undercut/display against a
+//!   website price it was never set for);
+//! - variant prices are NOT overridden (schema limit): a
+//!   variable product's variant rows keep tenant prices, only
+//!   the product-level base/sale/effective presentation moves.
+//!   Checkout charges variant price for variant lines, product
+//!   override for simple lines — see orders/create_repo.rs.
+
+use std::collections::BTreeMap;
+
+use ecomate_domain::settings::{SettingClass, setting_class};
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::tenant_middleware::TenantContext;
+
+/// Env flag. Default off = dark. Enable only after Phase 1 DDL
+/// is applied AND Lane A website resolution is live on staging.
+pub const FLAG_ENV: &str = "WEBSITE_COMMERCE_ENABLED";
+
+/// True only for the exact value `true` (same convention as
+/// `NEW_SALES_CHANNEL_MODEL_ENABLED`).
+#[must_use]
+pub fn enabled() -> bool {
+    flag_value(std::env::var(FLAG_ENV).ok().as_deref())
+}
+
+#[must_use]
+pub fn flag_value(v: Option<&str>) -> bool {
+    v == Some("true")
+}
+
+/// Resolved per-website commerce context for one request.
+/// Constructed server-side from host resolution only — never
+/// from a client DTO (order tagging must not be forgeable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebsiteResolveContext {
+    /// Platform `Website.id` (= tenant-DB `website_id`).
+    pub website_id: Uuid,
+    /// Website display name at resolve time, snapshotted onto
+    /// orders so invoices survive rename/delete.
+    pub website_name: Option<String>,
+}
+
+impl WebsiteResolveContext {
+    #[must_use]
+    pub fn new(website_id: Uuid, website_name: Option<String>) -> Self {
+        Self {
+            website_id,
+            website_name,
+        }
+    }
+
+    /// Pure constructor for the Lane A adapter + tests: a
+    /// context exists only when the flag is on AND a website
+    /// was resolved.
+    #[must_use]
+    pub fn from_parts(
+        flag_on: bool,
+        website_id: Option<Uuid>,
+        website_name: Option<String>,
+    ) -> Option<Self> {
+        if !flag_on {
+            return None;
+        }
+        website_id.map(|id| Self::new(id, website_name))
+    }
+}
+
+/// Adapter from request tenant context (Lane A Phase 2 shape).
+/// A context exists only when the flag is on, a website was
+/// resolved, its status is ACTIVE, and its id parses as a
+/// `Uuid` (platform `Website.id` is a uuid-as-text; a
+/// non-uuid id fails closed to dark, never a guessed scope).
+/// `website_name` snapshot is `None`: Lane A's TenantContext
+/// carries slug, not name (see module docs).
+#[must_use]
+pub fn resolve_context(ctx: Option<&TenantContext>) -> Option<WebsiteResolveContext> {
+    let ctx = ctx?;
+    let active = ctx
+        .website_status
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE"));
+    if !active {
+        return None;
+    }
+    let website_id = ctx
+        .website_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())?;
+    WebsiteResolveContext::from_parts(enabled(), Some(website_id), None)
+}
+
+/// Coupon website scope: `Coupon.website_id NULL` = all
+/// websites (Boss default). A scoped coupon is redeemable only
+/// on its own website. No website context (flag off, staff /
+/// manual order, admin host) = today's behaviour, allowed —
+/// enforcement bites exactly when a storefront website is
+/// resolved, which is where the margin leak lives.
+#[must_use]
+pub fn coupon_allowed(
+    coupon_website_id: Option<Uuid>,
+    ctx: Option<&WebsiteResolveContext>,
+) -> bool {
+    match (coupon_website_id, ctx) {
+        (None, _) => true,
+        (Some(_), None) => true,
+        (Some(scope), Some(c)) => scope == c.website_id,
+    }
+}
+
+/// Secret-pattern keys must never reach the public storefront
+/// composition, including via a WebsiteSetting overlay. Mirrors
+/// the SQL regex in settings/handlers_storefront.rs:
+/// `(secret|password|passwd|_pass$|access_token|api_key|
+/// private_key|credential)` case-insensitive, plus any
+/// `token` key: the SQL pattern misses e.g.
+/// `tracking_meta_capi_token`, and the public composition
+/// never needs a token value, so the overlay is stricter.
+#[must_use]
+pub fn is_secret_setting_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.contains("secret")
+        || k.contains("password")
+        || k.contains("passwd")
+        || k.ends_with("_pass")
+        || k.contains("access_token")
+        || k.contains("api_key")
+        || k.contains("private_key")
+        || k.contains("credential")
+        || k.contains("token")
+}
+
+/// `tracking_meta_destinations` is a B key whose JSON array
+/// carries per-destination `accessToken`s. The General path
+/// strips them in SQL; the overlay strips them here so a
+/// website row can never leak a token the General row wouldn't.
+#[must_use]
+pub fn sanitise_website_setting_value(key: &str, value: &str) -> Option<String> {
+    if key != "tracking_meta_destinations" {
+        return Some(value.to_string());
+    }
+    let parsed: Value = serde_json::from_str(value).ok()?;
+    let arr = parsed.as_array()?;
+    let stripped: Vec<Value> = arr
+        .iter()
+        .map(|e| {
+            let mut e = e.clone();
+            if let Some(o) = e.as_object_mut() {
+                o.remove("accessToken");
+            }
+            e
+        })
+        .collect();
+    Some(Value::Array(stripped).to_string())
+}
+
+/// Whole-blob overlay of one website's `WebsiteSetting` rows
+/// onto the General settings map, narrowed by the Phase 1
+/// registry class (menu_config / homepage_sections /
+/// navigation_* are B; checkout/delivery/contact/social are C):
+/// - B and C rows replace the General value whole-blob
+///   (never deep-merged — Boss-approved granularity);
+/// - A (General-only) and unknown rows are ignored: they
+///   should not exist at website scope, and ignoring them
+///   keeps a stray row from forking tenant-wide config;
+/// - secret-pattern keys are dropped (public composition);
+/// - presence wins even when empty (explicitly cleared),
+///   matching `resolve_setting` semantics.
+pub fn overlay_website_settings(
+    general: &mut BTreeMap<String, String>,
+    website_rows: &[(String, String)],
+) {
+    for (key, value) in website_rows {
+        match setting_class(key) {
+            Some(SettingClass::WebsiteOnly) | Some(SettingClass::GeneralDefaultWebsiteOverride) => {
+            }
+            Some(SettingClass::GeneralOnly) | None => continue,
+        }
+        if is_secret_setting_key(key) {
+            continue;
+        }
+        let Some(value) = sanitise_website_setting_value(key, value) else {
+            continue;
+        };
+        general.insert(key.clone(), value);
+    }
+}
+
+/// One query for a website's settings rows (plan scalability
+/// #7: no per-key loop). Caller runs it inside `with_tenant`
+/// so RLS + the explicit tenant predicate both apply.
+pub async fn load_website_settings(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    website_id: Uuid,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT key, value FROM \"WebsiteSetting\" \
+         WHERE tenant_id = $1::uuid AND website_id = $2::uuid",
+    )
+    .bind(tenant_id)
+    .bind(website_id)
+    .fetch_all(conn)
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(id: Uuid) -> WebsiteResolveContext {
+        WebsiteResolveContext::new(id, Some("Site".into()))
+    }
+
+    #[test]
+    fn flag_is_exact_true_only() {
+        assert!(flag_value(Some("true")));
+        for v in [None, Some(""), Some("1"), Some("TRUE"), Some("false")] {
+            assert!(!flag_value(v), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn context_needs_flag_and_website() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            WebsiteResolveContext::from_parts(false, Some(id), None),
+            None
+        );
+        assert_eq!(WebsiteResolveContext::from_parts(true, None, None), None);
+        assert_eq!(
+            WebsiteResolveContext::from_parts(true, Some(id), None).map(|c| c.website_id),
+            Some(id)
+        );
+        // No context at all: always dark.
+        assert_eq!(resolve_context(None), None);
+    }
+
+    #[test]
+    fn coupon_scope_null_is_all_scoped_is_own_website_only() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        // NULL = all websites, with or without context.
+        assert!(coupon_allowed(None, None));
+        assert!(coupon_allowed(None, Some(&ctx(a))));
+        assert!(coupon_allowed(None, Some(&ctx(b))));
+        // Scoped: own website yes, other website no.
+        assert!(coupon_allowed(Some(a), Some(&ctx(a))));
+        assert!(!coupon_allowed(Some(a), Some(&ctx(b))));
+        // No context (staff/manual/flag-off): today's behaviour.
+        assert!(coupon_allowed(Some(a), None));
+    }
+
+    #[test]
+    fn overlay_whole_blob_b_and_c_only() {
+        let mut map: BTreeMap<String, String> = [
+            ("menu_config".into(), r#"{"v":"general"}"#.into()),
+            ("homepage_sections".into(), "[]".into()),
+            ("delivery_charge".into(), "60".into()),
+            ("currency".into(), "BDT".into()),
+            ("store_name".into(), "General".into()),
+        ]
+        .into_iter()
+        .collect();
+        overlay_website_settings(
+            &mut map,
+            &[
+                // B: menu/homepage whole-blob replace (category
+                // presentation rides inside menu_config).
+                ("menu_config".into(), r#"{"v":"site-b"}"#.into()),
+                ("homepage_sections".into(), r#"[{"id":"b"}]"#.into()),
+                // C: delivery override.
+                ("delivery_charge".into(), "120".into()),
+                // A: must be ignored at website scope.
+                ("currency".into(), "USD".into()),
+                // Unknown: ignored, never forks config.
+                ("mystery_key".into(), "x".into()),
+                // B present-empty = explicitly cleared, wins.
+                ("store_name".into(), "".into()),
+            ],
+        );
+        assert_eq!(map["menu_config"], r#"{"v":"site-b"}"#);
+        assert_eq!(map["homepage_sections"], r#"[{"id":"b"}]"#);
+        assert_eq!(map["delivery_charge"], "120");
+        assert_eq!(map["currency"], "BDT");
+        assert!(!map.contains_key("mystery_key"));
+        assert_eq!(map["store_name"], "");
+    }
+
+    #[test]
+    fn overlay_drops_secrets_and_strips_destination_tokens() {
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        overlay_website_settings(
+            &mut map,
+            &[
+                ("tracking_meta_capi_token".into(), "sekret".into()),
+                ("tracking_ga4_api_secret".into(), "sekret".into()),
+                (
+                    "tracking_meta_destinations".into(),
+                    r#"[{"pixelId":"1","accessToken":"sekret"}]"#.into(),
+                ),
+                ("tracking_meta_pixel_id".into(), "123".into()),
+            ],
+        );
+        assert!(!map.contains_key("tracking_meta_capi_token"));
+        assert!(!map.contains_key("tracking_ga4_api_secret"));
+        let dest = &map["tracking_meta_destinations"];
+        assert!(dest.contains("pixelId"), "{dest}");
+        assert!(!dest.contains("sekret"), "{dest}");
+        assert_eq!(map["tracking_meta_pixel_id"], "123");
+        // Malformed destinations JSON: dropped, not leaked raw.
+        let mut map2: BTreeMap<String, String> = BTreeMap::new();
+        overlay_website_settings(
+            &mut map2,
+            &[("tracking_meta_destinations".into(), "not json".into())],
+        );
+        assert!(!map2.contains_key("tracking_meta_destinations"));
+    }
+
+    #[test]
+    fn secret_key_pattern_mirrors_storefront_sql() {
+        assert!(is_secret_setting_key("smtp_pass"));
+        assert!(is_secret_setting_key("tracking_ga4_api_secret"));
+        assert!(is_secret_setting_key("x_access_token"));
+        assert!(is_secret_setting_key("API_KEY"));
+        // SQL pattern misses capi_token; overlay is stricter.
+        assert!(is_secret_setting_key("tracking_meta_capi_token"));
+        assert!(!is_secret_setting_key("menu_config"));
+    }
+}

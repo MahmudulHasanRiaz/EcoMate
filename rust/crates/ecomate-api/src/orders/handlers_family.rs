@@ -545,6 +545,10 @@ pub async fn convert_lead(
                 String::new(),
                 String::new(),
                 held_features,
+                // Staff lead conversion: no storefront website
+                // context (lead carries no website tag yet —
+                // Phase 7 landing/lead tagging). Dark = legacy.
+                None,
             )
             .await?;
             let order_id = order["id"]

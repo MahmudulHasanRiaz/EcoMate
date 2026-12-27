@@ -28,6 +28,7 @@ use super::create_repo as repo;
 use super::create_tx;
 use super::dto::CreateOrderDto;
 use super::handlers::ApiErr;
+use crate::website_commerce::WebsiteResolveContext;
 
 /// Authenticated actor (auth middleware extension; absent = guest).
 #[derive(Debug, Clone, Default)]
@@ -85,6 +86,9 @@ pub(super) struct Prepared {
     pub(super) office_notes: Option<String>,
     pub(super) linked: Option<customer::LinkedUser>,
     pub(super) customer_writes: CustomerWrites,
+    /// Phase 4 resolved website (server-side host resolution
+    /// only, never DTO). None = dark/staff/manual: legacy SQL.
+    pub(super) website: Option<WebsiteResolveContext>,
 }
 
 /// Customer writes deferred into the main order tx (atomicity).
@@ -110,6 +114,7 @@ pub async fn create_order(
     client_ip: String,
     user_agent: String,
     held_features: std::collections::HashSet<String>,
+    website: Option<WebsiteResolveContext>,
 ) -> Result<Value, HttpError> {
     let tid_s = tid.to_string();
     if dto.items.is_empty() || dto.items.len() > 100 {
@@ -561,6 +566,7 @@ pub async fn create_order(
         office_notes,
         linked,
         customer_writes,
+        website,
     };
     create_tx::create_in_tx(db, tid, tid_s, prepared, actor, client_ip, user_agent).await
 }

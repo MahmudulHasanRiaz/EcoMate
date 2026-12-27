@@ -26,6 +26,7 @@ use super::create_repo as repo;
 use super::create_response;
 use super::create_stock;
 use super::create_tx::Line;
+use crate::website_commerce;
 
 pub(super) fn bad(m: impl Into<String>) -> HttpError {
     HttpError::bad_request(m)
@@ -117,9 +118,15 @@ pub(super) async fn write_order(
     let mut eff_monetary = Decimal::ZERO;
     let mut coupon_id: Option<String> = None;
     if let Some(code) = &dto.coupon_code {
-        let row = repo::coupon_for_update(&mut *conn, tid, code)
+        let row = repo::coupon_for_update(&mut *conn, tid, code, prep.website.is_some())
             .await?
             .ok_or_else(|| bad("Coupon not found"))?;
+        // Phase 4 coupon scope (NULL = all websites), enforced
+        // server-side from the resolved website, never DTO.
+        let coupon_website: Option<Uuid> = row.try_get("website_id").ok().flatten();
+        if !website_commerce::coupon_allowed(coupon_website, prep.website.as_ref()) {
+            return Err(bad("Coupon is not valid for this website"));
+        }
         if !row.get::<bool, _>("isActive") {
             return Err(bad("Coupon is no longer active"));
         }
@@ -356,7 +363,15 @@ pub(super) async fn write_order(
         .as_ref()
         .map(|n| dec_str(&n.to_string()))
         .transpose()?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    // Phase 4 order source-website tag: columns + binds exist
+    // only with a resolved website (dark = legacy insert,
+    // pre-DDL safe). Name snapshot survives rename/delete.
+    let (website_cols, website_vals) = if prep.website.is_some() {
+        (", website_id, website_name_snapshot", ",$49::uuid,$50")
+    } else {
+        ("", "")
+    };
+    let order_query = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"Order\" (tenant_id, id, \"displayId\", \"customerId\", \"statusId\", \
          subtotal, \"shippingCharge\", \"shippingChargeOverridden\", \"selectedShippingOptionId\", \
          discount, \"discountType\", \"autoDiscount\", total, \"viewToken\", \"shippingAddress\", \
@@ -368,13 +383,13 @@ pub(super) async fn write_order(
          \"customerLastName\", \"customerCity\", \"customerState\", \"customerZip\", \
          \"customerCountry\", \"paymentOptionType\", \"paymentStatus\", \"shippingCost\", \
          \"shippingCostSource\", \"partialAmount\", timeline, \"paymentProof\", \
-         \"ingestFlags\", \"createdAt\", \"updatedAt\") \
+         \"ingestFlags\", \"createdAt\", \"updatedAt\"{website_cols}) \
          VALUES ($1::uuid,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
          $13::numeric,$14,$15::jsonb,$16,$17,$18::jsonb,$19::\"OrderSource\", \
          $20::\"SalesChannel\",$21,$22,$23,$24::\"SalesChannelV2\",$25,$26, \
          $27::\"AcquisitionType\",{NOW},$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40, \
          $41,$42,$43::\"PaymentOptionType\",$44::\"PaymentStatus\",$45::numeric,$46, \
-         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW})"
+         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW}{website_vals})"
     )))
     .bind(tid)
     .bind(&order_id)
@@ -451,10 +466,17 @@ pub(super) async fn write_order(
             None
         },
     )
-    .bind(timeline.to_string())
-    .execute(&mut *conn)
-    .await
-    .map_err(repo::map_pg)?;
+    .bind(timeline.to_string());
+    let order_query = match &prep.website {
+        Some(site) => order_query
+            .bind(site.website_id)
+            .bind(site.website_name.clone()),
+        None => order_query,
+    };
+    order_query
+        .execute(&mut *conn)
+        .await
+        .map_err(repo::map_pg)?;
     if let Some(snapshot) = &attribution_snapshot {
         sqlx::query(
             "UPDATE \"Order\" SET attribution = $3::jsonb \

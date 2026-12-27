@@ -222,6 +222,7 @@ pub const KNOWN_TABLES: &[&str] = &[
     "ProductTag",
     "ProductVariant",
     "ProductVariantAttributeValue",
+    "ProductWebsiteOverride",
     "ProviderPrice",
     "ProvisioningJob",
     "Purchase",

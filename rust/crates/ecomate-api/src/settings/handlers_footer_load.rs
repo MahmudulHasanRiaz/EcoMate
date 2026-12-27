@@ -8,6 +8,7 @@ use super::handlers_footer::{
 };
 use super::repo;
 use crate::tenant_middleware::TenantContext;
+use crate::website_commerce;
 use axum::Json;
 use axum::extract::{Extension, Query, State};
 use ecomate_db::with_tenant;
@@ -144,7 +145,19 @@ pub async fn footer_config(
             json!({"config": build_starter(&pages), "brokenItemIds": []}),
         ));
     }
-    let map = super::handlers_public::settings_map(&s, t, &["menu_config"]).await?;
+    let mut map = super::handlers_public::settings_map(&s, t, &["menu_config"]).await?;
+    // Phase 4: footer menu is per-website (menu_config B blob).
+    if let Some(site) = website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c)) {
+        let website_rows = with_tenant(&s.db, t, ro(), |conn| {
+            Box::pin(async move {
+                website_commerce::load_website_settings(conn, t, site.website_id)
+                    .await
+                    .map_err(repo::db_err)
+            })
+        })
+        .await?;
+        website_commerce::overlay_website_settings(&mut map, &website_rows);
+    }
     let (config, _groups, broken) =
         load_footer_state(&s, t, map.get("menu_config").map(String::as_str)).await;
     Ok(Json(json!({"config": config, "brokenItemIds": broken})))

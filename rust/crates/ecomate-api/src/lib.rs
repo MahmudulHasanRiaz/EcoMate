@@ -84,3 +84,4 @@ pub mod tenant_subscription;
 pub mod tracking;
 pub mod users;
 pub mod warehouses;
+pub mod website_commerce;

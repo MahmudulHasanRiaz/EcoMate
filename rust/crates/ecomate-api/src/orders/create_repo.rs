@@ -169,22 +169,24 @@ pub(super) async fn products(
     conn: &mut PgConnection,
     tid: &str,
     ids: &[String],
+    website_id: Option<uuid::Uuid>,
 ) -> R<Vec<ProductRow>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows = sqlx::query(
-        "SELECT p.id, p.\"basePrice\"::text AS bp, p.\"salePrice\"::text AS sp, \
-         p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
-         p.stock, p.\"reservedStock\", p.\"manageStock\", \
-         p.customizations::text AS customizations \
-         FROM \"Product\" p WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[])",
-    )
-    .bind(tid)
-    .bind(ids)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(internal)?;
+    // Phase 4 checkout enforcement: with a website context, a
+    // product hidden on that website is absent here (order
+    // create then rejects it as not found — direct-API buy of
+    // a hidden product is impossible), and simple-product
+    // prices are the website override. Variant lines keep
+    // variant prices (override table is product-level).
+    // Dark (None): legacy SQL, no Phase 1 table referenced.
+    let (sql, bind_website) = products_sql(website_id.is_some());
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(tid).bind(ids);
+    if bind_website {
+        query = query.bind(website_id);
+    }
+    let rows = query.fetch_all(&mut *conn).await.map_err(internal)?;
     Ok(rows
         .iter()
         .map(|r| ProductRow {
@@ -330,21 +332,60 @@ pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -
     Ok(out)
 }
 
+fn products_sql(website: bool) -> (String, bool) {
+    if !website {
+        return (
+            "SELECT p.id, p.\"basePrice\"::text AS bp, p.\"salePrice\"::text AS sp, \
+             p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
+             p.stock, p.\"reservedStock\", p.\"manageStock\", \
+             p.customizations::text AS customizations \
+             FROM \"Product\" p WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[])"
+                .to_string(),
+            false,
+        );
+    }
+    (
+        "SELECT p.id, COALESCE(wo.price_override, p.\"basePrice\")::text AS bp, \
+         (CASE WHEN wo.sale_price_override IS NOT NULL THEN wo.sale_price_override \
+               WHEN wo.price_override IS NOT NULL THEN NULL \
+               ELSE p.\"salePrice\" END)::text AS sp, \
+         p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
+         p.stock, p.\"reservedStock\", p.\"manageStock\", \
+         p.customizations::text AS customizations \
+         FROM \"Product\" p \
+         LEFT JOIN \"ProductWebsiteOverride\" wo \
+           ON wo.tenant_id = p.tenant_id AND wo.website_id = $3::uuid \
+          AND wo.product_id = p.id \
+         WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[]) \
+           AND COALESCE(wo.hidden, false) = false"
+            .to_string(),
+        true,
+    )
+}
+
 /// Coupon row locked FOR UPDATE (leg 10, tenant predicate).
+/// `website_scope` selects the Phase 1 scope column; dark
+/// path selects NULL and never references it (pre-DDL safe).
 pub(super) async fn coupon_for_update(
     conn: &mut PgConnection,
     tid: &str,
     code: &str,
+    website_scope: bool,
 ) -> R<Option<sqlx::postgres::PgRow>> {
-    sqlx::query(
+    let scope_col = if website_scope {
+        "c.website_id"
+    } else {
+        "NULL::uuid"
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, c.\"isActive\", c.type, c.value::text AS value, \
          c.\"minOrderValue\"::text AS \"minOrderValue\", \
          c.\"percentageCap\"::text AS \"percentageCap\", c.\"maxUses\", \
-         c.\"usedCount\", c.\"maxUsesPerCustomer\", \
+         c.\"usedCount\", c.\"maxUsesPerCustomer\", {scope_col} AS website_id, \
          (c.\"expiresAt\" IS NOT NULL AND now() > c.\"expiresAt\") AS expired, \
          (c.\"startsAt\" IS NOT NULL AND now() < c.\"startsAt\") AS not_started \
-         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 FOR UPDATE",
-    )
+         FROM \"Coupon\" c WHERE c.tenant_id = $1::uuid AND c.code = $2 FOR UPDATE"
+    )))
     .bind(tid)
     .bind(code)
     .fetch_optional(&mut *conn)

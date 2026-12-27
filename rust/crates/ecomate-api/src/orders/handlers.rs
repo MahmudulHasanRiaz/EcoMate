@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::dto::{CouponValidateQuery, PageQuery};
 use super::repo;
 use crate::tenant_middleware::TenantContext;
+use crate::website_commerce;
 
 /// Shared state for orders/customers/coupons handlers.
 pub struct OrdersState {
@@ -117,9 +118,10 @@ pub async fn validate_coupon_handler(
         Err(e) => return err_response_pub(&e, "/api/coupons/validate"),
     };
     let customer_key = coupon_customer_key(None, q.phone.as_deref());
+    let website = website_commerce::resolve_context(Some(&*ctx));
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let Some(row) = repo::find_coupon(conn, &tid.to_string(), &q.code).await.map_err(ApiErr)? else {
+            let Some(row) = repo::find_coupon(conn, &tid.to_string(), &q.code, website.is_some()).await.map_err(ApiErr)? else {
                 return Ok::<Value, ApiErr>(
                     json!({"valid": false, "message": "Coupon not found"}),
                 );
@@ -143,6 +145,16 @@ pub async fn validate_coupon_handler(
                 max_uses_per_customer: max_per_customer,
                 customer_used_count: customer_used,
             };
+            // Phase 4 coupon scope: NULL = all websites; a
+            // scoped coupon validates only on its own website.
+            let coupon_website: Option<uuid::Uuid> =
+                row.try_get("website_id").ok().flatten();
+            if !website_commerce::coupon_allowed(coupon_website, website.as_ref()) {
+                return Ok(json!({
+                    "valid": false,
+                    "message": "Coupon is not valid for this website"
+                }));
+            }
             if let Err(message) = validate_coupon(&coupon_state, None) {
                 return Ok(json!({"valid": false, "message": message}));
             }
@@ -231,6 +243,7 @@ pub async fn create_order_handler(
             .unwrap_or_default()
             .into_iter()
             .collect(),
+        website_commerce::resolve_context(Some(&*ctx)),
     )
     .await
     {

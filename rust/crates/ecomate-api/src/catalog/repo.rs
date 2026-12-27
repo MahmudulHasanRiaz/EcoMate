@@ -187,8 +187,22 @@ pub fn shape_product(p: &mut Value) {
 /// stacks (`isActive = true`, deactivated excluded), so it can
 /// legitimately sit below the Active-tab count.
 fn list_products_sql(order_col: &str, dir: &str) -> String {
-    format!(
-        r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
+    list_products_sql_website(order_col, dir, false)
+}
+
+/// Phase 4 per-website read path. `website=false` (no resolved
+/// website / flag off / staff) returns the legacy SQL
+/// byte-identical. `website=true` binds the website id as $15:
+/// hidden-on-this-website products are excluded in SQL (search
+/// included — same query), price filter/sort use the override
+/// effective price, and the JSON presentation carries the
+/// override base/sale/effective prices (semantics in
+/// crate::website_commerce). Exceptions-only LEFT JOIN on the
+/// override PK: no row = visible at tenant price.
+fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> String {
+    if !website {
+        return format!(
+            r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
            FROM "Product" p
            WHERE p.tenant_id = $1::uuid
              AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
@@ -212,14 +226,63 @@ fn list_products_sql(order_col: &str, dir: &str) -> String {
              AND ($12::bool IS NULL OR (p.stock > COALESCE(p."reservedStock",0)) = $12)
            ORDER BY {order_col} {dir}, p.id
            LIMIT $13 OFFSET $14"#
+        );
+    }
+    // Price sort column swaps to the override expression; the
+    // caller passes the legacy column names, map the price one.
+    let order_col = if order_col == "p.\"effectivePrice\"" {
+        WEBSITE_EFFECTIVE_PRICE
+    } else {
+        order_col
+    };
+    format!(
+        r#"SELECT ({PRODUCT_JSON} || jsonb_build_object(
+             'basePrice', COALESCE(wo.price_override, p."basePrice"),
+             'salePrice', CASE WHEN wo.sale_price_override IS NOT NULL
+                               THEN wo.sale_price_override
+                               WHEN wo.price_override IS NOT NULL THEN NULL
+                               ELSE p."salePrice" END,
+             'effectivePrice', {WEBSITE_EFFECTIVE_PRICE})) AS j,
+           count(*) OVER () AS total
+           FROM "Product" p
+           LEFT JOIN "ProductWebsiteOverride" wo
+             ON wo.tenant_id = p.tenant_id AND wo.website_id = $15::uuid
+            AND wo.product_id = p.id
+           WHERE p.tenant_id = $1::uuid
+             AND COALESCE(wo.hidden, false) = false
+             AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
+                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
+             AND ($3::text IS NULL OR p.type = $3)
+             AND ($4::text IS NULL OR p."categoryId" = $4)
+             AND ($5::numeric IS NULL OR {WEBSITE_EFFECTIVE_PRICE} >= $5)
+             AND ($6::numeric IS NULL OR {WEBSITE_EFFECTIVE_PRICE} <= $6)
+             AND ($7::bool IS NULL OR p."isActive" = $7)
+             AND ($8::bool IS NULL OR p."isFeatured" = $8)
+             AND (CASE WHEN $9::text = 'draft' THEN p.status = 'draft'
+                       WHEN $9::text = 'active'
+                         THEN p.status = 'active' AND p."isActive" = true
+                       WHEN $9::text = 'inactive'
+                         THEN p.status = 'active' AND p."isActive" = false
+                       ELSE p.status <> 'draft' END)
+             AND ($10::text[] IS NULL OR p.id::text = ANY($10))
+             AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM "Brand" b
+                    WHERE b.id = p."brandId" AND b.tenant_id = p.tenant_id
+                      AND b.slug = $11))
+             AND ($12::bool IS NULL OR (p.stock > COALESCE(p."reservedStock",0)) = $12)
+           ORDER BY {order_col} {dir}, p.id
+           LIMIT $13 OFFSET $14"#
     )
 }
+
+/// Override effective price (website_commerce semantics).
+const WEBSITE_EFFECTIVE_PRICE: &str =
+    "COALESCE(wo.sale_price_override, wo.price_override, p.\"effectivePrice\")";
 
 #[cfg(test)]
 mod tests {
     use super::{
         SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql, list_products_sql,
-        product_by_id_sql, sku_available_sql,
+        list_products_sql_website, product_by_id_sql, product_by_slug_sql, sku_available_sql,
     };
 
     /// Node buildWhere: drafts hidden from every listing unless
@@ -241,6 +304,47 @@ mod tests {
         assert!(
             !sql.contains("($9::text IS NULL OR p.status = $9)"),
             "{sql}"
+        );
+    }
+
+    /// Phase 4 dark guarantee: no website context = legacy SQL
+    /// byte-identical, no override table referenced (safe
+    /// before Phase 1 DDL exists anywhere).
+    #[test]
+    fn website_sql_dark_is_legacy_byte_identical() {
+        for col in ["p.\"createdAt\"", "p.\"effectivePrice\"", "p.name"] {
+            assert_eq!(
+                list_products_sql_website(col, "DESC", false),
+                list_products_sql(col, "DESC")
+            );
+            assert!(!list_products_sql(col, "DESC").contains("ProductWebsiteOverride"));
+        }
+        let slug = product_by_slug_sql(false);
+        assert!(!slug.contains("ProductWebsiteOverride"), "{slug}");
+        assert!(!slug.contains("$4"), "{slug}");
+    }
+
+    #[test]
+    fn website_sql_hides_and_overrides_price() {
+        let sql = list_products_sql_website("p.\"effectivePrice\"", "ASC", true);
+        assert!(
+            sql.contains("LEFT JOIN \"ProductWebsiteOverride\" wo"),
+            "{sql}"
+        );
+        assert!(sql.contains("wo.website_id = $15::uuid"), "{sql}");
+        assert!(sql.contains("COALESCE(wo.hidden, false) = false"), "{sql}");
+        // Filter + sort + presentation all use override price.
+        assert_eq!(
+            sql.matches("COALESCE(wo.sale_price_override, wo.price_override")
+                .count(),
+            4,
+            "{sql}"
+        );
+        let slug = product_by_slug_sql(true);
+        assert!(slug.contains("wo.website_id = $4::uuid"), "{slug}");
+        assert!(
+            slug.contains("COALESCE(wo.hidden, false) = false"),
+            "{slug}"
         );
     }
 
@@ -348,6 +452,7 @@ pub async fn list_products(
     per_page: i64,
     sort: Option<&str>,
     ascending: bool,
+    website_id: Option<Uuid>,
 ) -> Result<(Vec<Value>, i64), ApiError> {
     let order_col = match sort {
         Some("basePrice") | Some("price") => "p.\"effectivePrice\"",
@@ -363,8 +468,8 @@ pub async fn list_products(
             .map(str::to_string)
             .collect()
     });
-    let sql = list_products_sql(order_col, dir);
-    let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+    let sql = list_products_sql_website(order_col, dir, website_id.is_some());
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(q.search.as_deref())
         .bind(q.r#type.as_deref())
@@ -381,10 +486,11 @@ pub async fn list_products(
         .bind(q.brand_slug.as_deref())
         .bind(q.has_stock.as_deref().map(|s| s == "true"))
         .bind(per_page)
-        .bind((page - 1) * per_page)
-        .fetch_all(conn)
-        .await
-        .map_err(db_err_pub)?;
+        .bind((page - 1) * per_page);
+    if let Some(website_id) = website_id {
+        query = query.bind(website_id);
+    }
+    let rows: Vec<(Value, i64)> = query.fetch_all(conn).await.map_err(db_err_pub)?;
     let total = rows.first().map(|r| r.1).unwrap_or(0);
     Ok((
         rows.into_iter()
@@ -424,25 +530,53 @@ pub async fn product_by_id(
     Ok(row)
 }
 
+fn product_by_slug_sql(website: bool) -> String {
+    if !website {
+        return format!(
+            r#"SELECT {PRODUCT_JSON} FROM "Product" p
+           WHERE p.tenant_id = $1::uuid AND p.slug = $2
+             AND ($3 OR (p."isActive" = true AND p.status = 'active'))"#
+        );
+    }
+    format!(
+        r#"SELECT ({PRODUCT_JSON} || jsonb_build_object(
+             'basePrice', COALESCE(wo.price_override, p."basePrice"),
+             'salePrice', CASE WHEN wo.sale_price_override IS NOT NULL
+                               THEN wo.sale_price_override
+                               WHEN wo.price_override IS NOT NULL THEN NULL
+                               ELSE p."salePrice" END,
+             'effectivePrice', {WEBSITE_EFFECTIVE_PRICE}))
+           FROM "Product" p
+           LEFT JOIN "ProductWebsiteOverride" wo
+             ON wo.tenant_id = p.tenant_id AND wo.website_id = $4::uuid
+            AND wo.product_id = p.id
+           WHERE p.tenant_id = $1::uuid AND p.slug = $2
+             AND COALESCE(wo.hidden, false) = false
+             AND ($3 OR (p."isActive" = true AND p.status = 'active'))"#
+    )
+}
+
 /// One product by slug; public callers see ACTIVE only (Node F16).
+/// Phase 4: with a website context, a product hidden on that
+/// website 404s by direct slug too, and prices present the
+/// override. Staff callers pass `None` (handler) and keep the
+/// legacy SQL byte-identical.
 pub async fn product_by_slug(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     slug: &str,
     staff: bool,
+    website_id: Option<Uuid>,
 ) -> Result<Option<Value>, ApiError> {
-    let sql = format!(
-        r#"SELECT {PRODUCT_JSON} FROM "Product" p
-           WHERE p.tenant_id = $1::uuid AND p.slug = $2
-             AND ($3 OR (p."isActive" = true AND p.status = 'active'))"#
-    );
-    let mut row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+    let sql = product_by_slug_sql(website_id.is_some());
+    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(slug)
-        .bind(staff)
-        .fetch_optional(conn)
-        .await
-        .map_err(db_err_pub)?;
+        .bind(staff);
+    if let Some(website_id) = website_id {
+        query = query.bind(website_id);
+    }
+    let mut row: Option<Value> = query.fetch_optional(conn).await.map_err(db_err_pub)?;
     if let Some(p) = row.as_mut() {
         shape_product(p);
     }
