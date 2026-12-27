@@ -186,6 +186,7 @@ pub fn shape_product(p: &mut Value) {
 /// Dashboard totalProducts is a different definition in both
 /// stacks (`isActive = true`, deactivated excluded), so it can
 /// legitimately sit below the Active-tab count.
+#[cfg(test)]
 fn list_products_sql(order_col: &str, dir: &str) -> String {
     list_products_sql_website(order_col, dir, false)
 }
@@ -444,6 +445,7 @@ mod tests {
 
 /// Product list + total. Filters mirror Node findAll plan; cursor /
 /// keyset path and derivative enrichment remain (see mod.rs table).
+#[allow(clippy::too_many_arguments)]
 pub async fn list_products(
     conn: &mut PgConnection,
     tenant_id: Uuid,

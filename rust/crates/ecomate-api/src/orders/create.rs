@@ -106,6 +106,7 @@ pub(super) struct CustomerWrites {
 }
 
 /// Create order entry: pre-tx legs then ONE main tx.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_order(
     db: Arc<DbPool>,
     tid: Uuid,
