@@ -10,6 +10,7 @@ import { AuthCardFooter } from '../auth-card-footer'
 import { UserAuthForm } from './components/user-auth-form'
 import { apiClient } from '@/lib/api-client'
 import { deriveMfaSetupState, type MfaPolicy } from '@/lib/mfa-policy'
+import { claimAutoRedirect } from '@/lib/auth-loop-guard'
 
 /**
  * Tenant admin sign-in (login redesign Step 1, polished to
@@ -56,6 +57,11 @@ export function SignIn() {
   const bootRefetchedRef = useRef(false)
   const [bootRefetchDone, setBootRefetchDone] = useState(false)
   useEffect(() => {
+    if (bootPhase !== 'checking') return
+    const t = setTimeout(() => setBootPhase('form'), 10_000)
+    return () => clearTimeout(t)
+  }, [bootPhase])
+  useEffect(() => {
     if (bootPhase !== 'checking' || bootPending) return
     if (bootSession?.session) {
       if (customer === '1' || expired === '1') {
@@ -77,11 +83,11 @@ export function SignIn() {
             setInitialMfaSetup({ policy: setup.policy, canSkip: setup.canSkip })
             setBootPhase('form')
           } else {
-            navigate({ to: redirect || '/', replace: true })
+            claimAutoRedirect() ? navigate({ to: redirect && !redirect.includes('/sign-in') ? redirect : '/', replace: true }) : setBootPhase('form')
           }
         })
         .catch(() => {
-          if (!cancelled) navigate({ to: redirect || '/', replace: true })
+          if (!cancelled) claimAutoRedirect() ? navigate({ to: redirect && !redirect.includes('/sign-in') ? redirect : '/', replace: true }) : setBootPhase('form')
         })
       return () => {
         cancelled = true
