@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearch } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle, ExternalLink, Globe, Plus, RefreshCw, Search } from 'lucide-react'
@@ -43,13 +44,16 @@ const providerLabel = (k: string) => k === 'WOOCOMMERCE' ? 'WooCommerce' : k ===
 const tileCls = (k: string) => k === 'SHOPIFY' ? 'bg-emerald-600' : k === 'WOOCOMMERCE' ? 'bg-violet-700' : 'bg-slate-600'
 export function ChannelsStores() {
   // Per-website settings: /op/channels/website?website=<id>&section=<id>
-  const params = new URLSearchParams(window.location.search)
-  const websiteId = params.get('website')
-  if (websiteId) {
-    return <WebsiteSettingsPage websiteId={websiteId} section={params.get('section') ?? undefined} />
+  // Reactive router search: the gear link is a same-route search-only
+  // navigation, so reading window.location once never re-renders.
+  const search = useSearch({ strict: false }) as {
+    website?: string
+    section?: string
   }
-  const section = params.get('section')
-  if (section) return <DefaultWebsiteSettings section={section} />
+  if (search.website) {
+    return <WebsiteSettingsPage websiteId={search.website} section={search.section} />
+  }
+  if (search.section) return <DefaultWebsiteSettings section={search.section} />
   return <ChannelsStoresList />
 }
 
