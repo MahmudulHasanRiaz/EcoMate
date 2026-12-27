@@ -67,7 +67,17 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        bin: [tenant-api, saas-api, auth, worker]
+        include:
+          # alias = compose image name (docker-compose.yml); both names
+          # published so compose/deploy and Rust naming both resolve.
+          - bin: tenant-api
+            alias: saas-backend
+          - bin: saas-api
+            alias: saas-platform-api
+          - bin: auth
+            alias: saas-auth-service
+          - bin: worker
+            alias: "" 
     steps:
       - uses: actions/checkout@v7
       - name: Log in to ghcr
@@ -82,5 +92,10 @@ jobs:
             -t ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.bin }}:rust-${{ github.sha }} \
             rust
           docker push ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.bin }}:rust-${{ github.sha }}
+          if [ -n "${{ matrix.alias }}" ]; then
+            docker tag ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.bin }}:rust-${{ github.sha }} \
+              ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.alias }}:rust-${{ github.sha }}
+            docker push ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.alias }}:rust-${{ github.sha }}
+          fi
           docker image inspect --format='{{index .RepoDigests 0}}' \
             ghcr.io/mahmudulhasanriaz/ecomate-${{ matrix.bin }}:rust-${{ github.sha }}
