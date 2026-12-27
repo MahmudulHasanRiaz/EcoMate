@@ -570,8 +570,12 @@ mod tests {
         // 100-argument function cap: the list 500'd at plan
         // time for every tenant (2026-12-26). Two merged
         // objects, every key still present exactly once.
+        // 12 calls total: 2 top-level chunks + status/assignee/
+        // editLock/items/product/variant/attributeValues/
+        // attributeValue/payments/dispatches nested objects,
+        // each well under 50 pairs (100 arguments).
         let sql = list_row_json();
-        assert_eq!(sql.matches("jsonb_build_object(").count(), 10, "{sql}");
+        assert_eq!(sql.matches("jsonb_build_object(").count(), 12, "{sql}");
         assert!(sql.contains(") || jsonb_build_object("), "{sql}");
         for key in [
             "'assignee'",
