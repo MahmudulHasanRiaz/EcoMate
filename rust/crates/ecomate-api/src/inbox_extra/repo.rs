@@ -364,26 +364,6 @@ pub async fn update_customer_profile(
     Ok(row.and_then(|(_, customer_name)| customer_name))
 }
 
-pub async fn update_customer_name(
-    conn: &mut PgConnection,
-    tenant_id: &str,
-    id: &str,
-    name: &str,
-) -> RepoResult<Option<String>> {
-    let sql = r#"UPDATE "InboxConversation" SET "customerName" = $3,
-             "updatedAt" = {NOW}
-           WHERE tenant_id = $1::uuid AND id = $2
-           RETURNING "customerName""#
-        .replace("{NOW}", NOW);
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant_id)
-        .bind(id)
-        .bind(name)
-        .fetch_optional(conn)
-        .await
-        .map_err(db_err)
-}
-
 /// Message by clientMessageId (idempotent resend).
 pub async fn message_by_client_id(
     conn: &mut PgConnection,
