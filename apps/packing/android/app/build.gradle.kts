@@ -108,6 +108,24 @@ android {
     }
 }
 
+// Phase 5 APK size (Boss 2026-12-27, arm64 target <25MB; build #59
+// arm64 was 29.35MB): the Inbox flavour never opens the packing
+// scanner, so ML Kit barcode native libs (mobile_scanner's
+// transitive deps) are excluded from inbox runtime classpaths only.
+// The plugin class itself stays; GeneratedPluginRegistrant wraps
+// each registration in try/catch, and no inbox code path calls the
+// scanner. Packing/all-in-one flavours are untouched. CI must
+// verify the inbox APK still installs/launches + measure size.
+configurations.matching {
+    it.name.startsWith("inbox") && it.name.endsWith("RuntimeClasspath")
+}.configureEach {
+    exclude(group = "com.google.mlkit")
+    exclude(
+        group = "com.google.android.gms",
+        module = "play-services-mlkit-barcode-scanning",
+    )
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
