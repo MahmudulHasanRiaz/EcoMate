@@ -505,6 +505,7 @@ jobs:
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: admin
+      build-args: VITE_BUILD_SHA=${{ github.sha }}
       runners: ${{ (inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
 
   build-pos:
