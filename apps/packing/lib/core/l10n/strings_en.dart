@@ -728,6 +728,49 @@ class EnStrings extends AppStrings {
   @override
   String get inboxAddTag => 'Add tag';
   @override
+  String get inboxAttachFile => 'File';
+  @override
+  String get inboxUploading => 'Uploading…';
+  @override
+  String get inboxUploadFailed => 'Upload failed. Try again.';
+  @override
+  String get inboxRecording => 'Recording';
+  @override
+  String get inboxSendVoice => 'Send voice';
+  @override
+  String get inboxMicDenied => 'Microphone permission denied.';
+  @override
+  String get inboxSearchProducts => 'Search products…';
+  @override
+  String get inboxNoProducts => 'No products found.';
+  @override
+  String get inboxProductsFailed => 'Could not load products. Try again.';
+  @override
+  String get inboxCustomerName => 'Customer name';
+  @override
+  String get inboxPhone => 'Phone';
+  @override
+  String get inboxAddress => 'Address';
+  @override
+  String get inboxShippingCharge => 'Shipping charge';
+  @override
+  String get inboxTotal => 'Total';
+  @override
+  String get inboxOrderCreated => 'Order created.';
+  @override
+  String get inboxOrderFailed =>
+      'Could not create the order. Check the details and try again.';
+  @override
+  String get inboxAddProduct => 'Add product';
+  @override
+  String get inboxQuantity => 'Qty';
+  @override
+  String get inboxFile => 'File';
+  @override
+  String get inboxVideo => 'Video';
+  @override
+  String inboxOrderCreatedId(String id) => 'Order $id created.';
+  @override
   String inboxWaitingMinutes(int minutes) => '${numText(minutes)}m waiting';
   @override
   String inboxWaitingHours(int hours) => '${numText(hours)}h waiting';

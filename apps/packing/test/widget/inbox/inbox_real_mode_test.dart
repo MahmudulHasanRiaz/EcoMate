@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 class _FakeApi implements InboxApi {
   String? sentClientId;
   String? sentBody;
+  Map<String, dynamic>? createdOrder;
   Map<String, dynamic>? lastPatch;
   Map<String, String>? lastQuery;
 
@@ -79,6 +80,8 @@ class _FakeApi implements InboxApi {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
+    List<String>? catalogProductIds,
   }) async {
     sentBody = body;
     sentClientId = clientMessageId;
@@ -109,6 +112,25 @@ class _FakeApi implements InboxApi {
 
   @override
   Future<void> typing(String conversationId, bool typing) async {}
+
+  @override
+  Future<List<dynamic>> products({
+    String search = '',
+    int perPage = 20,
+  }) async => <dynamic>[
+    <String, dynamic>{
+      'id': 'p1',
+      'name': 'Panjabi',
+      'salePrice': 999,
+      'variants': <dynamic>[],
+    },
+  ];
+
+  @override
+  Future<Map<String, dynamic>> createOrder(Map<String, dynamic> body) async {
+    createdOrder = body;
+    return <String, dynamic>{'id': 'o1', 'displayId': 'ORD-1'};
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -159,6 +181,7 @@ class _FakeRealtime implements InboxRealtimeSource {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
   }) async {
     socketClientId = clientMessageId;
     return null;
@@ -234,5 +257,50 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Order confirm koren'), findsOneWidget);
+  });
+
+  testWidgets('Phase 3: attach sheet has no catalog in real mode; '
+      'create order posts real body', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final api = _FakeApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(400, 800)),
+          child: InboxPage(
+            repository: InboxRepository(api),
+            realtime: _FakeRealtime(),
+            myUserId: 'user-me',
+            myName: 'Me',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Real Customer'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add_circle_outline));
+    await tester.pumpAndSettle();
+    expect(find.text('Image'), findsOneWidget);
+    expect(find.text('File'), findsOneWidget);
+    // Catalog snapshot is not stored by Rust yet: hidden, not fake.
+    expect(find.text('Catalog product'), findsNothing);
+
+    await tester.tap(find.text('Create order'));
+    await tester.pumpAndSettle();
+    expect(find.text('Panjabi'), findsOneWidget);
+    await tester.tap(find.text('Panjabi'));
+    await tester.pumpAndSettle();
+    // Submit button is the dialog action (last Create order).
+    await tester.tap(find.text('Create order').last);
+    await tester.pumpAndSettle();
+    expect(api.createdOrder, isNotNull);
+    expect(api.createdOrder!['channel'], 'MESSAGING');
+    expect(api.createdOrder!['sourceSlug'], 'facebook');
+    expect(api.createdOrder!['guestPhone'], '01712345678');
+    expect(find.text('Order ORD-1 created.'), findsOneWidget);
   });
 }

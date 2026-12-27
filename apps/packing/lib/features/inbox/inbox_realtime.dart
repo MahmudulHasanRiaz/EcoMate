@@ -136,6 +136,7 @@ abstract class InboxRealtimeSource {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
   });
 }
 
@@ -278,6 +279,7 @@ class InboxRealtimeClient implements InboxRealtimeSource {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
   }) async {
     final socket = _socket;
     if (socket == null || !_connected) return null;
@@ -294,6 +296,7 @@ class InboxRealtimeClient implements InboxRealtimeSource {
           'kind': internalNote ? 'note' : 'reply',
           'clientMessageId': clientMessageId,
           'replyToMessageId': ?replyToMessageId,
+          'attachment': ?attachment,
         },
         ack: (dynamic ack) {
           if (completer.isCompleted) return;

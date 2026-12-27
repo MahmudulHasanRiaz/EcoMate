@@ -159,6 +159,10 @@ class InboxMessage {
     this.attachmentKind,
     this.deleted = false,
     this.replyToMessageId,
+    this.attachmentName,
+    this.attachmentMimeType,
+    this.attachmentSizeBytes,
+    this.catalogProducts = const <InboxCatalogProduct>[],
   });
 
   final String id;
@@ -193,6 +197,17 @@ class InboxMessage {
   final bool deleted;
   final String? replyToMessageId;
 
+  /// Attachment display facts (name/mime/size), when reported.
+  final String? attachmentName;
+  final String? attachmentMimeType;
+  final int? attachmentSizeBytes;
+
+  /// Catalog snapshot cards on this message (server `catalog.products`).
+  final List<InboxCatalogProduct> catalogProducts;
+
+  bool get isFile => attachmentKind == 'file' || attachmentKind == 'document';
+  bool get isVideo => attachmentKind == 'video';
+
   InboxMessage copyWith({
     String? id,
     String? body,
@@ -221,6 +236,10 @@ class InboxMessage {
       attachmentKind: attachmentKind,
       deleted: deleted ?? this.deleted,
       replyToMessageId: replyToMessageId,
+      attachmentName: attachmentName,
+      attachmentMimeType: attachmentMimeType,
+      attachmentSizeBytes: attachmentSizeBytes,
+      catalogProducts: catalogProducts,
     );
   }
 }
@@ -267,4 +286,108 @@ abstract final class InboxFilter {
     required InboxFolder folder,
     InboxChannel? channel,
   }) => apply(all, folder: folder, channel: channel).length;
+}
+
+/// One catalog snapshot card (message `catalog.products[]`).
+class InboxCatalogProduct {
+  const InboxCatalogProduct({
+    required this.productId,
+    required this.name,
+    required this.price,
+    this.variantName,
+    this.imageUrl,
+  });
+
+  final String productId;
+  final String name;
+  final num price;
+  final String? variantName;
+  final String? imageUrl;
+}
+
+/// Uploaded media ready to attach to an outbound message. Shape is
+/// the staff-upload response (`POST .../upload`: kind/url/filename/
+/// size/mimeType/mediaId/durationSeconds), normalised like admin.
+class InboxAttachment {
+  const InboxAttachment({
+    required this.kind,
+    required this.url,
+    this.mimeType,
+    this.sizeBytes,
+    this.durationSeconds,
+    this.name,
+    this.mediaId,
+  });
+
+  /// image | voice | video | file (server kinds; document -> file).
+  final String kind;
+  final String url;
+  final String? mimeType;
+  final int? sizeBytes;
+  final int? durationSeconds;
+  final String? name;
+  final String? mediaId;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'kind': kind,
+    'url': url,
+    'mimeType': ?mimeType,
+    'sizeBytes': ?sizeBytes,
+    'durationSeconds': ?durationSeconds,
+    'name': ?name,
+    'mediaId': ?mediaId,
+  };
+}
+
+/// Product option from `GET /api/products?search=&perPage=`
+/// (admin product-search.ts shape).
+class InboxProduct {
+  const InboxProduct({
+    required this.id,
+    required this.name,
+    required this.price,
+    this.variants = const <InboxProductVariant>[],
+  });
+
+  final String id;
+  final String name;
+  final num price;
+  final List<InboxProductVariant> variants;
+}
+
+class InboxProductVariant {
+  const InboxProductVariant({
+    required this.id,
+    required this.name,
+    required this.price,
+  });
+
+  final String id;
+  final String name;
+  final num price;
+}
+
+/// One create-order line (admin CreateOrderDialog CartLine).
+class InboxOrderLine {
+  const InboxOrderLine({
+    required this.productId,
+    required this.name,
+    required this.quantity,
+    required this.price,
+    this.variantId,
+  });
+
+  final String productId;
+  final String? variantId;
+  final String name;
+  final int quantity;
+  final num price;
+
+  InboxOrderLine copyWith({int? quantity}) => InboxOrderLine(
+    productId: productId,
+    variantId: variantId,
+    name: name,
+    quantity: quantity ?? this.quantity,
+    price: price,
+  );
 }

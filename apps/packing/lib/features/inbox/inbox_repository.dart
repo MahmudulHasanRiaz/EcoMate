@@ -216,6 +216,19 @@ class InboxRepository {
     ].where((reply) => reply.body.isNotEmpty).toList(growable: false);
   }
 
+  /// Product picker lookup (`GET /products`), admin price fallback
+  /// order: salePrice -> effectivePrice -> basePrice -> price.
+  Future<List<InboxProduct>> products({
+    String search = '',
+    int perPage = 20,
+  }) async {
+    final rows = await api.products(search: search, perPage: perPage);
+    return <InboxProduct>[
+      for (final row in rows)
+        if (row is Map) productFromJson(_stringMap(row)),
+    ].where((product) => product.id.isNotEmpty).toList(growable: false);
+  }
+
   /// All tenant tags as id+name (remove-by-id needs the id).
   Future<List<({String id, String name})>> tags() async {
     final rows = await api.tags();
@@ -312,6 +325,10 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
     voiceSeconds: _int(attachment['durationSeconds']) ?? 0,
     attachmentUrl: _string(attachment['url']),
     attachmentKind: attachmentKind,
+    attachmentName: _string(attachment['name']),
+    attachmentMimeType: _string(attachment['mimeType']),
+    attachmentSizeBytes: _int(attachment['sizeBytes']),
+    catalogProducts: _catalogProducts(json),
     clientMessageId: _string(json['clientMessageId']),
     deleted: deleted,
   );
@@ -430,4 +447,170 @@ int? _int(Object? value) {
   if (value is num) return value.toInt();
   if (value is String) return int.tryParse(value);
   return null;
+}
+
+List<InboxCatalogProduct> _catalogProducts(Map<String, dynamic> json) {
+  final catalog = _map(json['catalog']);
+  final products = catalog['products'];
+  if (products is! List) return const <InboxCatalogProduct>[];
+  return <InboxCatalogProduct>[
+    for (final row in products)
+      if (row is Map)
+        InboxCatalogProduct(
+          productId: _string(row['productId']) ?? '',
+          name: _string(row['name']) ?? 'Product',
+          price: _num(row['price']) ?? 0,
+          variantName: _string(row['variantName']),
+          imageUrl: _string(row['imageUrl']),
+        ),
+  ];
+}
+
+num? _num(Object? value) {
+  if (value is num) return value;
+  if (value is String) return num.tryParse(value);
+  return null;
+}
+
+/// `GET /products` row -> picker option (admin product-search.ts).
+InboxProduct productFromJson(Map<String, dynamic> json) {
+  num priceOf(Map<dynamic, dynamic> row) =>
+      _num(row['salePrice']) ??
+      _num(row['effectivePrice']) ??
+      _num(row['basePrice']) ??
+      _num(row['price']) ??
+      0;
+  final variantsRaw = json['variants'];
+  return InboxProduct(
+    id: _string(json['id']) ?? '',
+    name: _string(json['name']) ?? '',
+    price: priceOf(json),
+    variants: <InboxProductVariant>[
+      if (variantsRaw is List)
+        for (final row in variantsRaw)
+          if (row is Map && _string(row['id']) != null)
+            InboxProductVariant(
+              id: _string(row['id'])!,
+              name: _string(row['name']) ?? _string(row['sku']) ?? '',
+              price: _num(row['salePrice']) ?? _num(row['price']) ?? 0,
+            ),
+    ],
+  );
+}
+
+/// Staff-upload response -> attachment to send (admin
+/// uploadInboxMedia normalisation: document -> file, kind fallback
+/// from mime). Null when the response carries no URL.
+InboxAttachment? attachmentFromUpload(
+  Map<String, dynamic> json, {
+  required String fallbackMimeType,
+  required String fallbackName,
+  required int fallbackSize,
+  int? fallbackDurationSeconds,
+}) {
+  final url = _string(json['url']);
+  if (url == null) return null;
+  final mimeType = _string(json['mimeType']) ?? fallbackMimeType;
+  final rawKind = _string(json['kind']);
+  final kind = rawKind == 'document'
+      ? 'file'
+      : (rawKind ??
+            (mimeType.startsWith('video/')
+                ? 'video'
+                : mimeType.startsWith('audio/')
+                ? 'voice'
+                : mimeType == 'application/pdf'
+                ? 'file'
+                : 'image'));
+  return InboxAttachment(
+    kind: kind,
+    url: url,
+    mimeType: mimeType,
+    sizeBytes: _int(json['size']) ?? fallbackSize,
+    durationSeconds: _int(json['durationSeconds']) ?? fallbackDurationSeconds,
+    name: _string(json['filename']) ?? fallbackName,
+    mediaId: _string(json['mediaId']),
+  );
+}
+
+/// `POST /orders` body from a conversation (admin CreateOrderDialog
+/// exact shape: channel WEBSITE vs MESSAGING, sourceSlug per
+/// channel, COD, office note attribution). Nothing invented:
+/// empty name/phone/address fields are omitted, never faked.
+Map<String, dynamic> createOrderBody({
+  required InboxConversation conversation,
+  required List<InboxOrderLine> lines,
+  required String name,
+  required String phone,
+  String address = '',
+  num shippingCharge = 0,
+}) {
+  final channel = InboxWire.channelValue(conversation.channel);
+  final sourceSlug = switch (conversation.channel) {
+    InboxChannel.messenger => 'facebook',
+    InboxChannel.instagram => 'instagram',
+    InboxChannel.whatsapp => 'whatsapp',
+    InboxChannel.tiktok => 'tiktok',
+    InboxChannel.website => null,
+  };
+  final entityName = conversation.accountName;
+  return <String, dynamic>{
+    'items': <Map<String, dynamic>>[
+      for (final line in lines)
+        <String, dynamic>{
+          'productId': line.productId,
+          'variantId': ?line.variantId,
+          'quantity': line.quantity,
+          'price': line.price,
+        },
+    ],
+    'shippingCharge': shippingCharge,
+    'discount': 0,
+    'discountType': 'flat',
+    'channel': conversation.channel == InboxChannel.website
+        ? 'WEBSITE'
+        : 'MESSAGING',
+    if (entityName.isNotEmpty) 'channelEntity': entityName,
+    'sourceSlug': ?sourceSlug,
+    if (name.trim().isNotEmpty) 'guestName': name.trim(),
+    if (phone.trim().isNotEmpty) 'guestPhone': phone.trim(),
+    if (address.trim().isNotEmpty)
+      'shippingAddress': <String, dynamic>{'address': address.trim()},
+    'paymentOptionType': 'CASH_ON_DELIVERY',
+    'officeNotes':
+        'Created from Unified Inbox ($channel'
+        '${entityName.isNotEmpty ? ' · $entityName' : ''})',
+  };
+}
+
+/// Client-side mime guess for picked files (server allow-list +
+/// magic bytes are the real gate; this only labels the part).
+String mimeForFilename(String filename) {
+  final ext = filename.toLowerCase().split('.').last;
+  return switch (ext) {
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'webp' => 'image/webp',
+    'gif' => 'image/gif',
+    'avif' => 'image/avif',
+    'mp4' => 'video/mp4',
+    'webm' => 'video/webm',
+    'mov' => 'video/quicktime',
+    'm4a' => 'audio/x-m4a',
+    'mp3' => 'audio/mpeg',
+    'ogg' => 'audio/ogg',
+    'wav' => 'audio/wav',
+    'pdf' => 'application/pdf',
+    'doc' => 'application/msword',
+    'docx' =>
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls' => 'application/vnd.ms-excel',
+    'xlsx' =>
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'ppt' => 'application/vnd.ms-powerpoint',
+    'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'txt' => 'text/plain',
+    'csv' => 'text/csv',
+    _ => 'application/octet-stream',
+  };
 }

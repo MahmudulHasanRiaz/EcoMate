@@ -389,6 +389,27 @@ abstract class AppStrings {
   String get inboxInternalNote;
   String get inboxDeletedMessage;
   String get inboxAddTag;
+  String get inboxAttachFile;
+  String get inboxUploading;
+  String get inboxUploadFailed;
+  String get inboxRecording;
+  String get inboxSendVoice;
+  String get inboxMicDenied;
+  String get inboxSearchProducts;
+  String get inboxNoProducts;
+  String get inboxProductsFailed;
+  String get inboxCustomerName;
+  String get inboxPhone;
+  String get inboxAddress;
+  String get inboxShippingCharge;
+  String get inboxTotal;
+  String get inboxOrderCreated;
+  String get inboxOrderFailed;
+  String get inboxAddProduct;
+  String get inboxQuantity;
+  String get inboxFile;
+  String get inboxVideo;
+  String inboxOrderCreatedId(String id);
   String inboxWaitingMinutes(int minutes);
   String inboxWaitingHours(int hours);
 

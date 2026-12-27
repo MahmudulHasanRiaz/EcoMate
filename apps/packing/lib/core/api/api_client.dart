@@ -78,18 +78,8 @@ class ApiClient {
   static const Duration authTimeout = Duration(seconds: 15);
 
   /// Full request: status mapping + decoded body + headers.
-  Future<ApiResponse> requestRaw({
-    required String method,
-    required Uri uri,
-    Map<String, String>? headers,
-    Object? body,
-    String? origin,
-    Duration? timeout,
-  }) async {
-    final requestHeaders = <String, String>{...?headers};
-    if (body != null) {
-      requestHeaders.putIfAbsent('Content-Type', () => 'application/json');
-    }
+  Future<Map<String, String>> _authHeaders(Uri uri, String? origin) async {
+    final requestHeaders = <String, String>{};
     final cookie = await sessionCookieProvider?.call();
     if (cookie != null && cookie.value.isNotEmpty) {
       var allowed = true;
@@ -112,6 +102,24 @@ class ApiClient {
     }
     if (origin != null && origin.isNotEmpty) {
       requestHeaders['Origin'] = origin;
+    }
+    return requestHeaders;
+  }
+
+  Future<ApiResponse> requestRaw({
+    required String method,
+    required Uri uri,
+    Map<String, String>? headers,
+    Object? body,
+    String? origin,
+    Duration? timeout,
+  }) async {
+    final requestHeaders = <String, String>{
+      ...?headers,
+      ...await _authHeaders(uri, origin),
+    };
+    if (body != null) {
+      requestHeaders.putIfAbsent('Content-Type', () => 'application/json');
     }
 
     Logger.debug('ApiClient', '$method $uri');
@@ -157,6 +165,71 @@ class ApiClient {
       body: decoded,
       headers: response.headers,
       statusCode: response.statusCode,
+    );
+  }
+
+  /// Multipart form POST (inbox staff media upload): text [fields]
+  /// first, then the file part — the server reads fields that arrive
+  /// before the file (admin uploadInboxMedia does the same).
+  /// Same cookie/Origin/status mapping as [requestRaw].
+  Future<Map<String, dynamic>> requestMultipart({
+    required Uri uri,
+    required Map<String, String> fields,
+    required String fileField,
+    required List<int> fileBytes,
+    required String filename,
+    required String mimeType,
+    String? origin,
+    Duration? timeout,
+  }) async {
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(await _authHeaders(uri, origin));
+    request.fields.addAll(fields);
+    final slash = mimeType.indexOf('/');
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        fileField,
+        fileBytes,
+        filename: filename,
+        contentType: slash > 0
+            ? http.MediaType(
+                mimeType.substring(0, slash),
+                mimeType.substring(slash + 1),
+              )
+            : null,
+      ),
+    );
+    Logger.debug('ApiClient', 'POST(multipart) $uri');
+    late http.Response response;
+    try {
+      response = await () async {
+        final streamed = await _httpClient.send(request);
+        return http.Response.fromStream(streamed);
+      }().timeout(timeout ?? const Duration(seconds: 60));
+    } on http.ClientException {
+      throw OfflineException('You are offline.', uri.host, uri.path);
+    } on TimeoutException {
+      throw OfflineException(
+        'Request timed out. Check your connection and try again.',
+        uri.host,
+        uri.path,
+        true,
+      );
+    } catch (e) {
+      if (isNetworkIoError(e)) {
+        throw OfflineException('You are offline.', uri.host, uri.path);
+      }
+      rethrow;
+    }
+    final decoded = _decodeBody(response, uri);
+    _throwForStatus(response.statusCode, decoded, uri);
+    if (decoded == null) return <String, dynamic>{};
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw ServerException(
+      LocaleController.instance.strings.unexpectedResponse('$uri'),
+      response.statusCode,
+      uri.host,
+      uri.path,
     );
   }
 

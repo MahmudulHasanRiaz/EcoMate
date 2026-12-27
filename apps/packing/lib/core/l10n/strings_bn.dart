@@ -747,6 +747,49 @@ class BnStrings extends AppStrings {
   @override
   String get inboxAddTag => 'ট্যাগ যোগ করুন';
   @override
+  String get inboxAttachFile => 'ফাইল';
+  @override
+  String get inboxUploading => 'আপলোড হচ্ছে…';
+  @override
+  String get inboxUploadFailed => 'আপলোড হয়নি। আবার চেষ্টা করুন।';
+  @override
+  String get inboxRecording => 'রেকর্ড হচ্ছে';
+  @override
+  String get inboxSendVoice => 'ভয়েস পাঠান';
+  @override
+  String get inboxMicDenied => 'মাইক্রোফোনের অনুমতি পাওয়া যায়নি।';
+  @override
+  String get inboxSearchProducts => 'প্রোডাক্ট খুঁজুন…';
+  @override
+  String get inboxNoProducts => 'কোনো প্রোডাক্ট পাওয়া যায়নি।';
+  @override
+  String get inboxProductsFailed => 'প্রোডাক্ট লোড হয়নি। আবার চেষ্টা করুন।';
+  @override
+  String get inboxCustomerName => 'কাস্টমারের নাম';
+  @override
+  String get inboxPhone => 'ফোন';
+  @override
+  String get inboxAddress => 'ঠিকানা';
+  @override
+  String get inboxShippingCharge => 'ডেলিভারি চার্জ';
+  @override
+  String get inboxTotal => 'মোট';
+  @override
+  String get inboxOrderCreated => 'অর্ডার তৈরি হয়েছে।';
+  @override
+  String get inboxOrderFailed =>
+      'অর্ডার তৈরি হয়নি। তথ্য দেখে আবার চেষ্টা করুন।';
+  @override
+  String get inboxAddProduct => 'প্রোডাক্ট যোগ করুন';
+  @override
+  String get inboxQuantity => 'পরিমাণ';
+  @override
+  String get inboxFile => 'ফাইল';
+  @override
+  String get inboxVideo => 'ভিডিও';
+  @override
+  String inboxOrderCreatedId(String id) => 'অর্ডার $id তৈরি হয়েছে।';
+  @override
   String inboxWaitingMinutes(int minutes) =>
       '${numText(minutes)} মিনিট অপেক্ষায়';
   @override

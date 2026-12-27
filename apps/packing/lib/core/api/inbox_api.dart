@@ -43,7 +43,29 @@ abstract class InboxApi {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
+    List<String>? catalogProductIds,
   });
+
+  /// `POST /inbox/conversations/{id}/upload` (multipart `file`,
+  /// optional `durationSeconds` field first) — staff media upload,
+  /// same guardrails as visitor upload. Returns
+  /// `{kind,url,filename,size,mimeType,mediaId?,durationSeconds?}`.
+  Future<Map<String, dynamic>> uploadMedia({
+    required String conversationId,
+    required List<int> bytes,
+    required String filename,
+    required String mimeType,
+    int? durationSeconds,
+  });
+
+  /// `GET /products?search=&perPage=` — product picker lookup
+  /// (admin product-search.ts). Bare list or `{data|items|results}`.
+  Future<List<dynamic>> products({String search = '', int perPage = 20});
+
+  /// `POST /orders` — create order from chat (admin
+  /// CreateOrderDialog body). Returns `{id,displayId,...}`.
+  Future<Map<String, dynamic>> createOrder(Map<String, dynamic> body);
 
   /// `PATCH /inbox/conversations/{id}` — assignedToUserId (null
   /// unassigns), status OPEN/PENDING/RESOLVED, markRead.
@@ -146,7 +168,13 @@ class HttpInboxApi implements InboxApi {
     final body = response.body;
     if (body is List) return body;
     if (body is Map<String, dynamic>) {
-      for (final key in const ['data', 'items', 'tags', 'savedReplies']) {
+      for (final key in const [
+        'data',
+        'items',
+        'results',
+        'tags',
+        'savedReplies',
+      ]) {
         final value = body[key];
         if (value is List) return value;
       }
@@ -188,6 +216,8 @@ class HttpInboxApi implements InboxApi {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
+    List<String>? catalogProductIds,
   }) => _call(
     'POST',
     '/inbox/conversations/${_id(conversationId)}/messages',
@@ -196,8 +226,49 @@ class HttpInboxApi implements InboxApi {
       'direction': internalNote ? 'INTERNAL_NOTE' : 'OUTBOUND',
       'clientMessageId': clientMessageId,
       'replyToMessageId': ?replyToMessageId,
+      'attachment': ?attachment,
+      if (catalogProductIds != null && catalogProductIds.isNotEmpty)
+        'catalogProductIds': catalogProductIds,
     },
   );
+
+  @override
+  Future<Map<String, dynamic>> uploadMedia({
+    required String conversationId,
+    required List<int> bytes,
+    required String filename,
+    required String mimeType,
+    int? durationSeconds,
+  }) async {
+    final (uri, origin) = await _endpoint(
+      '/inbox/conversations/${_id(conversationId)}/upload',
+    );
+    return apiClient.requestMultipart(
+      uri: uri,
+      fields: <String, String>{
+        if (durationSeconds != null) 'durationSeconds': '$durationSeconds',
+      },
+      fileField: 'file',
+      fileBytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+      origin: origin,
+    );
+  }
+
+  @override
+  Future<List<dynamic>> products({String search = '', int perPage = 20}) =>
+      _callList(
+        '/products',
+        query: <String, String>{
+          'perPage': '$perPage',
+          if (search.trim().isNotEmpty) 'search': search.trim(),
+        },
+      );
+
+  @override
+  Future<Map<String, dynamic>> createOrder(Map<String, dynamic> body) =>
+      _call('POST', '/orders', body: body);
 
   @override
   Future<Map<String, dynamic>> updateConversation(

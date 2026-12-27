@@ -46,6 +46,8 @@ class _FakeInboxApi implements InboxApi {
     required bool internalNote,
     required String clientMessageId,
     String? replyToMessageId,
+    Map<String, dynamic>? attachment,
+    List<String>? catalogProductIds,
   }) async {
     lastSendClientId = clientMessageId;
     if (failSend) throw Exception('offline');
@@ -84,6 +86,7 @@ InboxMessage _msg(
 );
 
 void main() {
+  phase3Tests();
   group('query mapping (real Rust params)', () {
     test('folder/channel/search/cursor map to queue/channel/search', () {
       final query = InboxWire.listQuery(
@@ -295,6 +298,156 @@ void main() {
       final event = normalizeInboxEvent('inbox.updated', 'garbage');
       expect(event.conversationId, isNull);
       expect(event.message, isNull);
+    });
+  });
+}
+
+void phase3Tests() {
+  group('Phase 3 work tools mapping', () {
+    test('product price fallback + variants', () {
+      final product = productFromJson(<String, dynamic>{
+        'id': 'p1',
+        'name': 'Panjabi',
+        'basePrice': '1200',
+        'salePrice': 999,
+        'variants': <dynamic>[
+          <String, dynamic>{'id': 'v1', 'name': 'M', 'price': 999},
+          <String, dynamic>{'id': 'v2', 'sku': 'PNJ-L', 'salePrice': 1099},
+        ],
+      });
+      expect(product.price, 999);
+      expect(product.variants.length, 2);
+      expect(product.variants[1].name, 'PNJ-L');
+      expect(product.variants[1].price, 1099);
+    });
+
+    test('upload response normalises document->file, mime fallback kind', () {
+      final doc = attachmentFromUpload(
+        <String, dynamic>{
+          'kind': 'document',
+          'url': 'https://x/f.pdf',
+          'filename': 'f.pdf',
+          'size': 10,
+          'mimeType': 'application/pdf',
+        },
+        fallbackMimeType: 'application/pdf',
+        fallbackName: 'f.pdf',
+        fallbackSize: 10,
+      );
+      expect(doc?.kind, 'file');
+      final voice = attachmentFromUpload(
+        <String, dynamic>{'url': 'https://x/v.m4a'},
+        fallbackMimeType: 'audio/x-m4a',
+        fallbackName: 'voice.m4a',
+        fallbackSize: 5,
+        fallbackDurationSeconds: 7,
+      );
+      expect(voice?.kind, 'voice');
+      expect(voice?.durationSeconds, 7);
+      expect(
+        attachmentFromUpload(
+          const <String, dynamic>{},
+          fallbackMimeType: 'image/png',
+          fallbackName: 'a.png',
+          fallbackSize: 1,
+        ),
+        isNull,
+      );
+    });
+
+    test('create order body: messenger attribution, omits empty fields', () {
+      const conversation = InboxConversation(
+        id: 'c1',
+        customerName: 'Real Customer',
+        channel: InboxChannel.messenger,
+        preview: '',
+        waitingMinutes: 0,
+        unread: 0,
+        accountName: 'ZAMMAM',
+        phone: '01712345678',
+      );
+      final body = createOrderBody(
+        conversation: conversation,
+        lines: const <InboxOrderLine>[
+          InboxOrderLine(
+            productId: 'p1',
+            variantId: 'v1',
+            name: 'Panjabi (M)',
+            quantity: 2,
+            price: 999,
+          ),
+        ],
+        name: 'Real Customer',
+        phone: '01712345678',
+        shippingCharge: 60,
+      );
+      expect(body['channel'], 'MESSAGING');
+      expect(body['sourceSlug'], 'facebook');
+      expect(body['channelEntity'], 'ZAMMAM');
+      expect(body['paymentOptionType'], 'CASH_ON_DELIVERY');
+      expect(body.containsKey('shippingAddress'), isFalse);
+      expect((body['items'] as List).single['variantId'], 'v1');
+    });
+
+    test('create order body: website channel has no sourceSlug', () {
+      const conversation = InboxConversation(
+        id: 'c2',
+        customerName: 'Visitor',
+        channel: InboxChannel.website,
+        preview: '',
+        waitingMinutes: 0,
+        unread: 0,
+      );
+      final body = createOrderBody(
+        conversation: conversation,
+        lines: const <InboxOrderLine>[
+          InboxOrderLine(productId: 'p1', name: 'X', quantity: 1, price: 10),
+        ],
+        name: '',
+        phone: '',
+        address: 'Dhaka',
+      );
+      expect(body['channel'], 'WEBSITE');
+      expect(body.containsKey('sourceSlug'), isFalse);
+      expect(body.containsKey('guestName'), isFalse);
+      expect(body['shippingAddress'], <String, dynamic>{'address': 'Dhaka'});
+    });
+
+    test('message catalog + attachment fields map', () {
+      final message = messageFromJson(<String, dynamic>{
+        'id': 'm1',
+        'conversationId': 'c1',
+        'direction': 'OUTBOUND',
+        'body': '',
+        'status': 'SENT',
+        'attachment': <String, dynamic>{
+          'kind': 'file',
+          'url': 'https://x/f.pdf',
+          'name': 'invoice.pdf',
+          'mimeType': 'application/pdf',
+          'sizeBytes': 123,
+        },
+        'catalog': <String, dynamic>{
+          'products': <dynamic>[
+            <String, dynamic>{
+              'productId': 'p1',
+              'name': 'Panjabi',
+              'price': 999,
+              'variantName': 'M',
+            },
+          ],
+        },
+      });
+      expect(message.isFile, isTrue);
+      expect(message.attachmentName, 'invoice.pdf');
+      expect(message.catalogProducts.single.name, 'Panjabi');
+      expect(message.catalogProducts.single.price, 999);
+    });
+
+    test('mime guess for picked files', () {
+      expect(mimeForFilename('a.JPG'), 'image/jpeg');
+      expect(mimeForFilename('voice.m4a'), 'audio/x-m4a');
+      expect(mimeForFilename('x.unknown'), 'application/octet-stream');
     });
   });
 }

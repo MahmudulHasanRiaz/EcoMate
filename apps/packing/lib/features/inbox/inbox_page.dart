@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 import '../../core/api/api_exceptions.dart';
 import '../../core/api/inbox_api.dart';
@@ -108,6 +113,18 @@ class _InboxPageState extends State<InboxPage> {
   InboxMessage? _replyTo;
   int _sendSeq = 0;
 
+  // Phase 3 work tools state.
+  final Map<String, InboxAttachment> _pendingAttachments =
+      <String, InboxAttachment>{};
+  bool _uploading = false;
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
+  bool _recording = false;
+  DateTime? _recordStartedAt;
+  Timer? _recordTicker;
+  int _recordSeconds = 0;
+  String? _playingMessageId;
+
   @override
   void initState() {
     super.initState();
@@ -190,6 +207,9 @@ class _InboxPageState extends State<InboxPage> {
     for (final timer in _typingExpiry.values) {
       timer.cancel();
     }
+    _recordTicker?.cancel();
+    unawaited(_recorder.dispose());
+    unawaited(_player.dispose());
     _composer.dispose();
     _threadScroll.dispose();
     _listScroll.dispose();
@@ -658,12 +678,14 @@ class _InboxPageState extends State<InboxPage> {
     }
 
     try {
+      final attachment = _pendingAttachments[optimistic.clientMessageId];
       final viaSocket = await _realtime?.sendMessage(
         conversationId: conversationId,
         body: optimistic.body,
         internalNote: optimistic.isNote,
         clientMessageId: optimistic.clientMessageId!,
         replyToMessageId: optimistic.replyToMessageId,
+        attachment: attachment?.toJson(),
       );
       if (viaSocket != null) {
         settle(viaSocket);
@@ -675,6 +697,7 @@ class _InboxPageState extends State<InboxPage> {
         internalNote: optimistic.isNote,
         clientMessageId: optimistic.clientMessageId!,
         replyToMessageId: optimistic.replyToMessageId,
+        attachment: attachment?.toJson(),
       );
       settle(messageFromJson(json));
     } catch (_) {
@@ -1630,22 +1653,25 @@ class _InboxPageState extends State<InboxPage> {
                     ),
                   )
                 else if (m.isImage && m.attachmentUrl != null)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.network(
-                      m.attachmentUrl!,
-                      width: 220,
-                      height: 150,
-                      fit: BoxFit.cover,
-                      // Decode at display size, never full resolution.
-                      cacheWidth: 440,
-                      errorBuilder: (context, error, stackTrace) => Container(
+                  GestureDetector(
+                    onTap: () => _openMediaViewer(m),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.network(
+                        m.attachmentUrl!,
                         width: 220,
                         height: 150,
-                        color: textColor.withValues(alpha: 0.12),
-                        child: Icon(
-                          Icons.broken_image_outlined,
-                          color: textColor,
+                        fit: BoxFit.cover,
+                        // Decode at display size, never full resolution.
+                        cacheWidth: 440,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          width: 220,
+                          height: 150,
+                          color: textColor.withValues(alpha: 0.12),
+                          child: Icon(
+                            Icons.broken_image_outlined,
+                            color: textColor,
+                          ),
                         ),
                       ),
                     ),
@@ -1675,16 +1701,105 @@ class _InboxPageState extends State<InboxPage> {
                     ),
                   )
                 else if (m.isVoice)
+                  GestureDetector(
+                    onTap: m.attachmentUrl == null
+                        ? null
+                        : () => unawaited(_toggleVoice(m)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          _playingMessageId == m.id
+                              ? Icons.pause
+                              : Icons.play_arrow,
+                          color: textColor,
+                        ),
+                        const SizedBox(width: 6),
+                        _waveform(textColor),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${strings.numText(m.voiceSeconds)}s',
+                          style: TextStyle(color: textColor),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (m.catalogProducts.isNotEmpty)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (final product in m.catalogProducts)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (product.imageUrl != null)
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.network(
+                                    product.imageUrl!,
+                                    width: 44,
+                                    height: 44,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 88,
+                                    errorBuilder: (c, e, t) => const SizedBox(
+                                      width: 44,
+                                      height: 44,
+                                      child: Icon(Icons.shopping_bag_outlined),
+                                    ),
+                                  ),
+                                )
+                              else
+                                const Icon(Icons.shopping_bag_outlined),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Text(
+                                      product.variantName == null
+                                          ? product.name
+                                          : '${product.name} (${product.variantName})',
+                                      style: TextStyle(color: textColor),
+                                    ),
+                                    Text(
+                                      '৳${strings.numText(product.price.toInt())}',
+                                      style: TextStyle(
+                                        color: textColor.withValues(alpha: 0.8),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (m.body.isNotEmpty)
+                        Text(m.body, style: TextStyle(color: textColor)),
+                    ],
+                  )
+                else if (m.isFile || m.isVideo)
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Icon(Icons.play_arrow, color: textColor),
-                      const SizedBox(width: 6),
-                      _waveform(textColor),
+                      Icon(
+                        m.isVideo
+                            ? Icons.videocam_outlined
+                            : Icons.description_outlined,
+                        color: textColor,
+                      ),
                       const SizedBox(width: 8),
-                      Text(
-                        '${strings.numText(m.voiceSeconds)}s',
-                        style: TextStyle(color: textColor),
+                      Flexible(
+                        child: Text(
+                          m.attachmentName ??
+                              (m.isVideo
+                                  ? strings.inboxVideo
+                                  : strings.inboxFile),
+                          style: TextStyle(color: textColor),
+                        ),
                       ),
                     ],
                   )
@@ -1881,20 +1996,54 @@ class _InboxPageState extends State<InboxPage> {
                 ],
               ),
             ),
+          if (_recording)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.fiber_manual_record,
+                    color: theme.colorScheme.error,
+                    size: 14,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${strings.inboxRecording} '
+                    '${strings.numText(_recordSeconds)}s',
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => unawaited(_cancelRecording()),
+                    child: Text(strings.cancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => unawaited(_stopAndSendVoice(c)),
+                    child: Text(strings.inboxSendVoice),
+                  ),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
-                // Attach (upload/catalog/order) has no Phase 2
-                // wiring yet — hidden in real mode, never a fake
-                // button. Saved replies stay on '/'.
-                if (!_real)
-                  IconButton(
-                    tooltip: strings.inboxAttach,
-                    icon: const Icon(Icons.add_circle_outline),
-                    onPressed: () => _attachSheet(c, strings),
-                  ),
+                // Attach: image/file upload + create order are real
+                // (Phase 3). Catalog send stays hidden in real mode:
+                // Rust accepts catalogProductIds but does not store
+                // the snapshot yet (handlers_send.rs), so sending
+                // would drop the products — never a fake button.
+                IconButton(
+                  tooltip: strings.inboxAttach,
+                  icon: _uploading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_circle_outline),
+                  onPressed: _uploading ? null : () => _attachSheet(c, strings),
+                ),
                 Expanded(
                   child: TextField(
                     controller: _composer,
@@ -1918,10 +2067,8 @@ class _InboxPageState extends State<InboxPage> {
                           key: const ValueKey<String>('mic'),
                           tooltip: strings.inboxVoiceMessage,
                           icon: const Icon(Icons.mic_none_outlined),
-                          // Voice recording is not wired yet; in real
-                          // mode the button is disabled, not fake.
                           onPressed: _real
-                              ? null
+                              ? () => unawaited(_startRecording(c))
                               : () => _snack(strings.inboxVoiceMessage),
                         )
                       : IconButton.filled(
@@ -1951,28 +2098,300 @@ class _InboxPageState extends State<InboxPage> {
               title: Text(strings.inboxAttachImage),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                _snack(strings.inboxAttachImage);
+                if (_real) {
+                  unawaited(_pickAndSend(c, imagesOnly: true));
+                } else {
+                  _snack(strings.inboxAttachImage);
+                }
               },
             ),
             ListTile(
-              leading: const Icon(Icons.shopping_bag_outlined),
-              title: Text(strings.inboxAttachCatalog),
+              leading: const Icon(Icons.attach_file_outlined),
+              title: Text(strings.inboxAttachFile),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                _snack(strings.inboxAttachCatalog);
+                if (_real) {
+                  unawaited(_pickAndSend(c, imagesOnly: false));
+                } else {
+                  _snack(strings.inboxAttachFile);
+                }
               },
             ),
+            // Catalog send hidden in real mode (Rust snapshot gap,
+            // see composer comment); seed preview keeps the tile.
+            if (!_real)
+              ListTile(
+                leading: const Icon(Icons.shopping_bag_outlined),
+                title: Text(strings.inboxAttachCatalog),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _snack(strings.inboxAttachCatalog);
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.receipt_long_outlined),
               title: Text(strings.inboxCreateOrder),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                _snack(strings.inboxCreateOrder);
+                if (_real) {
+                  unawaited(_createOrderFlow(c));
+                } else {
+                  _snack(strings.inboxCreateOrder);
+                }
               },
             ),
           ],
         ),
       ),
+    );
+  }
+
+  // ---- Phase 3 work tools ------------------------------------------------
+
+  Future<void> _pickAndSend(
+    InboxConversation c, {
+    required bool imagesOnly,
+  }) async {
+    final picked = await openFile(
+      acceptedTypeGroups: <XTypeGroup>[
+        XTypeGroup(
+          label: imagesOnly ? 'images' : 'files',
+          extensions: imagesOnly
+              ? const <String>['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif']
+              : const <String>[
+                  'jpg',
+                  'jpeg',
+                  'png',
+                  'webp',
+                  'gif',
+                  'avif',
+                  'mp4',
+                  'webm',
+                  'mov',
+                  'pdf',
+                  'doc',
+                  'docx',
+                  'xls',
+                  'xlsx',
+                  'ppt',
+                  'pptx',
+                  'txt',
+                  'csv',
+                ],
+        ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    await _uploadAndSend(
+      c,
+      bytes: bytes,
+      filename: picked.name,
+      mimeType: picked.mimeType ?? mimeForFilename(picked.name),
+    );
+  }
+
+  /// Upload through the staff endpoint, then send the returned
+  /// attachment as an optimistic bubble (same idempotency path as
+  /// text). Upload failure = snack, nothing faked.
+  Future<void> _uploadAndSend(
+    InboxConversation c, {
+    required List<int> bytes,
+    required String filename,
+    required String mimeType,
+    int? durationSeconds,
+  }) async {
+    final strings = context.strings;
+    setState(() => _uploading = true);
+    _snack(strings.inboxUploading);
+    try {
+      final json = await _api.uploadMedia(
+        conversationId: c.id,
+        bytes: bytes,
+        filename: filename,
+        mimeType: mimeType,
+        durationSeconds: durationSeconds,
+      );
+      final attachment = attachmentFromUpload(
+        json,
+        fallbackMimeType: mimeType,
+        fallbackName: filename,
+        fallbackSize: bytes.length,
+        fallbackDurationSeconds: durationSeconds,
+      );
+      if (attachment == null) throw const FormatException('no url');
+      if (!mounted) return;
+      final clientMessageId =
+          'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
+      _pendingAttachments[clientMessageId] = attachment;
+      final optimistic = InboxMessage(
+        id: 'optimistic:$clientMessageId',
+        conversationId: c.id,
+        body: '',
+        fromCustomer: false,
+        timeLabel: formatMessageTime(DateTime.now()),
+        createdAt: DateTime.now().toUtc(),
+        status: InboxMessageStatus.sending,
+        clientMessageId: clientMessageId,
+        isImage: attachment.kind == 'image',
+        isVoice: attachment.kind == 'voice',
+        voiceSeconds: attachment.durationSeconds ?? 0,
+        attachmentUrl: attachment.url,
+        attachmentKind: attachment.kind,
+        attachmentName: attachment.name,
+        attachmentMimeType: attachment.mimeType,
+        attachmentSizeBytes: attachment.sizeBytes,
+      );
+      setState(() {
+        _messages[c.id] = <InboxMessage>[...?_messages[c.id], optimistic];
+      });
+      await _deliver(optimistic);
+    } catch (_) {
+      if (mounted) _snack(strings.inboxUploadFailed);
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _startRecording(InboxConversation c) async {
+    final strings = context.strings;
+    try {
+      if (!await _recorder.hasPermission()) {
+        if (mounted) _snack(strings.inboxMicDenied);
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final path =
+          '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder.start(
+        const RecordConfig(encoder: AudioEncoder.aacLc),
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recordSeconds = 0;
+        _recordStartedAt = DateTime.now();
+      });
+      _recordTicker?.cancel();
+      _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _recordSeconds++);
+        // Server voice cap is 120s (chat_upload.rs); stop at cap.
+        if (_recordSeconds >= 120) unawaited(_stopAndSendVoice(c));
+      });
+    } catch (_) {
+      if (mounted) _snack(strings.inboxMicDenied);
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    _recordTicker?.cancel();
+    try {
+      final path = await _recorder.stop();
+      if (path != null) {
+        unawaited(File(path).delete().catchError((_) => File(path)));
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _recording = false);
+  }
+
+  Future<void> _stopAndSendVoice(InboxConversation c) async {
+    _recordTicker?.cancel();
+    final seconds = _recordStartedAt == null
+        ? _recordSeconds
+        : DateTime.now().difference(_recordStartedAt!).inSeconds;
+    String? path;
+    try {
+      path = await _recorder.stop();
+    } catch (_) {}
+    if (mounted) setState(() => _recording = false);
+    if (path == null || seconds < 1) return;
+    final bytes = await File(path).readAsBytes();
+    unawaited(File(path).delete().catchError((_) => File(path!)));
+    if (!mounted) return;
+    await _uploadAndSend(
+      c,
+      bytes: bytes,
+      filename: 'voice.m4a',
+      mimeType: 'audio/x-m4a',
+      durationSeconds: seconds,
+    );
+  }
+
+  Future<void> _toggleVoice(InboxMessage m) async {
+    if (_playingMessageId == m.id) {
+      await _player.pause();
+      if (mounted) setState(() => _playingMessageId = null);
+      return;
+    }
+    await _player.stop();
+    if (!mounted) return;
+    setState(() => _playingMessageId = m.id);
+    _player.onPlayerComplete.first.then((_) {
+      if (mounted && _playingMessageId == m.id) {
+        setState(() => _playingMessageId = null);
+      }
+    }).ignore();
+    await _player.play(UrlSource(m.attachmentUrl!));
+  }
+
+  /// Full-screen pinch-zoom media viewer; image decodes lazily at
+  /// display size first (cacheWidth), never a blocking load.
+  void _openMediaViewer(InboxMessage m) {
+    final url = m.attachmentUrl;
+    if (url == null) return;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: <Widget>[
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 5,
+                child: Image.network(
+                  url,
+                  fit: BoxFit.contain,
+                  loadingBuilder: (context, child, progress) => progress == null
+                      ? child
+                      : const CircularProgressIndicator(color: Colors.white),
+                  errorBuilder: (context, error, stackTrace) => const Icon(
+                    Icons.broken_image_outlined,
+                    color: Colors.white,
+                    size: 48,
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () => Navigator.of(dialogContext).pop(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _createOrderFlow(InboxConversation c) async {
+    final strings = context.strings;
+    final created = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) =>
+          _CreateOrderDialog(conversation: c, repository: _repo!, api: _api),
+    );
+    if (!mounted || created == null) return;
+    _snack(
+      created.isEmpty
+          ? strings.inboxOrderCreated
+          : strings.inboxOrderCreatedId(created),
     );
   }
 
@@ -2111,14 +2530,14 @@ class _InboxPageState extends State<InboxPage> {
               unawaited(_deliver(note));
             },
           ),
-          if (!_real) ...<Widget>[
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              icon: const Icon(Icons.receipt_long_outlined),
-              label: Text(strings.inboxCreateOrder),
-              onPressed: () => _snack(strings.inboxCreateOrder),
-            ),
-          ],
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            icon: const Icon(Icons.receipt_long_outlined),
+            label: Text(strings.inboxCreateOrder),
+            onPressed: _real
+                ? () => unawaited(_createOrderFlow(fresh))
+                : () => _snack(strings.inboxCreateOrder),
+          ),
         ],
       ),
     );
@@ -2262,6 +2681,344 @@ class _InboxPageState extends State<InboxPage> {
     InboxChannel.tiktok => 'TikTok',
     InboxChannel.website => 'Website',
   };
+}
+
+/// Create order from chat (Phase 3): real `GET /products` picker +
+/// `POST /orders`, admin CreateOrderDialog parity — variant pick
+/// when several, never silently the first; name/phone prefilled
+/// from the conversation, nothing invented.
+class _CreateOrderDialog extends StatefulWidget {
+  const _CreateOrderDialog({
+    required this.conversation,
+    required this.repository,
+    required this.api,
+  });
+
+  final InboxConversation conversation;
+  final InboxRepository repository;
+  final InboxApi api;
+
+  @override
+  State<_CreateOrderDialog> createState() => _CreateOrderDialogState();
+}
+
+class _CreateOrderDialogState extends State<_CreateOrderDialog> {
+  late final TextEditingController _name = TextEditingController(
+    text: widget.conversation.customerName,
+  );
+  late final TextEditingController _phone = TextEditingController(
+    text: widget.conversation.phone,
+  );
+  final TextEditingController _address = TextEditingController();
+  final TextEditingController _shipping = TextEditingController(text: '0');
+  final TextEditingController _search = TextEditingController();
+  List<InboxProduct> _results = const <InboxProduct>[];
+  List<InboxOrderLine> _lines = const <InboxOrderLine>[];
+  bool _loading = true;
+  bool _failed = false;
+  bool _submitting = false;
+  Timer? _debounce;
+  int _requestSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load(''));
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _name.dispose();
+    _phone.dispose();
+    _address.dispose();
+    _shipping.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load(String term) async {
+    final seq = ++_requestSeq;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final results = await widget.repository.products(
+        search: term,
+        perPage: 20,
+      );
+      if (!mounted || seq != _requestSeq) return;
+      setState(() {
+        _results = results;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _requestSeq) return;
+      setState(() {
+        _results = const <InboxProduct>[];
+        _loading = false;
+        _failed = true;
+      });
+    }
+  }
+
+  num get _total =>
+      _lines.fold<num>(0, (sum, l) => sum + l.price * l.quantity) +
+      (num.tryParse(_shipping.text.trim()) ?? 0);
+
+  bool get _canSubmit =>
+      !_submitting &&
+      _lines.isNotEmpty &&
+      _name.text.trim().isNotEmpty &&
+      _phone.text.trim().isNotEmpty;
+
+  void _addLine(InboxProduct product, [InboxProductVariant? variant]) {
+    final chosen =
+        variant ??
+        (product.variants.length == 1 ? product.variants.first : null);
+    final price = chosen?.price ?? product.price;
+    final index = _lines.indexWhere(
+      (l) => l.productId == product.id && l.variantId == chosen?.id,
+    );
+    setState(() {
+      if (index >= 0) {
+        _lines = <InboxOrderLine>[
+          for (var i = 0; i < _lines.length; i++)
+            i == index
+                ? _lines[i].copyWith(quantity: _lines[i].quantity + 1)
+                : _lines[i],
+        ];
+      } else {
+        _lines = <InboxOrderLine>[
+          ..._lines,
+          InboxOrderLine(
+            productId: product.id,
+            variantId: chosen?.id,
+            name: chosen != null && chosen.name.isNotEmpty
+                ? '${product.name} (${chosen.name})'
+                : product.name,
+            quantity: 1,
+            price: price,
+          ),
+        ];
+      }
+    });
+  }
+
+  Future<void> _pickProduct(InboxProduct product) async {
+    if (product.variants.length <= 1) {
+      _addLine(product);
+      return;
+    }
+    final picked = await showModalBottomSheet<InboxProductVariant>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final variant in product.variants)
+              ListTile(
+                title: Text(variant.name),
+                trailing: Text('৳${variant.price.toInt()}'),
+                onTap: () => Navigator.of(sheetContext).pop(variant),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) _addLine(product, picked);
+  }
+
+  Future<void> _submit() async {
+    final strings = context.strings;
+    setState(() => _submitting = true);
+    try {
+      final order = await widget.api.createOrder(
+        createOrderBody(
+          conversation: widget.conversation,
+          lines: _lines,
+          name: _name.text,
+          phone: _phone.text,
+          address: _address.text,
+          shippingCharge: num.tryParse(_shipping.text.trim()) ?? 0,
+        ),
+      );
+      if (!mounted) return;
+      final displayId = order['displayId'];
+      Navigator.of(context).pop(displayId is String ? displayId : '');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(strings.inboxOrderFailed)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.strings;
+    return AlertDialog(
+      title: Text(strings.inboxCreateOrder),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              TextField(
+                controller: _name,
+                decoration: InputDecoration(
+                  labelText: strings.inboxCustomerName,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              TextField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(labelText: strings.inboxPhone),
+                onChanged: (_) => setState(() {}),
+              ),
+              TextField(
+                controller: _address,
+                decoration: InputDecoration(labelText: strings.inboxAddress),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _search,
+                decoration: InputDecoration(
+                  hintText: strings.inboxSearchProducts,
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onChanged: (value) {
+                  _debounce?.cancel();
+                  _debounce = Timer(
+                    const Duration(milliseconds: 300),
+                    () => unawaited(_load(value)),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_failed)
+                Text(strings.inboxProductsFailed)
+              else if (_results.isEmpty)
+                Text(strings.inboxNoProducts)
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _results.length,
+                    itemBuilder: (context, index) {
+                      final product = _results[index];
+                      return ListTile(
+                        dense: true,
+                        title: Text(
+                          product.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: Text('৳${product.price.toInt()}'),
+                        onTap: () => unawaited(_pickProduct(product)),
+                      );
+                    },
+                  ),
+                ),
+              if (_lines.isNotEmpty) ...<Widget>[
+                const Divider(),
+                for (var i = 0; i < _lines.length; i++)
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          _lines[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: () => setState(() {
+                          final line = _lines[i];
+                          _lines = line.quantity <= 1
+                              ? <InboxOrderLine>[
+                                  for (var j = 0; j < _lines.length; j++)
+                                    if (j != i) _lines[j],
+                                ]
+                              : <InboxOrderLine>[
+                                  for (var j = 0; j < _lines.length; j++)
+                                    j == i
+                                        ? line.copyWith(
+                                            quantity: line.quantity - 1,
+                                          )
+                                        : _lines[j],
+                                ];
+                        }),
+                      ),
+                      Text(strings.numText(_lines[i].quantity)),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: () => setState(() {
+                          _lines = <InboxOrderLine>[
+                            for (var j = 0; j < _lines.length; j++)
+                              j == i
+                                  ? _lines[j].copyWith(
+                                      quantity: _lines[j].quantity + 1,
+                                    )
+                                  : _lines[j],
+                          ];
+                        }),
+                      ),
+                      Text(
+                        '৳${(_lines[i].price * _lines[i].quantity).toInt()}',
+                      ),
+                    ],
+                  ),
+              ],
+              const SizedBox(height: 8),
+              TextField(
+                controller: _shipping,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: strings.inboxShippingCharge,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '${strings.inboxTotal}: ৳${_total.toInt()}',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+          child: Text(strings.cancel),
+        ),
+        FilledButton(
+          onPressed: _canSubmit ? () => unawaited(_submit()) : null,
+          child: Text(strings.inboxCreateOrder),
+        ),
+      ],
+    );
+  }
 }
 
 /// Skeleton rows while the first page loads — page never blocks.
