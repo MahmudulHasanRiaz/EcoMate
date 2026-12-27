@@ -1408,6 +1408,10 @@ export function BillingPage() {
                       <th>Status</th>
                       <th>Total</th>
                       <th>Paid</th>
+                      {invoices.data.some((i) => (i.creditAmount ?? 0) > 0) ? (
+                        <th>Credit</th>
+                      ) : null}
+                      <th>Balance</th>
                       <th>Due</th>
                       <th aria-label="Actions" />
                     </tr>
@@ -1436,10 +1440,22 @@ export function BillingPage() {
                             : '—'}
                         </td>
                         <td>
-                          <StatusBadge status={invoice.status} />
+                          {invoiceSettledLabel(invoice) ? (
+                            <span className="badge">{invoiceSettledLabel(invoice)}</span>
+                          ) : (
+                            <StatusBadge status={invoice.status} />
+                          )}
                         </td>
                         <td>{formatMoney(invoice.total, invoice.currency)}</td>
-                        <td>{formatMoney(invoice.paidAmount ?? 0, invoice.currency)}</td>
+                        <td>{formatMoney(Math.max(0, invoice.paidAmount ?? 0), invoice.currency)}</td>
+                        {invoices.data.some((i) => (i.creditAmount ?? 0) > 0) ? (
+                          <td>
+                            {(invoice.creditAmount ?? 0) > 0
+                              ? formatMoney(invoice.creditAmount, invoice.currency)
+                              : '—'}
+                          </td>
+                        ) : null}
+                        <td>{formatMoney(invoiceBalance(invoice), invoice.currency)}</td>
                         <td>{formatDate(invoice.dueAt)}</td>
                         <td>
                           <button

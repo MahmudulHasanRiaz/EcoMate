@@ -90,13 +90,24 @@ export function normalizeLandingHealth(
     sections.reduce((acc, section) => acc + section[key], 0);
   return {
     sections,
-    totals: {
-      total: asNumber(totals.total, sum('total')),
-      published: asNumber(totals.published, sum('published')),
-      draft: asNumber(totals.draft, sum('draft')),
-      missingEn: asNumber(totals.missingEn, sum('missingEn')),
-      missingBn: asNumber(totals.missingBn, sum('missingBn')),
-    },
+    // Totals are the sum of the section rows the editor shows; a
+    // server totals block of 0 above a populated editor (cycle-16)
+    // must not win. Server totals only fill in with no sections.
+    totals: sections.length > 0
+      ? {
+          total: sum('total'),
+          published: sum('published'),
+          draft: sum('draft'),
+          missingEn: sum('missingEn'),
+          missingBn: sum('missingBn'),
+        }
+      : {
+          total: asNumber(totals.total),
+          published: asNumber(totals.published),
+          draft: asNumber(totals.draft),
+          missingEn: asNumber(totals.missingEn),
+          missingBn: asNumber(totals.missingBn),
+        },
   };
 }
 

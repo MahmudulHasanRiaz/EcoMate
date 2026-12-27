@@ -578,7 +578,10 @@ pub async fn list_invoices(
            'lines', (SELECT count(*) FROM \"InvoiceLine\" l WHERE l.\"invoiceId\" = i.id), \
            'proofs', (SELECT count(*) FROM \"PaymentProof\" p WHERE p.\"invoiceId\" = i.id)), \
          '_payments', coalesce((SELECT jsonb_agg(jsonb_build_object('amount', amount::text) \
-           ORDER BY \"receivedAt\" ASC, id ASC) FROM \"Payment\" WHERE \"invoiceId\" = i.id), '[]'::jsonb))) \
+           ORDER BY \"receivedAt\" ASC, id ASC) FROM \"Payment\" WHERE \"invoiceId\" = i.id), '[]'::jsonb), \
+         '_credits', coalesce((SELECT jsonb_agg(jsonb_build_object('amount', amount::text) \
+           ORDER BY \"createdAt\" ASC, id ASC) FROM \"CreditNote\" \
+           WHERE \"appliedInvoiceId\" = i.id), '[]'::jsonb))) \
          FROM \"Invoice\" i LEFT JOIN \"Tenant\" t ON t.id = i.\"tenantId\" \
          {where_sql}ORDER BY i.\"createdAt\" DESC, i.id DESC \
          LIMIT ${}::int OFFSET ${}::int",
@@ -596,9 +599,23 @@ pub async fn list_invoices(
             .as_array()
             .map(|rows| rows.iter().map(|r| money_f64(&r["amount"])).sum())
             .unwrap_or(0.0);
+        // Credit applied belongs in the list payload too (was
+        // detail-only, so list showed Paid/৳-0 with no credit
+        // explanation — cycle-15).
+        let credit: f64 = inv["_credits"]
+            .as_array()
+            .map(|rows| rows.iter().map(|r| money_f64(&r["amount"])).sum())
+            .unwrap_or(0.0);
+        let total = money_f64(&inv["total"]);
         if let Some(obj) = inv.as_object_mut() {
             obj.remove("_payments");
-            obj.insert("paidAmount".into(), num(paid));
+            obj.remove("_credits");
+            obj.insert("paidAmount".into(), num(round2(paid)));
+            obj.insert("creditAmount".into(), num(round2(credit)));
+            obj.insert(
+                "remaining".into(),
+                num(round2((total - paid - credit).max(0.0))),
+            );
         }
     }
     Ok((data, total))

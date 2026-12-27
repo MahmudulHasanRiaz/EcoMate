@@ -61,6 +61,8 @@ pub fn router(state: Arc<OrdersState>) -> Router {
             put(w::update_coupon).delete(w::delete_coupon),
         )
         .route("/api/coupons/{id}/usage", get(w::coupon_usage))
+        .route("/api/coupons/{id}/deactivate", post(w::deactivate_coupon))
+        .route("/api/coupons/{id}/activate", post(w::activate_coupon))
         .route(
             "/api/discounts",
             get(w::list_discounts).post(w::create_discount),

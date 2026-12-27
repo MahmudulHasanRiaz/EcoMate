@@ -81,10 +81,10 @@ export function CmsPagesSettings() {
 
   const createMut = useMutation({
     mutationFn: (data: CreateCmsPageInput) => cmsPagesApi.create(data),
-    onSuccess: () => {
-      toast.success('Page created')
-      queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
       setDrawerOpen(false)
+      toast.success('Page created')
     },
     onError: (err: any) => toast.error(err?.response?.data?.message || 'Failed to create page'),
   })
@@ -92,21 +92,21 @@ export function CmsPagesSettings() {
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<CreateCmsPageInput> }) =>
       cmsPagesApi.update(id, data),
-    onSuccess: () => {
-      toast.success('Page updated')
-      queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
       setDrawerOpen(false)
       setTemplateOpen(false)
+      toast.success('Page updated')
     },
     onError: (err: any) => toast.error(err?.response?.data?.message || 'Failed to update page'),
   })
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => cmsPagesApi.remove(id),
-    onSuccess: () => {
-      toast.success('Page deleted')
-      queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['cms-pages'] })
       setDeleteId(null)
+      toast.success('Page deleted')
     },
     onError: (err: any) => toast.error(err?.response?.data?.message || 'Failed to delete page'),
   })
@@ -209,12 +209,12 @@ export function CmsPagesSettings() {
           {isLoading ? (
             <div className='flex items-center justify-center min-h-[120px]'><EcoMateLoader size='md' /></div>
           ) : systemPages.length === 0 ? (
-            <div className='text-center py-10 text-muted-foreground border border-dashed rounded-lg'>
+            <div className='text-center py-10 text-muted-foreground border border-dashed rounded-[4px]'>
               <LayoutTemplate className='h-10 w-10 mx-auto mb-2 opacity-50' />
               <p>No system pages available.</p>
             </div>
           ) : (
-            <div className='rounded-md border'>
+            <div className='rounded-[4px] border'>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -247,7 +247,7 @@ export function CmsPagesSettings() {
                                 href={`/${p.slug}`}
                                 target='_blank'
                                 rel='noreferrer'
-                                className='inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-muted'
+                                className='inline-flex h-8 w-8 items-center justify-center rounded-[4px] hover:bg-muted'
                                 title='View page'
                               >
                                 <ExternalLink className='h-3.5 w-3.5' />
@@ -285,12 +285,12 @@ export function CmsPagesSettings() {
           {isLoading ? (
             <div className='flex items-center justify-center min-h-[200px]'><EcoMateLoader size='md' /></div>
           ) : contentPages.length === 0 ? (
-            <div className='text-center py-10 text-muted-foreground border border-dashed rounded-lg'>
+            <div className='text-center py-10 text-muted-foreground border border-dashed rounded-[4px]'>
               <FileText className='h-10 w-10 mx-auto mb-2 opacity-50' />
               <p>No content pages yet. Click &quot;New Page&quot; to create your first one.</p>
             </div>
           ) : (
-            <div className='rounded-md border'>
+            <div className='rounded-[4px] border'>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -317,7 +317,7 @@ export function CmsPagesSettings() {
                               href={`/pages/${p.slug}`}
                               target='_blank'
                               rel='noreferrer'
-                              className='inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-muted'
+                              className='inline-flex h-8 w-8 items-center justify-center rounded-[4px] hover:bg-muted'
                               title='View page'
                             >
                               <ExternalLink className='h-3.5 w-3.5' />
@@ -388,7 +388,7 @@ export function CmsPagesSettings() {
                 placeholder='<h2>Terms & Conditions</h2><p>Your content here...</p>'
               />
             </div>
-            <div className='space-y-4 border rounded-lg p-4'>
+            <div className='space-y-4 border rounded-[4px] p-4'>
               <div>
                 <Label className='text-sm font-medium'>SEO & Version</Label>
                 <p className='text-xs text-muted-foreground'>Used for search results and the "Last updated" line on the public page.</p>
@@ -433,7 +433,7 @@ export function CmsPagesSettings() {
               )}
             </div>
             <div className='grid gap-4 md:grid-cols-3'>
-              <div className='flex items-center justify-between p-3 border rounded-lg'>
+              <div className='flex items-center justify-between p-3 border rounded-[4px]'>
                 <div>
                   <Label className='text-sm font-medium'>Active</Label>
                   <p className='text-xs text-muted-foreground'>Visible to the public</p>
@@ -443,7 +443,7 @@ export function CmsPagesSettings() {
                   onCheckedChange={v => setForm(f => ({ ...f, isActive: v }))}
                 />
               </div>
-              <div className='flex items-center p-3 border rounded-lg'>
+              <div className='flex items-center p-3 border rounded-[4px]'>
                 <p className='text-xs text-muted-foreground'>
                   Footer links are managed in Settings → Menu → Footer Menu,
                   where you choose the groups and which pages appear.
@@ -485,7 +485,7 @@ export function CmsPagesSettings() {
                 config={templateConfig}
                 onChange={setTemplateConfig}
               />
-              <div className='space-y-4 border rounded-lg p-4'>
+              <div className='space-y-4 border rounded-[4px] p-4'>
                 <div>
                   <Label className='text-sm font-medium'>SEO & Version</Label>
                   <p className='text-xs text-muted-foreground'>Used for search results and the "Last updated" line on the public page.</p>

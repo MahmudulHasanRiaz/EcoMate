@@ -62,10 +62,10 @@ function AutoRepliesBody() {
         ? inboxApi.updateAutoReplyRule(input.id, payload)
         : inboxApi.createAutoReplyRule(payload)
     },
-    onSuccess: () => {
-      toast.success('Auto-reply rule saved.')
+    onSuccess: async () => {
+      await invalidate()
       setDraft(null)
-      invalidate()
+      toast.success('Auto-reply rule saved.')
     },
     onError: () => toast.error('Could not save the auto-reply rule.'),
   })
@@ -73,23 +73,23 @@ function AutoRepliesBody() {
   const toggleMutation = useMutation({
     mutationFn: (rule: AutoReplyRule) =>
       inboxApi.updateAutoReplyRule(rule.id, { enabled: !rule.enabled }),
-    onSuccess: (_data, rule) => {
+    onSuccess: async (_data, rule) => {
+      await invalidate()
       toast.success(
         rule.enabled
           ? 'Auto-reply rule turned off.'
           : 'Auto-reply rule turned on.',
       )
-      invalidate()
     },
     onError: () => toast.error('Could not update the auto-reply rule.'),
   })
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => inboxApi.deleteAutoReplyRule(id),
-    onSuccess: () => {
-      toast.success('Auto-reply rule deleted.')
+    onSuccess: async () => {
+      await invalidate()
       setConfirmDeleteId(null)
-      invalidate()
+      toast.success('Auto-reply rule deleted.')
     },
     onError: () => toast.error('Could not delete the auto-reply rule.'),
   })

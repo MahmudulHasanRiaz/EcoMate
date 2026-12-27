@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::client::CentralAuthClient;
 use super::errors::GuardError;
 use super::metadata::RouteMeta;
-use super::profile_store::ProfileStore;
+use super::profile_store::{ActivityRecord, ProfileStore};
 use super::resolve::{AuthUser, ResolveInput, authorize, resolve_user};
 use crate::catalog::StaffContext;
 use crate::inbox::InboxActor;
@@ -44,8 +44,44 @@ pub async fn guard(
     next: Next,
 ) -> Response {
     let path = request.uri().path().to_string();
+    let method = request.method().as_str().to_string();
+    let ip = header(&request, "x-forwarded-for")
+        .and_then(|v| v.split(',').next().map(|s| s.trim().to_string()))
+        .filter(|v| !v.is_empty());
+    let user_agent = header(&request, "user-agent");
     match run(&state, &meta, &mut request).await {
-        Ok(()) => next.run(request).await,
+        Ok(actor) => {
+            let response = next.run(request).await;
+            // Tenant activity write path (cycle-16): record staff
+            // mutations so Activity Logs shows today's actions.
+            // Best-effort spawn: never delays or fails the request.
+            if let Some((tenant_id, user)) = actor
+                && matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+                && path.starts_with("/api/")
+                && !path.starts_with("/api/activity-logs")
+            {
+                let store = state.store.clone();
+                let record = ActivityRecord {
+                    actor_user_id: user.user_id.clone(),
+                    actor_name: format!("{} {}", user.first_name, user.last_name)
+                        .trim()
+                        .to_string(),
+                    actor_email: user.email.clone(),
+                    actor_role: user.role.as_str().to_string(),
+                    method,
+                    path,
+                    status_code: i64::from(response.status().as_u16()),
+                    ip_address: ip,
+                    user_agent,
+                };
+                tokio::spawn(async move {
+                    if let Err(e) = store.record_activity(tenant_id, record).await {
+                        tracing::warn!(error = ?e, "activity log write failed");
+                    }
+                });
+            }
+            response
+        }
         Err(e) => e.into_response_with_path(&path),
     }
 }
@@ -54,7 +90,7 @@ async fn run(
     state: &GuardState,
     meta: &RouteMeta,
     request: &mut Request,
-) -> Result<(), GuardError> {
+) -> Result<Option<(Uuid, AuthUser)>, GuardError> {
     let tenant = request.extensions().get::<TenantContext>().cloned();
     let cookie = header(request, "cookie");
     let host = tenant
@@ -142,11 +178,16 @@ async fn run(
         .collect();
     authorize(meta, user.as_ref(), &held_features)?;
 
-    if let Some(user) = user {
-        insert_actors(request, &user);
-        request.extensions_mut().insert(user);
-    }
-    Ok(())
+    let actor = match user {
+        Some(user) => {
+            insert_actors(request, &user);
+            request.extensions_mut().insert(user.clone());
+            // Staff only: customer/guest traffic is not admin activity.
+            (user.is_staff() && tenant_id != Uuid::nil()).then_some((tenant_id, user))
+        }
+        None => None,
+    };
+    Ok(actor)
 }
 
 fn header(request: &Request, name: &str) -> Option<String> {

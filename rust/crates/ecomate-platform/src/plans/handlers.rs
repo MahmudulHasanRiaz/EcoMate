@@ -20,6 +20,19 @@ fn with_current(plan: Value) -> Value {
         .and_then(|v| v.first().cloned())
         .unwrap_or(Value::Null);
     if let Value::Object(map) = &mut plan {
+        let active = map
+            .get("activeTenantCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        map.insert("hasActiveTenants".to_string(), json!(active > 0));
+        // Archived/inactive plan still carrying live tenants:
+        // flag it so the console never presents it as safely
+        // archivable/deletable or sellable.
+        let archived = map.get("isActive").and_then(Value::as_bool) == Some(false);
+        map.insert(
+            "archivedWithActiveTenants".to_string(),
+            json!(archived && active > 0),
+        );
         map.insert("currentVersion".to_string(), current);
     }
     plan

@@ -66,11 +66,172 @@ pub const SEARCH_TYPES: [(&str, &str, &[&str]); 4] = [
     ),
 ];
 
+/// Console destinations served by the search API itself, so ⌘K
+/// finds pages/settings even if the frontend catalogue drifts.
+/// Announcements has no console surface or table yet — it is
+/// deliberately absent rather than a dead link (gap, cycle-15/16).
+pub const DESTINATIONS: &[(&str, &str, &str)] = &[
+    ("Overview", "/", "dashboard home"),
+    ("Tenants", "/tenants", "stores clients"),
+    ("Leads", "/leads", "sales pipeline"),
+    ("Inbox", "/inbox", "messages support sales chat"),
+    ("Billing", "/billing", "invoices payments coupons proofs"),
+    ("Plans", "/plans", "pricing packages"),
+    ("Features", "/features", "catalogue flags"),
+    ("Add-ons", "/add-ons", "modules extras"),
+    ("Rate cards", "/pricing/rate-cards", "pricing rates costs"),
+    ("Margin", "/pricing/margin", "pricing profit floor"),
+    ("What-if", "/pricing/what-if", "pricing simulation simulate"),
+    ("Approvals", "/pricing/approvals", "pricing approve publish"),
+    ("Domains", "/domains", "dns tls ssl custom domain"),
+    ("Usage", "/usage", "limits meters"),
+    ("Metrics", "/metrics", "stats health revenue"),
+    ("Landing", "/landing", "website homepage"),
+    ("Media", "/media", "files images uploads library"),
+    ("Case studies", "/case-studies", "website stories"),
+    ("Blog", "/blog", "posts articles website"),
+    ("Client Reviews", "/client-reviews", "reviews website"),
+    ("Users", "/users", "operators team roles invites"),
+    ("Audit", "/audit", "log history actions activity"),
+    ("Account", "/account", "profile password"),
+    (
+        "Help & tutorials",
+        "/help",
+        "help tutorial guide documentation",
+    ),
+    ("Settings", "/settings", "config platform"),
+    (
+        "Settings · Branding",
+        "/settings/branding",
+        "settings logo name colour",
+    ),
+    (
+        "Settings · Trial defaults",
+        "/settings/trial",
+        "settings trial days grace",
+    ),
+    (
+        "Settings · Payment methods",
+        "/settings/payment-methods",
+        "settings bkash nagad bank gateway",
+    ),
+    ("Settings · Tax", "/settings/tax", "settings vat"),
+    (
+        "Settings · Platform email (SMTP)",
+        "/settings/smtp",
+        "settings smtp mail email",
+    ),
+    (
+        "Settings · Tenant email pricing",
+        "/settings/saas-smtp",
+        "settings email price expiry",
+    ),
+    (
+        "Settings · Platform SMS gateway",
+        "/settings/sms-gateway",
+        "settings sms provider sender",
+    ),
+    (
+        "Settings · Tenant SMS pricing",
+        "/settings/saas-sms",
+        "settings sms price expiry",
+    ),
+    (
+        "Settings · OAuth",
+        "/settings/oauth",
+        "settings google github facebook login",
+    ),
+    (
+        "Settings · Security",
+        "/settings/security",
+        "settings mfa two factor 2fa policy",
+    ),
+    (
+        "Settings · Inbox channels",
+        "/settings/inbox-channels",
+        "settings messenger whatsapp instagram meta",
+    ),
+    (
+        "Settings · Sales & support inbox",
+        "/settings/console-inbox",
+        "settings console inbox channels",
+    ),
+    (
+        "Settings · Maintenance",
+        "/settings/maintenance",
+        "settings maintenance mode",
+    ),
+    (
+        "Settings · Media storage",
+        "/settings/media",
+        "settings storage driver r2 volume",
+    ),
+];
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = haystack.chars();
+    needle.chars().all(|n| chars.any(|h| h == n))
+}
+
+/// Fuzzy destination match: every query token must appear in
+/// label+keywords, or the compact query is a subsequence of the
+/// compact label ("smtp", "whatif", "ratecard" all land).
+/// Prefix matches rank first.
+pub fn match_destinations(q: &str, limit: usize) -> Vec<Value> {
+    let query = q.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = query
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let compact_q: String = query.chars().filter(|c| c.is_alphanumeric()).collect();
+    let mut scored: Vec<(i64, Value)> = Vec::new();
+    for (label, link, keywords) in DESTINATIONS {
+        let haystack = format!("{} {}", label.to_lowercase(), keywords);
+        let compact_label: String = label
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        let token_hit = !tokens.is_empty() && tokens.iter().all(|t| haystack.contains(t));
+        let fuzzy_hit = compact_q.len() >= 3 && is_subsequence(&compact_q, &compact_label);
+        if !token_hit && !fuzzy_hit {
+            continue;
+        }
+        let score = if label.to_lowercase().starts_with(&query) {
+            0
+        } else if token_hit {
+            1
+        } else {
+            2
+        };
+        scored.push((
+            score,
+            json!({
+                "type": "destination",
+                "id": link,
+                "title": label,
+                "subtitle": "Console page",
+                "status": "",
+                "link": link,
+            }),
+        ));
+    }
+    scored.sort_by_key(|(score, _)| *score);
+    scored.into_iter().take(limit).map(|(_, v)| v).collect()
+}
+
 /// Pure shape builder: raw rows ({id,title,subtitle,status}) per
 /// type -> Node contract {q, groups:[{type,label,items:[{type,id,
 /// title,subtitle,status,link}]}], total}. Empty groups omitted
 /// (Node parity); unknown types in the input are ignored.
-pub fn search_groups(q: &str, rows_by_type: &[(&str, Vec<Value>)]) -> Value {
+pub fn search_groups(
+    q: &str,
+    rows_by_type: &[(&str, Vec<Value>)],
+    destinations: Vec<Value>,
+) -> Value {
     let mut groups: Vec<Value> = Vec::new();
     let mut total: i64 = 0;
     for (type_id, label, _statuses) in SEARCH_TYPES {
@@ -102,6 +263,13 @@ pub fn search_groups(q: &str, rows_by_type: &[(&str, Vec<Value>)]) -> Value {
             .collect();
         total += items.len() as i64;
         groups.push(json!({ "type": type_id, "label": label, "items": items }));
+    }
+    if !destinations.is_empty() {
+        total += destinations.len() as i64;
+        groups.push(json!({
+            "type": "destination", "label": "Pages & settings",
+            "items": destinations,
+        }));
     }
     json!({ "q": q, "groups": groups, "total": total })
 }
@@ -265,10 +433,11 @@ mod tests {
                 ),
                 ("bogus", vec![json!({"id": "x"})]),
             ],
+            match_destinations("smtp", 5),
         );
         assert_eq!(out["q"], json!("ab"));
-        assert_eq!(out["total"], json!(2));
-        assert_eq!(out["groups"].as_array().map(Vec::len), Some(2));
+        assert_eq!(out["groups"][2]["type"], json!("destination"));
+        assert!(out["total"].as_i64().unwrap() > 2);
         assert_eq!(out["groups"][0]["label"], json!("Tenants"));
         assert_eq!(out["groups"][0]["items"][0]["link"], json!("/tenants/t1"));
         assert_eq!(
@@ -282,6 +451,18 @@ mod tests {
         assert_eq!(clamp_window_days(Some("7")), 7);
         assert_eq!(clamp_window_days(Some("9999")), 365);
         assert_eq!(clamp_window_days(Some("junk")), 30);
+    }
+
+    #[test]
+    fn destinations_fuzzy() {
+        let hits = match_destinations("smtp", 5);
+        assert!(hits.iter().any(|h| h["link"] == "/settings/smtp"));
+        let hits = match_destinations("whatif", 5);
+        assert!(hits.iter().any(|h| h["link"] == "/pricing/what-if"));
+        let hits = match_destinations("margin", 5);
+        assert_eq!(hits[0]["link"], json!("/pricing/margin"));
+        assert!(match_destinations("zzzzqq", 5).is_empty());
+        assert!(match_destinations("announcements", 5).is_empty());
     }
 
     #[test]

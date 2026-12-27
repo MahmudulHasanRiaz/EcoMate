@@ -375,7 +375,7 @@ pub async fn monitoring(
                         AND payload->'customer' <> '{}'::jsonb
                         AND "createdAt">=$2::timestamp AND "createdAt"<=$3::timestamp)),
                   'outboxByStatus',COALESCE((SELECT jsonb_object_agg(status,c) FROM
-                    (SELECT status,count(*) AS c FROM "TrackingOutbox"
+                    (SELECT status::text AS status,count(*) AS c FROM "TrackingOutbox"
                      WHERE tenant_id=$1::uuid AND "createdAt">=$2::timestamp
                        AND "createdAt"<=$3::timestamp GROUP BY status) x),'{}'::jsonb),
                   'outboxPendingNow',(SELECT count(*) FROM "TrackingOutbox"
@@ -388,10 +388,10 @@ pub async fn monitoring(
                     WHERE tenant_id=$1::uuid AND status='PENDING'
                       AND "nextAttemptAt" < (now() AT TIME ZONE 'UTC')),
                   'dispatchByStatus',COALESCE((SELECT jsonb_object_agg(status,c) FROM
-                    (SELECT status,count(*) AS c FROM "TrackingDispatch"
+                    (SELECT status::text AS status,count(*) AS c FROM "TrackingDispatch"
                      WHERE tenant_id=$1::uuid GROUP BY status) x),'{}'::jsonb),
                   'dispatchEventsByStatus',COALESCE((SELECT jsonb_object_agg("toStatus",c) FROM
-                    (SELECT "toStatus",count(*) AS c FROM "TrackingDispatchEvent"
+                    (SELECT "toStatus"::text AS "toStatus",count(*) AS c FROM "TrackingDispatchEvent"
                      WHERE tenant_id=$1::uuid AND "createdAt">=$2::timestamp
                        AND "createdAt"<=$3::timestamp GROUP BY "toStatus") x),'{}'::jsonb),
                   'dispatchEventsByProvider',COALESCE((SELECT jsonb_object_agg(COALESCE(provider,'unknown'),c) FROM
@@ -470,7 +470,7 @@ pub async fn monitoring(
             .map_err(repo::db_err)?;
             let failures: Vec<Value> = sqlx::query_scalar(
                 r#"SELECT jsonb_build_object('id',o.id,'snapshotId',o."snapshotId",
-                     'status',o.status,'attemptCount',o."attemptCount",
+                     'status',o.status::text,'attemptCount',o."attemptCount",
                      'lastError',o."lastError",
                      'createdAt',to_char(o."createdAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
                    FROM "TrackingOutbox" o
@@ -506,8 +506,8 @@ pub async fn monitoring(
                     r#"SELECT jsonb_build_object(
                          'id',id,'snapshotId',"snapshotId",'eventId',"eventId",
                          'orderId',"orderId",'ctxId',"ctxId",'provider',provider,
-                         'queueJobId',"queueJobId",'fromStatus',"fromStatus",
-                         'toStatus',"toStatus",'attempt',attempt,'message',message,
+                         'queueJobId',"queueJobId",'fromStatus',"fromStatus"::text,
+                         'toStatus',"toStatus"::text,'attempt',attempt,'message',message,
                          'createdAt',to_char("createdAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
                        FROM "TrackingDispatchEvent"
                        WHERE tenant_id=$1::uuid AND "eventId"=$2

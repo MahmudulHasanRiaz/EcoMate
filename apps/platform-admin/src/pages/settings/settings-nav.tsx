@@ -4,18 +4,44 @@ import { Settings as SettingsIcon } from 'lucide-react';
 import { ScrollableTabs } from '../../components/ui';
 import { useAuth } from '../../auth';
 import { settingsGroups, visibleSettingsSections } from './sections';
+import { fuzzyIncludes } from '../../lib/search';
+
+/** Search synonyms per section id — "smtp"/"mail" must find the
+ *  email section even though the label says Platform email. */
+export const SETTINGS_SEARCH_KEYWORDS: Record<string, string> = {
+  smtp: 'smtp mail email server host port tls',
+  'saas-smtp': 'smtp mail email pricing tenant',
+  'sms-gateway': 'sms gateway provider sender otp',
+  'saas-sms': 'sms pricing tenant',
+  oauth: 'oauth google github facebook login sign-in',
+  security: 'mfa 2fa two factor password policy',
+  branding: 'logo name colour color favicon',
+  'payment-methods': 'bkash nagad bank gateway payment',
+  tax: 'vat tax',
+  trial: 'trial days grace',
+  maintenance: 'maintenance mode down',
+  media: 'media storage r2 upload',
+  landing: 'landing website homepage',
+  'inbox-channels': 'messenger whatsapp instagram meta channels',
+  'console-inbox': 'support sales inbox chat',
+  retention: 'media retention delete expiry',
+  'organization-limit': 'organization org limit tenants',
+  'marketing-attribution': 'ads meta attribution capi pixel',
+  'ad-tracking': 'meta capi tiktok pixel token ads',
+  tracking: 'analytics pixel gtm own site',
+};
 
 /** Nav search match: section label or group, any case. */
 export function settingsSectionMatches(
-  section: { label: string; group: string },
+  section: { label: string; group: string; id?: string },
   query: string,
 ): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return (
-    section.label.toLowerCase().includes(q) ||
-    section.group.toLowerCase().includes(q)
-  );
+  const haystack = `${section.label} ${section.group} ${section.id ?? ''} ${SETTINGS_SEARCH_KEYWORDS[section.id ?? ''] ?? ''}`;
+  return q
+    .split(/\s+/)
+    .every((token) => fuzzyIncludes(haystack, token));
 }
 
 /**

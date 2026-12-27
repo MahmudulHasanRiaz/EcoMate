@@ -100,7 +100,7 @@ export function PublishApprovalsPage() {
       <PageHeader
         eyebrow="Pricing"
         title="Publish approvals"
-        description="Two-person rule: a different superadmin approves every publish. The maker cannot approve their own item."
+        description="A different superadmin approves every publish."
       />
       {error ? <ErrorNote message={error} /> : null}
       {!isSuperAdmin ? (
@@ -113,7 +113,7 @@ export function PublishApprovalsPage() {
         <>
           <h3 className="subhead">Rate cards awaiting approval</h3>
           {draftCards.length === 0 ? (
-            <p className="muted-note">No draft rate cards. Draft one from the Rate cards page.</p>
+            <p className="muted-note">No draft rate cards. <Link className="table-link" to="/pricing/rate-cards">Draft one in Rate cards</Link>, then <Link className="table-link" to="/pricing/what-if">run What-if</Link>.</p>
           ) : (
             <div className="table-wrap">
               <table>
@@ -156,7 +156,7 @@ export function PublishApprovalsPage() {
 
           <h3 className="subhead">Commercial configs awaiting approval</h3>
           {draftConfigs.length === 0 ? (
-            <p className="muted-note">No draft commercial configs.</p>
+            <p className="muted-note">No draft commercial configs. <Link className="table-link" to="/plans">Open Plans</Link> or <Link className="table-link" to="/pricing/what-if">run What-if</Link>.</p>
           ) : (
             <div className="table-wrap">
               <table>

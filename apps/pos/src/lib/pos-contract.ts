@@ -117,7 +117,7 @@ export function normaliseProductsPage(payload: any): PosProductsPage {
   }
 }
 
-export type LoadErrorKind = 'offline' | 'server' | 'permission' | 'unknown'
+export type LoadErrorKind = 'offline' | 'unreachable' | 'server' | 'permission' | 'unknown'
 
 /**
  * Honest error classification: only a transport failure while the
@@ -129,7 +129,11 @@ export function classifyLoadError(err: any, online: boolean): LoadErrorKind {
   const status = err?.response?.status
   if (status === 403) return 'permission'
   if (typeof status === 'number') return 'server'
-  if (!online || err?.code === 'ERR_NETWORK') return 'offline'
+  // Offline copy only when the device is really offline — a network
+  // error while the badge says Online is "server unreachable", never
+  // "you are offline" (cycle-15 contradiction).
+  if (!online) return 'offline'
+  if (err?.code === 'ERR_NETWORK' || err?.code === 'ECONNABORTED') return 'unreachable'
   return 'unknown'
 }
 
@@ -139,6 +143,10 @@ export function loadErrorMessage(kind: LoadErrorKind, cachedCount: number): stri
       return cachedCount > 0
         ? `You are offline. Showing ${cachedCount} cached product${cachedCount === 1 ? '' : 's'}.`
         : 'You are offline and no products are cached yet.'
+    case 'unreachable':
+      return cachedCount > 0
+        ? `Server unreachable. Showing ${cachedCount} cached product${cachedCount === 1 ? '' : 's'}. Retry.`
+        : 'Server unreachable. Retry.'
     case 'server':
       return 'The server returned an error loading products. This is not a connection problem — retry, and report it if it persists.'
     case 'permission':

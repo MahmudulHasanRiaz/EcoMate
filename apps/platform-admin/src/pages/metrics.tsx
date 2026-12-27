@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   CalendarRange,
@@ -53,9 +53,16 @@ export function MetricsPage() {
   const [window, setWindow] = useState(30);
   const [reload, setReload] = useState(0);
 
+  const loadedWindow = useRef(window);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    // Window switch: drop the old window's numbers instead of
+    // relabelling them 7d while they are still 30d (cycle-16).
+    if (loadedWindow.current !== window) {
+      loadedWindow.current = window;
+      setOverview(null);
+    }
     api(`/metrics/overview?window=${window}`)
       .then((response) => readJson<unknown>(response))
       .then((payload) => {
@@ -176,7 +183,7 @@ export function MetricsPage() {
               </span>
               <span>Active trials</span>
               <strong>{overview.trials.active}</strong>
-              <small>{overview.trials.endingSoon} ending within 7 days</small>
+              <small>{`${overview.trials.endingSoon} ending within 7 days`}</small>
             </article>
             <article className="metric metric--tint-2">
               <span className="metric-icon" aria-hidden="true">
@@ -217,9 +224,11 @@ export function MetricsPage() {
                   paying subscription. Currencies are never added together.
                 </p>
               </div>
-              <span className="muted-note">
-                Generated {formatDateTime(overview.generatedAt)}
-              </span>
+              {overview.generatedAt ? (
+                <span className="muted-note">
+                  {`Generated ${formatDateTime(overview.generatedAt)}`}
+                </span>
+              ) : null}
             </div>
             {overview.revenue.byCurrency.length === 0 ? (
               <p className="muted-note">
@@ -275,11 +284,7 @@ export function MetricsPage() {
               </div>
             )}
             <p className="muted-note">
-              Paying bases: {overview.revenue.basis.payingFromSubscription}{' '}
-              active subscription
-              {overview.revenue.basis.payingFromSubscription === 1 ? '' : 's'},{' '}
-              {overview.revenue.basis.payingFromTenant} operator-activated
-              tenant{overview.revenue.basis.payingFromTenant === 1 ? '' : 's'}.
+              {`Paying bases: ${overview.revenue.basis.payingFromSubscription} active subscription${overview.revenue.basis.payingFromSubscription === 1 ? '' : 's'}, ${overview.revenue.basis.payingFromTenant} operator-activated tenant${overview.revenue.basis.payingFromTenant === 1 ? '' : 's'}.`}
             </p>
           </section>
 
@@ -290,10 +295,15 @@ export function MetricsPage() {
                   <h2>Subscription status</h2>
                   <p>Every subscription row, by lifecycle state.</p>
                 </div>
-                <span className="muted-note">{statusTotal} total</span>
+                <span className="muted-note">{`${statusTotal} total`}</span>
               </div>
+              {statusTotal === 0 ? (
+                <p className="muted-note">No subscriptions yet.</p>
+              ) : (
               <ul className="status-list">
-                {[...STATUS_ORDER, ...((overview.subscriptions.counts.OTHER ?? 0) > 0 ? ['OTHER' as const] : [])].map((status) => {
+                {[...STATUS_ORDER, ...((overview.subscriptions.counts.OTHER ?? 0) > 0 ? ['OTHER' as const] : [])]
+                  .filter((status) => (overview.subscriptions.counts[status] ?? 0) > 0)
+                  .map((status) => {
                   const count = overview.subscriptions.counts[status] ?? 0;
                   const share = sharePercent(count, statusTotal);
                   return (
@@ -321,12 +331,15 @@ export function MetricsPage() {
                   );
                 })}
               </ul>
+              )}
               <p className="muted-note">
-                Tenants: {overview.tenants.active} active ·{' '}
-                {overview.tenants.trial} trial · {overview.tenants.pastDue} past
-                due · {overview.tenants.suspended} suspended ·{' '}
-                {overview.tenants.pending} onboarding ·{' '}
-                {overview.tenants.total} total.
+                {`Tenants: ${[
+                  overview.tenants.active > 0 ? `${overview.tenants.active} active` : null,
+                  overview.tenants.trial > 0 ? `${overview.tenants.trial} trial` : null,
+                  overview.tenants.pastDue > 0 ? `${overview.tenants.pastDue} past due` : null,
+                  overview.tenants.suspended > 0 ? `${overview.tenants.suspended} suspended` : null,
+                  overview.tenants.pending > 0 ? `${overview.tenants.pending} onboarding` : null,
+                ].filter(Boolean).join(' · ') || 'none yet'} · ${overview.tenants.active + overview.tenants.trial + overview.tenants.pastDue + overview.tenants.suspended + overview.tenants.pending} total.`}
               </p>
             </section>
 
@@ -337,8 +350,7 @@ export function MetricsPage() {
                   <p>Payments received inside the window, per currency.</p>
                 </div>
                 <span className="muted-note">
-                  {overview.collections.payments} payment
-                  {overview.collections.payments === 1 ? '' : 's'}
+                  {`${overview.collections.payments} payment${overview.collections.payments === 1 ? '' : 's'}`}
                 </span>
               </div>
               {overview.collections.byCurrency.length === 0 ? (
@@ -385,7 +397,7 @@ export function MetricsPage() {
                           </td>
                           <td>
                             {formatMoney(row.openAmount, row.currency)}
-                            <span className="sub">{row.openCount} open</span>
+                            <span className="sub">{`${row.openCount} open`}</span>
                           </td>
                           <td>
                             {row.overdueAmount > 0
@@ -462,6 +474,11 @@ export function MetricsPage() {
               </div>
               {overview.topPlans.length === 0 ? (
                 <p className="muted-note">No paying subscriptions yet.</p>
+              ) : metricsSearch.trim() &&
+                !overview.topPlans.some((row) =>
+                  row.plan.toLowerCase().includes(metricsSearch.trim().toLowerCase()),
+                ) ? (
+                <p className="muted-note">{`No plans match “${metricsSearch.trim()}”.`}</p>
               ) : (
                 <div className="table-wrap">
                   <table>
@@ -503,12 +520,16 @@ export function MetricsPage() {
                   </p>
                 </div>
                 <span className="muted-note">
-                  {churnRateLabel(overview.churn.rate)} of{' '}
-                  {overview.churn.base} live at start
+                  {`${churnRateLabel(overview.churn.rate)} of ${overview.churn.base} live at start`}
                 </span>
               </div>
               {overview.churn.tenants.length === 0 ? (
                 <p className="muted-note">No churn in this window.</p>
+              ) : metricsSearch.trim() &&
+                !overview.churn.tenants.some((row) =>
+                  `${row.tenantName} ${row.planName ?? ''}`.toLowerCase().includes(metricsSearch.trim().toLowerCase()),
+                ) ? (
+                <p className="muted-note">{`No churned tenants match “${metricsSearch.trim()}”.`}</p>
               ) : (
                 <ul className="churn-list">
                   {overview.churn.tenants

@@ -342,6 +342,47 @@ pub async fn delete_coupon(
     .await
 }
 
+/// POST /api/coupons/:id/deactivate — pause a live coupon without
+/// a full-replace PUT (cycle-16: AUDITTEST16 could not be paused
+/// or deleted; edit/delete 500'd on the deployed image).
+pub async fn deactivate_coupon(
+    State(state): State<Arc<OrdersState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    Path(id): Path<String>,
+) -> Response {
+    set_coupon_active(state, ctx, id, false).await
+}
+
+/// POST /api/coupons/:id/activate
+pub async fn activate_coupon(
+    State(state): State<Arc<OrdersState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    Path(id): Path<String>,
+) -> Response {
+    set_coupon_active(state, ctx, id, true).await
+}
+
+async fn set_coupon_active(
+    state: Arc<OrdersState>,
+    ctx: Arc<TenantContext>,
+    id: String,
+    is_active: bool,
+) -> Response {
+    run(state.clone(), &ctx, "/api/coupons", |tid| async move {
+        let id = parse_id(&id, "Coupon")?;
+        let body = json!({ "isActive": is_active });
+        with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+            Box::pin(
+                async move { rw::patch_row(conn, "\"Coupon\"", tid, id, &body, COUPON_COLS).await },
+            )
+        })
+        .await
+        .map_err(|ApiErr(e)| e)?
+        .ok_or_else(|| HttpError::not_found("Coupon not found"))
+    })
+    .await
+}
+
 /// GET /api/coupons/:id/usage?page&perPage
 pub async fn coupon_usage(
     State(state): State<Arc<OrdersState>>,

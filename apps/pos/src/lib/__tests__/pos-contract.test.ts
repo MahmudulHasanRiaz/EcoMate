@@ -71,6 +71,9 @@ describe('honest load errors', () => {
   it('403 is permission, transport failure offline is offline', () => {
     expect(classifyLoadError({ response: { status: 403 } }, true)).toBe('permission')
     expect(classifyLoadError({ code: 'ERR_NETWORK' }, false)).toBe('offline')
+    // Online badge + network error = unreachable, never "offline" copy.
+    expect(classifyLoadError({ code: 'ERR_NETWORK' }, true)).toBe('unreachable')
+    expect(loadErrorMessage('unreachable', 0)).not.toMatch(/offline/i)
   })
   it('cached count is the true count', () => {
     expect(loadErrorMessage('offline', 12)).toContain('12 cached products')

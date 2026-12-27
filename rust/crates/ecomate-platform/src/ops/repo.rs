@@ -133,7 +133,15 @@ pub fn shape_overview(overview: Value) -> Value {
         let mut map = serde_json::Map::new();
         if let Some(existing) = section["byStatus"].as_object() {
             for (k, v) in existing {
-                map.insert(k.clone(), json!(count(v)));
+                // Stored spellings drift (lowercase, CANCELED):
+                // fold into the canonical bucket so buckets always
+                // sum to the total the console renders.
+                let key = match k.trim().to_uppercase().as_str() {
+                    "CANCELED" => "CANCELLED".to_string(),
+                    other => other.to_string(),
+                };
+                let entry = map.entry(key).or_insert(json!(0));
+                *entry = json!(entry.as_i64().unwrap_or(0) + count(v));
             }
         }
         for status in statuses {
@@ -141,6 +149,14 @@ pub fn shape_overview(overview: Value) -> Value {
         }
         Value::Object(map)
     };
+    let bucket_sum = |by_status: &Value| -> i64 {
+        by_status
+            .as_object()
+            .map(|m| m.values().map(&count).sum())
+            .unwrap_or(0)
+    };
+    let tenant_by_status = by_status(&overview["tenants"], &TENANT_STATUSES);
+    let subscription_by_status = by_status(&overview["subscriptions"], &SUBSCRIPTION_STATUSES);
     let tls = match overview["domains"]["byTlsStatus"].as_object() {
         Some(map) => Value::Object(
             map.iter()
@@ -151,12 +167,14 @@ pub fn shape_overview(overview: Value) -> Value {
     };
     json!({
         "tenants": {
-            "total": count(&overview["tenants"]["total"]),
-            "byStatus": by_status(&overview["tenants"], &TENANT_STATUSES),
+            // Total IS the bucket sum (single source): a separate
+            // count query could disagree with the breakdown.
+            "total": bucket_sum(&tenant_by_status),
+            "byStatus": tenant_by_status,
         },
         "subscriptions": {
-            "total": count(&overview["subscriptions"]["total"]),
-            "byStatus": by_status(&overview["subscriptions"], &SUBSCRIPTION_STATUSES),
+            "total": bucket_sum(&subscription_by_status),
+            "byStatus": subscription_by_status,
         },
         "invoices": {
             "open": count(&overview["invoices"]["open"]),
@@ -201,14 +219,18 @@ pub async fn domain_counts(conn: &mut PgConnection) -> Result<Value, ApiError> {
         .unwrap_or_else(|| json!({})))
 }
 
-/// Console search over the 4 real types, Node contract
-/// {q, groups, total} (dto::search_groups). `type_filter`:
-/// None/"all" = every type; a known type = that group only;
-/// anything else = empty groups (never an error). `status`
-/// (upper-cased by caller) narrows via status::text = $2 and
-/// skips types whose vocabulary lacks it (Node defs filter).
-/// ILIKE fields unchanged from the prior Rust search; tenant
-/// system row excluded (Node parity).
+/// Console search over the 4 real types + destinations, Node
+/// contract {q, groups, total} (dto::search_groups).
+/// Fuzzy entity match: every query token (split on space/-/_)
+/// must match some field, OR the compact query matches the
+/// compact field ("canarytest", "canary-test", "test canary"
+/// all find "Canary Test Store" — whole-string ILIKE missed
+/// reordered/joined terms and ⌘K showed false-empty).
+/// `type_filter`: None/"all" = every type; a known type = that
+/// group only; "destination" = pages/settings only; anything
+/// else = empty groups (never an error). `status` narrows via
+/// status::text and skips types whose vocabulary lacks it.
+/// Tenant system row excluded.
 pub async fn search(
     conn: &mut PgConnection,
     q: &str,
@@ -216,12 +238,32 @@ pub async fn search(
     status: Option<&str>,
     limit: i64,
 ) -> Result<Value, ApiError> {
-    let pattern = like_pattern(q);
-    let binds: Vec<Option<String>> = vec![
-        some(&pattern),
-        status.map(str::to_string),
-        some(&limit.to_string()),
-    ];
+    let tokens: Vec<String> = q
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .filter(|t| !t.is_empty())
+        .take(5)
+        .map(str::to_string)
+        .collect();
+    let compact: String = q.chars().filter(|c| c.is_alphanumeric()).collect();
+    // Binds: $1..$n token patterns, then compact pattern,
+    // status, limit, prefix pattern.
+    let mut binds: Vec<Option<String>> = tokens.iter().map(|t| some(&like_pattern(t))).collect();
+    let compact_idx = binds.len() + 1;
+    // Empty compact (punctuation-only q) must match nothing,
+    // never %% = everything.
+    let compact_pattern = if compact.len() >= 2 {
+        like_pattern(&compact)
+    } else {
+        "%\u{1}%".to_string()
+    };
+    binds.push(some(&compact_pattern));
+    let status_idx = binds.len() + 1;
+    binds.push(status.map(str::to_string));
+    let limit_idx = binds.len() + 1;
+    binds.push(some(&limit.to_string()));
+    let prefix_idx = binds.len() + 1;
+    binds.push(some(&format!("{}%", like_pattern(q).trim_matches('%'))));
+
     let wanted = |type_id: &str, statuses: &[&str]| -> bool {
         let type_ok = match type_filter {
             None | Some("all") => true,
@@ -233,54 +275,100 @@ pub async fn search(
         };
         type_ok && status_ok
     };
+    // (select json, from, fields, status expr, extra where, title expr, order col)
+    let specs: [(&str, &str, &[&str], &str, &str); 4] = [
+        (
+            "jsonb_build_object('id', id::text, 'title', name, \
+               'subtitle', slug, 'status', status::text)",
+            "\"Tenant\"",
+            &["name", "slug", "\"ownerEmail\""],
+            "status::text",
+            "AND COALESCE(\"isSystem\", false) = false",
+        ),
+        (
+            "jsonb_build_object('id', id::text, 'title', COALESCE(name, ''), \
+               'subtitle', COALESCE(email, ''), 'status', status::text)",
+            "\"PlatformUser\"",
+            &["name", "email"],
+            "status::text",
+            "",
+        ),
+        (
+            "jsonb_build_object('id', i.id::text, 'title', i.number, \
+               'subtitle', i.currency || ' ' || \
+                 regexp_replace(regexp_replace(i.total::text, \
+                   '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', ''), \
+               'status', i.status::text)",
+            "\"Invoice\" i",
+            &["i.number"],
+            "i.status::text",
+            "",
+        ),
+        (
+            "jsonb_build_object('id', id::text, 'title', name, \
+               'subtitle', COALESCE(NULLIF(contact, ''), source, ''), \
+               'status', status::text)",
+            "\"Lead\"",
+            &["name", "contact"],
+            "status::text",
+            "",
+        ),
+    ];
     let mut rows_by_type: Vec<(&str, Vec<Value>)> = Vec::new();
-    for (type_id, _label, statuses) in super::dto::SEARCH_TYPES {
+    for ((type_id, _label, statuses), (select, from, fields, status_expr, extra)) in
+        super::dto::SEARCH_TYPES.iter().zip(specs.iter())
+    {
         if !wanted(type_id, statuses) {
             continue;
         }
-        let sql = match type_id {
-            "tenant" => {
-                "SELECT jsonb_build_object('id', id::text, 'title', name, \
-                   'subtitle', slug, 'status', status::text) AS j \
-                 FROM \"Tenant\" \
-                 WHERE (name ILIKE $1 ESCAPE '\\' OR slug ILIKE $1 ESCAPE '\\' \
-                    OR \"ownerEmail\" ILIKE $1 ESCAPE '\\') \
-                   AND ($2::text IS NULL OR status::text = $2) \
-                   AND COALESCE(\"isSystem\", false) = false \
-                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
-            }
-            "user" => {
-                "SELECT jsonb_build_object('id', id::text, 'title', name, \
-                   'subtitle', email, 'status', status::text) AS j \
-                 FROM \"PlatformUser\" \
-                 WHERE (name ILIKE $1 ESCAPE '\\' OR email ILIKE $1 ESCAPE '\\') \
-                   AND ($2::text IS NULL OR status::text = $2) \
-                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
-            }
-            "invoice" => {
-                "SELECT jsonb_build_object('id', i.id::text, 'title', i.number, \
-                   'subtitle', i.currency || ' ' || \
-                     regexp_replace(regexp_replace(i.total::text, \
-                       '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', ''), \
-                   'status', i.status::text) AS j \
-                 FROM \"Invoice\" i \
-                 WHERE i.number ILIKE $1 ESCAPE '\\' \
-                   AND ($2::text IS NULL OR i.status::text = $2) \
-                 ORDER BY i.\"createdAt\" DESC LIMIT $3::int"
-            }
-            _ => {
-                "SELECT jsonb_build_object('id', id::text, 'title', name, \
-                   'subtitle', COALESCE(NULLIF(contact, ''), source, ''), \
-                   'status', status::text) AS j \
-                 FROM \"Lead\" \
-                 WHERE (name ILIKE $1 ESCAPE '\\' OR contact ILIKE $1 ESCAPE '\\') \
-                   AND ($2::text IS NULL OR status::text = $2) \
-                 ORDER BY \"createdAt\" DESC LIMIT $3::int"
-            }
+        let field_match = |idx: usize| -> String {
+            fields
+                .iter()
+                .map(|f| format!("COALESCE({f}, '') ILIKE ${idx} ESCAPE '\\'"))
+                .collect::<Vec<_>>()
+                .join(" OR ")
         };
-        rows_by_type.push((type_id, fetch_json(conn, sql, &binds).await?));
+        let token_clauses: Vec<String> = (1..=tokens.len())
+            .map(|i| format!("({})", field_match(i)))
+            .collect();
+        let compact_clause = fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "regexp_replace(COALESCE({f}, ''), '[^a-zA-Z0-9]', '', 'g') \
+                     ILIKE ${compact_idx} ESCAPE '\\'"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let match_sql = if token_clauses.is_empty() {
+            format!("({compact_clause})")
+        } else {
+            format!("(({}) OR ({compact_clause}))", token_clauses.join(" AND "))
+        };
+        let title_expr = fields[0];
+        let created = if *type_id == "invoice" {
+            "i.\"createdAt\""
+        } else {
+            "\"createdAt\""
+        };
+        let sql = format!(
+            "SELECT {select} AS j FROM {from} \
+             WHERE {match_sql} \
+               AND (${status_idx}::text IS NULL OR {status_expr} = ${status_idx}) \
+               {extra} \
+             ORDER BY (COALESCE({title_expr}, '') ILIKE ${prefix_idx} ESCAPE '\\') DESC, \
+               {created} DESC LIMIT ${limit_idx}::int"
+        );
+        rows_by_type.push((type_id, fetch_json(conn, &sql, &binds).await?));
     }
-    Ok(super::dto::search_groups(q, &rows_by_type))
+    let destinations =
+        if status.is_none() && matches!(type_filter, None | Some("all") | Some("destination")) {
+            super::dto::match_destinations(q, limit.clamp(1, 8) as usize)
+        } else {
+            Vec::new()
+        };
+    Ok(super::dto::search_groups(q, &rows_by_type, destinations))
 }
 
 /// Days from civil date (Howard Hinnant algorithm), for ISO
@@ -378,6 +466,9 @@ fn monthly_cents(price: &Value, interval: &str, interval_days: Option<i64>) -> i
 /// PAST_DUE (subscription, then tenant) = at-risk.
 /// Returns (state, source): state 2=paying 1=at-risk 0=none.
 fn revenue_state(status: &str, tenant_status: &str) -> (u8, &'static str) {
+    let status = &status.trim().to_uppercase();
+    let tenant_status = &tenant_status.trim().to_uppercase();
+    let (status, tenant_status) = (status.as_str(), tenant_status.as_str());
     // Both spellings occur in stored data (legacy enum CANCELED,
     // console CANCELLED); either is terminal, never revenue.
     if matches!(status, "CANCELLED" | "CANCELED" | "EXPIRED" | "SUSPENDED") {
@@ -404,7 +495,7 @@ fn revenue_state(status: &str, tenant_status: &str) -> (u8, &'static str) {
 /// live subscriptions vanish from Metrics while Billing listed
 /// them. CANCELED folds into the CANCELLED bucket.
 fn count_bucket(status: &str) -> Option<usize> {
-    match status {
+    match status.trim().to_uppercase().as_str() {
         "ACTIVE" => Some(0),
         "TRIAL" => Some(1),
         "PAST_DUE" => Some(2),
@@ -422,7 +513,8 @@ fn count_bucket(status: &str) -> Option<usize> {
 /// and vice versa). Counting only the subscription leg reported
 /// 0 active trials beside a TRIAL tenant.
 fn is_trial(status: &str, tenant_status: &str) -> bool {
-    status == "TRIAL" || tenant_status == "TRIAL"
+    status.trim().eq_ignore_ascii_case("TRIAL")
+        || tenant_status.trim().eq_ignore_ascii_case("TRIAL")
 }
 
 /// Monthly-equivalent cents for one billed add-on row: effective
@@ -924,8 +1016,18 @@ async fn overview_contract(
         },
         "byStatus": legacy["subscriptions"]["byStatus"].clone(),
     });
+    let tenant_total = legacy["tenants"]["total"].as_i64().unwrap_or(0);
+    let tenant_known = tcount("ACTIVE")
+        + tcount("TRIAL")
+        + tcount("PAST_DUE")
+        + tcount("SUSPENDED")
+        + tcount("PENDING_VERIFICATION")
+        + tcount("PROVISIONING")
+        + tcount("PAYMENT_PENDING")
+        + tcount("CANCELLED")
+        + tcount("DELETED");
     out["tenants"] = json!({
-        "total": legacy["tenants"]["total"].clone(),
+        "total": tenant_total,
         "byStatus": legacy["tenants"]["byStatus"].clone(),
         "active": tcount("ACTIVE"),
         "trial": tcount("TRIAL"),
@@ -933,8 +1035,10 @@ async fn overview_contract(
         "suspended": tcount("SUSPENDED"),
         "pending": tcount("PENDING_VERIFICATION") + tcount("PROVISIONING")
             + tcount("PAYMENT_PENDING"),
-        "cancelled": tcount("CANCELLED") + tcount("CANCELED"),
+        "cancelled": tcount("CANCELLED"),
         "deleted": tcount("DELETED"),
+        // Breakdown fields + other always sum to total.
+        "other": (tenant_total - tenant_known).max(0),
     });
     out["trials"] = json!({
         "active": trial_active, "endingSoon": trial_soon, "expired": trial_expired,
@@ -1021,6 +1125,17 @@ mod tests {
         assert_eq!(count_bucket("PAYMENT_PENDING"), Some(6));
         assert_eq!(count_bucket("CANCELED"), count_bucket("CANCELLED"));
         assert_eq!(count_bucket("WHATEVER"), None);
+        assert_eq!(count_bucket("active"), Some(0));
+        assert_eq!(count_bucket(" Payment_Pending "), Some(6));
+        // Totals are bucket sums, CANCELED folds into CANCELLED.
+        let shaped = shape_overview(json!({
+            "tenants": {"total": 99, "byStatus": {"ACTIVE": 2, "canceled": 1, "TRIAL": 1}},
+            "subscriptions": {"total": 99, "byStatus": {"active": 3}}
+        }));
+        assert_eq!(shaped["tenants"]["total"], json!(4));
+        assert_eq!(shaped["tenants"]["byStatus"]["CANCELLED"], json!(1));
+        assert_eq!(shaped["subscriptions"]["total"], json!(3));
+        assert_eq!(shaped["subscriptions"]["byStatus"]["ACTIVE"], json!(3));
         assert!(is_trial("PAYMENT_PENDING", "TRIAL"));
         assert!(is_trial("TRIAL", "ACTIVE"));
         assert!(!is_trial("ACTIVE", "ACTIVE"));

@@ -60,6 +60,22 @@ fn some(s: &str) -> Option<String> {
 /// ILIKE pattern: word separators (space/dot/dash) become `%` so
 /// "tenant created" matches stored `tenants.create`; LIKE
 /// metacharacters in the term stay literal.
+/// Search synonyms: operators type "addon" for stored
+/// "add-on"/"AddOn" actions — normalise both sides by removing
+/// separators in SQL (see filters) and here for the pattern.
+fn compact_pattern(term: &str) -> String {
+    let compact: String = term
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase();
+    if compact.is_empty() {
+        "%\u{1}%".to_string()
+    } else {
+        format!("%{compact}%")
+    }
+}
+
 fn like_pattern(term: &str) -> String {
     let mut pattern = String::with_capacity(term.len() + 2);
     pattern.push('%');
@@ -85,39 +101,43 @@ struct Filters {
 fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut binds: Vec<Option<String>> = Vec::new();
-    let mut add = |clause: String, bind: Option<String>| {
-        binds.push(bind);
-        clauses.push(clause.replace("{n}", &binds.len().to_string()));
-    };
+    macro_rules! add {
+        ($clause:expr, $bind:expr $(,)?) => {{
+            binds.push($bind);
+            let n = binds.len().to_string();
+            let clause: String = $clause;
+            clauses.push(clause.replace("{n}", &n));
+        }};
+    }
     // Action/entity filter inputs are free text in the console
     // ("tenant created", "tenant"): exact equality silently
     // matched nothing. ILIKE with word separators as wildcards.
     if let Some(v) = q.action.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        add(
+        add!(
             "a.action ILIKE ${n} ESCAPE '\\'".into(),
             Some(like_pattern(v)),
         );
     }
     if let Some(v) = q.entity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        add(
+        add!(
             "a.entity ILIKE ${n} ESCAPE '\\'".into(),
             Some(like_pattern(v)),
         );
     }
     if let Some(v) = q.entity_id.as_deref().filter(|s| !s.is_empty()) {
-        add("a.\"entityId\" = ${n}".into(), some(v));
+        add!("a.\"entityId\" = ${n}".into(), some(v));
     }
     if let Some(v) = q.actor_id.as_deref().filter(|s| !s.is_empty()) {
-        add("a.\"actorId\" = ${n}".into(), some(v));
+        add!("a.\"actorId\" = ${n}".into(), some(v));
     }
     if let Some(v) = q.actor_type.as_deref().filter(|s| !s.is_empty()) {
-        add("a.\"actorType\" = ${n}::\"AuditActorType\"".into(), some(v));
+        add!("a.\"actorType\" = ${n}::\"AuditActorType\"".into(), some(v));
     }
     if let Some(v) = q.tenant_uuid()? {
         // Activity (tenantId filter) must also see rows recorded
         // before tenantId was stamped: after.tenantId, and legacy
         // Tenant-entity rows carrying the id in entityId.
-        add(
+        add!(
             "(a.\"tenantId\"::text = ${n}::text \
               OR a.after->>'tenantId' = ${n}::text \
               OR ((a.entity = 'Tenant' OR a.action LIKE 'tenant.%') \
@@ -128,10 +148,17 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
     }
     if let Some(v) = q.search_term() {
         // Search covers action, entity, actor (join + stamped
-        // after + raw id) and tenant (joined name/slug) —
-        // previously entity/actor-id terms matched nothing.
+        // after + raw id) and tenant (joined name/slug).
+        // Compact leg: separators removed both sides so "addon"
+        // matches "pricing.tenant.add-on.confirm" / entity
+        // "AddOn" (cycle-14: audit search "addon" filtered
+        // nothing). Two binds: pattern, then compact pattern.
         let pattern = like_pattern(v);
-        add(
+        binds.push(Some(pattern));
+        let n = binds.len();
+        binds.push(Some(compact_pattern(v)));
+        let c = binds.len();
+        clauses.push(format!(
             "(a.action ILIKE ${n} ESCAPE '\\' OR a.entity ILIKE ${n} ESCAPE '\\' \
               OR a.\"actorId\" ILIKE ${n} ESCAPE '\\' \
               OR a.\"entityId\" ILIKE ${n} ESCAPE '\\' \
@@ -139,18 +166,19 @@ fn filters(q: &AuditQuery) -> Result<Filters, ApiError> {
               OR pu.name ILIKE ${n} ESCAPE '\\' \
               OR a.after->>'actorName' ILIKE ${n} ESCAPE '\\' \
               OR a.after->>'actorEmail' ILIKE ${n} ESCAPE '\\' \
+              OR a.after->>'purpose' ILIKE ${n} ESCAPE '\\' \
               OR t.name ILIKE ${n} ESCAPE '\\' \
-              OR t.slug ILIKE ${n} ESCAPE '\\')"
-                .into(),
-            Some(pattern),
-        );
+              OR t.slug ILIKE ${n} ESCAPE '\\' \
+              OR regexp_replace(lower(a.action), '[^a-z0-9]', '', 'g') LIKE ${c} \
+              OR regexp_replace(lower(a.entity), '[^a-z0-9]', '', 'g') LIKE ${c})"
+        ));
     }
     let (from, to) = q.range()?;
     if let Some(v) = from {
-        add("a.\"createdAt\" >= ${n}::timestamp".into(), Some(v));
+        add!("a.\"createdAt\" >= ${n}::timestamp".into(), Some(v));
     }
     if let Some(v) = to {
-        add("a.\"createdAt\" <= ${n}::timestamp".into(), Some(v));
+        add!("a.\"createdAt\" <= ${n}::timestamp".into(), Some(v));
     }
     let where_sql = if clauses.is_empty() {
         String::new()
@@ -218,6 +246,12 @@ pub async fn audit_by_id(conn: &mut PgConnection, id: &str) -> Result<Option<Val
 #[cfg(test)]
 mod tests {
     use super::like_pattern;
+
+    #[test]
+    fn search_pattern_compact_addon() {
+        assert_eq!(super::compact_pattern("addon"), "%addon%");
+        assert_eq!(super::compact_pattern("add-on confirm"), "%addonconfirm%");
+    }
 
     #[test]
     fn search_pattern_word_separators() {

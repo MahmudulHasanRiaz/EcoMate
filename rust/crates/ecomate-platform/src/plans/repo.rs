@@ -24,7 +24,13 @@ pub(super) const VERSIONS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build
     'effectiveFrom', to_char(pv."effectiveFrom" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'archivedAt', to_char(pv."archivedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(pv."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-    'updatedAt', to_char(pv."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    'updatedAt', to_char(pv."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'archived', pv."archivedAt" IS NOT NULL,
+    'activeTenantCount', (SELECT count(DISTINCT t.id) FROM "Tenant" t
+       LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
+       WHERE COALESCE(s."planVersionId", t."planVersionId")::text = pv.id::text
+         AND COALESCE(t."isSystem", false) = false
+         AND t.status::text NOT IN ('DELETED', 'CANCELLED', 'CANCELED')))
     ORDER BY pv.version DESC, pv.id DESC)
   FROM "PlanVersion" pv WHERE pv."planId"::text = p.id::text), '[]'::jsonb)"#;
 
@@ -37,6 +43,14 @@ fn plan_sql(where_clause: &str) -> String {
              'sortOrder', p."sortOrder", 'badge', p.badge,
              'createdAt', to_char(p."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
              'updatedAt', to_char(p."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'archived', NOT p."isActive",
+             'activeTenantCount', (SELECT count(DISTINCT t.id) FROM "Tenant" t
+                LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
+                JOIN "PlanVersion" pv2
+                  ON pv2.id::text = COALESCE(s."planVersionId", t."planVersionId")::text
+                WHERE pv2."planId"::text = p.id::text
+                  AND COALESCE(t."isSystem", false) = false
+                  AND t.status::text NOT IN ('DELETED', 'CANCELLED', 'CANCELED')),
              'versions', {versions}) AS j
            FROM "Plan" p {where_clause}"#,
         versions = VERSIONS_JSON

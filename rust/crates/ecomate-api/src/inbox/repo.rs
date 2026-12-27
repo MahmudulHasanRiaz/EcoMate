@@ -107,6 +107,10 @@ pub async fn overview(
     let by_status: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT status::text, count(*)::bigint FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
+             AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                    WHERE cc.tenant_id = $1::uuid
+                      AND cc.channel::text = "InboxConversation".channel::text
+                      AND cc.status::text = 'CONNECTED')
            GROUP BY status ORDER BY status"#,
     )
     .bind(tenant_id)
@@ -117,6 +121,10 @@ pub async fn overview(
     let by_channel: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT channel::text, count(*)::bigint FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
+             AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                    WHERE cc.tenant_id = $1::uuid
+                      AND cc.channel::text = "InboxConversation".channel::text
+                      AND cc.status::text = 'CONNECTED')
            GROUP BY channel ORDER BY channel"#,
     )
     .bind(tenant_id)
@@ -128,6 +136,10 @@ pub async fn overview(
         r#"SELECT "connectionId", count(*)::bigint, sum("unreadCount")::bigint
            FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND channel::text = ANY($2::text[])
+             AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                    WHERE cc.tenant_id = $1::uuid
+                      AND cc.channel::text = "InboxConversation".channel::text
+                      AND cc.status::text = 'CONNECTED')
            GROUP BY "connectionId" ORDER BY "connectionId" ASC NULLS LAST"#,
     )
     .bind(tenant_id)
@@ -143,7 +155,11 @@ pub async fn overview(
              count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
                                 AND status::text IN ('OPEN','PENDING'))::bigint
            FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND channel::text = ANY($3::text[])"#,
+           WHERE tenant_id = $1::uuid AND channel::text = ANY($3::text[])
+             AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                    WHERE cc.tenant_id = $1::uuid
+                      AND cc.channel::text = "InboxConversation".channel::text
+                      AND cc.status::text = 'CONNECTED')"#,
     )
     .bind(tenant_id)
     .bind(current_user_id)

@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Eye, Play, Truck, CheckCircle2, Hourglass } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -12,20 +12,21 @@ import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { ordersApi } from '@/features/orders/api'
 import { apiClient } from '@/lib/api-client'
 import { formatCurrency, formatDate } from '../utils'
-import { PERIOD_LABELS } from './OperationalKpiStrip'
 import type { WidgetProps } from '../types'
 import { toast } from 'sonner'
 
-export function PendingOrders({ dateRange, preset }: WidgetProps) {
+export function PendingOrders(_props: WidgetProps) {
   const queryClient = useQueryClient()
-  const startStr = dateRange.start.toISOString()
-  const endStr = dateRange.end.toISOString()
 
-  // Fetch pending orders
+  // Backlog truth (cycle-17): this widget answers "what is pending NOW".
+  // Scoping it to the selected period showed "No pending" while the
+  // Pipeline tile counted 12 older pending orders. No date params =
+  // current pre-confirmation backlog, capped at 20 by the backend.
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['dashboard-pending-orders', startStr, endStr],
-    queryFn: () => dashboardApi.getPendingOrders(startStr, endStr),
+    queryKey: ['dashboard-pending-orders'],
+    queryFn: () => dashboardApi.getPendingOrders(),
     refetchInterval: SAFETY_POLL_MS,
+    placeholderData: keepPreviousData,
   })
 
   // Fetch all order statuses for transition lookups
@@ -49,7 +50,8 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
       toast.success(`Order status updated to ${variables.statusName}`)
       // Prefix invalidation: covers both activity and pipeline KPI entries.
       queryClient.invalidateQueries({ queryKey: ['operational-kpis'] })
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats-kpi', startStr, endStr] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats-kpi'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-pending-orders'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-activity'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-pending-payments-alerts'] })
     },
@@ -79,13 +81,12 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
   // status (Pending, Payment Pending, Recall, No Response), capped at 20.
   // The widget takes no view-specific data, so it must not claim a
   // view-specific basis; the period and the cap are stated up front.
-  const periodLabel = PERIOD_LABELS[preset] ?? PERIOD_LABELS.last_30_days
   const capReached = orders.length >= 20
 
   return (
     <WidgetShell
       title="Pending Orders"
-      description={`Created ${periodLabel} · Still awaiting processing · First 20 shown`}
+      description="Awaiting processing now · First 20 shown"
       isLoading={isLoading}
       error={error ?? undefined} hasData={data != null}
       onRetry={() => refetch()}
@@ -101,8 +102,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
               (Pending, Payment Pending, Recall, No Response) created in
               the selected period, capped at 20 — empty means none in this
               period, not that every order everywhere is processed. */}
-          <p className="text-sm font-semibold text-foreground">No pending orders in the selected period</p>
-          <p className="text-xs text-muted-foreground mt-1">Pre-confirmation orders appear here when they arrive.</p>
+          <p className="text-sm font-semibold text-foreground">No pending orders</p>
           <Link to="/op/orders"><Button variant="outline" size="sm" className="mt-3 h-8 text-xs">View all orders</Button></Link>
         </div>
       ) : (

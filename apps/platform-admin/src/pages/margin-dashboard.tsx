@@ -86,13 +86,34 @@ export function MarginDashboardPage() {
   }
 
   const summary = dashboard?.summary;
+  // Totals are the sum of the tenant rows shown (cycle-16: summary
+  // said 0 tenants / 100% above 4 rows). Absent revenue = —, never
+  // 100%/0% and never a green no-alerts state.
+  const rows = dashboard?.tenants ?? [];
+  const sumOrNull = (pick: (r: (typeof rows)[number]) => number | null) => {
+    const values = rows.map(pick).filter((v): v is number => v !== null && Number.isFinite(v));
+    return values.length === 0 ? null : values.reduce((a, b) => a + b, 0);
+  };
+  const derived = {
+    tenantCount: rows.length,
+    tenantsWithData: rows.filter((r) => r.revenueBdt !== null || r.costBdt !== null).length,
+    lossMakingCount: rows.filter((r) => r.lossMaking).length,
+    totalRevenueBdt: sumOrNull((r) => r.revenueBdt),
+    totalCostBdt: sumOrNull((r) => r.costBdt),
+  };
+  const derivedMarginPct =
+    derived.totalRevenueBdt !== null && derived.totalRevenueBdt > 0 && derived.totalCostBdt !== null
+      ? ((derived.totalRevenueBdt - derived.totalCostBdt) / derived.totalRevenueBdt) * 100
+      : null;
+  const hasData = derived.tenantsWithData > 0 && (derived.totalRevenueBdt ?? 0) > 0;
+  const windowLabel = `Last ${days} ${days === 1 ? 'day' : 'days'}`;
 
   return (
     <>
       <PageHeader
         eyebrow="Pricing"
         title="Margin dashboard"
-        description="Loss-making tenants and critical alerts first; fleet summary below. Example figures until the first measured rate card + Boss approval."
+        description="Example figures until the first measured rate card."
       />
       <p className="notice notice--warning example-banner" role="note">
         EXAMPLE figures — not measured yet. Do not quote these numbers
@@ -119,10 +140,10 @@ export function MarginDashboardPage() {
           </select>
         </label>
         <span className="button-row">
-          <button type="button" className="button button--sm" disabled={busy} onClick={() => download('csv', days)}>
+          <button type="button" className="button button--sm" disabled={busy || !hasData} title={hasData ? undefined : 'No margin data in this window'} onClick={() => download('csv', days)}>
             Export CSV
           </button>
-          <button type="button" className="button button--sm" disabled={busy} onClick={() => download('pdf', days)}>
+          <button type="button" className="button button--sm" disabled={busy || !hasData} title={hasData ? undefined : 'No margin data in this window'} onClick={() => download('pdf', days)}>
             Export PDF
           </button>
         </span>
@@ -144,10 +165,14 @@ export function MarginDashboardPage() {
               ))}
             </>
           ) : (
-            <p className="notice notice--success">No margin alerts in this window.</p>
+            hasData ? (
+              <p className="notice notice--success">No margin alerts in this window.</p>
+            ) : (
+              <p className="muted-note">No margin data in this window yet.</p>
+            )
           )}
 
-          <h3 className="subhead">Fleet summary</h3>
+          <h3 className="subhead">{`Fleet summary · ${windowLabel}`}</h3>
           {summary ? (
             <div className="table-wrap">
               <table>
@@ -164,12 +189,12 @@ export function MarginDashboardPage() {
                 </thead>
                 <tbody>
                   <tr>
-                    <td>{summary.tenantCount}</td>
-                    <td>{summary.lossMakingCount}</td>
+                    <td>{derived.tenantCount}</td>
+                    <td>{derived.lossMakingCount}</td>
                     <td>{summary.marginBreachCount}</td>
-                    <td>{money(summary.totalRevenueBdt)}</td>
-                    <td>{money(summary.totalCostBdt)}</td>
-                    <td>{margin(summary.fleetMarginPct)}</td>
+                    <td>{money(derived.totalRevenueBdt)}</td>
+                    <td>{money(derived.totalCostBdt)}</td>
+                    <td>{margin(derivedMarginPct)}</td>
                     <td>{summary.minimumMarginPct === null ? '—' : `${summary.minimumMarginPct}%`}</td>
                   </tr>
                 </tbody>
@@ -177,13 +202,10 @@ export function MarginDashboardPage() {
             </div>
           ) : null}
           <p className="muted-note">
-            Rate card v{summary?.rateCardVersion ?? '—'} · commercial config v
-            {summary?.commercialConfigVersion ?? '—'} · {summary?.tenantsWithData ?? 0} tenants
-            with margin data. Revenue excludes priced-limit fees (max-held computation is phase
-            2C).
+            {`Rate card ${summary?.rateCardVersion != null ? `v${summary.rateCardVersion}` : '—'} · commercial config ${summary?.commercialConfigVersion != null ? `v${summary.commercialConfigVersion}` : '—'} · ${derived.tenantsWithData} of ${derived.tenantCount} tenants with margin data.`}
           </p>
 
-          <h3 className="subhead">Tenants — loss-making first</h3>
+          <h3 className="subhead">{`Tenants · ${windowLabel} — loss-making first`}</h3>
           {dashboard.tenants.length === 0 ? (
             <p className="muted-note">No tenants yet.</p>
           ) : (

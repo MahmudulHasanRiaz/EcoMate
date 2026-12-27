@@ -769,6 +769,10 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       if (created?.id && !serverDraftId) setServerDraftId(created.id)
       queryClient.invalidateQueries({ queryKey: ['products'] })
       toast.success(`Draft saved${created?.name ? `: ${created.name}` : ''} (Draft${created?.id ? ` · ID ${String(created.id).slice(0, 8)}` : ''}) — find it in the Drafts tab`)
+      // Feedback AND close: staying open read as "nothing happened"
+      // and invited a second submit (cycle-17).
+      onOpenChange(false)
+      reset()
     },
     onError: (e: any) => notifyDraftSaveFailure(e, true),
   })
@@ -881,7 +885,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       videoUrl: isEdit ? (videoUrl.trim() || null) : (videoUrl.trim() || undefined),
       detailRows: (() => { const cleaned = cleanDetailRows(detailRows); return cleaned.length > 0 ? cleaned : undefined })(),
       descriptionSections: cleanDescriptionSections({ tagline: dsTagline, benefits: dsBenefits, specifications: dsSpecs, stylingTip: dsTip }),
-      basePrice: parseFloat(basePrice) || 0, salePrice: salePrice ? parseFloat(salePrice) : undefined,
+      basePrice: parseFloat(basePrice) || 0, salePrice: salePrice ? parseFloat(salePrice) : null,
       sku: isEdit ? (sku || null) : (sku || undefined), type,
       categoryId: categoryIds[0] || undefined,
       brandId: brandId || null,
@@ -901,7 +905,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
       seoMeta: seoTitle || seoDesc || seoKeywords ? { title: seoTitle, description: seoDesc, keywords: seoKeywords } : undefined,
     }
     payload.availabilityMode = availabilityMode
-    payload.standardCost = standardCost ? parseFloat(standardCost) : undefined
+    payload.standardCost = standardCost ? parseFloat(standardCost) : (isEdit ? null : undefined)
     // Plain edits never send managedStockQuantity: update() rejects a value
     // differing from stock (stock changes only via the adjustment tool), and
     // the form's stock state goes stale after an in-form adjustment.
@@ -913,7 +917,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
         sku: v.sku,
         sortOrder: v.sortOrder ?? i,
         price: v.price,
-        salePrice: v.salePrice || undefined,
+        salePrice: v.salePrice || null,
         managedStockQuantity: v.managedStockQuantity || 0,
         standardCost: v.standardCost || undefined,
         image: v.images?.[0] || v.image || undefined,
@@ -1181,6 +1185,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
   }
 
   const handleSaveClick = (skipReviewGuard = false) => {
+    if (createMut.isPending || updateMut.isPending || publishDraftMut.isPending || saveDraftMut.isPending || manualDraftMut.isPending) return
     if (!fullProductReady) {
       toast.error('Product data is still loading — try again in a moment')
       return
@@ -2114,6 +2119,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
               variant='outline'
               disabled={manualDraftMut.isPending}
               onClick={() => {
+                if (manualDraftMut.isPending) return
                 if (formUntouched()) { toast('No changes to save yet'); return }
                 try { manualDraftMut.mutate() } catch (err: any) { toast.error(`Could not prepare the product data: ${err?.message || err}`) }
               }}

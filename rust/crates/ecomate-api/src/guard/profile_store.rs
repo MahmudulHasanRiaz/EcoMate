@@ -39,6 +39,31 @@ pub struct UserProfileRow {
     pub module_access: Option<Value>,
 }
 
+/// One AdminActivityLog row (tenant activity write path,
+/// cycle-16: newest log was 21 Dec — today's actions unrecorded
+/// because the Node recording interceptor had no Rust twin).
+#[derive(Debug, Clone)]
+pub struct ActivityRecord {
+    /// Actor profile id.
+    pub actor_user_id: String,
+    /// Actor display name.
+    pub actor_name: String,
+    /// Actor email.
+    pub actor_email: String,
+    /// Actor role wire value.
+    pub actor_role: String,
+    /// HTTP method.
+    pub method: String,
+    /// Request path.
+    pub path: String,
+    /// Response status code.
+    pub status_code: i64,
+    /// Client IP (x-forwarded-for first hop), when present.
+    pub ip_address: Option<String>,
+    /// User agent, when present.
+    pub user_agent: Option<String>,
+}
+
 /// Everything the guard needs from the tenant DB, behind a trait so
 /// the decision logic is golden-testable without Postgres.
 pub trait ProfileStore: Send + Sync {
@@ -93,6 +118,18 @@ pub trait ProfileStore: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Option<String>, GuardError>> + Send + 'a>> {
         let _ = tenant_id;
         Box::pin(async move { Ok(None) })
+    }
+    /// Record one admin activity row. Default: no-op (test
+    /// stores); PgProfileStore inserts into AdminActivityLog.
+    /// Best-effort: callers log and swallow errors, never fail
+    /// the recorded request.
+    fn record_activity<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        record: ActivityRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), GuardError>> + Send + 'a>> {
+        let _ = (tenant_id, record);
+        Box::pin(async move { Ok(()) })
     }
     /// Username taken in this tenant?
     fn username_exists<'a>(
@@ -489,6 +526,64 @@ impl ProfileStore for PgProfileStore {
         })
     }
 
+    fn record_activity<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        record: ActivityRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), GuardError>> + Send + 'a>> {
+        Box::pin(async move {
+            // Category/entity from the first path segment after
+            // /api/ (orders, coupons, ...); action = METHOD path.
+            let entity = record
+                .path
+                .strip_prefix("/api/")
+                .unwrap_or(&record.path)
+                .split('/')
+                .next()
+                .unwrap_or("admin")
+                .to_string();
+            let entity_id = record
+                .path
+                .split('/')
+                .find(|seg| Uuid::parse_str(seg).is_ok())
+                .map(str::to_string);
+            let summary = format!("{} {}", record.method, record.path);
+            with_tenant(&self.db, tenant_id, TxOptions::default(), |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO \"AdminActivityLog\" \
+                         (tenant_id, id, \"actorUserId\", \"actorName\", \
+                          \"actorEmail\", \"actorRole\", action, category, \
+                          \"entityType\", \"entityId\", \"entityLabel\", summary, \
+                          method, path, \"statusCode\", \"ipAddress\", \
+                          \"userAgent\", metadata, \"createdAt\") \
+                         VALUES ($1::uuid, gen_random_uuid(), $2, $3, $4, $5, \
+                          $6, $7, $7, $8, NULL, $9, $10, $11, $12, $13, $14, \
+                          '{}'::jsonb, (now() AT TIME ZONE 'UTC'))",
+                    )
+                    .bind(tenant_id)
+                    .bind(&record.actor_user_id)
+                    .bind(&record.actor_name)
+                    .bind(&record.actor_email)
+                    .bind(&record.actor_role)
+                    .bind(&summary)
+                    .bind(&entity)
+                    .bind(&entity_id)
+                    .bind(&summary)
+                    .bind(&record.method)
+                    .bind(&record.path)
+                    .bind(record.status_code)
+                    .bind(&record.ip_address)
+                    .bind(&record.user_agent)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                    Ok::<(), GuardError>(())
+                })
+            })
+            .await
+        })
+    }
     fn username_exists<'a>(
         &'a self,
         tenant_id: Uuid,

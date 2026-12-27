@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Download, Plus, Pencil, Trash2, Percent, Eye, Power } from 'lucide-react'
+import { Download, Plus, Pencil, Trash2, Percent, Eye } from 'lucide-react'
 import { bulkToggleTargets, couponTogglePayload, validateCouponForm } from './coupon-logic'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -28,6 +28,7 @@ import { downloadCsv, toCsv } from '@/lib/csv'
 import { useNewParam } from '@/lib/use-new-param'
 import { formatDateTime, formatMoney } from '@/lib/format'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Switch } from '@/components/ui/switch'
 
 export const DISCOUNT_CAMPAIGNS_FEATURE = 'admin_discount_campaigns'
 
@@ -46,7 +47,7 @@ export function Coupons() {
   const [usageOpen, setUsageOpen] = useState(false)
   const [usageCoupon, setUsageCoupon] = useState<Record<string, unknown> | null>(null)
   const [usagePage, setUsagePage] = useState(1)
-  const [form, setForm] = useState({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' })
+  const [form, setForm] = useState({ code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '', isActive: true })
   const [tab, setTab] = useState('coupons')
   const hasFeature = useEntitlementsStore((s) => s.hasFeature)
   // Discount Campaigns is a paid micro add-on; Coupons are base unlock.
@@ -69,13 +70,13 @@ export function Coupons() {
 
   const saveMut = useMutation({
     mutationFn: (d: Record<string, unknown>) => editing ? couponsApi.update(editing['id'] as string, d) : couponsApi.create(d),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); setOpen(false); setEditing(null); resetForm(); toast.success(editing ? 'Updated' : 'Created') },
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['coupons'] }); setOpen(false); setEditing(null); resetForm(); toast.success(editing ? 'Updated' : 'Created') },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to save coupon'),
   })
 
   const deleteMut = useMutation({
     mutationFn: (id: string) => couponsApi.delete(id),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['coupons'] }); setDeleteTarget(null); toast.success('Deleted') },
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['coupons'] }); setDeleteTarget(null); toast.success('Deleted') },
     onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to delete coupon'),
   })
 
@@ -85,8 +86,8 @@ export function Coupons() {
   const toggleMut = useMutation({
     mutationFn: (targets: Array<Record<string, unknown>>) =>
       Promise.all(targets.map((c) => couponsApi.update(c['id'] as string, couponTogglePayload(c, !c['isActive'])))),
-    onSuccess: (_d, targets) => {
-      queryClient.invalidateQueries({ queryKey: ['coupons'] })
+    onSuccess: async (_d, targets) => {
+      await queryClient.invalidateQueries({ queryKey: ['coupons'] })
       setSelected([])
       toast.success(targets.length === 1 ? (targets[0]['isActive'] ? 'Deactivated' : 'Activated') : `Updated ${targets.length} coupons`)
     },
@@ -106,7 +107,7 @@ export function Coupons() {
   }
 
   const resetForm = () => {
-    const blank = { code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '' }
+    const blank = { code: '', type: 'flat', value: '', minOrderValue: '', maxUses: '', maxUsesPerCustomer: '', percentageCap: '', startsAt: '', expiresAt: '', isActive: true }
     setForm(blank)
     setInitialForm(blank)
     setFormError('')
@@ -124,6 +125,7 @@ export function Coupons() {
       percentageCap: c['percentageCap'] ? String(c['percentageCap']) : '',
       startsAt: c['startsAt'] ? (c['startsAt'] as string).slice(0, 16) : '',
       expiresAt: c['expiresAt'] ? (c['expiresAt'] as string).slice(0, 16) : '',
+      isActive: c['isActive'] !== false,
     })
     setInitialForm({
       code: c['code'] as string, type: c['type'] as string, value: String(c['value']),
@@ -133,6 +135,7 @@ export function Coupons() {
       percentageCap: c['percentageCap'] ? String(c['percentageCap']) : '',
       startsAt: c['startsAt'] ? (c['startsAt'] as string).slice(0, 16) : '',
       expiresAt: c['expiresAt'] ? (c['expiresAt'] as string).slice(0, 16) : '',
+      isActive: c['isActive'] !== false,
     })
     setFormError('')
     setOpen(true)
@@ -216,11 +219,17 @@ export function Coupons() {
                   <TableCell>{c['minOrderValue'] ? formatMoney(Number(c['minOrderValue'])) : '—'}</TableCell>
                   <TableCell>{(c as any)._count?.usages ?? c['usedCount']}{c['maxUses'] ? ` / ${c['maxUses']}` : ''}</TableCell>
                   <TableCell>{(c['maxUsesPerCustomer'] as number | null) ?? '—'}</TableCell>
-                  <TableCell><Badge className={c['isActive'] ? 'bg-green-500' : ''}>{c['isActive'] ? 'Active' : 'Inactive'}</Badge></TableCell>
+                  <TableCell>
+                    <span className='inline-flex items-center gap-2'>
+                      <Switch checked={!!c['isActive']} disabled={toggleMut.isPending}
+                        aria-label={`${c['isActive'] ? 'Deactivate' : 'Activate'} coupon ${c['code'] as string}`}
+                        onCheckedChange={() => toggleMut.mutate([c as Record<string, unknown>])} />
+                      <span className='text-xs'>{c['isActive'] ? 'Active' : 'Inactive'}</span>
+                    </span>
+                  </TableCell>
                   <TableCell className='flex gap-1'>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openUsage(c as Record<string, unknown>)} title='View usage' aria-label='View usage'><Eye className='h-3.5 w-3.5' /></Button>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => openEdit(c as Record<string, unknown>)} title='Edit' aria-label='Edit coupon'><Pencil className='h-3.5 w-3.5' /></Button>
-                    <Button variant='ghost' size='icon' className='h-7 w-7' disabled={toggleMut.isPending} onClick={() => toggleMut.mutate([c as Record<string, unknown>])} title={c['isActive'] ? 'Deactivate' : 'Activate'} aria-label={`${c['isActive'] ? 'Deactivate' : 'Activate'} coupon ${c['code'] as string}`}><Power className='h-3.5 w-3.5' /></Button>
                     <Button variant='ghost' size='icon' className='h-7 w-7' onClick={() => setDeleteTarget(c as Record<string, unknown>)} title='Delete' aria-label='Delete coupon'><Trash2 className='h-3.5 w-3.5 text-destructive' /></Button>
                   </TableCell>
                 </TableRow>
@@ -241,7 +250,7 @@ export function Coupons() {
       </Main>
 
       <Dialog open={open} onOpenChange={v => { if (!v) requestClose() }}>
-        <DialogContent className='max-w-lg'>
+        <DialogContent className='max-w-lg rounded-[6px]'>
           <DialogHeader><DialogTitle>{editing ? 'Edit Coupon' : 'New Coupon'}</DialogTitle></DialogHeader>
           <div className='space-y-3 py-2' data-coupon-form>
             <div><Label>Code <span aria-hidden className='text-destructive'>*</span></Label><Input aria-invalid={!form.code} value={form.code} onChange={e => setForm({ ...form, code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder='SUMMER2026' /></div>
@@ -267,6 +276,10 @@ export function Coupons() {
             <div className='grid grid-cols-2 gap-3'>
               <div><Label>Per-Customer Limit</Label><Input type='number' value={form.maxUsesPerCustomer} onChange={e => setForm({ ...form, maxUsesPerCustomer: e.target.value })} placeholder='1' /></div>
               <div><Label>Percentage Cap (৳)</Label><Input type='number' value={form.percentageCap} onChange={e => setForm({ ...form, percentageCap: e.target.value })} placeholder='500' disabled={form.type !== 'percentage'} /></div>
+            </div>
+            <div className='flex items-center justify-between'>
+              <Label htmlFor='coupon-active'>Active</Label>
+              <Switch id='coupon-active' aria-label='Active' checked={form.isActive} onCheckedChange={(v) => setForm({ ...form, isActive: v })} />
             </div>
             <div className='grid grid-cols-2 gap-3'>
               <div><Label>Starts At</Label><Input type='datetime-local' value={form.startsAt} onChange={e => setForm({ ...form, startsAt: e.target.value })} /></div>
@@ -299,7 +312,7 @@ export function Coupons() {
       </Dialog>
 
       <Dialog open={usageOpen} onOpenChange={setUsageOpen}>
-        <DialogContent className='max-w-2xl'>
+        <DialogContent className='max-w-2xl rounded-[6px]'>
           <DialogHeader><DialogTitle>Usage History — {usageCoupon?.code as string}</DialogTitle></DialogHeader>
           {usageData ? (
             <div className='space-y-3'>

@@ -250,11 +250,54 @@ async fn create_expense_journal(
     Ok(())
 }
 
+/// Default payment account when the form sends none (cycle-17:
+/// no asset accounts = expense creation impossible). Existing
+/// asset leaf first (cash-in-hand preferred), else seed it.
+async fn default_payment_account(
+    conn: &mut sqlx::PgConnection,
+    t: Uuid,
+) -> Result<String, ApiError> {
+    let existing: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM \"Account\" WHERE tenant_id=$1::uuid \
+         AND type::text='asset' AND \"isGroup\"=false \
+         AND COALESCE(\"isActive\",true)=true \
+         ORDER BY (code='cash-in-hand') DESC, code ASC, id ASC LIMIT 1",
+    )
+    .bind(t)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    if let Some((id,)) = existing {
+        return Ok(id);
+    }
+    sqlx::query(
+        "INSERT INTO \"Account\" (tenant_id,id,code,name,type,\"isGroup\",\
+         \"isActive\",\"isSystem\",\"createdAt\",\"updatedAt\") \
+         VALUES ($1::uuid,gen_random_uuid(),'cash-in-hand','Cash in Hand',\
+         'asset'::\"AccountType\",false,true,true,\
+         (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC')) \
+         ON CONFLICT (tenant_id,code) DO NOTHING",
+    )
+    .bind(t)
+    .execute(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    let (id,): (String,) = sqlx::query_as(
+        "SELECT id FROM \"Account\" WHERE tenant_id=$1::uuid \
+         AND code='cash-in-hand' LIMIT 1",
+    )
+    .bind(t)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(repo::db_err)?;
+    Ok(id)
+}
+
 pub async fn expense_create(
     State(s): State<HrState>,
     ctx: Option<Extension<TenantContext>>,
     user: Option<Extension<AuthUser>>,
-    Json(d): Json<ExpenseDto>,
+    Json(mut d): Json<ExpenseDto>,
 ) -> HandlerResult {
     let t = repo::tenant(&ctx)?;
     let actor = user.map(|Extension(u)| u.user_id);
@@ -265,6 +308,13 @@ pub async fn expense_create(
         .map_err(|_| ApiError::bad("amount must be a valid decimal"))?;
     ecomate_domain::hr::validate_expense_amount(amt).map_err(|e| ApiError::bad(e.to_string()))?;
     let tax = repo::dec_text(&d.tax_amount);
+    if tax
+        .as_deref()
+        .and_then(|x| x.parse::<rust_decimal::Decimal>().ok())
+        .is_some_and(|x| x < rust_decimal::Decimal::ZERO)
+    {
+        return Err(ApiError::bad("taxAmount cannot be negative"));
+    }
     let category_id = d
         .category_id
         .clone()
@@ -283,6 +333,12 @@ pub async fn expense_create(
                 return Err(ApiError::not_found(format!(
                     "Expense category {category_id} not found"
                 )));
+            }
+            if d.payment_account_id
+                .as_deref()
+                .is_none_or(|v| v.trim().is_empty())
+            {
+                d.payment_account_id = Some(default_payment_account(conn, t).await?);
             }
             if let Some(pa) = &d.payment_account_id {
                 let acct: Option<(String,)> = sqlx::query_as(

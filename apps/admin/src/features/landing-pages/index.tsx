@@ -268,37 +268,37 @@ export function LandingPages() {
 
   const createMut = useMutation({
     mutationFn: landingPagesApi.create,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); toast.success('Landing page created'); setHasUnsaved(false); },
+    onSuccess: async () => { setListSearch(''); setListStatus('all'); setPage(1); await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); toast.success('Landing page created'); setHasUnsaved(false); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const updateMut = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => landingPagesApi.update(id, data),
-    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Saved'); setHasUnsaved(false); },
+    onSuccess: async (res: any) => { await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Saved'); setHasUnsaved(false); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const deleteMut = useMutation({
     mutationFn: landingPagesApi.delete,
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setDeleteTarget(null); toast.success('Deleted'); },
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setDeleteTarget(null); toast.success('Deleted'); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
   const publishMut = useMutation({
     mutationFn: landingPagesApi.publish,
-    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Published'); },
+    onSuccess: async (res: any) => { await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Published'); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Publish failed')),
   })
 
   const unpublishMut = useMutation({
     mutationFn: landingPagesApi.unpublish,
-    onSuccess: (res: any) => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Unpublished'); },
+    onSuccess: async (res: any) => { await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Unpublished'); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Unpublish failed')),
   })
 
   const cloneMut = useMutation({
     mutationFn: (row: LandingPage) => landingPagesApi.create(buildClonePayload(row)),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Duplicated'); },
+    onSuccess: async () => { setListSearch(''); setListStatus('all'); setPage(1); await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); toast.success('Duplicated'); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 

@@ -83,7 +83,10 @@ pub async fn feature_plans(conn: &mut PgConnection, key: &str) -> Result<Vec<Val
     let rows: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT jsonb_build_object(
              'planId', v."planId", 'planName', p.name, 'planSlug', p.slug,
-             'planActive', p."isActive", 'versionId', v.id,
+             'planActive', p."isActive", 'planArchived', NOT p."isActive",
+             'versionArchived', v."archivedAt" IS NOT NULL,
+             'archived', (NOT p."isActive") OR v."archivedAt" IS NOT NULL,
+             'versionId', v.id,
              'version', v.version, 'price', v.price::float8,
              'currency', v.currency,
              'isLatest', v.version = (SELECT max(v2.version)

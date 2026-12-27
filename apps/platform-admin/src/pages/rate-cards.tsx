@@ -4,14 +4,14 @@ import { errorMessage, readJson } from '../lib/api';
 import { formatMoney2dp } from '../lib/pricing';
 import { formatDate, formatStatus } from '../lib/format';
 import {
+  firstValidRateDate,
   METER_DEFS,
   METER_LABELS,
-  nextMonthBoundary,
   rateChangeNotice,
   toDhakaDateInput,
 } from '../lib/pricing-console';
 import type { BasketOverview, RateCard } from '../types';
-import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 /**
  * Rate cards (B2) + provider basket (B2) + basket reminders (D2b).
@@ -37,12 +37,13 @@ export function RateCardsPage() {
   const [reload, setReload] = useState(0);
 
   const [effectiveFrom, setEffectiveFrom] = useState(() =>
-    toDhakaDateInput(nextMonthBoundary()),
+    toDhakaDateInput(firstValidRateDate()),
   );
   const [source, setSource] = useState('ASSUMPTION');
-  const [costs, setCosts] = useState<Record<string, string>>({
-    orders_per_month: '0.50',
-  });
+  // No example figure prefilled as if real (cycle-13/16).
+  const [costs, setCosts] = useState<Record<string, string>>({});
+  const [confirmReminders, setConfirmReminders] = useState(false);
+  const [recipientCount, setRecipientCount] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +72,13 @@ export function RateCardsPage() {
   const noticeForDate = rateChangeNotice(
     `${effectiveFrom}T00:00:00+06:00`,
   );
+  // Draft guard: every meter priced (≥0, filled) and the effective
+  // date satisfies the 30-day month-boundary rule it prints.
+  const filledMeters = METER_DEFS.filter((m) => {
+    const raw = costs[m.key];
+    return raw !== undefined && raw.trim() !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0;
+  }).length;
+  const draftValid = filledMeters === METER_DEFS.length && noticeForDate.ok;
   const me = session?.user.id ?? null;
   const isSuperAdmin = session?.user.role === 'SUPERADMIN';
 
@@ -81,8 +89,12 @@ export function RateCardsPage() {
       const value = Number(costs[m.key]);
       return costs[m.key] !== undefined && costs[m.key] !== '' && Number.isFinite(value) && value > 0;
     }).map((m) => ({ meterKey: m.key, unitCost: Number(costs[m.key]) }));
-    if (entries.length === 0) {
-      setError('Enter a unit cost for at least one meter.');
+    if (!draftValid) {
+      setError(
+        filledMeters < METER_DEFS.length
+          ? `Price every meter first (${filledMeters} of ${METER_DEFS.length} filled).`
+          : noticeForDate.text,
+      );
       return;
     }
     setBusy(true);
@@ -125,6 +137,24 @@ export function RateCardsPage() {
     }
   }
 
+  async function openRemindersConfirm() {
+    setRecipientCount(null);
+    setConfirmReminders(true);
+    try {
+      const page = await api('/users?page=1&limit=100').then((r) =>
+        readJson<{ data?: { role?: string; status?: string }[] }>(r),
+      );
+      const rows = Array.isArray(page?.data) ? page.data : [];
+      setRecipientCount(
+        rows.filter(
+          (u) => u.role === 'SUPERADMIN' && (u.status ?? 'ACTIVE') === 'ACTIVE',
+        ).length,
+      );
+    } catch {
+      setRecipientCount(null);
+    }
+  }
+
   async function sendReminders() {
     if (busy) return;
     setBusy(true);
@@ -153,7 +183,7 @@ export function RateCardsPage() {
       <PageHeader
         eyebrow="Pricing"
         title="Rate cards"
-        description="Versioned unit costs that feed the floor engine. Example figures until the first measured card + Boss approval."
+        description="Example figures until the first measured card."
       />
       <p className="notice notice--warning example-banner" role="note">
         EXAMPLE figures — not measured yet. Publishing a card never
@@ -209,8 +239,19 @@ export function RateCardsPage() {
               ))}
             </div>
             <div className="button-row">
-              <button type="submit" className="button button--primary button--sm" disabled={busy || !isSuperAdmin}>
-                Draft new version
+              <button
+                type="submit"
+                className="button button--primary button--sm"
+                disabled={busy || !isSuperAdmin || !draftValid}
+                title={
+                  draftValid
+                    ? undefined
+                    : filledMeters < METER_DEFS.length
+                      ? `Price every meter first (${filledMeters} of ${METER_DEFS.length})`
+                      : 'Effective date needs 30 days’ notice at a month boundary'
+                }
+              >
+                {`Draft new version (${filledMeters}/${METER_DEFS.length} meters)`}
               </button>
             </div>
           </form>
@@ -307,18 +348,31 @@ export function RateCardsPage() {
           {basket && basket.stale.length > 0 ? (
             <>
               <p className="notice notice--warning">
-                Price review due (older than {basket.staleDays} days, or no price at all):{' '}
-                {basket.stale.join(', ')}.
+                {`Price review due (older than ${basket.staleDays} days, or no price at all): ${basket.stale.join(', ')}.`}
               </p>
               <div className="button-row">
-                <button type="button" className="button button--sm" disabled={busy || !isSuperAdmin} onClick={sendReminders}>
-                  Send review reminders
+                <button type="button" className="button button--sm" disabled={busy || !isSuperAdmin} onClick={() => void openRemindersConfirm()}>
+                  {`Send review reminders (${basket.stale.length} stale)`}
                 </button>
               </div>
             </>
           ) : (
             <p className="muted-note">No provider is due a price review.</p>
           )}
+          {confirmReminders && basket ? (
+            <ConfirmDialog
+              open
+              title="Send price-review reminders?"
+              body={`Email ${recipientCount !== null ? `${recipientCount} active superadmin${recipientCount === 1 ? '' : 's'}` : 'the active superadmins'} about ${basket.stale.length} stale provider${basket.stale.length === 1 ? '' : 's'}: ${basket.stale.join(', ')}.`}
+              confirmLabel="Send reminders"
+              busy={busy}
+              onConfirm={() => {
+                setConfirmReminders(false);
+                void sendReminders();
+              }}
+              onClose={() => setConfirmReminders(false)}
+            />
+          ) : null}
         </>
       )}
     </>

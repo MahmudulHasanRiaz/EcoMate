@@ -743,10 +743,10 @@ pub async fn convert_lead(
                 sqlx::query(
                     r#"INSERT INTO "Coupon" (tenant_id,id,code,type,value,
                          "minOrderValue","maxUses","maxUsesPerCustomer",
-                         "usedCount","isActive",description,
+                         "usedCount","isActive",
                          "createdAt","updatedAt")
                        VALUES ($1::uuid,$2,$3,'flat',$4::numeric,
-                         $5::numeric,1,1,0,true,$6,
+                         $5::numeric,1,1,0,true,
                          (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))
                        ON CONFLICT DO NOTHING"#,
                 )
@@ -755,7 +755,6 @@ pub async fn convert_lead(
                 .bind(&coupon_code)
                 .bind(&amount)
                 .bind(poisha_text(min_order_poisha))
-                .bind(format!("Referral reward ({who})"))
                 .execute(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;

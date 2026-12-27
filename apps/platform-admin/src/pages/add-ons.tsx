@@ -184,6 +184,15 @@ function parseForm(
   return { body };
 }
 
+/** Create needs slug+name+price; Edit Save needs an actual change. */
+export function isAddOnFormValid(form: AddOnForm, isCreate: boolean): boolean {
+  return !('error' in parseForm(form, isCreate));
+}
+export function isAddOnFormDirty(form: AddOnForm, editing: AddOn | null): boolean {
+  if (!editing) return true;
+  return JSON.stringify(form) !== JSON.stringify(formFrom(editing));
+}
+
 export function AddOnsPage() {
   const { api, session } = useAuth();
   const canWrite =
@@ -415,6 +424,10 @@ export function AddOnsPage() {
     setAttachSearch('');
     setError(null);
     void loadAttachTenants('');
+    // Attached state must show in the picker (cycle-16: attached
+    // tenants silently omitted). Load it even if the card list was
+    // never expanded.
+    void fetchAttached(addOn);
   }
 
   async function submitAttach(event: React.FormEvent) {
@@ -727,7 +740,7 @@ export function AddOnsPage() {
       <PageHeader
         eyebrow="Catalog"
         title="Add-ons"
-        description="Optional modules tenants attach on top of their plan — billed monthly, prorated when attached mid-period."
+        description="Billed monthly, prorated mid-period."
         actions={
           canWrite ? (
             <>
@@ -766,6 +779,11 @@ export function AddOnsPage() {
           <span className="sr-only">Search add-ons</span>
           <input value={addOnSearch} onChange={(event) => setAddOnSearch(event.target.value)} placeholder="Search add-ons" aria-label="Search add-ons" />
         </label>
+        {!loading ? (
+          <span className="muted-note" role="status">
+            {`${visibleAddOns.length} of ${addOns.length} add-ons · ${addOns.filter((a) => a.isActive).length} active · ${addOns.filter((a) => !a.isActive).length} inactive`}
+          </span>
+        ) : null}
         {placeholderIds.size > 0 ? (
           <button
             type="button"
@@ -940,8 +958,12 @@ export function AddOnsPage() {
               type="submit"
               className="button button--accent"
               disabled={
-                busy === 'create' || picker.loading || picker.unknown.length > 0
+                busy === 'create' ||
+                picker.loading ||
+                picker.unknown.length > 0 ||
+                !isAddOnFormValid(form, true)
               }
+              title={isAddOnFormValid(form, true) ? undefined : 'Slug, name and price are required'}
             >
               {busy === 'create'
                 ? 'Creating…'
@@ -977,8 +999,13 @@ export function AddOnsPage() {
                 type="submit"
                 className="button button--accent"
                 disabled={
-                  busy === 'edit' || picker.loading || picker.unknown.length > 0
+                  busy === 'edit' ||
+                  picker.loading ||
+                  picker.unknown.length > 0 ||
+                  !isAddOnFormDirty(form, editing) ||
+                  !isAddOnFormValid(form, false)
                 }
+                title={!isAddOnFormDirty(form, editing) ? 'No changes yet' : undefined}
               >
                 {busy === 'edit'
                   ? 'Saving…'
@@ -1111,7 +1138,14 @@ export function AddOnsPage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy === 'convert-preview'}
+                disabled={
+                  busy === 'convert-preview' ||
+                  !convertFeatureKey.trim() ||
+                  convertPrice.trim() === '' ||
+                  !Number.isFinite(Number(convertPrice)) ||
+                  Number(convertPrice) < 0
+                }
+                title={!convertFeatureKey.trim() || convertPrice.trim() === '' ? 'Feature key and price are required' : undefined}
               >
                 {busy === 'convert-preview' ? 'Checking…' : 'Preview impact'}
               </button>
@@ -1174,18 +1208,18 @@ export function AddOnsPage() {
                   placeholder={
                     attachTenantsLoading ? 'Loading tenants…' : 'Pick a tenant…'
                   }
-                  options={attachTenants
-                    .filter(
-                      (tenant) =>
-                        !(
-                          attachedFor === attaching.id &&
-                          attached.some((row) => row.tenantId === tenant.id)
-                        ),
-                    )
-                    .map((tenant) => ({
+                  options={attachTenants.map((tenant) => {
+                    const already =
+                      attachedFor === attaching.id &&
+                      attached.some((row) => row.tenantId === tenant.id);
+                    return {
                       value: tenant.id,
-                      label: `${tenant.name} (${tenant.slug})`,
-                    }))}
+                      label: already
+                        ? `${tenant.name} (${tenant.slug}) — already attached`
+                        : `${tenant.name} (${tenant.slug})`,
+                      disabled: already,
+                    };
+                  })}
                 />
               </label>
               <label>
@@ -1210,7 +1244,12 @@ export function AddOnsPage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy === 'attach' || !attachTenantId}
+                disabled={
+                  busy === 'attach' ||
+                  !attachTenantId ||
+                  (attachedFor === attaching.id &&
+                    attached.some((row) => row.tenantId === attachTenantId))
+                }
               >
                 {busy === 'attach' ? 'Attaching…' : 'Attach'}
               </button>

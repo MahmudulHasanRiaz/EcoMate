@@ -60,7 +60,7 @@ pub(super) fn range(alias: &str, column: &str, lo: usize) -> String {
 pub struct SalesAggregates {
     /// SALE orders in range.
     pub total_orders: i64,
-    /// PAID payment sum on SALE orders.
+    /// Booked Σ Order.total on SALE orders in range.
     pub total_revenue: Decimal,
     /// Completed refund sum.
     pub total_refunds: Decimal,
@@ -85,12 +85,16 @@ pub async fn sales_aggregates(
     .bind(e)
     .fetch_one(&mut *conn)
     .await?;
+    // Revenue truth (cycle-14): ONE definition everywhere —
+    // booked = Σ Order.total, SALE, non-trashed, Order.createdAt
+    // in range. Identical to business-analytics Overview/Sales
+    // booked; PAID-payment sums made Dashboard read ৳0 beside
+    // Analytics ৳4,181 for the same period (COD unpaid yet).
     let payment = sqlx::query(AssertSqlSafe(format!(
-        "SELECT SUM(p.amount)::text AS amount FROM \"Payment\" p \
-         JOIN \"Order\" o ON o.id = p.\"orderId\" AND o.tenant_id = $1::uuid \
-         WHERE p.tenant_id = $1::uuid AND p.status::text = 'PAID' \
+        "SELECT SUM(o.total)::text AS amount FROM \"Order\" o \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
          AND o.kind::text = 'SALE' {}",
-        range("p", "createdAt", 2)
+        range("o", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)
@@ -250,7 +254,7 @@ pub async fn status_ids_by_names(
 pub struct StatsPieces {
     /// SALE orders in range.
     pub total_orders: i64,
-    /// PAID revenue in range.
+    /// Booked revenue in range (Σ Order.total; see sales_aggregates).
     pub total_revenue: Decimal,
     /// All customer profiles (range-independent, as Node).
     pub total_customers: i64,
@@ -280,11 +284,10 @@ pub async fn dashboard_stats(
     .fetch_one(&mut *conn)
     .await?;
     let revenue = sqlx::query(AssertSqlSafe(format!(
-        "SELECT SUM(pay.amount)::text AS amount FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
-         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
+        "SELECT SUM(o.total)::text AS amount FROM \"Order\" o \
+         WHERE o.tenant_id = $1::uuid \
          AND o.\"trashedAt\" IS NULL AND o.kind::text = 'SALE' {}",
-        range("pay", "createdAt", 2)
+        range("o", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)
@@ -364,7 +367,7 @@ pub(super) fn iso_col(r: &sqlx::postgres::PgRow, col: &str) -> Value {
 pub struct AnalyticsPieces {
     /// SALE orders in range.
     pub orders: i64,
-    /// PAID revenue in range.
+    /// Booked revenue in range (Σ Order.total; see sales_aggregates).
     pub revenue: Decimal,
     /// Page views in range.
     pub page_views: i64,
@@ -390,11 +393,10 @@ pub async fn dashboard_analytics(
     .fetch_one(&mut *conn)
     .await?;
     let revenue = sqlx::query(AssertSqlSafe(format!(
-        "SELECT SUM(pay.amount)::text AS amount FROM \"Payment\" pay \
-         JOIN \"Order\" o ON o.id = pay.\"orderId\" AND o.tenant_id = $1::uuid \
-         WHERE pay.tenant_id = $1::uuid AND pay.status::text = 'PAID' \
+        "SELECT SUM(o.total)::text AS amount FROM \"Order\" o \
+         WHERE o.tenant_id = $1::uuid \
          AND o.\"trashedAt\" IS NULL AND o.kind::text = 'SALE' {}",
-        range("pay", "createdAt", 2)
+        range("o", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)

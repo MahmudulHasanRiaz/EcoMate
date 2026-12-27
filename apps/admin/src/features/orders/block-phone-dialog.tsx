@@ -48,16 +48,40 @@ export function BlockPhoneDialog({
             value: phone,
             reason: reason.trim() || `Blocked from order${contextLabel ? ` ${contextLabel}` : ''}`,
             blockType: 'order',
-          }).then(() => null).catch((e) => ({ phone, error: e })),
+          }).then((res: any) => ({ phone, id: (res?.id ?? res?.data?.id ?? null) as string | null, error: null }))
+            .catch((e) => ({ phone, id: null, error: e })),
         ),
       )
-      const failedBlocks = results.filter((r): r is { phone: string; error: any } => r !== null)
+      const failedBlocks = results.filter((r) => r.error !== null)
       const succeeded = unique.length - failedBlocks.length
       await qc.invalidateQueries({ queryKey: ['blocked-entries'] })
       if (succeeded > 0) {
         onBlocked?.()
+        const blocked = results.filter((r) => r.error === null)
         toast.success(
           succeeded === 1 ? '1 phone blocked from ordering' : `${succeeded} phones blocked from ordering`,
+          {
+            action: {
+              label: 'Undo',
+              onClick: async () => {
+                try {
+                  for (const b of blocked) {
+                    let id = b.id
+                    if (!id) {
+                      const entries = await blockedEntriesApi.list('phone', b.phone)
+                      id = entries.find((e) => e.value === b.phone && e.isActive)?.id ?? null
+                    }
+                    if (id) await blockedEntriesApi.unblock('phone', id)
+                  }
+                  await qc.invalidateQueries({ queryKey: ['blocked-entries'] })
+                  onBlocked?.()
+                  toast.success('Block removed')
+                } catch {
+                  toast.error('Undo failed')
+                }
+              },
+            },
+          },
         )
       }
       if (failedBlocks.length > 0) {
@@ -78,7 +102,7 @@ export function BlockPhoneDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className='sm:max-w-md'>
+      <DialogContent className='sm:max-w-md rounded-[6px]'>
         <DialogHeader>
           <DialogTitle>Block phone from ordering</DialogTitle>
           <DialogDescription>

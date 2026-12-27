@@ -59,6 +59,9 @@ pub fn escape_like(s: &str) -> String {
 }
 
 /// Keyset conversation list (limit+1 rows) + total without cursor.
+/// Channel truth (cycle-16): conversations of a channel with no
+/// CONNECTED connection are hidden (WhatsApp 0 connected yet a
+/// conversation + template flow showed).
 /// Enum columns compare via ::text: `channel = $2::text` has no
 /// operator for enum types and 500'd the console inbox list
 /// (cycle-11); ::text is a no-op if the column is already text.
@@ -111,6 +114,10 @@ pub async fn list_conversations(
                   OR conn."displayName" ILIKE $16 ESCAPE '\'
                   OR ent.name ILIKE $16 ESCAPE '\')
              AND ($21::text[] IS NULL OR c.channel::text = ANY($21))
+             AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                    WHERE cc.tenant_id = $1::uuid
+                      AND cc.channel::text = c.channel::text
+                      AND cc.status::text = 'CONNECTED')
              {cursor}
            ORDER BY {order} LIMIT $20"#,
         conv = conversation_json(),

@@ -28,12 +28,13 @@ pub async fn exists_by_id(conn: &mut PgConnection, id: &str) -> Result<bool, Api
 
 /// Existence by email (id only).
 pub async fn exists_by_email(conn: &mut PgConnection, email: &str) -> Result<bool, ApiError> {
-    let row: Option<(String,)> =
-        sqlx::query_as(r#"SELECT id FROM "PlatformUser" WHERE email = $1 LIMIT 1"#)
-            .bind(email)
-            .fetch_optional(conn)
-            .await
-            .map_err(db_err)?;
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"SELECT id::text FROM "PlatformUser" WHERE lower(email) = lower($1) LIMIT 1"#,
+    )
+    .bind(email)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
     Ok(row.is_some())
 }
 
@@ -41,12 +42,12 @@ pub async fn exists_by_email(conn: &mut PgConnection, email: &str) -> Result<boo
 pub async fn list_invites(conn: &mut PgConnection) -> Result<Vec<Value>, ApiError> {
     let rows: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT jsonb_build_object(
-             'id', id, 'email', email, 'name', name, 'role', role::text,
+             'id', id::text, 'email', email, 'name', COALESCE(name, ''), 'role', role::text,
              'expiresAt', to_char("expiresAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
              'createdAt', to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j
            FROM "PlatformUserInvite"
            WHERE "usedAt" IS NULL AND "expiresAt" > (now() AT TIME ZONE 'UTC')
-           ORDER BY "createdAt" DESC, id DESC"#,
+           ORDER BY "createdAt" DESC, id::text DESC"#,
     )
     .fetch_all(conn)
     .await
@@ -57,7 +58,7 @@ pub async fn list_invites(conn: &mut PgConnection) -> Result<Vec<Value>, ApiErro
 /// Revoke invite (Node revokePlatformUserInvite).
 pub async fn revoke_invite(conn: &mut PgConnection, id: &str) -> Result<(), ApiError> {
     let row: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT email, role::text FROM "PlatformUserInvite" WHERE id::text = $1::text FOR UPDATE"#,
+        r#"SELECT COALESCE(email, ''), role::text FROM "PlatformUserInvite" WHERE id::text = $1::text FOR UPDATE"#,
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -122,7 +123,7 @@ pub async fn invite_for_accept(
     token: &str,
 ) -> Result<Option<(String, String, String, bool, bool, bool)>, ApiError> {
     let row: Option<(String, String, String, bool, bool)> = sqlx::query_as(
-        r#"SELECT email, name, role::text, ("usedAt" IS NOT NULL),
+        r#"SELECT COALESCE(email, ''), COALESCE(name, ''), role::text, ("usedAt" IS NOT NULL),
                   ("expiresAt" <= (now() AT TIME ZONE 'UTC'))
            FROM "PlatformUserInvite"
            WHERE "tokenHash" = encode(sha256(convert_to($1, 'UTF8')), 'hex')
@@ -158,7 +159,7 @@ pub async fn user_guard(
     id: &str,
 ) -> Result<Option<(String, String, String)>, ApiError> {
     sqlx::query_as(
-        r#"SELECT name, role::text, status::text FROM "PlatformUser"
+        r#"SELECT COALESCE(name, ''), role::text, status::text FROM "PlatformUser"
            WHERE id::text = $1::text FOR UPDATE"#,
     )
     .bind(id)

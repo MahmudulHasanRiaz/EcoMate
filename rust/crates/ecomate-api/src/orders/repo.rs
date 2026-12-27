@@ -108,17 +108,27 @@ pub async fn list_customers(
         )
     });
     let rows = sqlx::query(
-        "SELECT cp.id, cp.name, cp.email, cp.phone, \
+        "SELECT cp.id,
+                COALESCE(NULLIF(cp.name,''), NULLIF(trim(coalesce(u.\"firstName\",'') || ' ' || coalesce(u.\"lastName\",'')),'')) AS name,
+                COALESCE(cp.email, u.email) AS email,
+                COALESCE(NULLIF(cp.phone,''), u.\"phoneNumber\") AS phone, \
                 to_char(cp.\"createdAt\" AT TIME ZONE 'UTC', \
                         'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, \
                 (SELECT count(*) FROM \"Order\" o \
                   WHERE o.tenant_id = $1::uuid AND o.\"customerId\" = cp.id) \
                   AS total_orders, \
                 count(*) OVER () AS total \
-         FROM \"CustomerProfile\" cp WHERE cp.tenant_id = $1::uuid \
+         FROM \"CustomerProfile\" cp
+         LEFT JOIN \"User\" u ON u.tenant_id = $1::uuid
+           AND u.id = cp.id
+         WHERE cp.tenant_id = $1::uuid \
            AND ($4::text IS NULL OR cp.name ILIKE $4 ESCAPE '\\' \
                 OR cp.email ILIKE $4 ESCAPE '\\' \
-                OR cp.phone ILIKE $4 ESCAPE '\\') \
+                OR cp.phone ILIKE $4 ESCAPE '\\' \
+                OR u.\"firstName\" ILIKE $4 ESCAPE '\\' \
+                OR u.\"lastName\" ILIKE $4 ESCAPE '\\' \
+                OR u.email ILIKE $4 ESCAPE '\\' \
+                OR u.\"phoneNumber\" ILIKE $4 ESCAPE '\\') \
          ORDER BY cp.\"createdAt\" DESC, cp.id ASC LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)
@@ -138,10 +148,16 @@ pub async fn list_customers(
         Some(r) => r.try_get("total").unwrap_or(0),
         None if offset > 0 => sqlx::query_scalar(
             "SELECT count(*) FROM \"CustomerProfile\" cp \
+             LEFT JOIN \"User\" u ON u.tenant_id = $1::uuid \
+               AND u.id = cp.id \
              WHERE cp.tenant_id = $1::uuid \
                AND ($2::text IS NULL OR cp.name ILIKE $2 ESCAPE '\\' \
                     OR cp.email ILIKE $2 ESCAPE '\\' \
-                    OR cp.phone ILIKE $2 ESCAPE '\\')",
+                    OR cp.phone ILIKE $2 ESCAPE '\\' \
+                    OR u.\"firstName\" ILIKE $2 ESCAPE '\\' \
+                    OR u.\"lastName\" ILIKE $2 ESCAPE '\\' \
+                    OR u.email ILIKE $2 ESCAPE '\\' \
+                    OR u.\"phoneNumber\" ILIKE $2 ESCAPE '\\')",
         )
         .bind(tenant_id)
         .bind(&pattern)

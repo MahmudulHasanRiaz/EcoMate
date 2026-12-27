@@ -185,10 +185,10 @@ pub async fn campaign_performance(
         Box::pin(async move {
             let campaign: Option<(Value,)> = sqlx::query_as(
                 "SELECT jsonb_build_object('id', c.id, 'name', c.name, 'status', c.status) \
-                 FROM \"MarketingCampaign\" c WHERE c.tenant_id=$1::uuid AND c.id=$2 LIMIT 1",
+                 FROM \"MarketingCampaign\" c WHERE c.tenant_id=$1::uuid AND c.id::text=$2 LIMIT 1",
             )
             .bind(t)
-            .bind(cid)
+            .bind(cid.to_string())
             .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
@@ -197,13 +197,13 @@ pub async fn campaign_performance(
             };
             let insights: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT to_jsonb(x) FROM (SELECT {INSIGHT_SUM} FROM \"MarketingCampaignInsight\" i \
-                 WHERE i.tenant_id=$1::uuid AND i.\"campaignId\"=$2 \
+                 WHERE i.tenant_id=$1::uuid AND i.\"campaignId\"::text=$2 \
                  AND i.date >= {} AND i.date <= {}) x",
                 TS.replace("%N", "3"),
                 TS.replace("%N", "4")
             )))
             .bind(t)
-            .bind(cid)
+            .bind(cid.to_string())
             .bind(iso(from))
             .bind(iso(to))
             .fetch_one(&mut *conn)
@@ -211,13 +211,13 @@ pub async fn campaign_performance(
             .map_err(repo::db_err)?;
             let cons: (Option<String>,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT sum(mc.\"calculatedCost\")::text FROM \"MarketingConsumption\" mc \
-                 WHERE mc.tenant_id=$1::uuid AND mc.\"campaignId\"=$2 \
+                 WHERE mc.tenant_id=$1::uuid AND mc.\"campaignId\"::text=$2 \
                  AND mc.\"spendDate\" >= {} AND mc.\"spendDate\" <= {}",
                 TS.replace("%N", "3"),
                 TS.replace("%N", "4")
             )))
             .bind(t)
-            .bind(cid)
+            .bind(cid.to_string())
             .bind(iso(from))
             .bind(iso(to))
             .fetch_one(&mut *conn)
@@ -226,13 +226,13 @@ pub async fn campaign_performance(
             let orders: (i64, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*), sum(o.total)::text FROM \"Order\" o \
                  JOIN \"OrderAttribution\" oa ON oa.tenant_id=$1::uuid \
-                   AND oa.\"orderId\"=o.id AND oa.\"campaignId\"=$2 \
+                   AND oa.\"orderId\"=o.id AND oa.\"campaignId\"::text=$2 \
                  WHERE o.tenant_id=$1::uuid AND o.\"createdAt\" >= {} AND o.\"createdAt\" <= {}",
                 TS.replace("%N", "3"),
                 TS.replace("%N", "4")
             )))
             .bind(t)
-            .bind(cid)
+            .bind(cid.to_string())
             .bind(iso(from))
             .bind(iso(to))
             .fetch_one(&mut *conn)

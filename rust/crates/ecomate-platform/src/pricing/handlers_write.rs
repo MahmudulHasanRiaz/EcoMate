@@ -353,12 +353,14 @@ pub async fn margin_tenant(
 pub async fn margin_what_if(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
+    Query(q): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> HandlerResult {
     let op = require_read(&ctx)?;
+    let days = margin_days(&q);
     let out = state
         .read(&op, "pricing.margin.what-if", |conn| {
-            Box::pin(async move { repo_margin::margin_what_if(conn, &body).await })
+            Box::pin(async move { repo_margin::margin_what_if(conn, &body, days).await })
         })
         .await?;
     Ok(Json(out))

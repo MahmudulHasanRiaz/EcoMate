@@ -130,7 +130,9 @@ pub async fn fetch_count(
 
 /// Node `round2`: `Math.round((v + EPSILON) * 100) / 100`.
 pub fn round2(v: f64) -> f64 {
-    ((v + f64::EPSILON) * 100.0).round() / 100.0
+    let r = ((v + f64::EPSILON) * 100.0).round() / 100.0;
+    // Never emit -0 (console rendered "৳-0" on paid invoices).
+    if r == 0.0 { 0.0 } else { r }
 }
 
 /// JSON number from f64 (Node Number(...) display values).

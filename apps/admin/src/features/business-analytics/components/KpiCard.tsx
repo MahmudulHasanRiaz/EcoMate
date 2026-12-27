@@ -35,6 +35,10 @@ export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, ani
   // Absent = hidden: an unavailable metric gets no card at all
   // (audit 2026-12-26 — "Unavailable" cards are config-truth noise).
   if (kpi.state === 'unavailable') return null
+  // Absent = hidden: an ok/estimated card with no finite value would
+  // render ৳NaN / "undefined" (cycle-14/16) — hide it instead.
+  if ((kpi.state === 'ok' || kpi.state === 'estimated') &&
+      (kpi.value === null || kpi.value === undefined || !Number.isFinite(kpi.value))) return null
   const fmt = format ?? formatBDT
   const accent = kpiAccentForTitle(title)
   const Icon = kpiIconForTitle(title)
@@ -87,7 +91,7 @@ export function KpiCard({ title, kpi, format, formulaVersion, drilldownHref, ani
     <a
       href={appHref(drilldownHref)}
       aria-label={`Drill down into ${title}`}
-      className="block rounded-md focus-visible:outline-2 focus-visible:outline-offset-2"
+      className="block rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2"
     >
       {body}
     </a>

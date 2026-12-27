@@ -299,6 +299,7 @@ export interface UncostedResponse {
 
 /** ৳ formatting — never called with null (states render first). */
 export function formatBDT(v: number): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
   const sign = v < 0 ? '-' : ''
   return `${sign}৳${Math.abs(v).toLocaleString('en-BD', { maximumFractionDigits: 0 })}`
 }

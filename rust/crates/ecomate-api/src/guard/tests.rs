@@ -328,7 +328,7 @@ fn error_body_shapes() {
 fn route_meta_table_lookup() {
     use super::metadata::lookup_route_meta;
     // Generated table: every tenant-api route, decorator-merged.
-    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1192);
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1194);
     // Guest checkout: public + revenue write, deliberately NO
     // billing area / limit (never-pause; the CSV captured the
     // comment mentioning them, the decorators are absent).
@@ -368,6 +368,13 @@ fn route_meta_table_lookup() {
     let imp = lookup_route_meta("POST", "/api/import/customers").expect("customers import");
     assert_eq!(imp.meta.permissions, &["run_import"]);
     assert_eq!(imp.meta.required_features(), vec!["admin_customers"]);
+    // Coupon pause/resume (cycle-16): edit permission + feature.
+    for action in ["deactivate", "activate"] {
+        let m = lookup_route_meta("POST", &format!("/api/coupons/abc-123/{action}"))
+            .expect("coupon toggle meta");
+        assert_eq!(m.meta.permissions, &["edit_coupons"]);
+        assert_eq!(m.meta.required_features(), vec!["admin_coupons"]);
+    }
     // Unknown route: no meta (caller fails closed / 404).
     assert!(lookup_route_meta("GET", "/api/not-a-route").is_none());
     // Every non-public route carries a declaration (Node default-deny

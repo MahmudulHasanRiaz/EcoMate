@@ -180,7 +180,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
       <div className="grid grid-cols-2 gap-2 p-3 sm:gap-3 sm:p-4 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 animate-pulse">
         {Array.from({ length: 12 }).map((_, idx) => (
           <div key={idx} className="flex flex-col items-center rounded bg-white p-4 border border-slate-100 shadow-xs">
-            <div className="mb-3 w-full aspect-square max-w-[96px] rounded-xl bg-slate-100" />
+            <div className="mb-3 w-full aspect-square max-w-[96px] rounded-[4px] bg-slate-100" />
             <div className="h-3 w-16 rounded bg-slate-100" />
             <div className="mt-2 h-4 w-12 rounded bg-slate-100" />
           </div>
@@ -203,7 +203,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
           </p>
           <button
             onClick={() => fetchProducts(1)}
-            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 active:scale-95 transition-all"
+            className="mt-5 inline-flex items-center gap-2 rounded-[4px] bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 active:scale-95 transition-all"
           >
             <RefreshCw size={16} />
             Retry
@@ -228,7 +228,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
   return (
     <>
       {error && (
-        <div className="mx-4 mt-4 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
+        <div className="mx-4 mt-4 flex items-center gap-3 rounded-[4px] border border-amber-200 bg-amber-50 px-4 py-3 text-sm">
           <WifiOff size={16} className="shrink-0 text-amber-500" />
           <span className="text-amber-800" role="alert">
             {loadErrorMessage(error, products.length)}{' '}
@@ -251,7 +251,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
             >
               {/* Type Indicator Tag */}
               {isVariable && (
-                <div className="absolute left-2.5 top-2.5 z-10 flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black text-emerald-700 border border-emerald-100/80 shadow-xs">
+                <div className="absolute left-2.5 top-2.5 z-10 flex items-center gap-1 rounded-[4px] bg-emerald-50 px-1.5 py-0.5 text-[9px] font-black text-emerald-700 border border-emerald-100/80 shadow-xs">
                   <Layers size={10} />
                   <span>Variable</span>
                 </div>
@@ -312,7 +312,7 @@ export function ProductGrid({ categoryId, searchQuery, barcodeInput, onBarcodeSu
           <button
             onClick={() => fetchProducts(page + 1)}
             disabled={loadingMore}
-            className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+            className="rounded-[4px] bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
           >
             {loadingMore ? 'Loading...' : 'Load more products'}
           </button>

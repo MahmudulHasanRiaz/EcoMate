@@ -128,6 +128,14 @@ function LocaleEditor({
   const setField = (name: string, value: string) =>
     setForm((current) => ({ ...current, [name]: value }));
 
+  // Save/Create only when something actually changed (cycle-16:
+  // enabled pre-edit). Baseline is the saved row's form; a new row
+  // needs at least one non-empty field.
+  const baseline = landingValueToForm(row?.value, defs, scalar);
+  const dirty =
+    isActive !== (row?.isActive ?? true) ||
+    JSON.stringify(form) !== JSON.stringify(baseline);
+
   const save = () => {
     const parsed = landingFormToValue(form, defs, scalar);
     if ('error' in parsed) {
@@ -265,7 +273,8 @@ function LocaleEditor({
         <button
           type="button"
           className="button button--accent"
-          disabled={busy}
+          disabled={busy || !dirty}
+          title={dirty ? undefined : 'No changes yet'}
           onClick={save}
         >
           {busy ? 'Saving…' : row ? 'Save' : 'Create'}
@@ -294,7 +303,8 @@ function LocaleEditor({
           <button
             type="button"
             className="button button--danger"
-            disabled={busy}
+            disabled={busy || dirty}
+            title={dirty ? 'Save or discard edits before deleting' : undefined}
             onClick={() => onDelete(locale)}
           >
             Delete
@@ -1140,6 +1150,7 @@ export function LandingPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
+  const [tabSearch, setTabSearch] = useState('');
   const [purging, setPurging] = useState(false);
 
   // Cache purge is a SUPERADMIN-only API; hide the button for everyone
@@ -1247,13 +1258,8 @@ export function LandingPage() {
       <PageHeader
         eyebrow="Website"
         title="Landing"
-        description="The copy on the public SaaS landing page, in English and Bangla. Design and layout stay in code — this edits words only."
+        description="Public landing copy — English and Bangla."
       />
-      <p className="muted-note">
-        Sections with no published rows fall back to the built-in content,
-        so the landing never breaks. Unpublishing a row hides the managed
-        copy and restores the built-in text for that item.
-      </p>
       {healthError ? (
         <p className="notice notice--warning" role="alert">
           Content health could not be loaded: {healthError}
@@ -1261,18 +1267,8 @@ export function LandingPage() {
       ) : null}
       {health ? (
         <div className="notice" role="status">
-          <strong>Content health:</strong> {health.totals.total} rows ·{' '}
-          {health.totals.published} published
-          {health.totals.draft > 0 ? (
-            <>
-              {' '}· {health.totals.draft} draft
-              {health.totals.draft === 1 ? '' : 's'} with unpublished changes
-            </>
-          ) : null}{' '}
-          ·{' '}
-          {health.totals.missingEn + health.totals.missingBn === 0
-            ? 'every item is translated in both languages.'
-            : `${health.totals.missingEn} missing English, ${health.totals.missingBn} missing Bangla.`}
+          <strong>Content health:</strong>{' '}
+          {`${health.totals.total} rows · ${health.totals.published} published${health.totals.draft > 0 ? ` · ${health.totals.draft} draft${health.totals.draft === 1 ? '' : 's'} with unpublished changes` : ''} · ${health.totals.missingEn + health.totals.missingBn === 0 ? 'every item is translated in both languages.' : `${health.totals.missingEn} missing English, ${health.totals.missingBn} missing Bangla.`}`}
         </div>
       ) : null}
       {canPurge ? (
@@ -1318,8 +1314,29 @@ export function LandingPage() {
         </div>
       ) : null}
 
+      <div className="toolbar">
+        <label className="toolbar-search">
+          <span className="sr-only">Search landing sections</span>
+          <input
+            value={tabSearch}
+            onChange={(event) => setTabSearch(event.target.value)}
+            placeholder="Search sections"
+            aria-label="Search landing sections"
+          />
+        </label>
+        {tabSearch.trim() ? (
+          <span className="muted-note">
+            {`${LANDING_SECTIONS.filter((value) => value !== 'legal.terms' && (value === 'legal.privacy' ? 'Legal' : LANDING_SECTION_LABELS[value]).toLowerCase().includes(tabSearch.trim().toLowerCase())).length} sections match`}
+          </span>
+        ) : null}
+      </div>
       <ScrollableTabs label="Landing content sections">
-        {LANDING_SECTIONS.map((value) => {
+        {LANDING_SECTIONS.filter((value) => {
+          if (value === 'legal.terms') return false;
+          const label = value === 'legal.privacy' ? 'Legal' : LANDING_SECTION_LABELS[value];
+          const q = tabSearch.trim().toLowerCase();
+          return !q || label.toLowerCase().includes(q) || value.toLowerCase().includes(q);
+        }).map((value) => {
           // The two legal sections share ONE "Legal" tab (LegalTab
           // renders both documents); its badges sum both sections.
           if (value === 'legal.terms') return null;

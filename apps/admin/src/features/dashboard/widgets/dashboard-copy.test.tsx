@@ -60,7 +60,7 @@ beforeEach(() => {
 
 describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () => {
   describe('PendingOrders', () => {
-    it('states the period and the take:20 cap in both views (same data, same copy)', async () => {
+    it('is the current backlog (no period scope) and states the take:20 cap in both views', async () => {
       vi.mocked(dashboardApi.getPendingOrders).mockResolvedValue({
         data: [pendingOrder(1)],
       } as any)
@@ -72,8 +72,10 @@ describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () =>
           </QueryClientProvider>,
         )
         await expect
-          .element(rendered.getByText('Created Today · Still awaiting processing · First 20 shown'))
+          .element(rendered.getByText('Awaiting processing now · First 20 shown'))
           .toBeInTheDocument()
+        // Backlog truth: never period-scoped, so it cannot contradict Pipeline.
+        expect(dashboardApi.getPendingOrders).toHaveBeenCalledWith()
         // No view-specific basis claim: the widget takes no view-specific data.
         await expect
           .element(rendered.getByText(/Cohort orders still awaiting processing/))

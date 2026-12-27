@@ -25,6 +25,19 @@ import {
   SearchableSelect,
 } from '../components/ui';
 
+export function tlsMatches(
+  tlsStatus: string | null | undefined,
+  filter: string,
+): boolean {
+  if (!filter) return true;
+  if (filter === 'not-issued') return !tlsStatus;
+  const tone = tlsTone(tlsStatus);
+  if (filter === 'ready') return tone === 'success';
+  if (filter === 'pending') return tone === 'warning';
+  if (filter === 'failed') return tone === 'danger' && Boolean(tlsStatus);
+  return true;
+}
+
 const DOMAIN_STATUSES = ['', 'PENDING', 'VERIFIED', 'FAILED'];
 
 export function DomainDnsInstructions({
@@ -96,6 +109,7 @@ export function DomainsPage() {
   const [allowExternalFallback, setAllowExternalFallback] = useState(false);
   const [primaryHealthy, setPrimaryHealthy] = useState(true);
   const [status, setStatus] = useState('');
+  const [tlsFilter, setTlsFilter] = useState('');
   const [search, setSearch] = useState('');
   const [domainPage, setDomainPage] = useState(1);
   const [domainLimit, setDomainLimit] = useState(20);
@@ -120,6 +134,7 @@ export function DomainsPage() {
     try {
       const params = new URLSearchParams({ limit: String(domainLimit), page: String(domainPage) });
       if (status) params.set('status', status);
+      if (tlsFilter) params.set('tlsStatus', tlsFilter);
       if (search) params.set('search', search);
       const [nextConfig, nextDomains, tenantPage] = await Promise.all([
         api('/domains/config').then((r) => readJson<DomainConfig>(r)),
@@ -158,7 +173,7 @@ export function DomainsPage() {
     } finally {
       setBusy(null);
     }
-  }, [api, status, search, domainPage, domainLimit]);
+  }, [api, status, tlsFilter, search, domainPage, domainLimit]);
 
   useEffect(() => {
     void load();
@@ -720,13 +735,35 @@ export function DomainsPage() {
               ))}
             </select>
           </label>
+          <label className="toolbar-filter">
+            <span>TLS</span>
+            <select
+              value={tlsFilter}
+              onChange={(event) => {
+                setTlsFilter(event.target.value);
+                setDomainPage(1);
+              }}
+              aria-label="TLS status filter"
+            >
+              <option value="">All TLS</option>
+              <option value="ready">Ready</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Failed</option>
+              <option value="not-issued">Not issued</option>
+            </select>
+          </label>
+          {tlsFilter && domains ? (
+            <span className="muted-note" role="status">
+              {`${domains.data.filter((d) => tlsMatches(d.tlsStatus, tlsFilter)).length} of ${domains.data.length} shown match TLS`}
+            </span>
+          ) : null}
         </div>
-        {domains && domains.data.length === 0 ? (
+        {domains && domains.data.filter((d) => tlsMatches(d.tlsStatus, tlsFilter)).length === 0 ? (
           <EmptyState icon={Globe} title="No domains match this filter">
             Try a different search or status.
           </EmptyState>
         ) : null}
-        {domains && domains.data.length > 0 ? (
+        {domains && domains.data.filter((d) => tlsMatches(d.tlsStatus, tlsFilter)).length > 0 ? (
           <div className="table-wrap">
             <table>
               <thead>
@@ -741,7 +778,9 @@ export function DomainsPage() {
                 </tr>
               </thead>
               <tbody>
-                {domains.data.map((domain) => (
+                {domains.data
+                  .filter((domain) => tlsMatches(domain.tlsStatus, tlsFilter))
+                  .map((domain) => (
                   <tr key={domain.id}>
                     <td>
                       <span className="mono">{domain.host}</span>

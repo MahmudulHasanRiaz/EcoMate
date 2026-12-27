@@ -559,13 +559,13 @@ pub async fn users_activity(
     emails: &[String],
 ) -> sqlx::Result<Vec<(String, String, bool, Option<String>)>> {
     sqlx::query_as(
-        r#"SELECT u.id, u.email,
+        r#"SELECT u.id::text, COALESCE(u.email, ''),
                   COALESCE(u."twoFactorEnabled", false),
                   to_char(max(s."updatedAt")::timestamptz AT TIME ZONE 'UTC',
                           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
            FROM "user" u
            LEFT JOIN session s ON s."userId" = u.id
-           WHERE u.id = ANY($1) OR lower(u.email) = ANY($2)
+           WHERE u.id::text = ANY($1) OR lower(COALESCE(u.email, '')) = ANY($2)
            GROUP BY u.id, u.email, u."twoFactorEnabled""#,
     )
     .bind(ids)

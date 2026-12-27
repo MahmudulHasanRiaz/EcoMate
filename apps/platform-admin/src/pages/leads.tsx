@@ -580,6 +580,14 @@ export function LeadsPage() {
           active-search chip + styled status filter + Export (LE1 — the
           old toolbar scattered a bare native select, a nested inline
           form and the export button across two uneven rows). */}
+      {(() => {
+        const trulyEmpty =
+          !search && !status && !overdueOnly &&
+          (view === 'kanban'
+            ? kanban !== null &&
+              Object.values(kanban).every((c) => (c?.meta.total ?? 0) === 0)
+            : data !== null && data.meta.total === 0);
+        return trulyEmpty ? null : (
       <div className="toolbar">
         <form
           className="toolbar-search"
@@ -703,6 +711,8 @@ export function LeadsPage() {
           </button>
         ) : null}
       </div>
+        );
+      })()}
 
       {view === 'list' ? (
         <>
@@ -712,7 +722,7 @@ export function LeadsPage() {
           <div className="card-head">
             <div>
               <h2>
-                {data.meta.total} lead{data.meta.total === 1 ? '' : 's'}
+                {`${data.meta.total} lead${data.meta.total === 1 ? '' : 's'}`}
               </h2>
               {data.meta.total > 0 ? (
                 <p>
@@ -810,6 +820,7 @@ export function LeadsPage() {
               </table>
             </div>
           )}
+          {data.meta.total > 0 ? (
           <Pager
             page={data.meta.page}
             totalPages={data.meta.totalPages}
@@ -821,13 +832,21 @@ export function LeadsPage() {
               setPage(1);
             }}
           />
+          ) : null}
         </section>
           ) : null}
         </>
       ) : (
         <>
           {kanbanLoading && !kanban ? <Skeleton /> : null}
-          {kanban ? (
+          {kanban &&
+          Object.values(kanban).every((c) => (c?.meta.total ?? 0) === 0) &&
+          !search &&
+          !overdueOnly ? (
+            <EmptyState icon={UserPlus} title="No leads yet">
+              Leads arrive from the landing lead form.
+            </EmptyState>
+          ) : kanban ? (
             <div className="kanban-scroll">
             <div className="kanban">
               {LEAD_STATUSES.map((columnStatus) => {

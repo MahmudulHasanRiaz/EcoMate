@@ -6,7 +6,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from '@tanstack/react-table'
-import { ChevronDown, ChevronUp, Package, ExternalLink } from 'lucide-react'
+import { ChevronDown, ChevronUp, Package, ExternalLink, X } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { useNavigate } from '@tanstack/react-router'
 import { cn } from '@/lib/utils'
@@ -346,16 +346,25 @@ export function Customers() {
     <>
       <Header fixed>
         <div className='me-auto flex flex-1 items-center gap-2'>
-          <Input
-            aria-label='Search customers'
-            placeholder='Search by name, email, or phone…'
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value)
-              setPagination((prev) => ({ ...prev, pageIndex: 0 }))
-            }}
-            className='h-8 w-full sm:w-80'
-          />
+          <span className='relative w-full sm:w-80'>
+            <Input
+              aria-label='Search customers'
+              placeholder='Search by name, email, or phone…'
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPagination((prev) => ({ ...prev, pageIndex: 0 }))
+              }}
+              className='h-8 w-full rounded-[4px] pe-8'
+            />
+            {search && (
+              <button type='button' aria-label='Clear search'
+                className='absolute end-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground'
+                onClick={() => { setSearch(''); setPagination((prev) => ({ ...prev, pageIndex: 0 })) }}>
+                <X className='h-3.5 w-3.5' />
+              </button>
+            )}
+          </span>
         </div>
         <ThemeSwitch />
         <ProfileDropdown />

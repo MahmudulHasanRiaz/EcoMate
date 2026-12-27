@@ -433,12 +433,47 @@ export const PALETTE_ITEMS: PaletteItem[] = [
 ];
 
 /** Local page/action match — works from the first character. */
+/** Subsequence fuzzy match: "smt" / "stmp" still find SMTP. */
+export function fuzzyIncludes(haystack: string, needle: string): boolean {
+  const h = haystack.toLowerCase();
+  const n = needle.trim().toLowerCase();
+  if (!n) return true;
+  if (h.includes(n)) return true;
+  // Transposition/typo: any word within edit distance 1 (2 when long).
+  if (n.length >= 4) {
+    const maxDistance = 2; // transposition costs 2
+    for (const word of h.split(/[^a-z0-9]+/).filter(Boolean)) {
+      if (Math.abs(word.length - n.length) > maxDistance) continue;
+      let prev = Array.from({ length: n.length + 1 }, (_, i) => i);
+      for (let i = 1; i <= word.length; i += 1) {
+        const row = [i];
+        for (let j = 1; j <= n.length; j += 1) {
+          row[j] = Math.min(
+            prev[j]! + 1,
+            row[j - 1]! + 1,
+            prev[j - 1]! + (word[i - 1] === n[j - 1] ? 0 : 1),
+          );
+        }
+        prev = row;
+      }
+      if (prev[n.length]! <= maxDistance) return true;
+    }
+  }
+  let i = 0;
+  for (const ch of h) {
+    if (ch === n[i]) i += 1;
+    if (i === n.length) return true;
+  }
+  return false;
+}
+
 export function matchPaletteItems(
   query: string,
   limit = 8,
 ): PaletteItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return PALETTE_ITEMS.filter((item) => item.kind === 'action' || item.kind === 'help');
+  const tokens = q.split(/\s+/).filter(Boolean);
   const scored: { item: PaletteItem; score: number }[] = [];
   for (const item of PALETTE_ITEMS) {
     const label = item.label.toLowerCase();
@@ -447,6 +482,10 @@ export function matchPaletteItems(
     if (label.startsWith(q) || item.bn.startsWith(query.trim())) score = 0;
     else if (label.split(/[\s·]+/).some((word) => word.startsWith(q))) score = 1;
     else if (haystack.includes(q) || item.bn.includes(query.trim())) score = 2;
+    // Multi-token ("smtp email") and fuzzy fallback (cycle-16: ⌘K
+    // smtp / typo queries returned nothing).
+    else if (tokens.length > 1 && tokens.every((t) => haystack.includes(t))) score = 3;
+    else if (q.length >= 3 && fuzzyIncludes(haystack, q.replace(/\s+/g, ''))) score = 4;
     if (score >= 0) scored.push({ item, score });
   }
   return scored

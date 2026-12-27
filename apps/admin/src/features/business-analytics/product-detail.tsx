@@ -19,6 +19,7 @@ import { ProductPnlTable } from './components/ProductPnlTable'
 import { ContributionFloor } from './components/ContributionFloor'
 import { UncostedFixList } from './components/UncostedFixList'
 import { buildOverviewQuery } from './api'
+import { AnalyticsExportButton } from './components/AnalyticsExportButton'
 
 const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
@@ -106,6 +107,7 @@ export default function ProductAnalyticsDetail() {
         </div>
         {data ? (
           <div className="flex gap-2">
+            <AnalyticsExportButton page="product" filters={filters} sections={{ Product: data.data.product, Parent: data.data.parent, Variants: data.data.variants, Trend: data.data.trend }} />
             <a href={appHref(`/op/inventory${inventoryQs ? `?${inventoryQs}` : ''}`)} title="Stock check: sales speed, cover days and stock below">
               <Badge variant="outline">View in inventory →</Badge>
             </a>
@@ -189,7 +191,7 @@ export default function ProductAnalyticsDetail() {
             </div>
           </div>
         ) : isLoading ? (
-          <Skeleton className="h-[400px] w-full rounded-lg" />
+          <Skeleton className="h-[400px] w-full rounded-[4px]" />
         ) : (
           <div className="flex items-center justify-center py-3 text-muted-foreground text-xs">No data</div>
         )}

@@ -75,6 +75,51 @@ async fn account_children(
     Ok(out)
 }
 
+/// Seed/default payment account (cycle-17: tenant with no asset
+/// leaf could not create an expense at all). Only when NO active
+/// asset leaf exists: create system "Cash in Hand"
+/// (code cash-in-hand, same code the gateway settlement ensure
+/// uses). Idempotent; returns the default asset account id.
+pub async fn ensure_default_asset_account(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> Result<String, ApiError> {
+    let existing: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM \"Account\" WHERE tenant_id = $1::uuid \
+         AND type::text = 'asset' AND \"isGroup\" = false \
+         AND COALESCE(\"isActive\", true) = true \
+         ORDER BY (code = 'cash-in-hand') DESC, code ASC, id ASC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some((id,)) = existing {
+        return Ok(id);
+    }
+    sqlx::query(
+        "INSERT INTO \"Account\" (tenant_id, id, code, name, type, \
+         \"isGroup\", \"isActive\", \"isSystem\", \"createdAt\", \"updatedAt\") \
+         VALUES ($1::uuid, gen_random_uuid(), 'cash-in-hand', 'Cash in Hand', \
+         'asset'::\"AccountType\", false, true, true, \
+         (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) \
+         ON CONFLICT (tenant_id, code) DO NOTHING",
+    )
+    .bind(tenant_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (id,): (String,) = sqlx::query_as(
+        "SELECT id FROM \"Account\" WHERE tenant_id = $1::uuid \
+         AND code = 'cash-in-hand' LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(id)
+}
+
 /// Accounts list (optional type filter) with children, code ASC.
 pub async fn list_accounts(
     conn: &mut PgConnection,

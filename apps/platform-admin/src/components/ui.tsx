@@ -340,7 +340,7 @@ export function CollapsibleCard({ title, description, summary, defaultOpen = fal
   );
 }
 
-export type SelectOption = { value: string; label: string };
+export type SelectOption = { value: string; label: string; disabled?: boolean };
 /** Native select for <=5 options; searchable combobox above that (Boss rule). */
 export function SearchableSelect({ value, onChange, options, placeholder = 'Select…', ariaLabel, disabled = false, onSearch }: {
   value: string; onChange: (value: string) => void; options: SelectOption[];
@@ -368,11 +368,11 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
       <select value={value} disabled={disabled} aria-label={ariaLabel}
         onChange={(e) => onChange(e.target.value)}>
         <option value="">{placeholder}</option>
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        {options.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
       </select>
     );
   }
-  const pick = (o: SelectOption) => { onChange(o.value); setQuery(''); setOpen(false); };
+  const pick = (o: SelectOption) => { if (o.disabled) return; onChange(o.value); setQuery(''); setOpen(false); };
   return (
     <div className="searchable-select" ref={wrapRef}>
       <input role="combobox" aria-expanded={open} aria-label={ariaLabel} disabled={disabled}
@@ -398,7 +398,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
         <ul className="searchable-options" role="listbox" aria-label={ariaLabel}>
           {filtered.length === 0 ? <li className="searchable-empty">No matches</li> : filtered.map((o, i) => (
             <li key={o.value}>
-              <button type="button" role="option" aria-selected={o.value === value}
+              <button type="button" role="option" aria-selected={o.value === value} disabled={o.disabled}
                 className={`searchable-option${i === highlight ? ' is-highlighted' : ''}`}
                 onMouseEnter={() => setHighlight(i)} onClick={() => pick(o)}>{o.label}</button>
             </li>

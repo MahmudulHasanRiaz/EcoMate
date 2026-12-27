@@ -82,10 +82,11 @@ pub async fn list_accounts(
         200,
     )?;
     let type_filter = q.account_type.clone();
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(
-            async move { repo_more::list_accounts(conn, tenant_id, type_filter.as_deref()).await },
-        )
+    let rows = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo_more::ensure_default_asset_account(conn, tenant_id).await?;
+            repo_more::list_accounts(conn, tenant_id, type_filter.as_deref()).await
+        })
     })
     .await?;
     Ok(Json(envelope(rows, page, per_page)))
@@ -97,8 +98,11 @@ pub async fn account_tree(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
-    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo_more::account_tree(conn, tenant_id).await })
+    let rows = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            repo_more::ensure_default_asset_account(conn, tenant_id).await?;
+            repo_more::account_tree(conn, tenant_id).await
+        })
     })
     .await?;
     Ok(Json(json!(rows)))

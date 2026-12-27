@@ -581,7 +581,7 @@ function SearchPaletteInner({
           </span>
           {searching && !loading && !error ? (
             <span className="search-palette-count">
-              {total} result{total === 1 ? '' : 's'}
+              {`${total} result${total === 1 ? '' : 's'}`}
             </span>
           ) : null}
         </div>

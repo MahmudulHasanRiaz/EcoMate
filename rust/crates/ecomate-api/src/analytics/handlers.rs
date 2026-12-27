@@ -88,6 +88,8 @@ pub async fn sales_kpi(
     let derived = sales_kpi_derived(agg.total_revenue, agg.total_orders, agg.total_refunds);
     Ok(Json(json!({
         "totalRevenue": number(agg.total_revenue),
+        "bookedAmount": number(agg.total_revenue),
+        "bookedOrders": agg.total_orders,
         "totalOrders": agg.total_orders,
         "aov": number(derived.aov),
         "refundRate": number(derived.refund_rate),
@@ -172,6 +174,8 @@ pub async fn dashboard_stats(
     .map_err(|_| ApiError::failed("Failed to fetch dashboard stats"))?;
     Ok(Json(json!({
         "totalRevenue": number(pieces.total_revenue),
+        "bookedAmount": number(pieces.total_revenue),
+        "bookedOrders": pieces.total_orders,
         "totalOrders": pieces.total_orders,
         "totalCustomers": pieces.total_customers,
         "totalProducts": pieces.total_products,
@@ -200,6 +204,8 @@ pub async fn dashboard_analytics(
     Ok(Json(json!({
         "ordersLast30Days": pieces.orders,
         "revenueLast30Days": number(pieces.revenue),
+        "bookedAmount": number(pieces.revenue),
+        "bookedOrders": pieces.orders,
         "totalClicks": pieces.page_views,
         "uniqueVisitors": 0,
         "bounceRate": "0%",

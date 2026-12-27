@@ -40,9 +40,11 @@ async fn forward(
 ) -> Result<Response, ApiError> {
     // Node order: secret check before ensure.
     let Some(secret) = proxy::internal_secret() else {
+        // Env-var name stays in server logs, never in the body.
+        tracing::error!("console inbox unavailable: INTERNAL_SERVICE_SECRET not configured");
         return Err(ApiError(HttpError::new(
             503,
-            "INTERNAL_SERVICE_SECRET is not configured; console inbox is unavailable",
+            "Console inbox is unavailable right now. Please try again later.",
         )));
     };
     let owner_email = dto::system_tenant_owner_email();
@@ -87,13 +89,30 @@ async fn forward(
     let resp = proxy::forward(method, &url, &headers, payload, FORWARD_TIMEOUT)
         .await
         .map_err(|e| {
-            tracing::warn!(method, path = %path, "console inbox forward failed");
+            // Transport detail (upstream URL/host) is log-only.
+            tracing::warn!(method, path = %path, error = %e, "console inbox forward failed");
             ApiError(HttpError::new(
                 502,
-                format!("Console inbox backend unavailable: {e}"),
+                "Console inbox is unavailable right now. Please try again later.",
             ))
         })?;
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if resp.status >= 500 {
+        // Upstream 5xx bodies carry internal paths/SQL/seams —
+        // never pass them through to the console. Status stays
+        // honest (502 = our backend leg failed), body is generic.
+        tracing::error!(
+            method,
+            path = %path,
+            upstream_status = resp.status,
+            upstream_body = %String::from_utf8_lossy(&resp.body[..resp.body.len().min(500)]),
+            "console inbox upstream 5xx"
+        );
+        return Err(ApiError(HttpError::new(
+            502,
+            "Console inbox is unavailable right now. Please try again later.",
+        )));
+    }
     if resp.body.is_empty() {
         return Ok((status, Bytes::new()).into_response());
     }
@@ -126,13 +145,23 @@ async fn forward_operator(
     // PlatformRequestUser carries them; Rust ctx has id+role).
     // Secret-missing 503 keeps Node order via forward() below;
     // identity read is best-effort only when a secret exists.
+    // Identity is enrichment for x-operator-* headers only: a
+    // failed lookup must never 500 the whole inbox (same posture
+    // as /users activity enrichment).
     let identity = if proxy::internal_secret().is_some() {
         let operator_id = op.id.clone();
-        state
+        match state
             .system_write("console-inbox.write", |conn| {
                 Box::pin(async move { repo::operator_identity(conn, &operator_id).await })
             })
-            .await?
+            .await
+        {
+            Ok(identity) => identity,
+            Err(e) => {
+                tracing::warn!(error = ?e, "console inbox operator identity lookup failed");
+                None
+            }
+        }
     } else {
         None
     };

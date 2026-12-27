@@ -364,6 +364,7 @@ function OrdersStatusFilterBar({
   showTrashed,
   setShowTrashed,
   setPage,
+  onClearAll,
 }: {
   statusList: any[]
   statusCountMap: Record<string, number>
@@ -377,6 +378,8 @@ function OrdersStatusFilterBar({
   showTrashed: boolean
   setShowTrashed: (v: boolean) => void
   setPage: (p: number) => void
+  /** All = no filters at all (status/kind/courier/assignee/search). */
+  onClearAll: () => void
 }) {
   // Stable pills: searching must not make status pills vanish (counts
   // change, the catalogue doesn't). Shadow/synthetic statuses are test
@@ -509,6 +512,12 @@ function OrdersStatusFilterBar({
   )
 
   const allActive = statusFilter === 'all' && !showTrashed
+  // Stable All count: totalOrders is the FILTERED total, so picking
+  // Pending shrank All 34 -> 12 (cycle-17). The per-status counts are
+  // the unfiltered catalogue; their sum is the true All. Fall back to
+  // the filtered total only when the server sent no counts.
+  const countsSum = Object.values(statusCountMap).reduce((a, b) => a + (Number(b) || 0), 0)
+  const allCount = countsSum > 0 ? countsSum : totalOrders
 
   return (
     <div className="relative group/status-bar flex items-center w-full min-w-0" aria-label="Filter orders by status">
@@ -540,14 +549,10 @@ function OrdersStatusFilterBar({
         onMouseLeave={handleMouseUpOrLeave}
         className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 w-full min-w-0 cursor-grab active:cursor-grabbing select-none scroll-smooth px-0.5"
       >
-        {renderChip('all', 'All', totalOrders, 'var(--primary)', allActive, () => {
-          if (showTrashed) {
-            setShowTrashed(false)
-            setPage(1)
-          } else if (!allActive) {
-            setStatusFilter('all')
-            setPage(1)
-          }
+        {renderChip('all', 'All', allCount, 'var(--primary)', allActive, () => {
+          if (showTrashed) setShowTrashed(false)
+          onClearAll()
+          setPage(1)
         })}
 
         <div className="h-4.5 w-px bg-border/70 shrink-0 mx-1" />
@@ -712,6 +717,10 @@ export function Orders() {
   const [statusDialog, setStatusDialog] = useState<{ order: OrderResponse; newStatusId: string; newStatusName: string } | null>(null)
   const [statusNote, setStatusNote] = useState('')
   const [blockPhones, setBlockPhones] = useState<{ phones: string[]; contextLabel?: string } | null>(null)
+  // Destructive row/bulk actions confirm first, Undo after (cycle-17:
+  // Move to Trash fired on first click, toast only).
+  const [pendingTrash, setPendingTrash] = useState<OrderResponse | null>(null)
+  const [pendingBulkStatus, setPendingBulkStatus] = useState<{ ids: string[]; statusId: string; statusName: string; previous: { id: string; statusId: string }[] } | null>(null)
   // Bulk assign/unassign is mutating: it never fires straight from the
   // picker (an unlabeled ✕ beside it was clicked as "clear selection" and
   // unassigned 2 orders, cycle-12). Confirm first, Undo after.
@@ -762,14 +771,23 @@ export function Orders() {
   })
 
   const statusMut = useMutation({
-    mutationFn: ({ id, statusId, note }: { id: string; statusId: string; note?: string }) => ordersApi.updateStatus(id, statusId, note),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['orders'] }); toast.success('Status updated') },
+    mutationFn: ({ id, statusId, note, previousStatusId }: { id: string; statusId: string; note?: string; previousStatusId?: string }) => ordersApi.updateStatus(id, statusId, note),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['orders'] })
+      toast.success('Status updated', vars.previousStatusId && vars.previousStatusId !== vars.statusId ? {
+        action: { label: 'Undo', onClick: () => {
+          ordersApi.updateStatus(vars.id, vars.previousStatusId!, 'Undo status change')
+            .then(() => queryClient.invalidateQueries({ queryKey: ['orders'] }))
+            .catch(() => toast.error('Undo failed'))
+        } },
+      } : undefined)
+    },
     onError: (e: any) => toast.error(e?.response?.data?.message || 'Failed to update status'),
   })
 
   const bulkStatusMut = useMutation({
-    mutationFn: (d: { ids: string[]; statusId: string }) => apiClient.post('/orders/bulk/status', d),
-    onSuccess: (res) => {
+    mutationFn: (d: { ids: string[]; statusId: string; previous?: { id: string; statusId: string }[] }) => apiClient.post('/orders/bulk/status', { ids: d.ids, statusId: d.statusId }),
+    onSuccess: (res, vars) => {
       const r = (res as any)?.data as { updated?: number; skipped?: number; failed?: number; failedDetails?: { id: string; reason: string }[] } | undefined
       const updated = r?.updated ?? 0
       const skipped = r?.skipped ?? 0
@@ -779,7 +797,18 @@ export function Orders() {
         toast.error(`${failed} order(s) could not be updated`)
         details.slice(0, 3).forEach((d) => toast.error(d.reason || 'Unknown error', { id: d.id }))
       }
-      if (updated > 0) toast.success(`${updated} order(s) updated`)
+      if (updated > 0) {
+        const previous = (vars.previous ?? []).filter((p) => p.statusId !== vars.statusId)
+        toast.success(`${updated} order(s) updated`, previous.length > 0 ? {
+          action: { label: 'Undo', onClick: () => {
+            const groups = new Map<string, string[]>()
+            for (const prev of previous) groups.set(prev.statusId, [...(groups.get(prev.statusId) ?? []), prev.id])
+            Promise.all([...groups].map(([statusId, ids]) => apiClient.post('/orders/bulk/status', { ids, statusId })))
+              .then(() => queryClient.invalidateQueries({ queryKey: ['orders'] }))
+              .catch(() => toast.error('Undo failed'))
+          } },
+        } : undefined)
+      }
       queryClient.invalidateQueries({ queryKey: ['orders'] })
       if (updated > 0) setSelected([])
     },
@@ -879,10 +908,12 @@ export function Orders() {
 
   const trashOrderMut = useMutation({
     mutationFn: (id: string) => ordersApi.trash(id),
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
       queryClient.invalidateQueries({ queryKey: ['orders'] })
       setSelected([])
-      toast.success('Order moved to trash')
+      toast.success('Order moved to trash', {
+        action: { label: 'Undo', onClick: () => restoreOrderMut.mutate(id) },
+      })
     },
     onError: (e: any) => toast.error(e?.response?.data?.message || 'Failed to trash order'),
   })
@@ -1022,6 +1053,7 @@ export function Orders() {
           showTrashed={showTrashed}
           setShowTrashed={toggleShowTrashed}
           setPage={setPage}
+          onClearAll={clearAllFilters}
         />
 
         <div className='rounded-[4px] border border-border/70 bg-card/60 backdrop-blur-md p-2.5 shadow-2xs space-y-2'>
@@ -1462,7 +1494,7 @@ export function Orders() {
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 className='text-destructive focus:text-destructive text-xs cursor-pointer'
-                                onClick={(e) => { e.stopPropagation(); trashOrderMut.mutate(o.id) }}
+                                onClick={(e) => { e.stopPropagation(); setPendingTrash(o) }}
                               >
                                 <Trash2 className='h-3.5 w-3.5 mr-2' />Move to Trash
                               </DropdownMenuItem>
@@ -1696,7 +1728,14 @@ export function Orders() {
               {selected.length} selected
             </span>
             <div className='h-4 w-px bg-border/60' />
-            <Select onValueChange={v => bulkStatusMut.mutate({ ids: selected, statusId: v })}>
+            <Select onValueChange={v => {
+              const target = statusList.find((st: any) => st.id === v)
+              setPendingBulkStatus({
+                ids: [...selected], statusId: v, statusName: target?.name ?? 'new status',
+                previous: (data?.data ?? []).filter((o: OrderResponse) => selected.includes(o.id))
+                  .map((o: OrderResponse) => ({ id: o.id, statusId: o.statusId || o.status?.id })),
+              })
+            }}>
               <SelectTrigger className='h-8 w-[145px] text-xs rounded-[4px]'><SelectValue placeholder='Status' /></SelectTrigger>
               <SelectContent>{statusList.map((s: any) => <SelectItem key={s.id} value={s.id} className='text-xs'>{s.name}</SelectItem>)}</SelectContent>
             </Select>
@@ -1797,6 +1836,36 @@ export function Orders() {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={!!pendingTrash} onOpenChange={(o) => { if (!o) setPendingTrash(null) }}>
+          <DialogContent className='sm:max-w-md rounded-[6px]'>
+            <DialogHeader>
+              <DialogTitle>Move order {pendingTrash?.displayId} to trash?</DialogTitle>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant='outline' className='rounded-[4px]' onClick={() => setPendingTrash(null)}>Cancel</Button>
+              <Button variant='destructive' className='rounded-[4px]' disabled={trashOrderMut.isPending}
+                onClick={() => { if (pendingTrash) trashOrderMut.mutate(pendingTrash.id); setPendingTrash(null) }}>
+                Move to Trash
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!pendingBulkStatus} onOpenChange={(o) => { if (!o) setPendingBulkStatus(null) }}>
+          <DialogContent className='sm:max-w-md rounded-[6px]'>
+            <DialogHeader>
+              <DialogTitle>Move {pendingBulkStatus?.ids.length ?? 0} order(s) to {pendingBulkStatus?.statusName}?</DialogTitle>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant='outline' className='rounded-[4px]' onClick={() => setPendingBulkStatus(null)}>Cancel</Button>
+              <Button className='rounded-[4px]' disabled={bulkStatusMut.isPending}
+                onClick={() => { if (pendingBulkStatus) bulkStatusMut.mutate(pendingBulkStatus); setPendingBulkStatus(null) }}>
+                Confirm
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <BlockPhoneDialog
           open={!!blockPhones}
           onOpenChange={o => { if (!o) setBlockPhones(null) }}
@@ -1805,7 +1874,7 @@ export function Orders() {
         />
 
         <Dialog open={!!statusDialog} onOpenChange={o => { if (!o) setStatusDialog(null); setStatusNote('') }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="sm:max-w-md rounded-[6px]">
             <DialogHeader>
               <DialogTitle>Change Order Status</DialogTitle>
               <DialogDescription>
@@ -1836,7 +1905,7 @@ export function Orders() {
               <Button className="rounded-[4px] shadow-2xs" onClick={() => {
                 if (!statusDialog) return
                 statusMut.mutate(
-                  { id: statusDialog.order.id, statusId: statusDialog.newStatusId, note: statusNote || undefined },
+                  { id: statusDialog.order.id, statusId: statusDialog.newStatusId, note: statusNote || undefined, previousStatusId: statusDialog.order.statusId || statusDialog.order.status?.id },
                   { onSuccess: () => { setStatusDialog(null); setStatusNote('') } },
                 )
               }} disabled={statusMut.isPending}>

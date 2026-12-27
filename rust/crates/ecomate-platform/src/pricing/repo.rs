@@ -49,28 +49,59 @@ fn price_number(row: &mut Value) {
     }
 }
 
-/// GET /api/add-ons (price Number + attachedCount).
+/// Live attached definition, shared by list count and the
+/// attached-tenants endpoint (single source): started, not
+/// ended, not trial-unconfirmed. Counting every historical
+/// SubscriptionAddOn row inflated attachedCount vs the
+/// attached-tenants list.
+const LIVE_ATTACHED: &str = "sa.\"startedAt\" <= (now() AT TIME ZONE 'UTC') \
+    AND (sa.\"endedAt\" IS NULL OR sa.\"endedAt\" > (now() AT TIME ZONE 'UTC')) \
+    AND NOT (COALESCE(sa.\"trialGranted\", false) = true AND sa.\"confirmedAt\" IS NULL)";
+
+/// Placeholder price marker seeded in descriptions
+/// ("Placeholder price — set real rate"): flag it in the payload
+/// so no surface presents it as a real sellable rate.
+pub fn placeholder_price(row: &Value) -> bool {
+    let description = row["description"].as_str().unwrap_or_default();
+    description.to_lowercase().contains("placeholder price")
+}
+
+/// GET /api/add-ons (price Number + live attachedCount +
+/// placeholderPrice + linkedFeatureKey).
 pub async fn list_add_ons(
     conn: &mut PgConnection,
     include_inactive: bool,
 ) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
         "SELECT ({} || jsonb_build_object('_count', jsonb_build_object('subscriptions', \
-         (SELECT count(*) FROM \"SubscriptionAddOn\" sa WHERE sa.\"addOnId\" = a.id)))) \
+         (SELECT count(DISTINCT s.\"tenantId\") FROM \"SubscriptionAddOn\" sa \
+            JOIN \"Subscription\" s ON s.id::text = sa.\"subscriptionId\"::text \
+            WHERE sa.\"addOnId\"::text = a.id::text AND {live})), \
+         'linkedFeatureKey', (SELECT f.key FROM \"Feature\" f \
+            WHERE f.\"addOnId\"::text = a.id::text AND f.\"isActive\" = true \
+            ORDER BY f.key ASC LIMIT 1))) \
          FROM \"AddOn\" a {}ORDER BY a.\"sortOrder\" ASC, a.\"createdAt\" ASC, a.id ASC",
         obj_json("a.", ADD_ON),
         if include_inactive {
             ""
         } else {
             "WHERE a.\"isActive\" = true "
-        }
+        },
+        live = LIVE_ATTACHED,
     );
     let mut rows = fetch_json(conn, &sql, &[]).await?;
     for row in &mut rows {
         price_number(row);
         let attached = row["_count"]["subscriptions"].clone();
+        let placeholder = placeholder_price(row);
         if let Some(obj) = row.as_object_mut() {
             obj.insert("attachedCount".into(), attached);
+            obj.insert("placeholderPrice".into(), json!(placeholder));
+            // Add-on with no linked active feature is why the
+            // add-on count (71) exceeds add-on features (70):
+            // name it per row instead of two disagreeing totals.
+            let linked = obj.get("linkedFeatureKey").is_some_and(|v| !v.is_null());
+            obj.insert("hasLinkedFeature".into(), json!(linked));
         }
     }
     Ok(rows)
@@ -93,16 +124,32 @@ pub async fn attached_tenants(
     let now = wall_now();
     let tenants = fetch_json(
         conn,
-        "SELECT jsonb_build_object('id', t.id, 'name', t.name, 'slug', t.slug) \
+        "SELECT jsonb_build_object('id', t.id::text, 'name', t.name, 'slug', t.slug) \
          FROM \"SubscriptionAddOn\" sa \
-         JOIN \"Subscription\" s ON s.id = sa.\"subscriptionId\" \
-         JOIN \"Tenant\" t ON t.id = s.\"tenantId\" \
-         WHERE sa.\"addOnId\" = $1 AND sa.\"startedAt\" <= $2::timestamp \
+         JOIN \"Subscription\" s ON s.id::text = sa.\"subscriptionId\"::text \
+         JOIN \"Tenant\" t ON t.id::text = s.\"tenantId\"::text \
+         WHERE sa.\"addOnId\"::text = $1::text AND sa.\"startedAt\" <= $2::timestamp \
          AND (sa.\"endedAt\" IS NULL OR sa.\"endedAt\" > $2::timestamp) \
-         ORDER BY sa.\"startedAt\" ASC, sa.id ASC",
+         AND NOT (COALESCE(sa.\"trialGranted\", false) = true \
+                  AND sa.\"confirmedAt\" IS NULL) \
+         ORDER BY sa.\"startedAt\" ASC, sa.id::text ASC",
         &[some(id), some(&now)],
     )
     .await?;
+    // Distinct tenants: count must equal list attachedCount.
+    let mut seen: Vec<String> = Vec::new();
+    let tenants: Vec<Value> = tenants
+        .into_iter()
+        .filter(|t| {
+            let tid = t["id"].as_str().unwrap_or_default().to_string();
+            if seen.contains(&tid) {
+                false
+            } else {
+                seen.push(tid);
+                true
+            }
+        })
+        .collect();
     Ok(Some(json!({
         "addOnId": id,
         "count": tenants.len(),
@@ -838,5 +885,20 @@ pub async fn transition_commercial_config(
     match fetch_json_one(conn, &sql, &binds).await? {
         Some(row) => Ok(config_view(row)),
         None => Err(ApiError(HttpError::conflict(message))),
+    }
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::placeholder_price;
+    use serde_json::json;
+
+    #[test]
+    fn placeholder_marker_flagged() {
+        assert!(placeholder_price(
+            &json!({"description": "Placeholder price — set real rate"})
+        ));
+        assert!(!placeholder_price(&json!({"description": "Real rate"})));
+        assert!(!placeholder_price(&json!({"description": null})));
     }
 }

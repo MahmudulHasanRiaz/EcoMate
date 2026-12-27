@@ -88,6 +88,16 @@ pub async fn list_operators(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(like_pattern);
+    let role = q
+        .role
+        .as_deref()
+        .map(|r| r.trim().to_uppercase())
+        .filter(|r| !r.is_empty());
+    let status = q
+        .status
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty());
     let (mut data, total) = state
         .read(&op, "users.list", |conn| {
             Box::pin(async move {
@@ -95,8 +105,8 @@ pub async fn list_operators(
                     conn,
                     page,
                     limit,
-                    q.role.as_deref(),
-                    q.status.as_deref(),
+                    role.as_deref(),
+                    status.as_deref(),
                     pattern.as_deref(),
                 )
                 .await

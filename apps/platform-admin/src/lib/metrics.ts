@@ -128,7 +128,10 @@ export function normalizeMetricsOverview(payload: unknown): MetricsOverview {
       },
     },
     subscriptions: {
-      total: asNumber(subscriptions.total),
+      // Total is the sum of the shown status counts — a stale server
+      // total (3 above four 0 rows, cycle-16) must not contradict them.
+      total: ['ACTIVE','TRIAL','PAST_DUE','SUSPENDED','CANCELLED','CANCELED','EXPIRED','PAYMENT_PENDING','OTHER']
+        .reduce((acc, key) => acc + count(key), 0),
       counts: {
         ACTIVE: count('ACTIVE'),
         TRIAL: count('TRIAL'),

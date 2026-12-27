@@ -45,20 +45,21 @@ function SavedRepliesBody() {
         ? inboxApi.updateSavedReply(input.id, payload)
         : inboxApi.createSavedReply(payload)
     },
-    onSuccess: () => {
-      toast.success('Saved reply saved.')
+    onSuccess: async () => {
+      setSearch('')
+      await invalidate()
       setDraft(null)
-      invalidate()
+      toast.success('Saved reply saved.')
     },
     onError: () => toast.error('Could not save the reply.'),
   })
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => inboxApi.deleteSavedReply(id),
-    onSuccess: () => {
-      toast.success('Saved reply deleted.')
+    onSuccess: async () => {
+      await invalidate()
       setConfirmDeleteId(null)
-      invalidate()
+      toast.success('Saved reply deleted.')
     },
     onError: () => toast.error('Could not delete the saved reply.'),
   })

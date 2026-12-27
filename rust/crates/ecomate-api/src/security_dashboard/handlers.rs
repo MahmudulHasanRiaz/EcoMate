@@ -282,7 +282,8 @@ pub async fn top_offenders(
                      AND ("ipAddress" IS NOT NULL OR "userId" IS NOT NULL)
                      AND ($4::text IS NULL OR "actorType"::text=$4)
                    GROUP BY "actorType", COALESCE("ipAddress","userId",'unknown')
-                   ORDER BY count DESC, "actorType" ASC, "actorId" ASC LIMIT $3"#,
+                   ORDER BY COUNT(*) DESC, "actorType" ASC,
+                     COALESCE("ipAddress","userId",'unknown') ASC LIMIT $3"#,
             )
             .bind(t)
             .bind(&since)

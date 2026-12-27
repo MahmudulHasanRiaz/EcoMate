@@ -57,6 +57,17 @@ export function toDhakaDateInput(date: Date): string {
 
 export const RATE_CHANGE_NOTICE_DAYS = 30;
 
+/** First month boundary that also gives ≥30 days' notice — the
+ *  default effective date, so Draft is not born invalid. */
+export function firstValidRateDate(from: Date = new Date()): Date {
+  let candidate = nextMonthBoundary(from);
+  for (let i = 0; i < 3; i += 1) {
+    if (rateChangeNotice(candidate, from).ok) return candidate;
+    candidate = nextMonthBoundary(candidate);
+  }
+  return candidate;
+}
+
 export interface RateChangeNotice {
   daysNotice: number;
   /** True when the date is a month boundary with ≥ 30 days' notice. */

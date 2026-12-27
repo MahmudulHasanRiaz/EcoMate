@@ -74,7 +74,13 @@ export function Expenses() {
     queryKey: ['accounts-tree'],
     queryFn: () => accountingApi.getAccountTree().then(r => r.data),
   })
-  const paymentAccounts = Array.isArray(accountTree) ? accountTree.flatMap((a: any) => [a, ...(a.children || [])]).filter((a: any) => a.type === 'asset' && !a.isGroup) : []
+  // Recursive flatten: asset accounts nested deeper than one level were
+  // invisible, so the picker claimed "No asset accounts" (cycle-17).
+  // Fall back to the flat accounts list if the tree shape differs.
+  const flattenAccounts = (rows: any[]): any[] => rows.flatMap((a: any) => [a, ...flattenAccounts(a.children || [])])
+  const treeAccounts = Array.isArray(accountTree) ? flattenAccounts(accountTree) : []
+  const paymentAccounts = (treeAccounts.length > 0 ? treeAccounts : allAccounts)
+    .filter((a: any) => a.type === 'asset' && !a.isGroup)
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
     queryKey: ['expenses-summary'],
@@ -170,7 +176,13 @@ export function Expenses() {
     setDialogOpen(true)
   }
 
+  const amountValue = parseFloat(form.amount)
+  const taxValue = form.taxAmount ? parseFloat(form.taxAmount) : 0
+  const amountInvalid = form.amount !== '' && (!Number.isFinite(amountValue) || amountValue <= 0)
+  const taxInvalid = form.taxAmount !== '' && (!Number.isFinite(taxValue) || taxValue < 0)
+
   function handleSave() {
+    if (amountInvalid || taxInvalid) return
     const payload = {
       description: form.description,
       categoryId: form.categoryId,
@@ -281,7 +293,7 @@ export function Expenses() {
             <CardContent>
               <div className='grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3'>
                 {summaryData.map(s => (
-                  <div key={s.category.id} className='rounded-lg border p-3'>
+                  <div key={s.category.id} className='rounded-[4px] border p-3'>
                     <Badge
                       variant='secondary'
                       className='text-xs'
@@ -299,7 +311,7 @@ export function Expenses() {
                     </div>
                   </div>
                 ))}
-                <div className='rounded-lg border bg-muted/50 p-3'>
+                <div className='rounded-[4px] border bg-muted/50 p-3'>
                   <span className='text-sm font-medium text-muted-foreground'>Grand Total</span>
                   <div className='mt-1 text-base font-bold'>{formatCurrency(grandTotal)}</div>
                 </div>
@@ -465,20 +477,28 @@ export function Expenses() {
                 <Input
                   type='number'
                   step='0.01'
+                  min='0.01'
+                  aria-invalid={amountInvalid}
                   value={form.amount}
                   onChange={e => setForm(f => ({ ...f, amount: e.target.value }))}
                   placeholder='0.00'
+                  className={amountInvalid ? 'border-destructive rounded-[4px]' : 'rounded-[4px]'}
                 />
+                {amountInvalid && <p className='text-xs text-destructive'>Amount must be more than 0</p>}
               </div>
               <div className='grid gap-2'>
                 <Label>Tax Amount (optional)</Label>
                 <Input
                   type='number'
                   step='0.01'
+                  min='0'
+                  aria-invalid={taxInvalid}
                   value={form.taxAmount}
                   onChange={e => setForm(f => ({ ...f, taxAmount: e.target.value }))}
                   placeholder='0.00'
+                  className={taxInvalid ? 'border-destructive rounded-[4px]' : 'rounded-[4px]'}
                 />
+                {taxInvalid && <p className='text-xs text-destructive'>Tax cannot be negative</p>}
               </div>
             </div>
             <div className='grid gap-2'>
@@ -527,7 +547,7 @@ export function Expenses() {
             <div className='grid gap-2'>
               <Label>Notes (optional)</Label>
               <textarea
-                className='flex min-h-[80px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none'
+                className='flex min-h-[80px] w-full rounded-[4px] border border-input bg-transparent px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none'
                 value={form.notes}
                 onChange={e => setForm(f => ({ ...f, notes: e.target.value }))}
                 placeholder='Additional notes...'
@@ -540,7 +560,10 @@ export function Expenses() {
                 !form.description && 'description',
                 !form.categoryId && 'category',
                 !form.amount && 'amount',
+                amountInvalid && 'a positive amount',
+                taxInvalid && 'a non-negative tax',
                 !form.expenseDate && 'date',
+                paymentAccounts.length === 0 && 'a payment account (create an asset account first)',
               ].filter(Boolean)
               return missing.length > 0 ? (
                 <span className='mr-auto text-xs text-muted-foreground'>Add {missing.join(', ')} to save.</span>
@@ -549,7 +572,7 @@ export function Expenses() {
             <Button variant='outline' onClick={() => { setDialogOpen(false); setEditing(null) }}>Cancel</Button>
             <Button
               onClick={handleSave}
-              disabled={!form.description || !form.categoryId || !form.amount || !form.expenseDate || createMut.isPending || updateMut.isPending}
+              disabled={!form.description || !form.categoryId || !form.amount || amountInvalid || taxInvalid || !form.expenseDate || createMut.isPending || updateMut.isPending}
             >
               {editing ? 'Save Changes' : 'Create Expense'}
             </Button>
