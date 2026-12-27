@@ -22,7 +22,7 @@
 # (All proven live against the KVM4 Swarm endpoint, 2026-11-20.)
 # Immutable per-service image tags (root fix 2026-12-07): each app
 # service pins its OWN tag variable (BACKEND_IMAGE_TAG,
-# STOREFRONT_IMAGE_TAG, ...; worker shares BACKEND_IMAGE_TAG). CI
+# STOREFRONT_IMAGE_TAG, WORKER_IMAGE_TAG, ...). CI
 # pushes an immutable commit-SHA tag next to :latest for every built
 # service. Deploy = set the CHANGED services' variables to that SHA
 # and redeploy (scripts/portainer-deploy.mjs): the spec string
@@ -170,7 +170,7 @@ services:
           memory: 64M
 
   tenant-api:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-tenant-api:${BACKEND_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       ecomate-network:
@@ -1789,22 +1789,11 @@ services:
           memory: 512M
 
   tenant-worker:
-    # Queue worker (Phase 9 P1 "separate worker service(s)") — same backend
-    # image as `tenant-api`, no HTTP port. Runs the BullMQ processors only
-    # (WORKER_MODE=worker); schedulers and HTTP stay on `tenant-api`. Takes
-    # effect at the next deploy (no live topology change until then).
-    # Never runs startup.sh: migrations/seeds/role provisioning belong to
-    # `tenant-api` alone — two processes running `prisma migrate deploy`
-    # concurrently would fight over the migration lock.
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-backend:${BACKEND_IMAGE_TAG:-latest}
+    # Queue worker — own Rust image (ecomate-worker, BIN=worker), no HTTP
+    # port. Image ENTRYPOINT is the worker binary; do NOT override command
+    # (the old Node dist/src/worker.main command exits 127 on Rust image).
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-worker:${WORKER_IMAGE_TAG:-latest}
     restart: unless-stopped
-    # Self-provision the app-data dir (a fresh license-data volume is
-    # root-owned; the encryption-key provisioner needs a 1001-writable dir),
-    # then drop to the nestjs user exactly like startup.sh does. Heap via
-    # --max-old-space-size on the node command line (no NODE_OPTIONS env:
-    # the $ would need $$ escaping in compose and the value is tunable
-    # through WORKER_MAX_OLD_SPACE_SIZE instead).
-    command: ["sh", "-c", "mkdir -p /app/app-data && chown -R 1001:1001 /app/app-data && exec su -s /bin/sh nestjs -c \"node --max-old-space-size=${WORKER_MAX_OLD_SPACE_SIZE:-1536} dist/src/worker.main\""]
     networks:
       - ecomate-network
     volumes:
@@ -1834,7 +1823,7 @@ services:
     healthcheck:
       # No HTTP here — the image HEALTHCHECK (wget /api/health) would fail
       # forever, so override it with a process-liveness probe (PID 1 is the
-      # su/node chain; if node dies the container exits and restarts).
+      # worker binary; if it dies the container exits and restarts).
       test: ["CMD-SHELL", "kill -0 1"]
       interval: 30s
       timeout: 5s
@@ -2134,7 +2123,7 @@ services:
   # network. For staging debugging, a temporary
   # "${PLATFORM_PORT:-4100}:4100" mapping can be enabled.
   saas-api:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-platform-api:${PLATFORM_API_IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-api:${PLATFORM_API_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       ecomate-network:
@@ -2468,7 +2457,7 @@ services:
   # wrong (platform-api listens on 4100 with the /api global prefix;
   # see PLATFORM_API_URL at the backend/worker env, same value).
   auth:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-auth-service:${AUTH_SERVICE_IMAGE_TAG:-latest}
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-auth:${AUTH_SERVICE_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       ecomate-network:
@@ -2868,3 +2857,4 @@ services:
           memory: 128M
         reservations:
           memory: 32M
+

@@ -1,6 +1,7 @@
 // Run: node --test scripts/release-manifest.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 
 import {
   aggregateManifest,
@@ -117,4 +118,15 @@ test('aggregate accepts Rust backend/platform image names and rust- tags', () =>
     manifest.services.backend.ref,
     `ghcr.io/mahmudulhasanriaz/ecomate-tenant-api:rust-${SHA.slice(0, 7)}@${DIGEST}`,
   );
+});
+
+
+test('compose Rust image names match CI-published names (Deploy #337)', () => {
+  const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
+  for (const image of ['ecomate-tenant-api', 'ecomate-worker', 'ecomate-saas-api', 'ecomate-auth']) {
+    assert.ok(compose.includes(`/${image}:`), `compose missing ${image}`);
+  }
+  for (const stale of ['ecomate-saas-backend', 'ecomate-saas-platform-api', 'ecomate-saas-auth-service']) {
+    assert.ok(!compose.includes(stale), `compose still references unpublished ${stale}`);
+  }
 });

@@ -50,7 +50,8 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['tenant-storefront', '2774e17'],
     ],
   );
-  // tenant-worker shares the tenant-api image/tag var (BACKEND_IMAGE_TAG).
+  // tenant-worker has its OWN image/tag var (WORKER_IMAGE_TAG): separate
+  // digests must never overwrite each other (Deploy #337 regression).
   const worker = parseArgs([
     '--tag',
     '2774e17',
@@ -63,6 +64,21 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['tenant-api', 'rust-2774e17'],
       ['tenant-worker', 'rust-2774e17'],
     ],
+  );
+  const pinned = mergeStackEnv(
+    [],
+    new Map([
+      ['tenant-api', 'rust-2774e17@sha256:' + 'a'.repeat(64)],
+      ['tenant-worker', 'rust-2774e17@sha256:' + 'b'.repeat(64)],
+    ]),
+  );
+  assert.equal(
+    pinned.env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value,
+    'rust-2774e17@sha256:' + 'a'.repeat(64),
+  );
+  assert.equal(
+    pinned.env.find((i) => i.name === 'WORKER_IMAGE_TAG').value,
+    'rust-2774e17@sha256:' + 'b'.repeat(64),
   );
   // go-api (Round 2 Go front door) has its own image/tag var.
   const intake = parseArgs(['--set', 'go-api=2774e17']);
@@ -371,3 +387,4 @@ test('legacy IMAGE_TAG digest is never seeded across services', () => {
   assert.equal(env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value, 'abc1234');
   assert.equal(env.find((i) => i.name === 'PLATFORM_API_IMAGE_TAG').value, 'rust-abc1234');
 });
+

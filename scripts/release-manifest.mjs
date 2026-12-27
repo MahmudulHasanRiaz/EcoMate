@@ -43,7 +43,7 @@ export const IMAGE_SERVICES = [
 
 // Compose service (Deploy SaaS `services` input / portainer-deploy.mjs
 // SERVICE_TAG_VARS keys) -> image suffix built by ci.yml. tenant-worker
-// shares the backend image; migration-runner has no compose service and
+// has its own worker image; migration-runner has no compose service and
 // is intentionally absent (it is never digest-pinned via Deploy SaaS).
 export const COMPOSE_TO_IMAGE_SUFFIX = {
   'tenant-api': 'backend',
@@ -253,3 +253,4 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     process.exit(1);
   }
 }
+

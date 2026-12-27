@@ -60,11 +60,13 @@ import { pathToFileURL } from 'node:url';
 import dns from 'node:dns/promises';
 import { readFileSync } from 'node:fs';
 
-// Compose service -> stack env var pinning its image tag. `tenant-worker`
-// shares the tenant-api image, so it shares BACKEND_IMAGE_TAG.
+// Compose service -> stack env var pinning its image tag. Every service
+// has its OWN var: tenant-api (ecomate-tenant-api) and tenant-worker
+// (ecomate-worker) are separate images with separate digests — sharing
+// one var made the worker pin overwrite the api pin (Deploy #337).
 export const SERVICE_TAG_VARS = {
   'tenant-api': 'BACKEND_IMAGE_TAG',
-  'tenant-worker': 'BACKEND_IMAGE_TAG',
+  'tenant-worker': 'WORKER_IMAGE_TAG',
   'tenant-storefront': 'STOREFRONT_IMAGE_TAG',
   'tenant-admin': 'ADMIN_IMAGE_TAG',
   'tenant-pos': 'POS_IMAGE_TAG',
@@ -88,7 +90,7 @@ export const SERVICE_TAG_VARS = {
 // `--tag 8a39284 --services tenant-api,saas-api` sets
 // BACKEND_IMAGE_TAG/PLATFORM_API_IMAGE_TAG=rust-8a39284 (the tag that
 // exists in GHCR), never the nonexistent plain :8a39284. tenant-worker
-// shares BACKEND_IMAGE_TAG; auth is the same Rust image family.
+// auth is the same Rust image family.
 export const RUST_TAG_SERVICES = new Set([
   'tenant-api',
   'tenant-worker',
@@ -558,3 +560,4 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     process.exit(1);
   });
 }
+
