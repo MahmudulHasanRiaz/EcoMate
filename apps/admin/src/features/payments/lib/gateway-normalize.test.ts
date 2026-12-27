@@ -82,10 +82,12 @@ describe('normalizeLegacyGatewayCode', () => {
     expect(normalizeLegacyGatewayCode(undefined, all)).toBe('cash')
   })
 
-  it('falls back to the first enabled gateway when no COD gateway is enabled', () => {
+  it('returns empty when no COD gateway is enabled — never silently picks the first enabled', () => {
     const noCod = [bkash, nagad].map((g) => ({ ...g }))
-    expect(normalizeLegacyGatewayCode('CASH_ON_DELIVERY', noCod)).toBe('bkash')
-    expect(normalizeLegacyGatewayCode('anything', noCod)).toBe('bkash')
+    expect(normalizeLegacyGatewayCode('CASH_ON_DELIVERY', noCod)).toBe('')
+    expect(normalizeLegacyGatewayCode('anything', noCod)).toBe('')
+    // A value that names a configured gateway still resolves.
+    expect(normalizeLegacyGatewayCode('bkash', noCod)).toBe('bkash')
   })
 
   it('ignores disabled gateways', () => {
@@ -93,7 +95,10 @@ describe('normalizeLegacyGatewayCode', () => {
       { ...cash, enabled: false },
       { ...bkash, enabled: true },
     ]
-    expect(normalizeLegacyGatewayCode('cod', onlyBkashEnabled)).toBe('bkash')
+    // Disabled COD cannot be the fallback, and bkash is never picked
+    // silently — '' forces an explicit pick in the selector.
+    expect(normalizeLegacyGatewayCode('cod', onlyBkashEnabled)).toBe('')
+    expect(normalizeLegacyGatewayCode('bkash', onlyBkashEnabled)).toBe('bkash')
   })
 
   it('returns an empty code when nothing is configured or loaded', () => {
