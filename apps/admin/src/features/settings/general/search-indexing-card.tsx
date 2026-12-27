@@ -82,7 +82,7 @@ export function SearchIndexingCard() {
             <div>
               <CardTitle>Search Engine Indexing</CardTitle>
               <CardDescription>
-                Controls whether search engines may crawl and index the storefront.
+                Controls whether search engines may crawl and index the EcoMate Website.
               </CardDescription>
             </div>
           </div>

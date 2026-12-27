@@ -25,7 +25,7 @@ export function IdentityBrandsSection({ hook }: Props) {
     <SectionShell
       id={sectionId}
       title='Brands & Systems'
-      description='Manage brand systems shown in the storefront header and footer.'
+      description='Manage brand systems shown in the EcoMate Website header and footer.'
       isDirty={hook.isSectionDirty(sectionId)}
       isSaving={hook.isSaving}
       dirtyCount={hook.dirtyKeysInSection(sectionId).length}

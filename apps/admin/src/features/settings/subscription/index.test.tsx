@@ -215,7 +215,7 @@ function trialReview(overrides: Record<string, unknown> = {}) {
       {
         id: 'addon-storefront',
         slug: 'storefront',
-        name: 'Storefront',
+        name: 'EcoMate Website',
         price: 999,
         currency: 'BDT',
         confirmed: false,
@@ -348,7 +348,7 @@ describe('SubscriptionSettings', () => {
     // D3: the split is shown and imported orders are stated to count —
     // never silently billed.
     expect(
-      screen.getByText(/Orders this month: Storefront 7 · Imported 3 · POS & manual 2/),
+      screen.getByText(/Orders this month: EcoMate Website 7 · Imported 3 · POS & manual 2/),
     ).toBeTruthy()
     expect(
       screen.getByText(
@@ -614,7 +614,7 @@ describe('SubscriptionSettings', () => {
         {
           id: 'addon-storefront',
           slug: 'storefront',
-          name: 'Storefront',
+          name: 'EcoMate Website',
           price: 999,
           currency: 'BDT',
           confirmed: true,
@@ -647,7 +647,7 @@ describe('SubscriptionSettings', () => {
       ).toBeTruthy(),
     )
     const storefrontCheckbox = screen.getByRole('checkbox', {
-      name: /Storefront/,
+      name: /EcoMate Website/,
     })
     expect(storefrontCheckbox.disabled).toBe(true)
     expect(screen.getByText('(already confirmed)')).toBeTruthy()
@@ -665,7 +665,7 @@ describe('SubscriptionSettings', () => {
     )
   })
 
-  it('plans dialog warns when the storefront is dropped', async () => {
+  it('plans dialog warns when the EcoMate Website is dropped', async () => {
     mockData.trialReview = trialReview()
     renderHub({ initialTab: 'plans' })
 
@@ -677,12 +677,12 @@ describe('SubscriptionSettings', () => {
       ).toBeTruthy(),
     )
     expect(
-      screen.queryByText(/Dropping the storefront will take your public shop offline/),
+      screen.queryByText(/Dropping the EcoMate Website will take your public shop offline/),
     ).toBeNull()
-    screen.getByRole('checkbox', { name: /Storefront/ }).click()
+    screen.getByRole('checkbox', { name: /EcoMate Website/ }).click()
     await waitFor(() =>
       expect(
-        screen.getByText(/Dropping the storefront will take your public shop offline/),
+        screen.getByText(/Dropping the EcoMate Website will take your public shop offline/),
       ).toBeTruthy(),
     )
   })

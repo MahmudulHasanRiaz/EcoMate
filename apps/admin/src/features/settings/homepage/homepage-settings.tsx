@@ -150,7 +150,7 @@ export function HomepageSettings() {
     <div className="space-y-6 w-full pb-8">
       <UnsavedChangesGuard isDirty={isDirty} />
       <div className="space-y-0.5">
-        <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Homepage Product Sections<PageInfo text='Customize, filter, and order product grids shown on the storefront home page.' /></h2>
+        <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Homepage Product Sections<PageInfo text='Customize, filter, and order product grids shown on the EcoMate Website home page.' /></h2>
       </div>
       <Separator />
       {categoriesError && <QueryError message='Failed to load categories.' onRetry={() => refetchCategories()} />}

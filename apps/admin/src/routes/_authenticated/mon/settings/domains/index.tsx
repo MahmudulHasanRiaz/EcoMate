@@ -1,8 +1,10 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { requireFeature } from '@/lib/require-feature'
-import { DomainsSettings } from '@/features/settings/domains'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
+// Moved to Sales Channels -> EcoMate Website (Phase 3 settings
+// reorganize). Old URL keeps working and lands on the website list
+// / settings section.
 export const Route = createFileRoute('/_authenticated/mon/settings/domains/')({
-  beforeLoad: () => requireFeature('custom_domain'),
-  component: DomainsSettings,
+  beforeLoad: () => {
+    throw redirect({ to: '/op/channels/website', search: { section: 'seo' } })
+  },
 })

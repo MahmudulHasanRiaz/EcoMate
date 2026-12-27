@@ -1,0 +1,182 @@
+import { apiClient } from '@/lib/api-client'
+
+/**
+ * Multiple EcoMate Website — Phase 3 (settings reorganize).
+ * Internal API names stay `website`/`storefront` in code; every
+ * user-visible label is "EcoMate Website" (Boss, 2026-12-27).
+ *
+ * Classification mirrors the Rust allowlist registry
+ * (rust/crates/ecomate-domain/src/settings/registry.rs, Phase 1):
+ * A = General only (32 + orphans), B = website only (85),
+ * C = General default + website override (32). Orphan tracking
+ * keys are B, webhook/cache/inventory keys are A.
+ */
+
+export type WebsiteStatus = 'ACTIVE' | 'DISABLED' | 'DELETED' | 'PENDING_PAYMENT'
+
+export interface EcoMateWebsite {
+  id: string
+  slug: string
+  name: string | null
+  status: WebsiteStatus
+  isDefault: boolean
+  templateId: string
+  templateVersion: string | null
+  sortOrder: number
+  /** Primary custom domain, else configured-primary subdomain fallback. */
+  domain: string | null
+  domains: { host: string; role: string | null; status: string }[]
+}
+
+export interface WebsiteSettings {
+  websiteId: string
+  /** B-class values owned by this website + C-class overrides. */
+  website: Record<string, string>
+  /** General rows: C-class defaults (+ B dual-read during soak). */
+  general: Record<string, string>
+}
+
+export const websitesApi = {
+  list: () => apiClient.get<EcoMateWebsite[]>('/websites').then((r) => r.data),
+  settings: (websiteId: string) =>
+    apiClient.get<WebsiteSettings>(`/websites/${websiteId}/settings`).then((r) => r.data),
+  set: (websiteId: string, key: string, value: string) =>
+    apiClient.put(`/websites/${websiteId}/settings/${key}`, { value }),
+  /** Clearing an override deletes the website row: value falls back to General. */
+  clear: (websiteId: string, key: string) =>
+    apiClient.delete(`/websites/${websiteId}/settings/${key}`),
+}
+
+export type SettingClass = 'A' | 'B' | 'C'
+
+/** C-class: General default + per-website override (26 kv keys). */
+export const OVERRIDE_KEYS = [
+  'blocked_phone_message', 'checkout_district_enabled', 'checkout_district_required',
+  'checkout_email_enabled', 'checkout_email_required', 'checkout_thana_enabled',
+  'checkout_thana_required', 'default_locale', 'delivery_charge', 'delivery_info_enabled',
+  'delivery_info_rows', 'delivery_info_title', 'district_charges', 'free_delivery_min',
+  'maintenance_mode', 'order_call_number', 'order_whatsapp', 'shipping_mode',
+  'social_facebook', 'social_instagram', 'social_messenger_username', 'social_whatsapp',
+  'social_youtube', 'store_address', 'store_email', 'store_phone',
+] as const
+
+export interface WebsiteSection {
+  id: string
+  title: string
+  /** Entitlement micro; section hidden entirely when not held. */
+  feature?: string
+  anyFeatures?: string[]
+  keys: string[]
+}
+
+/** B-class sections rendered per website. Structured B patterns
+ *  (domains, CMS pages) keep their own editors, linked from here. */
+export const WEBSITE_SECTIONS: WebsiteSection[] = [
+  {
+    id: 'branding', title: 'Branding',
+    keys: ['store_name', 'store_tagline', 'store_logo', 'storefront_favicon',
+      'storefront_og_image', 'brand_primary', 'brand_primary_dark', 'brand_accent',
+      'brand_text', 'brand_bg', 'brand_success', 'brand_danger', 'brand_border'],
+  },
+  {
+    id: 'homepage', title: 'Homepage & Menu',
+    keys: ['homepage_sections', 'hero_slides', 'hero_secondary_banner',
+      'hero_secondary_banner_alt', 'menu_config', 'footer_description', 'footer_copyright'],
+  },
+  {
+    id: 'seo', title: 'SEO & Domain',
+    keys: ['seo_title', 'seo_description', 'seo_keywords', 'canonical_domain',
+      'search_engine_indexing', 'storefront_url'],
+  },
+  {
+    id: 'catalog', title: 'Catalog',
+    keys: ['catalogImageRatio', 'hide_oos_products', 'default_variant_selected',
+      'show_reviews', 'size_chart_enabled', 'store_systems'],
+  },
+  {
+    id: 'pages', title: 'Pages & Policies',
+    keys: ['thanks_page_title', 'thanks_page_subtitle', 'thanks_page_description',
+      'about_us_text', 'payment_info', 'shipping_info', 'faq_items', 'hours_label',
+      'hours_details', 'company_name', 'company_registration', 'company_certifications',
+      'company_team_size', 'company_ceo_name', 'play_store_url', 'app_store_url'],
+  },
+  {
+    id: 'tracking', title: 'Tracking',
+    anyFeatures: ['integration_meta', 'integration_tiktok', 'integration_ga4',
+      'integration_google_ads', 'integration_clarity', 'admin_tracking'],
+    keys: ['tracking_meta_enabled', 'tracking_meta_pixel_id', 'tracking_meta_destinations',
+      'tracking_tiktok_enabled', 'tracking_tiktok_pixel_code', 'tracking_ga4_enabled',
+      'tracking_ga4_measurement_id', 'tracking_clarity_enabled', 'tracking_clarity_project_id',
+      'tracking_google_tag_manager_id', 'tracking_consent_required'],
+  },
+]
+
+export const OVERRIDE_SECTION: WebsiteSection = {
+  id: 'override', title: 'Contact, Checkout & Delivery', keys: [...OVERRIDE_KEYS],
+}
+
+/** Templates (Boss-approved names). Preview/apply stays dark until
+ *  the template engine + preview API land (template plan T2/T3);
+ *  the current template is read from the Website entity. */
+export const TEMPLATES = [
+  { id: 'classic', name: 'Classic' },
+  { id: 'essential', name: 'Essential' },
+] as const
+
+/** Effective value + where it came from. B: website, else General
+ *  (dual-read soak). C: website override, else General default. */
+export function resolveWebsiteSetting(
+  key: string,
+  data: WebsiteSettings,
+): { value: string; source: 'website' | 'general' | 'none' } {
+  if (key in data.website) return { value: data.website[key], source: 'website' }
+  if (key in data.general) return { value: data.general[key], source: 'general' }
+  return { value: '', source: 'none' }
+}
+
+export function isOverridden(key: string, data: WebsiteSettings): boolean {
+  return key in data.website
+}
+
+const LABELS: Record<string, string> = {
+  store_name: 'Website name', store_tagline: 'Tagline', store_logo: 'Logo',
+  storefront_favicon: 'Favicon', storefront_og_image: 'Share image',
+  brand_primary: 'Primary colour', brand_primary_dark: 'Primary dark',
+  brand_accent: 'Accent colour', brand_text: 'Text colour', brand_bg: 'Background',
+  brand_success: 'Success colour', brand_danger: 'Danger colour', brand_border: 'Border colour',
+  homepage_sections: 'Homepage sections', hero_slides: 'Hero slides',
+  hero_secondary_banner: 'Secondary banner', hero_secondary_banner_alt: 'Secondary banner text',
+  menu_config: 'Menu & footer', footer_description: 'Footer text', footer_copyright: 'Copyright',
+  seo_title: 'SEO title', seo_description: 'SEO description', seo_keywords: 'SEO keywords',
+  canonical_domain: 'Main domain', search_engine_indexing: 'Search engine indexing',
+  storefront_url: 'Website URL', catalogImageRatio: 'Product image ratio',
+  hide_oos_products: 'Hide out-of-stock', default_variant_selected: 'Pre-select variant',
+  show_reviews: 'Show reviews', size_chart_enabled: 'Size chart', store_systems: 'Store systems',
+  default_locale: 'Language', maintenance_mode: 'Maintenance mode',
+  store_email: 'Email', store_phone: 'Phone', store_address: 'Address',
+  delivery_charge: 'Delivery charge', free_delivery_min: 'Free delivery from',
+  shipping_mode: 'Shipping mode', maintenance: 'Maintenance',
+}
+
+export function settingLabel(key: string): string {
+  if (LABELS[key]) return LABELS[key]
+  const words = key.replace(/^(tracking|social|checkout|thanks_page|company)_/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2').split('_').filter(Boolean)
+  const label = words.join(' ')
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}
+
+export const MEDIA_KEYS = new Set(['store_logo', 'storefront_favicon', 'storefront_og_image',
+  'hero_secondary_banner'])
+export const COLOR_KEYS = new Set(WEBSITE_SECTIONS[0].keys.filter((k) => k.startsWith('brand_')))
+export const JSON_KEYS = new Set(['homepage_sections', 'hero_slides', 'menu_config',
+  'faq_items', 'hours_details', 'store_systems', 'delivery_info_rows', 'district_charges',
+  'tracking_meta_destinations', 'catalogImageRatio'])
+export const LONG_KEYS = new Set(['seo_description', 'footer_description', 'about_us_text',
+  'payment_info', 'shipping_info', 'thanks_page_description', 'blocked_phone_message',
+  'store_address', 'company_certifications'])
+export function isBooleanKey(key: string): boolean {
+  return key.endsWith('_enabled') || key.endsWith('_required') ||
+    ['hide_oos_products', 'default_variant_selected', 'show_reviews', 'size_chart_enabled',
+     'search_engine_indexing', 'maintenance_mode', 'tracking_consent_required'].includes(key)
+}

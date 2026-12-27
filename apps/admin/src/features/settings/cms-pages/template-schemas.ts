@@ -147,7 +147,7 @@ export const templatePageSchemas: Record<string, TemplatePageSchema> = {
         fields: [
           { key: 'question', label: 'Question', type: 'textarea' },
           { key: 'answer', label: 'Answer', type: 'textarea' },
-          { key: 'category', label: 'Category', type: 'text', placeholder: 'e.g. Orders', help: 'Groups questions under the category filter on the storefront.' },
+          { key: 'category', label: 'Category', type: 'text', placeholder: 'e.g. Orders', help: 'Groups questions under the category filter on the EcoMate Website.' },
         ],
       },
     ],

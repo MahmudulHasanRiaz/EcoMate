@@ -89,7 +89,7 @@ export function StorefrontSettings() {
   return (
     <div className='space-y-6 w-full pb-8'>
       <div className='flex items-center gap-1.5'>
-        <h2 className='text-2xl font-bold tracking-tight'>Storefront Settings</h2>
+        <h2 className='text-2xl font-bold tracking-tight'>EcoMate Website Settings</h2>
       </div>
       <Separator className='my-6' />
 

@@ -139,7 +139,7 @@ export function FooterBuilder({
 
         {config.groups.length === 0 ? (
           <p className="text-sm text-muted-foreground italic py-4 text-center border rounded-lg bg-muted/20">
-            No footer groups. The storefront footer will show no link groups.
+            No footer groups. The EcoMate Website footer will show no link groups.
           </p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

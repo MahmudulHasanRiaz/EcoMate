@@ -103,10 +103,10 @@ export function GeneralSettings() {
     app_url: { label: 'App URL', type: 'text', placeholder: 'https://your-shop.com' },
     default_timezone: { label: 'Default Timezone', type: 'text', placeholder: 'Asia/Dhaka' },
     default_locale: { label: 'Default Locale', type: 'text', placeholder: 'en' },
-    maintenance_mode: { label: 'Maintenance Mode', type: 'switch', hint: 'Enable maintenance mode for the storefront' },
+    maintenance_mode: { label: 'Maintenance Mode', type: 'switch', hint: 'Enable maintenance mode for the EcoMate Website' },
     admin_email: { label: 'Admin Email', type: 'email', placeholder: 'admin@your-shop.com' },
     pagination_default: { label: 'Default Pagination', type: 'text', placeholder: '20' },
-    size_chart_enabled: { label: 'Size Chart', type: 'switch', hint: 'Enable size chart feature on the storefront' },
+    size_chart_enabled: { label: 'Size Chart', type: 'switch', hint: 'Enable size chart feature on the EcoMate Website' },
     accounting_enabled: { label: 'Accounting Module', type: 'switch', hint: 'Enable double-entry accounting. When on, expenses auto-create journal entries.' },
   }
 

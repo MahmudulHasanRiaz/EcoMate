@@ -79,7 +79,7 @@ export function ProductAvailability() {
     {
       accessorKey: 'kind',
       header: 'Type',
-      cell: ({ row }) => <Badge className="rounded-[2px]" variant='outline'>{{ NATIVE: 'Own storefront', WOOCOMMERCE: 'WooCommerce', SHOPIFY: 'Shopify', CUSTOM: 'Custom store' }[row.original.kind] ?? row.original.kind}</Badge>,
+      cell: ({ row }) => <Badge className="rounded-[2px]" variant='outline'>{{ NATIVE: 'Own EcoMate Website', WOOCOMMERCE: 'WooCommerce', SHOPIFY: 'Shopify', CUSTOM: 'Custom store' }[row.original.kind] ?? row.original.kind}</Badge>,
     },
     {
       id: 'source',

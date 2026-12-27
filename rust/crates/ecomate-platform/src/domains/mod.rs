@@ -38,6 +38,10 @@ pub fn router(state: PlatformState) -> Router {
             get(handlers::internal_list).post(handlers::internal_add),
         )
         .route(
+            "/api/internal/tenants/{tenantId}/websites",
+            get(handlers::internal_websites),
+        )
+        .route(
             "/api/internal/tenants/{tenantId}/domains/{domainId}",
             delete(handlers::internal_remove),
         )

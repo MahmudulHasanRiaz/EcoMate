@@ -19,6 +19,10 @@ type SidebarNavItem = {
   href: string
   title: string
   icon: JSX.Element
+  /** Extra search terms (moved settings stay findable). */
+  keywords?: string
+  /** Hidden from the nav list; shown only as a search result. */
+  searchOnly?: boolean
 }
 
 type SidebarNavGroup = {
@@ -54,10 +58,11 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
       items: tokens.length
         ? group.items.filter((item) =>
             tokens.every((token) =>
-              `${group.groupLabel} ${item.title}`.toLowerCase().includes(token)
+              `${group.groupLabel} ${item.title} ${item.keywords ?? ''}`
+                .toLowerCase().includes(token)
             )
           )
-        : group.items,
+        : group.items.filter((item) => !item.searchOnly),
     }))
     .filter((group) => group.items.length > 0)
   const noMatches = tokens.length > 0 && visibleGroups.length === 0

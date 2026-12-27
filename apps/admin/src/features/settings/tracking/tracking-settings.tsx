@@ -270,7 +270,7 @@ export function TrackingSettings() {
               Consent banner
             </div>
             <p className='mt-0.5 text-xs text-muted-foreground'>
-              When ON, shoppers see a consent banner on the storefront and no tracking script loads until they accept. When OFF, tracking loads as configured with no banner.
+              When ON, shoppers see a consent banner on the EcoMate Website and no tracking script loads until they accept. When OFF, tracking loads as configured with no banner.
             </p>
           </div>
           <Switch checked={consentRequired} onCheckedChange={setConsentRequired} aria-label='Consent banner enabled' />
@@ -427,7 +427,7 @@ export function TrackingSettings() {
             <CardHeader className='pb-4'>
               <ProviderHeader title='Google Analytics 4 (GA4)' enabled={ga4Enabled} onToggle={setGa4Enabled} />
               <CardDescription>
-                Storefront traffic and sales in Google Analytics. Separate from Google Ads tracking.
+                EcoMate Website traffic and sales in Google Analytics. Separate from Google Ads tracking.
               </CardDescription>
             </CardHeader>
             <CardContent className={ga4Enabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
@@ -517,7 +517,7 @@ export function TrackingSettings() {
             <CardHeader className='pb-4'>
               <ProviderHeader title='Microsoft Clarity' enabled={clarityEnabled} onToggle={setClarityEnabled} />
               <CardDescription>
-                Heatmaps and session recordings on the storefront.
+                Heatmaps and session recordings on the EcoMate Website.
               </CardDescription>
             </CardHeader>
             <CardContent className={clarityEnabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>

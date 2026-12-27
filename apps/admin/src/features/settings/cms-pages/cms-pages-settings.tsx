@@ -199,8 +199,8 @@ export function CmsPagesSettings() {
             <div>
               <CardTitle className='flex items-center gap-2'><LayoutTemplate className='h-5 w-5' /> System Pages</CardTitle>
               <CardDescription>
-                Fixed-design storefront pages. Each is editable through its own content fields — no text editor.
-                Toggle off to hide the page (404 on the storefront).
+                Fixed-design EcoMate Website pages. Each is editable through its own content fields — no text editor.
+                Toggle off to hide the page (404 on the EcoMate Website).
               </CardDescription>
             </div>
           </div>
@@ -345,7 +345,7 @@ export function CmsPagesSettings() {
           <DialogHeader>
             <DialogTitle>{editingId ? 'Edit Page' : 'New Page'}</DialogTitle>
             <DialogDescription>
-              Write your page content. HTML is supported (renders as raw HTML on the storefront).
+              Write your page content. HTML is supported (renders as raw HTML on the EcoMate Website).
             </DialogDescription>
           </DialogHeader>
           <div className='space-y-4'>

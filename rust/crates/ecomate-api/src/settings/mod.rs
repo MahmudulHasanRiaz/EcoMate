@@ -10,6 +10,7 @@ mod handlers_pages;
 mod handlers_public;
 mod handlers_storefront;
 mod handlers_storefront_helpers;
+mod handlers_websites;
 mod mfa;
 mod repo;
 use axum::{
@@ -23,6 +24,7 @@ use handlers_footer_load as ft;
 use handlers_pages as p;
 use handlers_public as pubh;
 use handlers_storefront as sf;
+use handlers_websites as ws;
 
 pub fn routes(state: SettingsState) -> Router {
     Router::new()
@@ -68,6 +70,12 @@ pub fn routes(state: SettingsState) -> Router {
         .route(
             "/api/system-settings/storefront-pwa-manifest",
             get(pubh::storefront_pwa_manifest),
+        )
+        .route("/api/websites", get(ws::list_websites))
+        .route("/api/websites/{id}/settings", get(ws::get_website_settings))
+        .route(
+            "/api/websites/{id}/settings/{key}",
+            put(ws::set_website_setting).delete(ws::clear_website_setting),
         )
         .route("/api/settings", get(h::get_user_settings))
         .route(

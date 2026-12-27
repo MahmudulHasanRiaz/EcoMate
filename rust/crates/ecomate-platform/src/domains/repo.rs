@@ -791,3 +791,44 @@ pub async fn tenant_status_by_slug(
             .map_err(db_err)?;
     Ok(row.map(|r| r.0))
 }
+
+/// Multiple EcoMate Website (Phase 3): a tenant's websites with
+/// their domains. Domain = PRIMARY host, else SUBDOMAIN_FALLBACK
+/// (configured-primary subdomain; never a literal domain here).
+/// DELETED websites are excluded by the caller-facing list.
+pub async fn list_websites(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<(Value,)> = sqlx::query_as(
+        r#"SELECT jsonb_build_object(
+             'id', w.id, 'slug', w.slug, 'name', w.name,
+             'status', w.status, 'isDefault', w."isDefault",
+             'templateId', w."templateId",
+             'templateVersion', w."templateVersion",
+             'sortOrder', w."sortOrder",
+             'domain', COALESCE(
+               (SELECT d.host FROM "TenantDomain" d
+                 WHERE d."websiteId" = w.id AND d."websiteRole" = 'PRIMARY'
+                 LIMIT 1),
+               (SELECT d.host FROM "TenantDomain" d
+                 WHERE d."websiteId" = w.id
+                   AND d."websiteRole" = 'SUBDOMAIN_FALLBACK'
+                 LIMIT 1)),
+             'domains', COALESCE(
+               (SELECT jsonb_agg(jsonb_build_object(
+                         'host', d.host, 'role', d."websiteRole",
+                         'status', d.status)
+                       ORDER BY d."createdAt" ASC)
+                  FROM "TenantDomain" d WHERE d."websiteId" = w.id),
+               '[]'::jsonb)) AS j
+           FROM "Website" w
+           WHERE w."tenantId"::text = $1::text AND w.status <> 'DELETED'
+           ORDER BY w."isDefault" DESC, w."sortOrder" ASC, w."createdAt" ASC"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(rows.into_iter().map(|(j,)| j).collect())
+}

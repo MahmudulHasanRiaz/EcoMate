@@ -108,7 +108,9 @@ export function CommandPalette() {
       ? ' unified messenger instagram whatsapp tiktok chat messages conversations'
       : url === '/mon/subscription'
         ? ' billing plan subscription invoice payment plan upgrade'
-        : url.includes('/settings')
+        : url === '/op/channels/website'
+          ? ' ecomate website logo branding homepage menu domain seo template pixel tracking checkout delivery contact social settings'
+          : url.includes('/settings')
           ? ' settings config setup preferences'
           : url.startsWith('/hr/')
             ? ' hr employee staff people'

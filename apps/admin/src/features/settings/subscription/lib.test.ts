@@ -123,7 +123,7 @@ describe('feature grouping + casing (billing sections, not a pill dump)', () => 
     ])
     expect(groups.map((g) => g.label)).toEqual([
       'Admin',
-      'Storefront',
+      'EcoMate Website',
       'Payment gateways',
       'Courier',
     ])

@@ -194,7 +194,7 @@ export function StoreLocationsSettings() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <MapPin className="h-6 w-6" /> Store Locations<PageInfo text='Showrooms, branches and offices shown on the storefront Stores page. Locations with no photo show an empty state — never a placeholder image.' /></h1>
+            <MapPin className="h-6 w-6" /> Store Locations<PageInfo text='Showrooms, branches and offices shown on the EcoMate Website Stores page. Locations with no photo show an empty state — never a placeholder image.' /></h1>
         </div>
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4 mr-1" /> Add Location
@@ -212,7 +212,7 @@ export function StoreLocationsSettings() {
             </div>
           ) : locations.length === 0 ? (
             <p className="text-sm text-muted-foreground py-8 text-center">
-              No store locations yet. Add one to show it on the storefront Stores page.
+              No store locations yet. Add one to show it on the EcoMate Website Stores page.
             </p>
           ) : (
             <Table>
@@ -474,7 +474,7 @@ export function StoreLocationsSettings() {
                 <Plus className="h-4 w-4 mr-1" /> Add social link
               </Button>
               <p className="text-xs text-muted-foreground">
-                Shown on the storefront only when the store has them.
+                Shown on the EcoMate Website only when the store has them.
               </p>
             </div>
 
@@ -493,7 +493,7 @@ export function StoreLocationsSettings() {
                   checked={form.isActive}
                   onCheckedChange={(v) => set('isActive', v)}
                 />
-                <Label htmlFor="sl-active">Active (shown on storefront)</Label>
+                <Label htmlFor="sl-active">Active (shown on EcoMate Website)</Label>
               </div>
             </div>
 

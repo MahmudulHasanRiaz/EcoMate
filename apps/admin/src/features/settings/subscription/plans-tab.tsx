@@ -483,7 +483,7 @@ export function PlansTab({ canManage }: PlansTabProps) {
               {droppingStorefront ? (
                 <p className='flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200'>
                   <AlertTriangle className='mt-0.5 h-4 w-4 shrink-0' />
-                  Dropping the storefront will take your public shop offline
+                  Dropping the EcoMate Website will take your public shop offline
                   when the plan changes. Your products and orders stay safe
                   in the admin.
                 </p>

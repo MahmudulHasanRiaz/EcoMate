@@ -63,7 +63,7 @@ export function CanonicalDomainCard() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['system-settings'] })
       queryClient.invalidateQueries({ queryKey: ['storefront-config'] })
-      toast.success('Canonical domain saved — the storefront picks it up within about a minute.')
+      toast.success('Canonical domain saved — the EcoMate Website picks it up within about a minute.')
     },
     onError: (e: any) =>
       toast.error(e?.response?.data?.message || 'Failed to save canonical domain'),
@@ -137,10 +137,10 @@ export function CanonicalDomainCard() {
           {saved
             ? effective
               ? `In effect: ${effective} (saved).`
-              : 'Saved, waiting for the storefront to pick it up.'
+              : 'Saved, waiting for the EcoMate Website to pick it up.'
             : effective
               ? `In effect: ${effective} (detected from the deployment — save a value to pin it).`
-              : 'Not set — the storefront falls back to the request host.'}
+              : 'Not set — the EcoMate Website falls back to the request host.'}
         </p>
         {typeof window !== 'undefined' && effective && !effective.includes(window.location.host) ? (
           <p className='text-xs text-amber-600 dark:text-amber-500'>

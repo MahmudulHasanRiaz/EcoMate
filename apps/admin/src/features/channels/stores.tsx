@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle, ExternalLink, Globe, Plus, RefreshCw, Search } from 'lucide-react'
 import { storesApi, type StoreResponse } from './api'
@@ -24,6 +24,9 @@ import { MediaPicker } from '@/components/media-picker'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { EcoMateWebsiteList } from './websites/website-list'
+import { WebsiteSettingsPage } from './websites/website-settings'
+import { websitesApi } from './websites/api'
 
 const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0 || isStoreSyncStale(s)
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
@@ -39,6 +42,27 @@ const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; det
 const providerLabel = (k: string) => k === 'WOOCOMMERCE' ? 'WooCommerce' : k === 'SHOPIFY' ? 'Shopify' : 'Custom'
 const tileCls = (k: string) => k === 'SHOPIFY' ? 'bg-emerald-600' : k === 'WOOCOMMERCE' ? 'bg-violet-700' : 'bg-slate-600'
 export function ChannelsStores() {
+  // Per-website settings: /op/channels/website?website=<id>&section=<id>
+  const params = new URLSearchParams(window.location.search)
+  const websiteId = params.get('website')
+  if (websiteId) {
+    return <WebsiteSettingsPage websiteId={websiteId} section={params.get('section') ?? undefined} />
+  }
+  const section = params.get('section')
+  if (section) return <DefaultWebsiteSettings section={section} />
+  return <ChannelsStoresList />
+}
+
+/** Old settings URLs / search entries carry only a section: open the
+ *  default website's settings at that section. */
+function DefaultWebsiteSettings({ section }: { section: string }) {
+  const { data } = useQuery({ queryKey: ['websites'], queryFn: websitesApi.list })
+  const target = data?.find((w) => w.isDefault) ?? data?.[0]
+  if (!target) return <ChannelsStoresList />
+  return <WebsiteSettingsPage websiteId={target.id} section={section} />
+}
+
+function ChannelsStoresList() {
   const brandStyle = useChannelBrandStyle()
   const queryClient = useQueryClient()
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -85,7 +109,7 @@ export function ChannelsStores() {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
   return (<ChannelsBrandScope>
-    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">Website</h1></div>
+    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">EcoMate Website</h1></div>
       <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full max-w-[1560px]">
       <div className="mb-3 flex flex-wrap items-center gap-3">
@@ -132,6 +156,7 @@ export function ChannelsStores() {
               onClick={() => setFilter(f)}>{f}<span className="ml-1 rounded-full bg-muted px-1.5 text-[11px] font-extrabold text-foreground">{isLoading ? <CountSkeleton /> : counts[f]}</span></Button>)}
         </div></>}
       </div>
+      {hasInternal && view === 'stores' && <EcoMateWebsiteList />}
       {view === 'issues' ? <SyncCenter embedded initialTab="issues" /> : <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="flex items-center gap-2 border-b px-3 py-2">
           <h2 className="text-[13px] font-extrabold">Stores</h2>
@@ -140,22 +165,7 @@ export function ChannelsStores() {
           <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'orders', label: 'Most orders today' }, { id: 'sync', label: 'Last sync' }]} /></div>
         </div>
-{hasInternal && view === 'stores' && (
-          <div className="flex min-h-[52px] flex-wrap items-center gap-2.5 border-b px-3 py-2 hover:bg-muted/40">
-            <span className="flex h-[34px] w-[34px] items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-bold">Internal Storefront</span>
-              <span className="block text-xs text-muted-foreground">{window.location.host} · EcoMate Storefront</span>
-            </span>
-            <Pill tone="g">Connected</Pill>
-            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" asChild>
-              <a href="/" target="_blank" rel="noreferrer"><ExternalLink className="mr-1 h-3.5 w-3.5" />Visit</a>
-            </Button>
-            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" asChild>
-              <a href="/admin/mon/settings/storefront">Settings</a>
-            </Button>
-          </div>)}
-        {isLoading && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
+{isLoading && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
         {rows.slice(0, shown).map(store => { const st = statusOf(store); return (
           <div key={store.id} className="flex min-h-[52px] flex-wrap items-center gap-2.5 border-b px-3 py-2 last:border-0 hover:bg-muted/40">
             <button type="button" title="Change store logo" onClick={() => setLogoStore(store)} className="shrink-0">

@@ -55,7 +55,7 @@ export function Settings() {
   const showMenu = hasFeature('admin_cms')
   const showStorage = hasFeature('s3_storage')
   const showPriceLabel = hasFeature('admin_price_tags')
-  const gate = (show: boolean, item: { title: string; href: string; icon: React.ReactElement }) =>
+  const gate = (show: boolean, item: { title: string; href: string; icon: React.ReactElement; searchOnly?: boolean; keywords?: string }) =>
     show ? [item] : []
 
   const monNavGroups = [
@@ -66,12 +66,15 @@ export function Settings() {
       ],
     },
     {
-      groupLabel: 'Storefront',
+      // Moved to Sales Channels -> EcoMate Website (Phase 3).
+      // Search-only: findable here, opens the website settings.
+      groupLabel: 'EcoMate Website',
       items: [
-      ...gate(showStorefront, { title: 'Storefront', href: '/mon/settings/storefront', icon: <Store size={18} /> }),
-      ...gate(showStorefront, { title: 'Homepage Sections', href: '/mon/settings/homepage', icon: <Monitor size={18} /> }),
-      ...gate(showStorefront, { title: 'Branding & Identity', href: '/mon/settings/branding', icon: <Palette size={18} /> }),
-      ...gate(showDomains, { title: 'Custom Domains', href: '/mon/settings/domains', icon: <Globe size={18} /> }),
+      ...gate(showStorefront, { title: 'EcoMate Website', href: '/op/channels/website', icon: <Store size={18} />, searchOnly: true, keywords: 'logo branding homepage menu domain seo template pixel tracking checkout delivery contact social' }),
+      ...gate(showStorefront, { title: 'Homepage & Menu', href: '/op/channels/website?section=homepage', icon: <Monitor size={18} />, searchOnly: true, keywords: 'homepage hero menu footer' }),
+      ...gate(showStorefront, { title: 'Branding', href: '/op/channels/website?section=branding', icon: <Palette size={18} />, searchOnly: true, keywords: 'logo colour color favicon brand' }),
+      ...gate(showDomains, { title: 'Domains', href: '/op/channels/website?section=seo', icon: <Globe size={18} />, searchOnly: true, keywords: 'domain canonical ssl' }),
+      ...gate(showMenu, { title: 'Menu', href: '/op/channels/website?section=homepage', icon: <List size={18} />, searchOnly: true, keywords: 'menu navigation footer' }),
       ],
     },
     {
@@ -106,7 +109,6 @@ export function Settings() {
     {
       groupLabel: 'Content',
       items: [
-        ...gate(showMenu, { title: 'Menu', href: '/mon/settings/menu', icon: <List size={18} /> }),
         ...gate(showStorage, { title: 'Storage', href: '/mon/settings/storage', icon: <HardDrive size={18} /> }),
       ],
     },
@@ -180,7 +182,7 @@ export function Settings() {
 
       <Main fixed>
         <div className='space-y-0.5'>
-          <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight md:text-3xl'>Settings<PageInfo text='Configure system-level settings, storefront appearance, and third-party integrations.' /></h1>
+          <h1 className='flex items-center gap-2 text-2xl font-bold tracking-tight md:text-3xl'>Settings<PageInfo text='Configure system-level settings and third-party integrations.' /></h1>
         </div>
         <Separator className='my-4 lg:my-6' />
         <div className='flex flex-1 flex-col gap-2 overflow-hidden lg:flex-row lg:gap-6 lg:overflow-hidden'>

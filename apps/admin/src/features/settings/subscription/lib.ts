@@ -78,6 +78,7 @@ const FEATURE_WORD_CASING: Record<string, string> = {
 }
 
 export function prettyFeature(feature: string): string {
+  if (feature === 'storefront') return 'EcoMate Website'
   return feature
     .replace(/^(admin|storefront|gateway|courier|integration)_/, '')
     .split('_')
@@ -97,8 +98,8 @@ export function groupFeatures(
   const groups = new Map<string, string[]>()
   for (const feature of features) {
     if (feature === '*') continue
-    const label = feature.startsWith('storefront_')
-      ? 'Storefront'
+    const label = feature === 'storefront' || feature.startsWith('storefront_')
+      ? 'EcoMate Website'
       : feature.startsWith('gateway_')
         ? 'Payment gateways'
         : feature.startsWith('courier_')
@@ -112,7 +113,7 @@ export function groupFeatures(
                 : 'Other'
     groups.set(label, [...(groups.get(label) ?? []), feature])
   }
-  const order = ['Admin', 'Storefront', 'HR & people', 'Payment gateways', 'Courier', 'Channels & integrations', 'Other']
+  const order = ['Admin', 'EcoMate Website', 'HR & people', 'Payment gateways', 'Courier', 'Channels & integrations', 'Other']
   return order
     .filter((label) => groups.has(label))
     .map((label) => ({ label, features: groups.get(label)! }))

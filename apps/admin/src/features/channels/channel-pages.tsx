@@ -201,7 +201,7 @@ export function ChannelsOverviewPage() {
   const posOfflineQueue = data?.pos.offlineQueue ?? 0
   const posMismatch = posOpenNow > posShowrooms || posTerminalsOnline > posTerminalsTotal
   const cards = [
-    { code: 'Storefront', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
+    { code: 'EcoMate Website', title: 'EcoMate Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
       count: websiteTotal, label: websiteTotal===1?'store':'stores',
       sub: websiteBuckets
         ? [`${websiteBuckets.healthy} connected`, ...(websiteBuckets.attention ? [`${websiteBuckets.attention} needs attention`] : []), ...(websiteBuckets.pending ? [`${websiteBuckets.pending} pending`] : []), ...(websiteBuckets.other ? [`${websiteBuckets.other} not connected`] : [])].join(' · ')
@@ -280,7 +280,7 @@ export function ChannelsOverviewPage() {
       <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Recent orders by channel</h2></div>
         {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between border-b px-3 py-2 text-sm last:border-0">
-          <span className="font-semibold">{{WEBSITE:'Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
+          <span className="font-semibold">{{WEBSITE:'EcoMate Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
         {isLoading ? <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div> : !data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
       </CardContent></Card>
     </div>

@@ -76,7 +76,7 @@ export function BrandingSettings() {
       ...Object.entries(brandColors).map(([key, value]) => ({ key, value })),
     ]
     Promise.all(updates.map(u => setMut.mutateAsync(u)))
-      .then(() => toast.success('Branding settings saved. Refresh the storefront/admin to see changes.'))
+      .then(() => toast.success('Branding settings saved. Refresh the EcoMate Website/admin to see changes.'))
       .catch(() => toast.error('Failed to save branding settings'))
   }
 
@@ -171,18 +171,18 @@ export function BrandingSettings() {
           <div className='flex items-center gap-2'>
             <Globe className='h-5 w-5 text-primary' />
             <div>
-              <CardTitle>Storefront Identity</CardTitle>
-              <CardDescription>Favicon and Open Graph image for the customer-facing storefront.</CardDescription>
+              <CardTitle>EcoMate Website Identity</CardTitle>
+              <CardDescription>Favicon and Open Graph image for the customer-facing EcoMate Website.</CardDescription>
             </div>
           </div>
         </CardHeader>
         <CardContent className='space-y-6'>
           <div className='space-y-2'>
-            <Label>Storefront Favicon</Label>
+            <Label>EcoMate Website Favicon</Label>
             <div className='flex items-start gap-3'>
               <div className='h-16 w-16 rounded border overflow-hidden bg-muted shrink-0 flex items-center justify-center'>
                 {storefrontFavicon
-                  ? <SafeImage src={mediaUrl(storefrontFavicon)} alt='Storefront favicon' className='h-full w-full object-contain' />
+                  ? <SafeImage src={mediaUrl(storefrontFavicon)} alt='EcoMate Website favicon' className='h-full w-full object-contain' />
                   : <ImageIcon className='h-6 w-6 text-muted-foreground' />}
               </div>
               <div className='flex-1 flex flex-col gap-2'>
@@ -291,7 +291,7 @@ export function BrandingSettings() {
             <Palette className='h-5 w-5 text-primary' />
             <div>
               <CardTitle>Brand Colors</CardTitle>
-              <CardDescription>Customize the storefront color scheme. Changes apply after refreshing the storefront pages.</CardDescription>
+              <CardDescription>Customize the EcoMate Website color scheme. Changes apply after refreshing the EcoMate Website pages.</CardDescription>
             </div>
           </div>
         </CardHeader>

@@ -157,7 +157,7 @@ export function CatalogDisplaySection({ hook }: Props) {
     <SectionShell
       id={sectionId}
       title='Catalog Image Ratio'
-      description='Control how catalog grids present product and combo images across the storefront.'
+      description='Control how catalog grids present product and combo images across the EcoMate Website.'
       isDirty={hook.isSectionDirty(sectionId)}
       isSaving={hook.isSaving}
       dirtyCount={hook.dirtyKeysInSection(sectionId).length}

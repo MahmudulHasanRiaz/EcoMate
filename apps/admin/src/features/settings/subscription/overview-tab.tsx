@@ -117,7 +117,7 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
             <p className='text-xs'>
               {accessState === 'grace'
                 ? `Your shop stays online until ${formatDate(snapshot?.graceEndsAt ?? null)}. Choose a plan before then to keep it running — you can review your trial add-ons and pick which ones to keep.`
-                : 'Your workspace is suspended. Choose a plan to restore full access — your products, orders and storefront content are safe.'}
+                : 'Your workspace is suspended. Choose a plan to restore full access — your products, orders and EcoMate Website content are safe.'}
             </p>
             {onSelectPlans ? (
               <Button size='sm' variant='outline' onClick={onSelectPlans}>
@@ -342,13 +342,13 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
           {ordersBreakdown ? (
             <div className='space-y-1 rounded-lg border p-3'>
               <p className='text-xs font-medium'>
-                Orders this month: Storefront {ordersBreakdown.storefront} ·
+                Orders this month: EcoMate Website {ordersBreakdown.storefront} ·
                 Imported {ordersBreakdown.imported} · POS &amp; manual{' '}
                 {ordersBreakdown.other}
               </p>
               <p className='text-xs text-muted-foreground'>
                 Orders imported from your connected WooCommerce/Shopify stores
-                count toward your order allowance — storefront and imported
+                count toward your order allowance — EcoMate Website and imported
                 orders share one allowance.
               </p>
             </div>

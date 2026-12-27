@@ -450,6 +450,30 @@ pub async fn internal_list(
     )))
 }
 
+/// GET /api/internal/tenants/{tenantId}/websites (service token)
+/// Multiple EcoMate Website Phase 3: website listing for the
+/// tenant admin Sales Channels -> EcoMate Website group.
+pub async fn internal_websites(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+) -> HandlerResult {
+    let actor = internal_actor(&state, &headers)?;
+    let tenant_id = parse_uuid(&tenant_id)?;
+    let tid = tenant_id.clone();
+    let rows = actor
+        .read(&state, "websites.internal.list", |conn| {
+            Box::pin(async move {
+                if !repo::tenant_exists(conn, &tid).await? {
+                    return Err(repo::tenant_not_found());
+                }
+                repo::list_websites(conn, &tid).await
+            })
+        })
+        .await?;
+    Ok(Json(Value::Array(rows)))
+}
+
 /// POST /api/internal/tenants/{tenantId}/domains (service token,
 /// type forced CUSTOM; 201 Nest POST default)
 pub async fn internal_add(

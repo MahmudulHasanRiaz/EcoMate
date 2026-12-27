@@ -219,7 +219,7 @@ export function MetaDestinationsCard({ raw, onChange, disabled }: Props) {
         </div>
         <CardDescription>
           One event is delivered to every enabled destination with the same event ID.
-          Tokens stay server-side and never reach the storefront.
+          Tokens stay server-side and never reach the EcoMate Website.
         </CardDescription>
       </CardHeader>
       <CardContent className='space-y-4'>

@@ -1497,8 +1497,8 @@ function ConfirmStep(props: ConfirmStepProps) {
           </div>
           <p className="text-xs text-muted-foreground">
             {props.publishMode === 'draft'
-              ? 'Products land in Products → Drafts, invisible to the storefront, and you publish when ready. Drafts do not count against the product quota.'
-              : 'Products land Active and visible on the storefront immediately.'}
+              ? 'Products land in Products → Drafts, invisible to the EcoMate Website, and you publish when ready. Drafts do not count against the product quota.'
+              : 'Products land Active and visible on the EcoMate Website immediately.'}
           </p>
         </div>
 
