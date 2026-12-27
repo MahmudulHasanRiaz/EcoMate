@@ -410,6 +410,16 @@ abstract class AppStrings {
   String get inboxLoadFailed;
   String get inboxSendFailed;
   String get inboxLive;
+  String get inboxAllPlatforms;
+  String get attendanceTitle;
+  String get attendanceCheckIn;
+  String get attendanceCheckOut;
+  String get attendanceBreak;
+  String get attendanceResume;
+  String get attendanceOnBreak;
+  String get attendanceCheckedOut;
+  String get attendanceWorked;
+  String get attendanceFailed;
   String get inboxOffline;
   String get inboxInternalNote;
   String get inboxDeletedMessage;

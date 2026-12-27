@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/api/api_client.dart';
 import '../core/api/auth_api.dart';
+import '../core/api/attendance_api.dart';
 import '../core/api/inbox_api.dart';
 import '../core/api/module_access_api.dart';
 import '../core/api/packing_api.dart';
@@ -172,6 +173,11 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // registered, not connected — InboxPage acquires/releases the
   // realtime client with its lifecycle (refcounted).
   getIt.registerSingleton<InboxApi>(inboxApi);
+  // HR self-service attendance (header clock in Inbox): same
+  // backend state as web admin; page gates on admin_hr feature.
+  getIt.registerSingleton<AttendanceApi>(
+    HttpAttendanceApi(apiClient: apiClient, sessionStore: sessionStore),
+  );
   getIt.registerSingleton<InboxRepository>(InboxRepository(inboxApi));
   getIt.registerSingleton<InboxRealtimeSource>(
     InboxRealtimeClient(

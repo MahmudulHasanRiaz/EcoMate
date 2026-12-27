@@ -795,6 +795,26 @@ class EnStrings extends AppStrings {
   @override
   String get inboxLive => 'Live';
   @override
+  String get inboxAllPlatforms => 'All platforms';
+  @override
+  String get attendanceTitle => 'Attendance';
+  @override
+  String get attendanceCheckIn => 'Check in';
+  @override
+  String get attendanceCheckOut => 'Check out';
+  @override
+  String get attendanceBreak => 'Take a break';
+  @override
+  String get attendanceResume => 'Resume work';
+  @override
+  String get attendanceOnBreak => 'On break';
+  @override
+  String get attendanceCheckedOut => 'Checked out';
+  @override
+  String get attendanceWorked => 'Worked today';
+  @override
+  String get attendanceFailed => 'Attendance action failed. Try again.';
+  @override
   String get inboxOffline => 'Offline';
   @override
   String get inboxInternalNote => 'Internal note';

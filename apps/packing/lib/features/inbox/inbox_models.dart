@@ -27,6 +27,56 @@ enum InboxPriority { normal, high, urgent }
 
 enum InboxFolder { all, unread, mine, unassigned, waiting }
 
+/// Work-queue quick toggles that COMBINE (Boss 2026-12-27 staff
+/// purposes: Mine+Unread, Unassigned+WhatsApp, Waiting+Mine).
+/// Mine/Unassigned are one assignee dimension (mutually
+/// exclusive); Unread and Waiting stack on top. All = none on.
+class InboxQueueToggles {
+  const InboxQueueToggles({
+    this.unread = false,
+    this.mine = false,
+    this.unassigned = false,
+    this.waiting = false,
+  });
+
+  final bool unread;
+  final bool mine;
+  final bool unassigned;
+  final bool waiting;
+
+  bool get isAll => !unread && !mine && !unassigned && !waiting;
+
+  InboxQueueToggles copyWith({
+    bool? unread,
+    bool? mine,
+    bool? unassigned,
+    bool? waiting,
+  }) {
+    var nextMine = mine ?? this.mine;
+    var nextUnassigned = unassigned ?? this.unassigned;
+    // One assignee dimension: turning one on turns the other off.
+    if (mine == true) nextUnassigned = false;
+    if (unassigned == true) nextMine = false;
+    return InboxQueueToggles(
+      unread: unread ?? this.unread,
+      mine: nextMine,
+      unassigned: nextUnassigned,
+      waiting: waiting ?? this.waiting,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is InboxQueueToggles &&
+      other.unread == unread &&
+      other.mine == mine &&
+      other.unassigned == unassigned &&
+      other.waiting == waiting;
+
+  @override
+  int get hashCode => Object.hash(unread, mine, unassigned, waiting);
+}
+
 enum InboxMessageStatus { sending, sent, seen, failed }
 
 class InboxConversation {
@@ -55,8 +105,7 @@ class InboxConversation {
     this.entityName = '',
     this.entityUsername = '',
     this.entityPhone = '',
-    this.customerProfilePictureUrl,
-    this.customerAvatarSeed,
+    this.avatarUrl,
   });
 
   final String id;
@@ -108,12 +157,11 @@ class InboxConversation {
   final String entityUsername;
   final String entityPhone;
 
-  /// Real provider/Live Chat photo; null = generated avatar.
-  final String? customerProfilePictureUrl;
-
-  /// Opaque stable seed for the deterministic generated avatar
-  /// (same seed/algorithm as web + console).
-  final String? customerAvatarSeed;
+  /// Customer real profile picture (Messenger/Instagram
+  /// profile_pic, TikTok avatar, Live Chat photo/Gravatar —
+  /// backend lane storing + refetching on expiry). Null/absent
+  /// (WhatsApp API gives none) = gradient initials fallback.
+  final String? avatarUrl;
 
   bool get isMine => assigneeName == InboxMe.name;
 
@@ -157,8 +205,7 @@ class InboxConversation {
       entityName: entityName,
       entityUsername: entityUsername,
       entityPhone: entityPhone,
-      customerProfilePictureUrl: customerProfilePictureUrl,
-      customerAvatarSeed: customerAvatarSeed,
+      avatarUrl: avatarUrl,
       phone: phone,
       orderCount: orderCount,
       totalSpent: totalSpent,
@@ -298,6 +345,34 @@ abstract final class InboxFilter {
     return all
         .where((c) {
           if (!inFolder(c, folder)) return false;
+          if (channel != null && c.channel != channel) return false;
+          if (q.isNotEmpty &&
+              !c.customerName.toLowerCase().contains(q) &&
+              !c.preview.toLowerCase().contains(q) &&
+              !c.phone.contains(q)) {
+            return false;
+          }
+          return true;
+        })
+        .toList(growable: false);
+  }
+
+  /// Seed-mode combined toggles (real mode is server params):
+  /// every active toggle must hold (AND), like the Rust list.
+  static List<InboxConversation> applyCombined(
+    List<InboxConversation> all, {
+    required InboxQueueToggles toggles,
+    InboxChannel? channel,
+    String query = '',
+  }) {
+    final q = query.trim().toLowerCase();
+    return all
+        .where((c) {
+          if (c.resolved) return false;
+          if (toggles.unread && c.unread == 0) return false;
+          if (toggles.mine && !c.isMine) return false;
+          if (toggles.unassigned && c.assigneeName != null) return false;
+          if (toggles.waiting && c.waitingMinutes < 30) return false;
           if (channel != null && c.channel != channel) return false;
           if (q.isNotEmpty &&
               !c.customerName.toLowerCase().contains(q) &&

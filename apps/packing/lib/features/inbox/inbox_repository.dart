@@ -70,9 +70,13 @@ class InboxOlderPage {
 
 /// Folder chip counts from `GET /inbox/overview` queues.
 class InboxOverviewCounts {
-  const InboxOverviewCounts(this.queues);
+  const InboxOverviewCounts(this.queues, {this.byChannel = const {}});
 
   final Map<InboxFolder, int> queues;
+
+  /// All-status totals per channel (`byChannel`): which platform
+  /// pills are worth showing (only when >1 platform present).
+  final Map<InboxChannel, int> byChannel;
 
   int? countFor(InboxFolder folder) => queues[folder];
 }
@@ -119,6 +123,46 @@ abstract final class InboxWire {
       ...extra,
     };
   }
+
+  /// Combined work-queue toggles -> server params (census
+  /// 2026-12-27, handlers_ops.rs): `queue` is a single enum that
+  /// SEEDS assigned/unread/status; explicit `assigned`/`unread`
+  /// applied after override the seed, everything ANDs in SQL.
+  /// So: Waiting rides `queue=waiting` (OPEN/PENDING + unread>0,
+  /// sort waiting) with assignee explicit; Mine/Unassigned ride
+  /// their queue (OPEN/PENDING) with `unread=true` explicit;
+  /// Unread alone is `queue=unread`. Mine+Unread,
+  /// Unassigned+platform, Waiting+Mine all compose server-side —
+  /// never client-filtering a partial page.
+  static Map<String, String> combinedQuery({
+    required InboxQueueToggles toggles,
+    InboxChannel? channel,
+    String search = '',
+    String? cursor,
+    int limit = 30,
+    Map<String, String> extra = const <String, String>{},
+  }) {
+    return <String, String>{
+      'limit': '$limit',
+      'sort': toggles.waiting ? 'waiting' : 'newest',
+      if (toggles.waiting)
+        'queue': 'waiting'
+      else if (toggles.mine)
+        'queue': 'mine'
+      else if (toggles.unassigned)
+        'queue': 'unassigned'
+      else if (toggles.unread)
+        'queue': 'unread',
+      // Explicit params override the queue seed server-side.
+      if (toggles.waiting && toggles.mine) 'assigned': 'me',
+      if (toggles.waiting && toggles.unassigned) 'assigned': 'unassigned',
+      if (toggles.unread && !toggles.waiting) 'unread': 'true',
+      if (channel != null) 'channel': channelValue(channel),
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      ...extra,
+    };
+  }
 }
 
 class InboxRepository {
@@ -130,14 +174,22 @@ class InboxRepository {
     final json = await api.overview();
     final queues = _map(json['queues']);
     int? read(String key) => _int(queues[key]);
-    return InboxOverviewCounts(<InboxFolder, int>{
-      if (read('all') != null) InboxFolder.all: read('all')!,
-      if (read('unread') != null) InboxFolder.unread: read('unread')!,
-      if (read('mine') != null) InboxFolder.mine: read('mine')!,
-      if (read('unassigned') != null)
-        InboxFolder.unassigned: read('unassigned')!,
-      if (read('waiting') != null) InboxFolder.waiting: read('waiting')!,
-    });
+    final channels = _map(json['byChannel']);
+    return InboxOverviewCounts(
+      <InboxFolder, int>{
+        if (read('all') != null) InboxFolder.all: read('all')!,
+        if (read('unread') != null) InboxFolder.unread: read('unread')!,
+        if (read('mine') != null) InboxFolder.mine: read('mine')!,
+        if (read('unassigned') != null)
+          InboxFolder.unassigned: read('unassigned')!,
+        if (read('waiting') != null) InboxFolder.waiting: read('waiting')!,
+      },
+      byChannel: <InboxChannel, int>{
+        for (final channel in InboxChannel.values)
+          if (_int(channels[InboxWire.channelValue(channel)]) != null)
+            channel: _int(channels[InboxWire.channelValue(channel)])!,
+      },
+    );
   }
 
   Future<InboxListPage> listPage({
@@ -151,6 +203,37 @@ class InboxRepository {
     final json = await api.conversationsPage(
       InboxWire.listQuery(
         folder: folder,
+        channel: channel,
+        search: search,
+        cursor: cursor,
+        limit: limit,
+        extra: extra,
+      ),
+    );
+    final data = json['data'];
+    final rows = <InboxConversation>[
+      if (data is List)
+        for (final row in data)
+          if (row is Map) conversationFromJson(_stringMap(row)),
+    ];
+    return InboxListPage(
+      rows: rows,
+      total: _int(json['total']) ?? rows.length,
+      nextCursor: _string(json['nextCursor']),
+    );
+  }
+
+  Future<InboxListPage> listPageToggles({
+    required InboxQueueToggles toggles,
+    InboxChannel? channel,
+    String search = '',
+    String? cursor,
+    int limit = 30,
+    Map<String, String> extra = const <String, String>{},
+  }) async {
+    final json = await api.conversationsPage(
+      InboxWire.combinedQuery(
+        toggles: toggles,
         channel: channel,
         search: search,
         cursor: cursor,
@@ -349,13 +432,16 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     entityName: _string(json['salesChannelEntityName']) ?? '',
     entityUsername: _string(json['salesChannelEntityUsername']) ?? '',
     entityPhone: _string(json['salesChannelEntityPhone']) ?? '',
-    customerProfilePictureUrl:
-        _string(json['customerProfilePictureUrl']) ??
-        _string(json['profilePictureUrl']) ??
+    // Real profile picture, first present key wins. Backend lane
+    // is landing profile_pic storage (Messenger/Instagram/TikTok/
+    // Live Chat); UI shows it the moment the field arrives.
+    avatarUrl:
         _string(json['customerAvatarUrl']) ??
-        _string(json['avatarUrl']),
-    customerAvatarSeed:
-        _string(json['customerAvatarSeed']) ?? _string(json['avatarSeed']),
+        _string(json['avatarUrl']) ??
+        _string(json['profilePicUrl']) ??
+        _string(json['profilePic']) ??
+        _string(json['customerPhotoUrl']) ??
+        _string(json['photoUrl']),
     phone: _string(json['customerPhone']) ?? '',
     tags: <String>[
       if (tagsRaw is List)

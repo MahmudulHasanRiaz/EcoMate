@@ -10,11 +10,17 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../../core/api/api_exceptions.dart';
+import '../../core/api/attendance_api.dart';
 import '../../core/api/inbox_api.dart';
+import '../../core/api/module_access_api.dart';
 import '../../core/auth/auth_repository.dart';
+import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
+import 'attendance_pill.dart';
 import 'customer_avatar.dart';
+import 'inbox_cache.dart';
 import 'inbox_models.dart';
+import 'platform_icon.dart';
 import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
 import 'inbox_seed.dart';
@@ -113,21 +119,48 @@ class _InboxPageState extends State<InboxPage> {
   final Map<String, Timer> _typingExpiry = <String, Timer>{};
   int _loadSeq = 0;
 
-  InboxFolder _folder = InboxFolder.all;
+  /// Work-queue toggles that combine (Mine+Unread etc.) — row 1.
+  /// Platform is its own row 2; advanced filters live in the sheet.
+  InboxQueueToggles _toggles = const InboxQueueToggles();
   InboxChannel? _channel;
+
+  /// Server total for the current list query — the All count
+  /// truth (overview `all` includes RESOLVED + every channel, so
+  /// it can disagree with the rows on screen; Boss screenshot
+  /// All 9 vs 3 rows).
+  int? _listTotal;
+
+  /// Single-instance guard: rapid filter taps must never stack
+  /// sheets (Boss 2026-12-27).
+  bool _filterSheetOpen = false;
+
+  /// Filter-sheet options, preloaded at page open so the sheet
+  /// opens same-frame; null = still loading (skeleton inside).
+  List<({String id, bool isEntity, String label, String channel})>?
+  _accountOptions;
+  List<({String id, String name})>? _staffOptions;
+  List<String>? _tagOptions;
+
+  /// Attendance header widget gate: HR entitled (`admin_hr`) —
+  /// the pill itself probes linked-employee + appAllowed and
+  /// falls back to the Live pill when not applicable.
+  AttendanceApi? _attendanceApi;
+  bool _hrEntitled = false;
   String _query = '';
   bool _searchOpen = false;
 
   // Web-admin filter parity (server params only).
   String _fStatus = '';
   String _fSort = 'newest';
+
+  /// Specific staff assignee from the sheet ('' = none). Mine /
+  /// Unassigned live in the queue toggles, not duplicated here.
   String _fAssigned = '';
   String _fTag = '';
   String _fActivityFrom = '';
   String _fActivityTo = '';
   String _fCustomerState = '';
   String _fOrderState = '';
-  bool _fUnreadOnly = false;
   String _fAccountId = '';
   bool _fAccountIsEntity = true;
   String _fAccountLabel = '';
@@ -141,7 +174,6 @@ class _InboxPageState extends State<InboxPage> {
     if (_fActivityTo.isNotEmpty) 'activityTo': _fActivityTo,
     if (_fCustomerState.isNotEmpty) 'customerState': _fCustomerState,
     if (_fOrderState.isNotEmpty) 'orderState': _fOrderState,
-    if (_fUnreadOnly) 'unread': 'true',
     if (_fAccountId.isNotEmpty && _fAccountIsEntity)
       'salesChannelEntityId': _fAccountId,
     if (_fAccountId.isNotEmpty && !_fAccountIsEntity)
@@ -228,8 +260,18 @@ class _InboxPageState extends State<InboxPage> {
     });
     if (_real) {
       _loading = true;
+      // Perceived speed (Boss 2026-12-27): paint last-known rows
+      // from local cache first, server delta replaces them;
+      // skeleton only when truly empty. Heavy warm-up (filter
+      // options, attendance gate) defers past first frame.
+      unawaited(_paintCachedList());
       unawaited(_loadList());
       unawaited(_loadOverview());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_preloadFilterOptions());
+        unawaited(_probeAttendanceGate());
+      });
       final realtime = _realtime;
       if (realtime != null) {
         _live = realtime.connected;
@@ -291,6 +333,112 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
+  String _orgSlug = '';
+
+  Future<void> _paintCachedList() async {
+    final getIt = GetIt.instance;
+    if (getIt.isRegistered<SessionStore>()) {
+      _orgSlug = (await getIt<SessionStore>().getActiveOrg())?.slug ?? '';
+    }
+    if (_orgSlug.isEmpty) return;
+    final cached = await InboxCache.loadList(_orgSlug);
+    if (!mounted || cached.isEmpty || _conversations.isNotEmpty) return;
+    setState(() {
+      _conversations = cached;
+      _loading = false;
+      _stale = true; // labelled until server delta lands
+    });
+  }
+
+  /// After the first server page: prefetch the threads staff are
+  /// likeliest to open (unread/mine first, top 5) + precache
+  /// their profile pics, so tap-to-thread paints instantly.
+  void _warmUp(List<InboxConversation> rows) {
+    if (!_real || !mounted) return;
+    final ranked = List<InboxConversation>.of(rows)
+      ..sort((a, b) {
+        int score(InboxConversation c) =>
+            (c.unread > 0 ? 2 : 0) + (_isMine(c) ? 1 : 0);
+        return score(b).compareTo(score(a));
+      });
+    for (final c in ranked.take(12)) {
+      final url = c.avatarUrl;
+      if (url != null && url.isNotEmpty) {
+        unawaited(precacheImage(NetworkImage(url), context).catchError((_) {}));
+      }
+    }
+    for (final c in ranked.take(5)) {
+      if (_messages[c.id]?.isNotEmpty ?? false) continue;
+      unawaited(
+        _repo!
+            .thread(c.id)
+            .then((page) {
+              if (mounted && (_messages[c.id]?.isEmpty ?? true)) {
+                _messages[c.id] = page.messages;
+              }
+            })
+            .catchError((_) {}),
+      );
+    }
+  }
+
+  /// Fire-and-forget at page open: the filter sheet must open
+  /// same-frame on tap, never after three sequential fetches
+  /// (the old sheet awaited accounts+staff+tags before showing —
+  /// late response, and every extra tap stacked another sheet).
+  Future<void> _preloadFilterOptions() async {
+    final repo = _repo;
+    if (repo == null) return;
+    final results = await Future.wait<Object?>(<Future<Object?>>[
+      repo.accountOptions().catchError(
+        (_) =>
+            const <
+              ({String id, bool isEntity, String label, String channel})
+            >[],
+      ),
+      repo.staffOptions().catchError(
+        (_) => const <({String id, String name})>[],
+      ),
+      repo
+          .tags()
+          .then((tags) => tags.map((t) => t.name).toList(growable: false))
+          .catchError((_) => const <String>[]),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _accountOptions =
+          results[0]
+              as List<
+                ({String id, bool isEntity, String label, String channel})
+              >;
+      _staffOptions = results[1] as List<({String id, String name})>;
+      _tagOptions = results[2] as List<String>;
+    });
+  }
+
+  /// Attendance gate: only mount the clock when the tenant
+  /// package carries `admin_hr` (standing Boss rule). The pill
+  /// probes linked-employee/appAllowed itself.
+  Future<void> _probeAttendanceGate() async {
+    final getIt = GetIt.instance;
+    if (!getIt.isRegistered<AttendanceApi>() ||
+        !getIt.isRegistered<ModuleAccessApi>()) {
+      return;
+    }
+    try {
+      final access = await getIt<ModuleAccessApi>().loadAccess();
+      if (!mounted) return;
+      if (access.hasFeature('admin_hr')) {
+        setState(() {
+          _attendanceApi = getIt<AttendanceApi>();
+          _hrEntitled = true;
+        });
+      }
+    } catch (_) {
+      // No entitlement proof = no clock; Live pill stays.
+    }
+  }
+
   Future<void> _loadList({bool more = false}) async {
     if (!_real) return;
     final seq = more ? _loadSeq : ++_loadSeq;
@@ -304,8 +452,8 @@ class _InboxPageState extends State<InboxPage> {
       });
     }
     try {
-      final page = await _repo!.listPage(
-        folder: _folder,
+      final page = await _repo!.listPageToggles(
+        toggles: _toggles,
         channel: _channel,
         search: _query,
         cursor: more ? _nextCursor : null,
@@ -317,6 +465,15 @@ class _InboxPageState extends State<InboxPage> {
             ? <InboxConversation>[..._conversations, ...page.rows]
             : page.rows;
         _nextCursor = page.nextCursor;
+        if (!more) {
+          _listTotal = page.total;
+          if (_orgSlug.isNotEmpty) {
+            unawaited(InboxCache.saveList(_orgSlug, page.rows));
+          }
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _warmUp(page.rows),
+          );
+        }
         _loading = false;
         _loadingMore = false;
         _listError = false;
@@ -898,11 +1055,9 @@ class _InboxPageState extends State<InboxPage> {
     // query params). Seed mode filters locally.
     final rows = _real
         ? _conversations
-              .where((c) => !c.resolved || _folder == InboxFolder.all)
-              .toList(growable: false)
-        : InboxFilter.apply(
+        : InboxFilter.applyCombined(
             _conversations,
-            folder: _folder,
+            toggles: _toggles,
             channel: _channel,
             query: _query,
           );
@@ -939,35 +1094,79 @@ class _InboxPageState extends State<InboxPage> {
           if (_real)
             Padding(
               padding: const EdgeInsets.only(right: 16),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color:
-                      (_live ? Colors.green.shade600 : theme.colorScheme.error)
-                          .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.circle,
-                      size: 8,
-                      color: _live
-                          ? Colors.green.shade600
-                          : theme.colorScheme.error,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      _live ? strings.inboxLive : strings.inboxOffline,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+              child: _hrEntitled && _attendanceApi != null
+                  ? AttendancePill(
+                      api: _attendanceApi!,
+                      live: _live,
+                      fallback: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color:
+                              (_live
+                                      ? Colors.green.shade600
+                                      : theme.colorScheme.error)
+                                  .withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.circle,
+                              size: 8,
+                              color: _live
+                                  ? Colors.green.shade600
+                                  : theme.colorScheme.error,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _live ? strings.inboxLive : strings.inboxOffline,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color:
+                            (_live
+                                    ? Colors.green.shade600
+                                    : theme.colorScheme.error)
+                                .withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.circle,
+                            size: 8,
+                            color: _live
+                                ? Colors.green.shade600
+                                : theme.colorScheme.error,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            _live ? strings.inboxLive : strings.inboxOffline,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
             )
           else
             IconButton(
@@ -1125,74 +1324,133 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  /// One slim pill row: work folders, divider, channels. Two bulky
-  /// ChoiceChip rows ate a quarter of the screen (Boss device
-  /// screenshot 2026-12-27) — Telegram folders are one line.
+  /// Two purposeful rows (Boss UX grouping 2026-12-27):
+  /// Row 1 = work queue — what needs doing, toggles COMBINE
+  /// (Mine+Unread, Waiting+Mine; All = none on). Staff hit these
+  /// constantly, so they are first, biggest, always visible.
+  /// Row 2 = platform — where it came from, single-select with
+  /// real brand glyphs, only when >1 platform actually present.
+  /// Account/Page, status, sort, tag, dates stay in the sheet:
+  /// needed rarely, would crowd the daily path.
   Widget _filterChips(AppStrings strings) {
-    final labels = <InboxFolder, String>{
-      InboxFolder.all: strings.inboxFolderAll,
-      InboxFolder.unread: strings.inboxFolderUnread,
-      InboxFolder.mine: strings.inboxFolderMine,
-      InboxFolder.unassigned: strings.inboxFolderUnassigned,
-      InboxFolder.waiting: strings.inboxFolderWaiting,
-    };
-    return Container(
-      height: 46,
-      margin: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest
-            .withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(999),
+    final queue = <({String label, int? count, bool on, VoidCallback tap})>[
+      (
+        label: strings.inboxFolderAll,
+        count: _real
+            ? (_toggles.isAll && _channel == null && _activeFilterCount == 0
+                  ? (_listTotal ?? _overview?.countFor(InboxFolder.all))
+                  : _overview?.countFor(InboxFolder.all))
+            : _conversations.where((c) => !c.resolved).length,
+        on: _toggles.isAll,
+        tap: () {
+          setState(() => _toggles = const InboxQueueToggles());
+          _reloadForFilter();
+        },
       ),
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
-        children: <Widget>[
-          for (final folder in InboxFolder.values)
-            _pill(
-              label: labels[folder]!,
-              count: _real
-                  ? (_overview?.countFor(folder) ??
-                        (_folder == folder ? _conversations.length : 0))
-                  : InboxFilter.count(
-                      _conversations,
-                      folder: folder,
-                      channel: _channel,
-                    ),
-              selected: _folder == folder,
-              onTap: () {
-                setState(() => _folder = folder);
-                _reloadForFilter();
-              },
-            ),
-          Container(
-            width: 1,
-            height: 20,
-            margin: const EdgeInsets.fromLTRB(2, 7, 10, 7),
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-          _pill(
-            label: strings.inboxFolderAll,
-            selected: _channel == null,
-            onTap: () {
-              setState(() => _channel = null);
-              _reloadForFilter();
-            },
-          ),
-          for (final channel in InboxChannel.values)
-            _pill(
-              label: _channelLabel(channel),
-              icon: _channelIcon(channel),
-              iconColor: _channelColor(channel),
-              selected: _channel == channel,
-              onTap: () {
-                setState(() => _channel = _channel == channel ? null : channel);
-                _reloadForFilter();
-              },
-            ),
-        ],
+      (
+        label: strings.inboxFolderUnread,
+        count: _overview?.countFor(InboxFolder.unread),
+        on: _toggles.unread,
+        tap: () => _toggleQueue(_toggles.copyWith(unread: !_toggles.unread)),
       ),
+      (
+        label: strings.inboxFolderMine,
+        count: _overview?.countFor(InboxFolder.mine),
+        on: _toggles.mine,
+        tap: () => _toggleQueue(_toggles.copyWith(mine: !_toggles.mine)),
+      ),
+      (
+        label: strings.inboxFolderUnassigned,
+        count: _overview?.countFor(InboxFolder.unassigned),
+        on: _toggles.unassigned,
+        tap: () =>
+            _toggleQueue(_toggles.copyWith(unassigned: !_toggles.unassigned)),
+      ),
+      (
+        label: strings.inboxFolderWaiting,
+        count: _overview?.countFor(InboxFolder.waiting),
+        on: _toggles.waiting,
+        tap: () => _toggleQueue(_toggles.copyWith(waiting: !_toggles.waiting)),
+      ),
+    ];
+    final platforms = _presentPlatforms();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          height: 46,
+          margin: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(6),
+            children: <Widget>[
+              for (final item in queue)
+                _pill(
+                  label: item.label,
+                  count: _real ? item.count : null,
+                  selected: item.on,
+                  onTap: item.tap,
+                ),
+            ],
+          ),
+        ),
+        if (platforms.length > 1)
+          SizedBox(
+            height: 38,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              children: <Widget>[
+                _pill(
+                  label: strings.inboxAllPlatforms,
+                  selected: _channel == null,
+                  outlined: true,
+                  onTap: () {
+                    setState(() => _channel = null);
+                    _reloadForFilter();
+                  },
+                ),
+                for (final channel in platforms)
+                  _pill(
+                    label: _channelLabel(channel),
+                    icon: PlatformIcon(channel, size: 14),
+                    selected: _channel == channel,
+                    outlined: true,
+                    onTap: () {
+                      setState(
+                        () => _channel = _channel == channel ? null : channel,
+                      );
+                      _reloadForFilter();
+                    },
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
+  }
+
+  void _toggleQueue(InboxQueueToggles next) {
+    setState(() => _toggles = next);
+    _reloadForFilter();
+  }
+
+  /// Platforms worth a pill: server byChannel when known, else
+  /// channels in the loaded rows / seed. One platform = no row.
+  List<InboxChannel> _presentPlatforms() {
+    final byChannel = _overview?.byChannel;
+    if (_real && byChannel != null && byChannel.isNotEmpty) {
+      return InboxChannel.values
+          .where((c) => (byChannel[c] ?? 0) > 0)
+          .toList(growable: false);
+    }
+    final present = _conversations.map((c) => c.channel).toSet();
+    return InboxChannel.values.where(present.contains).toList(growable: false);
   }
 
   Widget _pill({
@@ -1200,8 +1458,8 @@ class _InboxPageState extends State<InboxPage> {
     required bool selected,
     required VoidCallback onTap,
     int? count,
-    IconData? icon,
-    Color? iconColor,
+    Widget? icon,
+    bool outlined = false,
   }) {
     final theme = Theme.of(context);
     final fg = selected
@@ -1214,13 +1472,26 @@ class _InboxPageState extends State<InboxPage> {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(999),
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
             height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             decoration: BoxDecoration(
-              color: selected ? theme.colorScheme.surface : Colors.transparent,
+              color: selected
+                  ? (outlined
+                        ? theme.colorScheme.primaryContainer
+                        : theme.colorScheme.surface)
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(999),
-              boxShadow: selected
+              border: outlined
+                  ? Border.all(
+                      color: selected
+                          ? theme.colorScheme.primary.withValues(alpha: 0.45)
+                          : theme.colorScheme.outlineVariant,
+                    )
+                  : null,
+              boxShadow: selected && !outlined
                   ? <BoxShadow>[
                       BoxShadow(
                         color: theme.colorScheme.shadow.withValues(alpha: 0.12),
@@ -1233,10 +1504,7 @@ class _InboxPageState extends State<InboxPage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                if (icon != null) ...<Widget>[
-                  Icon(icon, size: 14, color: selected ? fg : iconColor),
-                  const SizedBox(width: 6),
-                ],
+                if (icon != null) ...<Widget>[icon, const SizedBox(width: 6)],
                 Text(
                   label,
                   style: TextStyle(
@@ -1291,15 +1559,6 @@ class _InboxPageState extends State<InboxPage> {
         (label: _fStatus, clear: () => setState(() => _fStatus = '')),
       if (_fSort != 'newest')
         (label: _fSort, clear: () => setState(() => _fSort = 'newest')),
-      if (_fAssigned.isNotEmpty)
-        (
-          label: _fAssigned == 'me'
-              ? strings.inboxFolderMine
-              : _fAssigned == 'unassigned'
-              ? strings.inboxUnassignedLabel
-              : strings.inboxAssignee,
-          clear: () => setState(() => _fAssigned = ''),
-        ),
       if (_fTag.isNotEmpty)
         (label: _fTag, clear: () => setState(() => _fTag = '')),
       if (_fActivityFrom.isNotEmpty || _fActivityTo.isNotEmpty)
@@ -1323,11 +1582,6 @@ class _InboxPageState extends State<InboxPage> {
               ? strings.inboxHasOrders
               : strings.inboxNoOrders,
           clear: () => setState(() => _fOrderState = ''),
-        ),
-      if (_fUnreadOnly)
-        (
-          label: strings.inboxUnreadOnly,
-          clear: () => setState(() => _fUnreadOnly = false),
         ),
     ];
     return SizedBox(
@@ -1369,279 +1623,571 @@ class _InboxPageState extends State<InboxPage> {
     _fActivityTo = '';
     _fCustomerState = '';
     _fOrderState = '';
-    _fUnreadOnly = false;
     _fAccountId = '';
     _fAccountLabel = '';
   }
 
-  /// Filter sheet — every web-admin filter, server-side params.
+  /// Filter sheet — advanced filters only (account/Page, status,
+  /// sort, staff, tag, customer, orders, dates); daily queue +
+  /// platform live on the two rows above. Opens INSTANTLY:
+  /// options were preloaded at page open, skeleton inside if
+  /// they are still in flight, and a single-instance guard makes
+  /// rapid taps no-ops (Boss 2026-12-27: late sheet + stacking).
   Future<void> _filterSheet(AppStrings strings) async {
-    final accounts = _real
-        ? await _repo!.accountOptions()
-        : const <({String id, bool isEntity, String label, String channel})>[];
-    final staff = _real
-        ? await _repo!.staffOptions()
-        : const <({String id, String name})>[];
-    final tags = _real
-        ? (await _repo!.tags()).map((t) => t.name).toList(growable: false)
-        : const <String>[];
-    if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (context, setSheet) {
-            void apply(VoidCallback change) {
-              setState(change);
-              setSheet(() {});
-              _reloadForFilter();
-            }
+    if (_filterSheetOpen) return;
+    _filterSheetOpen = true;
+    var optionsKicked = false;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (sheetContext) {
+          return StatefulBuilder(
+            builder: (context, setSheet) {
+              final theme = Theme.of(context);
+              void apply(VoidCallback change) {
+                setState(change);
+                setSheet(() {});
+                _reloadForFilter();
+              }
 
-            Widget section(
-              String title,
-              List<({String value, String label})> options,
-              String current,
-              ValueChanged<String> onPick,
-            ) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+              Widget sectionLabel(String title) => Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+                child: Text(
+                  title.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        for (final option in options)
-                          ChoiceChip(
-                            label: Text(option.label),
-                            selected: current == option.value,
-                            onSelected: (_) =>
-                                apply(() => onPick(option.value)),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               );
-            }
 
-            return SafeArea(
-              child: SingleChildScrollView(
-                child: Column(
+              Widget chip({
+                required String label,
+                required bool selected,
+                required VoidCallback onTap,
+                Widget? icon,
+              }) {
+                return Material(
+                  color: selected
+                      ? theme.colorScheme.primaryContainer
+                      : theme.colorScheme.surfaceContainerHighest.withValues(
+                          alpha: 0.5,
+                        ),
+                  borderRadius: BorderRadius.circular(999),
+                  child: InkWell(
+                    onTap: onTap,
+                    borderRadius: BorderRadius.circular(999),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: selected
+                              ? theme.colorScheme.primary.withValues(alpha: 0.5)
+                              : Colors.transparent,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (icon != null) ...<Widget>[
+                            icon,
+                            const SizedBox(width: 7),
+                          ],
+                          Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: selected
+                                  ? theme.colorScheme.onPrimaryContainer
+                                  : theme.colorScheme.onSurface,
+                            ),
+                          ),
+                          if (selected) ...<Widget>[
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.check,
+                              size: 15,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              Widget section(
+                String title,
+                List<({String value, String label, InboxChannel? channel})>
+                options,
+                String current,
+                ValueChanged<String> onPick,
+              ) {
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
+                    sectionLabel(title),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 12, 0),
-                      child: Row(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: <Widget>[
-                          Expanded(
-                            child: Text(
-                              strings.inboxFilters,
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (_activeFilterCount > 0)
-                            TextButton(
-                              onPressed: () => apply(_clearFilters),
-                              child: Text(strings.inboxClearAll),
+                          for (final option in options)
+                            chip(
+                              label: option.label,
+                              icon: option.channel == null
+                                  ? null
+                                  : PlatformIcon(option.channel!, size: 14),
+                              selected: current == option.value,
+                              onTap: () => apply(() => onPick(option.value)),
                             ),
                         ],
                       ),
                     ),
-                    section(
-                      strings.inboxAccount,
-                      <({String value, String label})>[
-                        (value: '', label: strings.inboxAllChannels),
-                        for (final account in accounts)
-                          (
-                            value:
-                                '${account.isEntity ? 'entity' : 'connection'}:${account.id}',
-                            label: account.label,
-                          ),
-                      ],
-                      _fAccountId.isEmpty
-                          ? ''
-                          : '${_fAccountIsEntity ? 'entity' : 'connection'}:$_fAccountId',
-                      (value) {
-                        if (value.isEmpty) {
-                          _fAccountId = '';
-                          _fAccountLabel = '';
-                        } else {
-                          final parts = value.split(':');
-                          _fAccountIsEntity = parts.first == 'entity';
-                          _fAccountId = parts.sublist(1).join(':');
-                          _fAccountLabel =
-                              accounts
-                                  .where((a) => a.id == _fAccountId)
-                                  .map((a) => a.label)
-                                  .firstOrNull ??
-                              '';
-                        }
-                      },
-                    ),
-                    section(
-                      strings.inboxStatusLabel,
-                      <({String value, String label})>[
-                        (value: '', label: strings.inboxFolderAll),
-                        (value: 'OPEN', label: strings.inboxOpen),
-                        (value: 'PENDING', label: strings.inboxPending),
-                        (value: 'RESOLVED', label: strings.inboxResolved),
-                      ],
-                      _fStatus,
-                      (value) => _fStatus = value,
-                    ),
-                    section(
-                      strings.inboxSortLabel,
-                      <({String value, String label})>[
-                        (value: 'newest', label: strings.inboxNewest),
-                        (value: 'waiting', label: strings.inboxWaitingLongest),
-                        (value: 'unread', label: strings.inboxMostUnread),
-                        (value: 'oldest', label: strings.inboxOldest),
-                      ],
-                      _fSort,
-                      (value) => _fSort = value,
-                    ),
-                    section(
-                      strings.inboxAssignee,
-                      <({String value, String label})>[
-                        (value: '', label: strings.inboxAnyone),
-                        (value: 'me', label: strings.inboxFolderMine),
-                        (
-                          value: 'unassigned',
-                          label: strings.inboxUnassignedLabel,
+                  ],
+                );
+              }
+
+              Widget skeleton() => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final width in <double>[110, 90, 130, 80])
+                      Container(
+                        width: width,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest
+                              .withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(999),
                         ),
-                        for (final member in staff)
-                          (value: member.id, label: member.name),
-                      ],
-                      _fAssigned,
-                      (value) => _fAssigned = value,
-                    ),
-                    if (tags.isNotEmpty)
-                      section(
-                        strings.inboxTags,
-                        <({String value, String label})>[
-                          (value: '', label: strings.inboxAnyTag),
-                          for (final tag in tags) (value: tag, label: tag),
-                        ],
-                        _fTag,
-                        (value) => _fTag = value,
                       ),
-                    section(
-                      strings.inboxCustomer,
-                      <({String value, String label})>[
-                        (value: '', label: strings.inboxAnyCustomer),
-                        (value: 'matched', label: strings.inboxKnownCustomer),
-                        (
-                          value: 'unmatched',
-                          label: strings.inboxUnknownCustomer,
-                        ),
-                      ],
-                      _fCustomerState,
-                      (value) => _fCustomerState = value,
-                    ),
-                    section(
-                      strings.inboxOrders,
-                      <({String value, String label})>[
-                        (value: '', label: strings.inboxAnyOrders),
-                        (value: 'has_orders', label: strings.inboxHasOrders),
-                        (value: 'no_orders', label: strings.inboxNoOrders),
-                      ],
-                      _fOrderState,
-                      (value) => _fOrderState = value,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              icon: const Icon(
-                                Icons.calendar_today_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                _fActivityFrom.isEmpty
-                                    ? strings.inboxActivityFrom
-                                    : _fActivityFrom,
-                              ),
-                              onPressed: () async {
-                                final picked = await showDatePicker(
-                                  context: sheetContext,
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime.now(),
-                                );
-                                if (picked != null) {
-                                  apply(
-                                    () => _fActivityFrom = picked
-                                        .toIso8601String()
-                                        .substring(0, 10),
-                                  );
-                                }
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              icon: const Icon(
-                                Icons.calendar_today_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                _fActivityTo.isEmpty
-                                    ? strings.inboxActivityTo
-                                    : _fActivityTo,
-                              ),
-                              onPressed: () async {
-                                final picked = await showDatePicker(
-                                  context: sheetContext,
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime.now(),
-                                );
-                                if (picked != null) {
-                                  apply(
-                                    () => _fActivityTo = picked
-                                        .toIso8601String()
-                                        .substring(0, 10),
-                                  );
-                                }
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SwitchListTile(
-                      title: Text(strings.inboxUnreadOnly),
-                      value: _fUnreadOnly,
-                      onChanged: (value) => apply(() => _fUnreadOnly = value),
-                    ),
-                    const SizedBox(height: 12),
                   ],
                 ),
-              ),
-            );
-          },
-        );
-      },
-    );
+              );
+
+              if (_accountOptions == null && !optionsKicked && _real) {
+                optionsKicked = true;
+                unawaited(
+                  _preloadFilterOptions().then((_) {
+                    if (sheetContext.mounted) setSheet(() {});
+                  }),
+                );
+              }
+              final accounts = _accountOptions;
+              final staff = _staffOptions;
+              final tags = _tagOptions;
+              final maxHeight = MediaQuery.sizeOf(context).height * 0.86;
+              return SafeArea(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxHeight),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 2, 12, 0),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                strings.inboxFilters,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (_activeFilterCount > 0)
+                              TextButton(
+                                onPressed: () => apply(_clearFilters),
+                                child: Text(strings.inboxClearAll),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              sectionLabel(strings.inboxAccount),
+                              if (accounts == null)
+                                skeleton()
+                              else
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: <Widget>[
+                                      chip(
+                                        label: strings.inboxAllChannels,
+                                        selected: _fAccountId.isEmpty,
+                                        onTap: () => apply(() {
+                                          _fAccountId = '';
+                                          _fAccountLabel = '';
+                                        }),
+                                      ),
+                                      for (final account in accounts)
+                                        chip(
+                                          label: account.label,
+                                          icon:
+                                              PlatformBrand.fromWire(
+                                                    account.channel,
+                                                  ) ==
+                                                  null
+                                              ? null
+                                              : PlatformIcon(
+                                                  PlatformBrand.fromWire(
+                                                    account.channel,
+                                                  )!,
+                                                  size: 14,
+                                                ),
+                                          selected:
+                                              _fAccountId == account.id &&
+                                              _fAccountIsEntity ==
+                                                  account.isEntity,
+                                          onTap: () => apply(() {
+                                            _fAccountId = account.id;
+                                            _fAccountIsEntity =
+                                                account.isEntity;
+                                            _fAccountLabel = account.label;
+                                          }),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              section(
+                                strings.inboxStatusLabel,
+                                <
+                                  ({
+                                    String value,
+                                    String label,
+                                    InboxChannel? channel,
+                                  })
+                                >[
+                                  (
+                                    value: '',
+                                    label: strings.inboxFolderAll,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'OPEN',
+                                    label: strings.inboxOpen,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'PENDING',
+                                    label: strings.inboxPending,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'RESOLVED',
+                                    label: strings.inboxResolved,
+                                    channel: null,
+                                  ),
+                                ],
+                                _fStatus,
+                                (value) => _fStatus = value,
+                              ),
+                              section(
+                                strings.inboxSortLabel,
+                                <
+                                  ({
+                                    String value,
+                                    String label,
+                                    InboxChannel? channel,
+                                  })
+                                >[
+                                  (
+                                    value: 'newest',
+                                    label: strings.inboxNewest,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'waiting',
+                                    label: strings.inboxWaitingLongest,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'unread',
+                                    label: strings.inboxMostUnread,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'oldest',
+                                    label: strings.inboxOldest,
+                                    channel: null,
+                                  ),
+                                ],
+                                _fSort,
+                                (value) => _fSort = value,
+                              ),
+                              if (staff == null || staff.isNotEmpty)
+                                sectionLabel(strings.inboxAssignee),
+                              if (staff == null)
+                                skeleton()
+                              else if (staff.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: <Widget>[
+                                      chip(
+                                        label: strings.inboxAnyone,
+                                        selected: _fAssigned.isEmpty,
+                                        onTap: () =>
+                                            apply(() => _fAssigned = ''),
+                                      ),
+                                      for (final member in staff)
+                                        chip(
+                                          label: member.name,
+                                          selected: _fAssigned == member.id,
+                                          onTap: () => apply(
+                                            () => _fAssigned = member.id,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              if (tags != null && tags.isNotEmpty)
+                                section(
+                                  strings.inboxTags,
+                                  <
+                                    ({
+                                      String value,
+                                      String label,
+                                      InboxChannel? channel,
+                                    })
+                                  >[
+                                    (
+                                      value: '',
+                                      label: strings.inboxAnyTag,
+                                      channel: null,
+                                    ),
+                                    for (final tag in tags)
+                                      (value: tag, label: tag, channel: null),
+                                  ],
+                                  _fTag,
+                                  (value) => _fTag = value,
+                                ),
+                              section(
+                                strings.inboxCustomer,
+                                <
+                                  ({
+                                    String value,
+                                    String label,
+                                    InboxChannel? channel,
+                                  })
+                                >[
+                                  (
+                                    value: '',
+                                    label: strings.inboxAnyCustomer,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'matched',
+                                    label: strings.inboxKnownCustomer,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'unmatched',
+                                    label: strings.inboxUnknownCustomer,
+                                    channel: null,
+                                  ),
+                                ],
+                                _fCustomerState,
+                                (value) => _fCustomerState = value,
+                              ),
+                              section(
+                                strings.inboxOrders,
+                                <
+                                  ({
+                                    String value,
+                                    String label,
+                                    InboxChannel? channel,
+                                  })
+                                >[
+                                  (
+                                    value: '',
+                                    label: strings.inboxAnyOrders,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'has_orders',
+                                    label: strings.inboxHasOrders,
+                                    channel: null,
+                                  ),
+                                  (
+                                    value: 'no_orders',
+                                    label: strings.inboxNoOrders,
+                                    channel: null,
+                                  ),
+                                ],
+                                _fOrderState,
+                                (value) => _fOrderState = value,
+                              ),
+                              sectionLabel(strings.inboxActivityFrom),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  4,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.calendar_today_outlined,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          _fActivityFrom.isEmpty
+                                              ? strings.inboxActivityFrom
+                                              : _fActivityFrom,
+                                        ),
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: sheetContext,
+                                            firstDate: DateTime(2020),
+                                            lastDate: DateTime.now(),
+                                          );
+                                          if (picked != null) {
+                                            apply(
+                                              () => _fActivityFrom = picked
+                                                  .toIso8601String()
+                                                  .substring(0, 10),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.calendar_today_outlined,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          _fActivityTo.isEmpty
+                                              ? strings.inboxActivityTo
+                                              : _fActivityTo,
+                                        ),
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: sheetContext,
+                                            firstDate: DateTime(2020),
+                                            lastDate: DateTime.now(),
+                                          );
+                                          if (picked != null) {
+                                            apply(
+                                              () => _fActivityTo = picked
+                                                  .toIso8601String()
+                                                  .substring(0, 10),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                        child: Row(
+                          children: <Widget>[
+                            if (_activeFilterCount > 0)
+                              Expanded(
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 48),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                  onPressed: () => apply(_clearFilters),
+                                  child: Text(strings.inboxClearAll),
+                                ),
+                              ),
+                            if (_activeFilterCount > 0)
+                              const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 48),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    Navigator.of(sheetContext).pop(),
+                                child: Text(
+                                  _listTotal == null
+                                      ? strings.done
+                                      : '${strings.done} · ${strings.numText(_listTotal!)}',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      _filterSheetOpen = false;
+    }
   }
 
   Widget _bulkBar(AppStrings strings) {
@@ -1799,13 +2345,15 @@ class _InboxPageState extends State<InboxPage> {
     final name = c.customerName.trim().isEmpty
         ? strings.inboxUnknownCustomer
         : c.customerName.trim();
+    // Preview is the last message only. Empty preview used to
+    // fall back to account/channel ("Website chat") duplicating
+    // the source line under it (Boss screenshot) — now an honest
+    // no-message label.
     final preview = c.typing
         ? strings.inboxTyping
         : c.preview.trim().isNotEmpty
         ? c.preview.trim()
-        : c.accountName.trim().isNotEmpty
-        ? c.accountName.trim()
-        : _channelLabel(c.channel);
+        : strings.inboxNoMessages;
     final time = _timeLabel(strings, c.lastMessageAt);
     return RepaintBoundary(
       // Swipe GUARD (Boss): a swipe only REVEALS the action button;
@@ -1953,29 +2501,39 @@ class _InboxPageState extends State<InboxPage> {
                                           ? (_myName ?? strings.inboxFolderMine)
                                           : strings.inboxAssignee),
                                   child: CircleAvatar(
-                                    radius: 9,
-                                    backgroundColor:
-                                        theme.colorScheme.primaryContainer,
+                                    radius: 10,
+                                    backgroundColor: _isMine(c)
+                                        ? theme.colorScheme.primaryContainer
+                                        : theme
+                                              .colorScheme
+                                              .surfaceContainerHighest,
                                     child:
-                                        (c.assigneeName ?? _myName) != null &&
-                                            (_isMine(c) ||
-                                                c.assigneeName != null)
+                                        (c.assigneeName ??
+                                                (_isMine(c)
+                                                    ? _myName
+                                                    : null)) !=
+                                            null
                                         ? Text(
-                                            (c.assigneeName ?? _myName)![0],
+                                            (c.assigneeName ?? _myName)![0]
+                                                .toUpperCase(),
                                             style: TextStyle(
-                                              fontSize: 9,
+                                              fontSize: 10,
                                               fontWeight: FontWeight.w700,
-                                              color: theme
-                                                  .colorScheme
-                                                  .onPrimaryContainer,
+                                              color: _isMine(c)
+                                                  ? theme
+                                                        .colorScheme
+                                                        .onPrimaryContainer
+                                                  : theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
                                             ),
                                           )
                                         : Icon(
-                                            Icons.person,
-                                            size: 11,
+                                            Icons.person_outline,
+                                            size: 12,
                                             color: theme
                                                 .colorScheme
-                                                .onPrimaryContainer,
+                                                .onSurfaceVariant,
                                           ),
                                   ),
                                 ),
@@ -2008,12 +2566,31 @@ class _InboxPageState extends State<InboxPage> {
                         const SizedBox(height: 2),
                         Row(
                           children: <Widget>[
-                            Icon(
-                              _channelIcon(c.channel),
-                              size: 12,
-                              color: _channelColor(c.channel),
-                            ),
+                            PlatformIcon(c.channel, size: 11),
                             const SizedBox(width: 4),
+                            if (c.resolved) ...<Widget>[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade600.withValues(
+                                    alpha: 0.14,
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  strings.inboxResolved,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.green.shade800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
                             Expanded(
                               child: Text(
                                 _sourceLabel(c),
@@ -3970,61 +4547,14 @@ class _InboxPageState extends State<InboxPage> {
 
   // ---- Shared bits -------------------------------------------------------
 
-  Widget _avatar(InboxConversation c, {required double radius}) {
-    final theme = Theme.of(context);
-    // Real provider/Live Chat photo first; otherwise the shared
-    // deterministic generated avatar (same seed as web/console).
-    return Stack(
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        CustomerAvatar(
-          name: c.customerName,
-          radius: radius,
-          profilePictureUrl: c.customerProfilePictureUrl,
-          avatarSeed: c.customerAvatarSeed ?? c.id,
-        ),
-        Positioned(
-          right: -2,
-          bottom: -2,
-          child: Container(
-            width: 18,
-            height: 18,
-            decoration: BoxDecoration(
-              color: _channelColor(c.channel),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: theme.scaffoldBackgroundColor,
-                width: 2,
-              ),
-            ),
-            child: Icon(_channelIcon(c.channel), size: 10, color: Colors.white),
-          ),
-        ),
-      ],
-    );
-  }
+  Widget _avatar(InboxConversation c, {required double radius}) =>
+      CustomerAvatar(c, radius: radius);
 
   String _waitingLabel(AppStrings strings, int minutes) {
     if (minutes <= 0) return '';
     if (minutes < 60) return strings.inboxWaitingMinutes(minutes);
     return strings.inboxWaitingHours((minutes / 60).ceil());
   }
-
-  static IconData _channelIcon(InboxChannel channel) => switch (channel) {
-    InboxChannel.messenger => Icons.chat_bubble,
-    InboxChannel.instagram => Icons.camera_alt,
-    InboxChannel.whatsapp => Icons.phone,
-    InboxChannel.tiktok => Icons.music_note,
-    InboxChannel.website => Icons.language,
-  };
-
-  static Color _channelColor(InboxChannel channel) => switch (channel) {
-    InboxChannel.messenger => const Color(0xFF0084FF),
-    InboxChannel.instagram => const Color(0xFFE1306C),
-    InboxChannel.whatsapp => const Color(0xFF25D366),
-    InboxChannel.tiktok => const Color(0xFF111111),
-    InboxChannel.website => const Color(0xFF0E7490),
-  };
 
   static String _channelLabel(InboxChannel channel) => switch (channel) {
     InboxChannel.messenger => 'Messenger',

@@ -37,6 +37,10 @@ dependencies:
 
   # Brand mark (SVG master from brand/01_Main-Icon)
   flutter_svg: ^2.2.0
+  # Real platform brand glyphs (Messenger/Instagram/WhatsApp/
+  # TikTok/Facebook) for Inbox — Boss 2026-12-27: no generic
+  # Material substitutes. Icon font tree-shakes to used glyphs.
+  font_awesome_flutter: ^11.0.0
 
   # Scanning / hardware
   mobile_scanner: ^7.0.0

@@ -814,6 +814,26 @@ class BnStrings extends AppStrings {
   @override
   String get inboxLive => 'লাইভ';
   @override
+  String get inboxAllPlatforms => 'সব প্ল্যাটফর্ম';
+  @override
+  String get attendanceTitle => 'অ্যাটেনডেন্স';
+  @override
+  String get attendanceCheckIn => 'চেক ইন';
+  @override
+  String get attendanceCheckOut => 'চেক আউট';
+  @override
+  String get attendanceBreak => 'ব্রেক নিন';
+  @override
+  String get attendanceResume => 'কাজে ফিরুন';
+  @override
+  String get attendanceOnBreak => 'ব্রেকে আছেন';
+  @override
+  String get attendanceCheckedOut => 'চেক আউট হয়েছে';
+  @override
+  String get attendanceWorked => 'আজ কাজ করেছেন';
+  @override
+  String get attendanceFailed => 'অ্যাটেনডেন্স কাজটি হয়নি। আবার চেষ্টা করুন।';
+  @override
   String get inboxOffline => 'অফলাইন';
   @override
   String get inboxInternalNote => 'ইন্টারনাল নোট';
