@@ -7,6 +7,7 @@ import 'package:ecomate_packing/features/inbox/inbox_models.dart';
 import 'package:ecomate_packing/features/inbox/inbox_page.dart';
 import 'package:ecomate_packing/features/inbox/inbox_realtime.dart';
 import 'package:ecomate_packing/features/inbox/inbox_repository.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -200,6 +201,22 @@ class _FakeRealtime implements InboxRealtimeSource {
 void main() {
   setUp(() {
     LocaleController.instance.debugSetLanguage(AppLanguage.en);
+    // Attach sheet: photos permission granted, empty gallery —
+    // without these the sheet spinner never settles in tests.
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('flutter.baseflow.com/permissions/methods'),
+      (call) async => switch (call.method) {
+        'checkPermissionStatus' => 1, // granted
+        'requestPermissions' => <int, int>{0: 1},
+        _ => null,
+      },
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.fluttercandies/photo_manager'),
+      (call) async => <dynamic>[],
+    );
   });
 
   testWidgets('real mode: list loads, optimistic send falls back to HTTP '
@@ -227,7 +244,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Real Customer'), findsOneWidget);
-    expect(find.text('Live'), findsOneWidget);
+    // Standalone Live pill is gone; header user widget (avatar +
+    // live dot) replaces it.
+    expect(find.text('Live'), findsNothing);
+    expect(find.byType(CircleAvatar), findsWidgets);
     expect(api.lastQuery?['limit'], '30');
 
     await tester.tap(find.text('Real Customer'));
@@ -293,7 +313,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.add_circle_outline));
     await tester.pumpAndSettle();
-    expect(find.text('Image'), findsOneWidget);
+    expect(find.text('Gallery'), findsOneWidget);
     expect(find.text('File'), findsOneWidget);
     // Catalog snapshot is not stored by Rust yet: hidden, not fake.
     expect(find.text('Catalog product'), findsNothing);

@@ -5849,9 +5849,22 @@ class _AttachSheetState extends State<_AttachSheet> {
   }
 
   Future<void> _load() async {
-    var status = await Permission.photos.status;
-    if (!status.isGranted && !status.isLimited) {
-      status = await Permission.photos.request();
+    // Plugin failure must land in the denied state, never an
+    // endless spinner.
+    PermissionStatus status;
+    try {
+      status = await Permission.photos.status;
+      if (!status.isGranted && !status.isLimited) {
+        status = await Permission.photos.request();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _denied = true;
+        _permanent = false;
+        _assets = const <AssetEntity>[];
+      });
+      return;
     }
     if (!mounted) return;
     if (!status.isGranted && !status.isLimited) {
