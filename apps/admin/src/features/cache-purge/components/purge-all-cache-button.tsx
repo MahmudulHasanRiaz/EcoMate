@@ -136,7 +136,7 @@ function PurgeCacheDialogsInner({
           <div className='space-y-2'>
             <p>
               This purges every cache for this website — the admin panel and
-              the customer storefront. The site will be slower for a bit
+              the customer EcoMate Website. The site will be slower for a bit
               while the caches rebuild.
             </p>
             <p>

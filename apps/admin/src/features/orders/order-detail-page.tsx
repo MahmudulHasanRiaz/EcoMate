@@ -2584,7 +2584,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                 </div>
               ) : (
                 <div className='text-center py-8 text-muted-foreground text-xs'>
-                  No previous storefront orders found.
+                  No previous EcoMate Website orders found.
                 </div>
               )}
             </div>

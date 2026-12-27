@@ -245,9 +245,9 @@ async fn revalidate_storefront(
     let Some(secret) = env("REVALIDATION_SECRET") else {
         return layer(
             "not_configured",
-            "Storefront revalidation is not configured — set \
+            "EcoMate Website revalidation is not configured — set \
              REVALIDATION_SECRET (same value on the backend and the \
-             storefront). The storefront page cache was NOT revalidated."
+             EcoMate Website). The EcoMate Website page cache was NOT revalidated."
                 .into(),
         );
     };
@@ -271,8 +271,8 @@ async fn revalidate_storefront(
     ) {
         return layer(
             "failed",
-            "Storefront revalidation was NOT sent: the configured \
-             storefront URL is not this tenant's canonical host (the \
+            "EcoMate Website revalidation was NOT sent: the configured \
+             EcoMate Website URL is not this tenant's canonical host (the \
              revalidation secret is never sent to an unverified host)."
                 .into(),
         );
@@ -289,7 +289,7 @@ async fn revalidate_storefront(
     {
         Ok(r) if r.status().is_success() => layer(
             "purged",
-            "Asked the storefront to revalidate the products and config caches.".into(),
+            "Asked the EcoMate Website to revalidate the products and config caches.".into(),
         ),
         Ok(r) => {
             let status = r.status().as_u16();
@@ -301,12 +301,15 @@ async fn revalidate_storefront(
             };
             layer(
                 "failed",
-                format!("Storefront revalidation failed (HTTP {status}){suffix}"),
+                format!("EcoMate Website revalidation failed (HTTP {status}){suffix}"),
             )
         }
         Err(e) => layer(
             "failed",
-            format!("Storefront revalidation failed: {}", safe_reqwest_error(&e)),
+            format!(
+                "EcoMate Website revalidation failed: {}",
+                safe_reqwest_error(&e)
+            ),
         ),
     }
 }

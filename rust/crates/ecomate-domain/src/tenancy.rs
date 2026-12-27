@@ -379,7 +379,7 @@ fn area_label(area: &str) -> &'static str {
     match area {
         "orders" => "order creation",
         "pos" => "POS sales",
-        "storefront_checkout" => "storefront checkout",
+        "storefront_checkout" => "EcoMate Website checkout",
         "products" => "product creation",
         "admin_writes" => "workspace changes",
         _ => "this action",

@@ -24,7 +24,7 @@ export interface MeterDef {
 
 export const METER_DEFS: MeterDef[] = [
   { key: 'orders_per_month', label: 'Orders per month', unit: 'order', priced: true },
-  { key: 'swu', label: 'Storefront workload units', unit: 'SWU', priced: true },
+  { key: 'swu', label: 'EcoMate Website workload units', unit: 'SWU', priced: true },
   { key: 'tracked_events', label: 'Tracked events', unit: 'event', priced: true },
   { key: 'emails_sent', label: 'Emails sent', unit: 'email', priced: true },
   { key: 'storage_gb_months', label: 'Storage', unit: 'GB-month', priced: true },

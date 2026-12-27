@@ -31,9 +31,9 @@ host itself.
 
 - If you are building for a store, **ask the store owner for their store
   address** (for example \`https://yourstore.example.com\`). All public
-  storefront endpoints live under that address, for example
+  EcoMate Website endpoints live under that address, for example
   \`https://yourstore.example.com/api/products\`.
-- Public storefront endpoints need **no API key**. They only ever return
+- Public EcoMate Website endpoints need **no API key**. They only ever return
   that one store's public data.
 - Connected-store integrations (WooCommerce, Shopify, Custom Store) use
   per-store keys the owner creates in their admin panel. Keys are never
@@ -45,8 +45,8 @@ host itself.
 - **Custom landing pages** — full HTML, CSS and JavaScript inside the
   landing page builder, with platform checkout. See
   [Custom landing pages](/documentation/custom-landing-pages).
-- **Custom storefronts** — load products and place orders with the public
-  storefront API. See [Storefront API](/documentation/storefront-api).
+- **Custom websites** — load products and place orders with the public
+  EcoMate Website API. See [EcoMate Website API](/documentation/storefront-api).
 - **Custom store connections** — sync products, stock and orders between
   EcoMate and a store you run, with the Bridge protocol. See
   [Custom Store Bridge](/documentation/custom-store-bridge).
@@ -174,7 +174,7 @@ checkout disabled), so guard for empty products while designing.
 ## Mandatory requirements — checkout parity checklist
 
 A custom landing page gets the **same checkout behaviour as the
-storefront** only if you include/call the following. Everything else
+EcoMate Website** only if you include/call the following. Everything else
 is enforced by the platform automatically.
 
 **You MUST:**
@@ -188,7 +188,7 @@ is enforced by the platform automatically.
   (name/phone/address/items). The platform checkout form captures
   incomplete orders automatically; your form does not, unless you
   call this. Leads land in the same incomplete-order queue as
-  storefront checkout.
+  EcoMate Website checkout.
 - [ ] Collect every field the store requires. Name, valid Bangladeshi
   mobile (\`01XXXXXXXXX\`) and delivery address are always required;
   district, thana and email are required when the store enabled
@@ -221,7 +221,7 @@ CSS field, and the JavaScript for the JavaScript field.
   },
   {
     slug: 'storefront-api',
-    title: 'Storefront API',
+    title: 'EcoMate Website API',
     summary:
       'Public, keyless endpoints on the store address: products, checkout orders, incomplete-checkout capture and order tracking.',
     body: `
@@ -282,7 +282,7 @@ Content-Type: application/json
   (\`shippingAddress.fullAddress\`). \`district\`, \`thana\` and
   \`guestEmail\` are additionally required when the store enabled
   "required" for them in checkout settings — ask the store owner, or
-  read the public storefront config. The server rejects orders
+  read the public EcoMate Website config. The server rejects orders
   missing required fields.
 - \`paymentOptionType\` defaults to \`CASH_ON_DELIVERY\` when omitted.
   The chosen option and \`gatewayCode\` must be enabled for the store
@@ -292,7 +292,7 @@ Content-Type: application/json
   gateway for that option.
 - Send \`district\` (district-based shipping) or
   \`selectedShippingOptionId\` (options-mode shipping, from the public
-  storefront config). Never send a delivery charge you computed —
+  EcoMate Website config). Never send a delivery charge you computed —
   the server derives it from store settings.
 - IP block, phone block, suspended-account block, phone validation
   and the store's order-velocity restriction are enforced by the
@@ -303,7 +303,7 @@ Content-Type: application/json
   Browser-direct calls from the customer's device need no forwarding.
 - Include \`attribution\` (utm/click ids/referrer), \`device\` and
   \`trackingSessionId\` when you have them, so the order keeps its
-  marketing source like a storefront order.
+  marketing source like an EcoMate Website order.
 
 ## Incomplete-checkout capture
 
@@ -415,7 +415,7 @@ Errors use \`{error: {code, message}}\`; return \`422\` with code
 ## Mandatory requirements — checkout parity checklist
 
 A connected custom store gets the **same checkout protection as the
-storefront** only if your checkout calls the signed endpoints below.
+EcoMate Website** only if your checkout calls the signed endpoints below.
 Orders you later push through webhooks are always ingested (they
 already exist on your store) and are only *flagged* when blocked —
 prevention must happen in your checkout, before you accept the order.
@@ -446,7 +446,7 @@ browser code):**
 
 **EcoMate enforces automatically:** blocked/restricted verdicts from
 the store's live block settings, incomplete leads in the same queue
-as storefront leads, and flagging (never rejecting) blocked external
+as EcoMate Website leads, and flagging (never rejecting) blocked external
 orders at ingest.
 
 ### Restriction check
@@ -559,7 +559,7 @@ are ignored.
     slug: 'tracking',
     title: 'Tracking',
     summary:
-      'Meta, TikTok, GA4 and Microsoft Clarity setup, plus the storefront event endpoints for custom builds.',
+      'Meta, TikTok, GA4 and Microsoft Clarity setup, plus the EcoMate Website event endpoints for custom builds.',
     body: `
 Tracking is configured per store in the admin panel under
 **Settings → Tracking**. Each platform is plan-gated; unconfigured or
@@ -580,7 +580,7 @@ unentitled platforms simply do not fire.
 Browser and server events are deduplicated by event id, so a Purchase is
 never double-counted.
 
-## Custom storefront events
+## Custom website events
 
 On the store's address, no key needed:
 
@@ -600,7 +600,7 @@ where \`eventName\` is one of \`page_view\`, \`view_content\`, \`add_to_cart\`,
 \`contents\`, \`num_items\`, \`search_string\`, \`order_id\`. Unknown event
 names are dropped.
 
-On EcoMate's own storefront and landing pages all of this fires
+On EcoMate Website and landing pages all of this fires
 automatically — only use these endpoints from a fully custom build, and do
 not duplicate the platform pixels.
 `,
@@ -652,7 +652,7 @@ export function llmsTxt(origin: string): string {
   return [
     '# EcoMate Documentation',
     '',
-    '> Developer documentation for building on EcoMate, a multi-tenant commerce platform. Every store has its own address (subdomain or custom domain); that address is the API endpoint — ask the store owner for it. Public storefront endpoints need no key. Prices and totals are always computed server-side.',
+    '> Developer documentation for building on EcoMate, a multi-tenant commerce platform. Every store has its own address (subdomain or custom domain); that address is the API endpoint — ask the store owner for it. Public EcoMate Website endpoints need no key. Prices and totals are always computed server-side.',
     '',
     '## Pages',
     '',

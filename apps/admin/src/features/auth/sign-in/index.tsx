@@ -196,7 +196,7 @@ export function SignIn() {
               <CircleAlert className='h-4 w-4 mt-0.5 shrink-0' />
               <span>
                 Account created successfully! Your account is a customer
-                account — sign in to the storefront to shop. Customer accounts
+                account — sign in to the EcoMate Website to shop. Customer accounts
                 cannot access the admin application.
               </span>
             </div>

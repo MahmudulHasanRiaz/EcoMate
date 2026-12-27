@@ -196,7 +196,7 @@ describe('InboxWorkspace', () => {
     )
   })
 
-  it('groups multiple accounts per channel, disconnects, and gates website on Storefront', async () => {
+  it('groups multiple accounts per channel, disconnects, and gates website on EcoMate Website', async () => {
     useEntitlementsStore.getState().setFeatures(['admin_unified_inbox', 'inbox_facebook', 'inbox_website_chat'])
     mockGet.mockImplementation((url: string) =>
       Promise.resolve({
@@ -235,7 +235,7 @@ describe('InboxWorkspace', () => {
     await expect.element(screen.getByText('Page One')).toBeInTheDocument()
     await expect.element(screen.getByText('Page Two')).toBeInTheDocument()
     await expect
-      .element(screen.getByText(/Requires Storefront/))
+      .element(screen.getByText(/Requires EcoMate Website/))
       .toBeInTheDocument()
     const toggle = screen.getByLabelText('Enable website chat')
     await expect.element(toggle).toBeDisabled()

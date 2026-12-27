@@ -1392,7 +1392,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     <div className='flex items-center gap-4 h-10'>
                       <div className='flex items-center gap-2'>
                         <Switch checked={isActive} onCheckedChange={setIsActive} />
-                        <Label className='font-normal text-sm'>{isActive ? 'Visible on storefront' : 'Hidden from storefront'}</Label>
+                        <Label className='font-normal text-sm'>{isActive ? 'Visible on EcoMate Website' : 'Hidden from EcoMate Website'}</Label>
                       </div>
                       <div className='flex items-center gap-2'>
                         <Switch checked={isFeatured} onCheckedChange={setIsFeatured} />

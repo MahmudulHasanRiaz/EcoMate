@@ -696,7 +696,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       en: [
         'Open Blocked from the Tools section.',
         'Add the phone number (or IP) with a reason.',
-        'Blocked numbers cannot place storefront orders.',
+        'Blocked numbers cannot place EcoMate Website orders.',
         'Staff can still create orders manually if needed.',
         'Unblock anytime from the same list.',
       ],
@@ -1885,12 +1885,12 @@ export const HELP_TOPICS: HelpTopic[] = [
     icon: 'LayoutTemplate',
     route: '/mon/settings/storefront',
     keywords: {
-      en: ['storefront', 'homepage', 'menu', 'pages', 'website design'],
-      bn: ['স্টোরফ্রন্ট', 'হোমপেজ', 'মেনু', 'পেজ', 'ওয়েবসাইট ডিজাইন'],
+      en: ['ecomate website', 'storefront', 'homepage', 'menu', 'pages', 'website design'],
+      bn: ['EcoMate Website', 'হোমপেজ', 'মেনু', 'পেজ', 'ওয়েবসাইট ডিজাইন'],
     },
     title: {
-      en: 'Storefront, homepage, menu and pages',
-      bn: 'স্টোরফ্রন্ট, হোমপেজ, মেনু আর পেজ',
+      en: 'EcoMate Website, homepage, menu and pages',
+      bn: 'EcoMate Website, হোমপেজ, মেনু আর পেজ',
     },
     summary: {
       en: 'Shape what shoppers see first.',
@@ -1898,14 +1898,14 @@ export const HELP_TOPICS: HelpTopic[] = [
     },
     steps: {
       en: [
-        'Open Settings → Storefront for website options.',
+        'Open Settings → EcoMate Website for website options.',
         'Arrange Homepage Sections in the order you want.',
         'Edit Menu and footer links under Menu.',
         'Write policy / about pages under Pages.',
         'Preview on mobile — most shoppers are there.',
       ],
       bn: [
-        'ওয়েবসাইটের অপশনের জন্য Settings → Storefront খুলুন।',
+        'ওয়েবসাইটের অপশনের জন্য Settings → EcoMate Website খুলুন।',
         'Homepage Sections নিজের পছন্দের ক্রমে সাজান।',
         'Menu-এর নিচে মেনু আর ফুটার লিংক এডিট করুন।',
         'Pages-এর নিচে পলিসি / পরিচিতি পেজ লিখুন।',

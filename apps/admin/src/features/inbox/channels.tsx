@@ -59,8 +59,8 @@ const CHANNEL_HINTS: Record<InboxChannel, { en: string; bn: string }> = {
     bn: 'প্রতিটা TikTok অ্যাকাউন্ট আলাদা করে কানেক্ট হয়।',
   },
   WEBSITE: {
-    en: 'Chat on your storefront.',
-    bn: 'আপনার স্টোরফ্রন্টে চ্যাট।',
+    en: 'Chat on your EcoMate Website.',
+    bn: 'আপনার EcoMate Website-এ চ্যাট।',
   },
 }
 
@@ -676,8 +676,8 @@ function ChannelCard({
       {storefrontBlocked && (
         <p className='text-xs text-muted-foreground'>
           {bn
-            ? 'স্টোরফ্রন্ট লাগবে — ওয়েবসাইট লাইভ চ্যাট শুধু স্টোরফ্রন্ট ফিচার থাকলেই কাজ করে।'
-            : 'Requires Storefront — website live chat works only with the Storefront feature.'}
+            ? 'EcoMate Website লাগবে — ওয়েবসাইট লাইভ চ্যাট শুধু EcoMate Website ফিচার থাকলেই কাজ করে।'
+            : 'Requires EcoMate Website — website live chat works only with the EcoMate Website feature.'}
         </p>
       )}
       {notConfigured && !isWebsite && (

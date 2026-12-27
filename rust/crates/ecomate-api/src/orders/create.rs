@@ -331,7 +331,7 @@ pub async fn create_order(
                     "Orders from your IP address are temporarily restricted. Please contact support.",
                 ));
             }
-            warnings.push("This IP address is blocked for storefront ordering.".into());
+            warnings.push("This IP address is blocked for EcoMate Website ordering.".into());
         }
         if b_phone {
             if !is_staff {
@@ -339,7 +339,7 @@ pub async fn create_order(
                     "This phone number has been blocked. Please contact support.",
                 ));
             }
-            warnings.push("This phone number is blocked for storefront ordering.".into());
+            warnings.push("This phone number is blocked for EcoMate Website ordering.".into());
         }
         if susp && dto.customer_id.is_none() {
             if !is_staff {
@@ -514,7 +514,7 @@ pub async fn create_order(
                     ));
                 }
                 warnings.push(if b {
-                    "This phone number is blocked for storefront ordering.".into()
+                    "This phone number is blocked for EcoMate Website ordering.".into()
                 } else {
                     "This customer account is suspended; the order was created by staff.".into()
                 });

@@ -130,7 +130,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const baseDescription =
     typeof seo?.description === 'string' && seo.description.trim()
       ? seo.description.trim()
-      : 'The Operating System for Modern Commerce. Launch your storefront, run orders and inventory, and keep your data.';
+      : 'The Operating System for Modern Commerce. Launch your EcoMate Website, run orders and inventory, and keep your data.';
   const description = `${baseDescription} ${cta}.`;
   return {
     // Canonical origin for the OG/Twitter image URLs (console-managed

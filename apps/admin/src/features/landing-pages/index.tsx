@@ -1261,7 +1261,7 @@ export function LandingPages() {
             {editRow && (
               <div className='flex gap-2'>
                 <Button variant='outline' size='sm' onClick={() => {
-                  if (hasUnsaved) toast('Storefront preview shows the last saved version — save to include your changes.')
+                  if (hasUnsaved) toast('EcoMate Website preview shows the last saved version — save to include your changes.')
                   window.open(buildPreviewUrl(editRow.slug), '_blank', 'noopener,noreferrer')
                 }}>
                   <ExternalLink className='h-4 w-4 mr-1' /> Preview

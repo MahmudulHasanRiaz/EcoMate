@@ -75,7 +75,7 @@ export function deriveProvisioningProgress(
       {
         key: 'ready',
         label: 'Ready to use',
-        detail: 'Open your admin or storefront.',
+        detail: 'Open your admin or EcoMate Website.',
         state: ready ? 'done' : failed ? 'failed' : 'pending',
       },
     ],

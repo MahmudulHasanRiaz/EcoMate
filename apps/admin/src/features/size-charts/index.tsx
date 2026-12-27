@@ -191,7 +191,7 @@ export function SizeCharts() {
                 <Label>Active</Label>
                 <div className='flex items-center gap-2 mt-2'>
                   <Switch checked={form.isActive === 'true'} onCheckedChange={v => setForm({ ...form, isActive: v ? 'true' : 'false' })} />
-                  <span className='text-sm text-muted-foreground'>{form.isActive === 'true' ? 'Visible on storefront' : 'Hidden'}</span>
+                  <span className='text-sm text-muted-foreground'>{form.isActive === 'true' ? 'Visible on EcoMate Website' : 'Hidden'}</span>
                 </div>
               </div>
             </div>

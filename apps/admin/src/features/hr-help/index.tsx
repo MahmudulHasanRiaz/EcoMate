@@ -122,8 +122,8 @@ const PAGES = [
     to: '/op/my-profile',
     icon: UserCog,
     note: {
-      en: 'Your own info, leave and payslips — no storefront needed',
-      bn: 'নিজের তথ্য, ছুটি ও পেসলিপ — স্টোরফ্রন্টের দরকার নেই',
+      en: 'Your own info, leave and payslips — no EcoMate Website needed',
+      bn: 'নিজের তথ্য, ছুটি ও পেসলিপ — EcoMate Website-এর দরকার নেই',
     },
   },
 ] as const
@@ -504,8 +504,8 @@ const SECTIONS: HelpSection[] = [
         bn: '১. ছুটি পেজে তিনটি ট্যাব — ছুটির ধরন (প্রতি বছরে কত দিন), আবেদন ও ব্যালেন্স।',
       },
       {
-        en: '2. The employee applies from My Employee Profile → Leaves & Applications in the admin app (it can also be done from the storefront).',
-        bn: '২. কর্মী নিজে অ্যাডমিন অ্যাপের "আমার এমপ্লয়ি প্রোফাইল" → "ছুটি ও আবেদন" থেকে আবেদন করে (স্টোরফ্রন্ট থেকেও করা যায়)।',
+        en: '2. The employee applies from My Employee Profile → Leaves & Applications in the admin app (it can also be done from the EcoMate Website).',
+        bn: '২. কর্মী নিজে অ্যাডমিন অ্যাপের "আমার এমপ্লয়ি প্রোফাইল" → "ছুটি ও আবেদন" থেকে আবেদন করে (EcoMate Website থেকেও করা যায়)।',
       },
       {
         en: '3. Approve or reject in the admin Leave Requests tab.',
@@ -552,8 +552,8 @@ const SECTIONS: HelpSection[] = [
     title: { en: 'My Employee Profile', bn: 'নিজের তথ্য দেখা ও ছুটির আবেদন' },
     steps: [
       {
-        en: '1. Everything can be done in this admin app — there is no need to go to the storefront.',
-        bn: '১. সবকিছু এই অ্যাডমিন অ্যাপেই করা যায় — স্টোরফ্রন্টে যাওয়ার দরকার নেই।',
+        en: '1. Everything can be done in this admin app — there is no need to go to the EcoMate Website.',
+        bn: '১. সবকিছু এই অ্যাডমিন অ্যাপেই করা যায় — EcoMate Website-এ যাওয়ার দরকার নেই।',
       },
       {
         en: '2. Use the avatar at the bottom right → "My Employee Profile", or the "My Attendance & Leaves" link in the clock widget popover at the top.',
@@ -576,16 +576,16 @@ const SECTIONS: HelpSection[] = [
         bn: '৬. বেতন ও আয় ট্যাবে নিজের বেতন কাঠামো, পেসলিপ ও কমিশন দেখা যায়।',
       },
       {
-        en: '7. The Profile & Details tab holds NID, date of birth, address, bank account and emergency contact — these are not on the storefront.',
-        bn: '৭. প্রোফাইল ও বিবরণ ট্যাবে এনআইডি, জন্মদিন, ঠিকানা, ব্যাংক অ্যাকাউন্ট ও জরুরি যোগাযোগ — স্টোরফ্রন্টে এগুলো নেই।',
+        en: '7. The Profile & Details tab holds NID, date of birth, address, bank account and emergency contact — these are not on the EcoMate Website.',
+        bn: '৭. প্রোফাইল ও বিবরণ ট্যাবে এনআইডি, জন্মদিন, ঠিকানা, ব্যাংক অ্যাকাউন্ট ও জরুরি যোগাযোগ — EcoMate Website-এ এগুলো নেই।',
       },
       {
         en: '8. To change your own address or phone, use Settings → Personal (the password can be changed there too).',
         bn: '৮. নিজের ঠিকানা বা ফোন বদলাতে চাইলে সেটিংস → ব্যক্তিগত থেকে করুন (পাসওয়ার্ডও এখানেই বদলানো যায়)।',
       },
       {
-        en: '9. It works as the alternative to Account → My HR on the storefront, though there Deductions and Schedule are separate tabs.',
-        bn: '৯. স্টোরফ্রন্টের অ্যাকাউন্ট → "আমার এইচআর"-এর বিকল্প হিসেবে কাজ করে, তবে সেখানে কর্তন ও শিডিউল আলাদা ট্যাবে আছে।',
+        en: '9. It works as the alternative to Account → My HR on the EcoMate Website, though there Deductions and Schedule are separate tabs.',
+        bn: '৯. EcoMate Website-এর অ্যাকাউন্ট → "আমার এইচআর"-এর বিকল্প হিসেবে কাজ করে, তবে সেখানে কর্তন ও শিডিউল আলাদা ট্যাবে আছে।',
       },
     ],
   },

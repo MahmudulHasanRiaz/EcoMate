@@ -247,7 +247,7 @@ pub async fn attachments(
                 a["entityId"].as_str().unwrap_or(""),
             );
             let name = if et == "storefront" {
-                format!("Storefront · {eid}")
+                format!("EcoMate Website · {eid}")
             } else {
                 names
                     .iter()

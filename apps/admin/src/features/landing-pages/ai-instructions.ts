@@ -65,7 +65,7 @@ export const AI_INSTRUCTION_SECTIONS: AiInstructionSection[] = [
     content:
       'JavaScript in the JS field (and any inline <script>) runs as a classic script after ' +
       'the HTML, inside a sandboxed iframe with an opaque origin. That means: no access to ' +
-      'the parent page, the admin panel, storefront cookies/storage, or window.parent — ' +
+      'the parent page, the admin panel, EcoMate Website cookies/storage, or window.parent — ' +
       'localStorage/sessionStorage and document.cookie are unavailable and may throw, so ' +
       'guard them. Network egress is blocked: fetch()/XHR/WebSocket to ANY origin ' +
       '(including public APIs and your own store API) will fail, and external ' +
@@ -133,7 +133,7 @@ export function buildAiInstructions(requirements = ''): string {
     (s) => `## ${s.title}\n${s.content}`,
   ).join('\n\n')
   return [
-    'You are building a custom landing page for EcoMate (an e-commerce storefront in Bangladesh).',
+    'You are building a custom landing page for EcoMate (an e-commerce website in Bangladesh).',
     'You have full HTML, CSS and JavaScript freedom — follow the contract below for how the three fields and the platform pieces fit together.',
     '',
     '# Custom code contract',

@@ -256,7 +256,7 @@ export function InboxChannelsSection({
           <SxChip tone="info">Instagram</SxChip>
           <SxChip tone="info">WhatsApp</SxChip>
           <SxChip tone="info">TikTok</SxChip>
-          <SxChip>Website chat · Storefront, no app</SxChip>
+          <SxChip>Website chat · EcoMate Website, no app</SxChip>
         </span>
       </div>
 

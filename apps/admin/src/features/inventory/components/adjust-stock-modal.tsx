@@ -255,7 +255,7 @@ export function AdjustStockModal({ open, onOpenChange, productId, variantId, var
               {availabilityMode === 'MANAGED_STOCK' && imEnabled && (
                 <div className='bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-[4px] px-3 py-2'>
                   <p className='text-xs text-blue-700 dark:text-blue-300'>
-                    <strong>Managed Stock product:</strong> This adjustment updates physical warehouse stock used for order processing. To update storefront availability, set the managed stock quantity in the product settings.
+                    <strong>Managed Stock product:</strong> This adjustment updates physical warehouse stock used for order processing. To update EcoMate Website availability, set the managed stock quantity in the product settings.
                   </p>
                 </div>
               )}

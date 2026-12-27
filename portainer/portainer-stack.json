@@ -1,7 +1,7 @@
 {
   "version": "2",
   "name": "ecomate",
-  "description": "EcoMate SaaS Platform \u2014 multi-tenant single deployment (platform API + console + landing + tenant backend/storefront/admin/POS + Caddy edge)",
+  "description": "EcoMate SaaS Platform \u2014 multi-tenant single deployment (platform API + console + landing + tenant backend/EcoMate Website/admin/POS + Caddy edge)",
   "note": "SaaS stack \u2014 create from the EcoMate repo at ref feat/saas-multitenant (until the branch merges to main). First deploy in the Portainer UI until green; only then wire the deploy-saas.yml webhook. GHCR images are private: register a GHCR registry (PAT with read:packages) in Portainer first. Never delete the license-data volume (holds APP_ENCRYPTION_KEY). Staging and production are two stacks from this same template, differing only in env.",
   "repository": {
     "stackfile": "docker-compose.yml",
@@ -375,7 +375,7 @@
     },
     {
       "default": "",
-      "label": "Internal service secret (optional \u2014 same value on backend + storefront exempts internal calls from rate limiting, and authenticates POST /api/entitlements/refresh)",
+      "label": "Internal service secret (optional \u2014 same value on backend + EcoMate Website exempts internal calls from rate limiting, and authenticates POST /api/entitlements/refresh)",
       "name": "INTERNAL_SHARED_SECRET"
     },
     {
@@ -385,7 +385,7 @@
     },
     {
       "default": "",
-      "label": "Storefront revalidation secret (optional \u2014 enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)",
+      "label": "EcoMate Website revalidation secret (optional \u2014 enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)",
       "name": "REVALIDATION_SECRET"
     },
     {
@@ -1705,7 +1705,7 @@
     },
     {
       "default": "3000",
-      "label": "Storefront Host Port (localhost)",
+      "label": "EcoMate Website Host Port (localhost)",
       "name": "STOREFRONT_PORT"
     },
     {
@@ -1735,17 +1735,17 @@
     },
     {
       "default": "",
-      "label": "Storefront URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "label": "EcoMate Website URL (auto-set from CLIENT_DOMAIN if left empty)",
       "name": "STOREFRONT_URL"
     },
     {
       "default": "",
-      "label": "Storefront API URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "label": "EcoMate Website API URL (auto-set from CLIENT_DOMAIN if left empty)",
       "name": "STORE_NEXT_PUBLIC_API_URL"
     },
     {
       "default": "",
-      "label": "Storefront Public URL (auto-set from CLIENT_DOMAIN if left empty)",
+      "label": "EcoMate Website Public URL (auto-set from CLIENT_DOMAIN if left empty)",
       "name": "STORE_NEXT_PUBLIC_STOREFRONT_URL"
     },
     {
@@ -1815,12 +1815,12 @@
     },
     {
       "default": "",
-      "label": "GA4 Measurement ID (storefront, Optional)",
+      "label": "GA4 Measurement ID (EcoMate Website, Optional)",
       "name": "NEXT_PUBLIC_GA_MEASUREMENT_ID"
     },
     {
       "default": "",
-      "label": "Google Ads Conversion ID (storefront, Optional)",
+      "label": "Google Ads Conversion ID (EcoMate Website, Optional)",
       "name": "NEXT_PUBLIC_GA_ADS_CONVERSION_ID"
     },
     {

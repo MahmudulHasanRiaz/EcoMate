@@ -31,7 +31,7 @@ export const SELECTABLE_BLOCKING_AREAS: BlockingArea[] = [
 export const BLOCKING_AREA_LABELS: Record<BlockingArea, string> = {
   orders: 'Order creation',
   pos: 'POS sales',
-  storefront_checkout: 'Storefront checkout',
+  storefront_checkout: 'EcoMate Website checkout',
   products: 'Product writes',
   admin_writes: 'Tenant admin writes',
 };

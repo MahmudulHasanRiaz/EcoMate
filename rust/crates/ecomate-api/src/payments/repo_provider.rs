@@ -71,7 +71,7 @@ pub(crate) async fn assert_usable_on_storefront(
     }
     if !row.get::<bool, _>("showOnStorefront") {
         return Err(ApiError::bad(format!(
-            "Payment gateway \"{name}\" is not available on the storefront."
+            "Payment gateway \"{name}\" is not available on the EcoMate Website."
         )));
     }
     Ok(())

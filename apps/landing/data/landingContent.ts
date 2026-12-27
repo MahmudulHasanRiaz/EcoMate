@@ -537,7 +537,7 @@ export const landingContent: Record<Locale, LandingContent> = {
         {
           stepNumber: '03',
           title: 'Open the workspace',
-          detail: 'Your admin and storefront come up on the same tenant, with a trial subscription and your own data boundary.',
+          detail: 'Your admin and EcoMate Website come up on the same tenant, with a trial subscription and your own data boundary.',
         },
       ],
       ctaLabel: 'Start a trial',
@@ -1061,7 +1061,7 @@ export const landingContent: Record<Locale, LandingContent> = {
         {
           stepNumber: '০৩',
           title: 'Workspace খুলুন',
-          detail: 'আপনার admin ও storefront একই tenant-এ চালু হবে — trial subscription ও নিজের data boundary সহ।',
+          detail: 'আপনার admin ও EcoMate Website একই tenant-এ চালু হবে — trial subscription ও নিজের data boundary সহ।',
         },
       ],
       ctaLabel: 'Trial শুরু করুন',

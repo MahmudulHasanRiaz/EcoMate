@@ -329,7 +329,7 @@ pub(super) fn validate_pricing(value: &Value) -> Vec<String> {
                                     Some(a) if BLOCKING_AREAS.contains(&a) => {
                                         if a == "orders" || a == "storefront_checkout" {
                                             errors.push(format!(
-                                                "pricing.blocking.blockedAreas: \"{a}\" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)"
+                                                "pricing.blocking.blockedAreas: \"{a}\" can never be a blocked area (R-4 — order intake and EcoMate Website serving are never blocked)"
                                             ));
                                         }
                                     }

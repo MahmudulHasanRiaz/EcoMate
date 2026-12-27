@@ -352,7 +352,7 @@ export function MarketingAttribution() {
                   <TableBody>
                     {(sessions?.data ?? []).length === 0 && (
                       <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
-                        No landing sessions. Storefront landings are captured automatically.
+                        No landing sessions. EcoMate Website landings are captured automatically.
                       </TableCell></TableRow>
                     )}
                     {(sessions?.data ?? []).map((s) => (

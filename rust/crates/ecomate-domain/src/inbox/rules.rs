@@ -137,7 +137,7 @@ pub fn initial_message_status(
     };
     if blocked {
         return Err(InboxRuleError::conflict(if channel == Channel::Website {
-            "Website live chat requires Unified Inbox + Storefront and must be turned on; the reply was not sent."
+            "Website live chat requires Unified Inbox + EcoMate Website and must be turned on; the reply was not sent."
                 .to_string()
         } else {
             disconnected_reply_message(channel).to_string()

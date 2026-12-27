@@ -97,7 +97,7 @@ export function CareersPostingsPage() {
           <div>
             <h1 className="flex items-center gap-2 text-2xl font-bold">
               Careers — Job Postings
-              <PageInfo text="Create roles, publish them to the storefront, and close them when hiring ends. Only published roles with a future deadline accept applications." />
+              <PageInfo text="Create roles, publish them to the EcoMate Website, and close them when hiring ends. Only published roles with a future deadline accept applications." />
             </h1>
           </div>
           <Button onClick={openCreate}>

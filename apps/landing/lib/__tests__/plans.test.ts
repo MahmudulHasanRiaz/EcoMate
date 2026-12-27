@@ -164,12 +164,12 @@ describe('module catalogue resolution (builder = signup = console)', () => {
     expect(resolveModuleAddOn([], 'hr').def?.name).toBe('HR Management');
   });
 
-  it('storefront price is the Storefront row, not a later storefront-* add-on', () => {
+  it('storefront price is the EcoMate Website row, not a later storefront-* add-on', () => {
     // Live trap: storefront-referral (149) sorts after storefront
     // (499); substring matching priced the module at 149 on pricing
     // while signup showed 499.
     const addOns = [
-      addOn({ id: 's1', slug: 'storefront', name: 'Storefront', price: 499, features: ['storefront'] }),
+      addOn({ id: 's1', slug: 'storefront', name: 'EcoMate Website', price: 499, features: ['storefront'] }),
       addOn({ id: 's2', slug: 'storefront-referral', name: 'Referral Program', price: 149, features: ['storefront_referral'] }),
     ];
     expect(moduleMonthlyPrice(addOns, 'storefront')).toBe(499);

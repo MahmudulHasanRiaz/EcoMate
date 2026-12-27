@@ -384,7 +384,7 @@ pub(super) async fn usage_snapshot(
             // Weighted SWU cannot be computed: SWU_WEIGHTS /
             // SWU_WEIGHTS_VERSION live in @ecomate/shared-types,
             // outside lane evidence. Raw counters are real.
-            {"key": "swu", "label": "Storefront workload (SWU)", "used": Value::Null,
+            {"key": "swu", "label": "EcoMate Website workload (SWU)", "used": Value::Null,
              "note": "Defined and counted — not yet priced. No rate or allowance applies. Weighted total not ported (SWU weights outside lane evidence); raw counters in breakdown.",
              "breakdown": {"renders": swu.0, "missHeavy": swu.1, "missMedium": swu.2,
                            "missLight": swu.3, "apiCalls": swu.4, "enumUnits": swu.5}},

@@ -5,7 +5,7 @@ export interface FeatureFlag {
 }
 
 export const FEATURES: Record<string, FeatureFlag> = {
-  // ── A: Storefront (1 feature) ──
+  // ── A: EcoMate Website (1 feature) ──
   storefront: { key: 'storefront', enabled: true },
 
   // ── B: Public Add-ons (5) ──
@@ -15,7 +15,7 @@ export const FEATURES: Record<string, FeatureFlag> = {
   storefront_wishlist: { key: 'storefront_wishlist', enabled: true, dependencies: ['storefront'] },
   storefront_referral: { key: 'storefront_referral', enabled: true, dependencies: ['storefront'] },
 
-  // ── C: Storefront Enhancements (1) ──
+  // ── C: EcoMate Website Enhancements (1) ──
   offline_conversion: { key: 'offline_conversion', enabled: true },
 
   // ── D: Tracking & Analytics Integrations (5) ──

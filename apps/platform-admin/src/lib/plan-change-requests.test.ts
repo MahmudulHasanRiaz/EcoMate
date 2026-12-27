@@ -88,13 +88,13 @@ describe('plan-change-requests lib', () => {
         makeRequest({
           requestedAddOnIds: ['a1', 'a2'],
           requestedAddOns: [
-            { id: 'a1', name: 'Storefront', price: 999, currency: 'BDT' },
+            { id: 'a1', name: 'EcoMate Website', price: 999, currency: 'BDT' },
             { id: 'a2', name: 'POS', price: 499, currency: 'BDT' },
           ],
         }),
         price,
       ),
-    ).toBe('Storefront (BDT 999), POS (BDT 499)');
+    ).toBe('EcoMate Website (BDT 999), POS (BDT 499)');
   });
 
   it('falls back to a count when the kept add-ons did not resolve', () => {

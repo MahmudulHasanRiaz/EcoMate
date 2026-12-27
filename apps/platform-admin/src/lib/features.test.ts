@@ -18,7 +18,7 @@ function feature(
   return {
     key,
     name: key,
-    category: 'A: Storefront',
+    category: 'A: EcoMate Website',
     dependencies: [],
     isActive: true,
     sortOrder: 0,
@@ -56,11 +56,11 @@ describe('groupFeaturesByCategory', () => {
   it('groups by category in catalogue (alphabetical) order', () => {
     const groups = groupFeaturesByCategory([
       feature('smtp_server', { category: 'O: Infrastructure' }),
-      feature('storefront', { category: 'A: Storefront' }),
+      feature('storefront', { category: 'A: EcoMate Website' }),
       feature('pos_system', { category: 'O: Infrastructure' }),
     ]);
     expect(groups.map((g) => g.category)).toEqual([
-      'A: Storefront',
+      'A: EcoMate Website',
       'O: Infrastructure',
     ]);
     expect(groups[1].features.map((f) => f.key)).toEqual([
@@ -72,7 +72,7 @@ describe('groupFeaturesByCategory', () => {
 
 describe('filterFeatures', () => {
   const all = [
-    feature('storefront', { name: 'Storefront', kind: 'add-on' }),
+    feature('storefront', { name: 'EcoMate Website', kind: 'add-on' }),
     feature('admin_products', {
       name: 'Admin Products',
       category: 'E: Core Admin — Operation',

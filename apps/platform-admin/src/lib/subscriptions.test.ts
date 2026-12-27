@@ -14,7 +14,7 @@ function row(overrides: Partial<AddOnRow> = {}): AddOnRow {
     endedAt: null,
     trialGranted: false,
     confirmedAt: null,
-    addOn: { id: 'addon-1', name: 'Storefront', price: 499 },
+    addOn: { id: 'addon-1', name: 'EcoMate Website', price: 499 },
     ...overrides,
   };
 }
@@ -38,7 +38,7 @@ describe('subscriptionAddOnsSummary', () => {
         ],
         NOW,
       ),
-    ).toBe('Storefront, POS System');
+    ).toBe('EcoMate Website, POS System');
   });
 
   it('excludes ended rows (they are history, not attachments)', () => {
@@ -56,7 +56,7 @@ describe('subscriptionAddOnsSummary', () => {
         ],
         NOW,
       ),
-    ).toBe('Storefront');
+    ).toBe('EcoMate Website');
   });
 
   it('returns an em dash when every row has ended', () => {
@@ -74,7 +74,7 @@ describe('subscriptionAddOnsSummary', () => {
         [row({ endedAt: '2026-12-01T12:00:00.000Z' })],
         NOW,
       ),
-    ).toBe('Storefront');
+    ).toBe('EcoMate Website');
   });
 
   it('marks unconfirmed trial add-ons as (trial), not confirmed ones', () => {
@@ -92,7 +92,7 @@ describe('subscriptionAddOnsSummary', () => {
         ],
         NOW,
       ),
-    ).toBe('Storefront (trial), POS System');
+    ).toBe('EcoMate Website (trial), POS System');
   });
 
   it('falls back to the add-on id when the name is missing', () => {

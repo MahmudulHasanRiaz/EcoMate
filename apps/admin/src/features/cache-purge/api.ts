@@ -30,7 +30,7 @@ export interface PurgeAllResult {
 export const PURGE_LAYER_LABELS: Record<keyof PurgeAllResult['layers'], string> = {
   backendCache: 'Backend cache',
   cloudflare: 'Cloudflare edge cache',
-  storefront: 'Storefront pages',
+  storefront: 'EcoMate Website pages',
   versionBump: 'Cache version',
 }
 

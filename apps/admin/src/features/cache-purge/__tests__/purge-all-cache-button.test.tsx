@@ -152,7 +152,7 @@ describe('PurgeAllCacheButton', () => {
     await expect
       .element(page.getByText('Cloudflare edge cache', { exact: true }))
       .toBeInTheDocument()
-    await expect.element(page.getByText('Storefront pages')).toBeInTheDocument()
+    await expect.element(page.getByText('EcoMate Website pages')).toBeInTheDocument()
     await expect.element(page.getByText('Cache version', { exact: true })).toBeInTheDocument()
     // Per-layer statuses: purged + the honest not-configured.
     await expect.element(page.getByText('Purged').first()).toBeInTheDocument()
@@ -179,7 +179,7 @@ describe('PurgeAllCacheButton', () => {
           ...RESULT.layers,
           storefront: {
             status: 'failed',
-            detail: 'Storefront revalidation failed: connect ECONNREFUSED',
+            detail: 'EcoMate Website revalidation failed: connect ECONNREFUSED',
           },
         },
       },

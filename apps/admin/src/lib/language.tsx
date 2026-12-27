@@ -132,8 +132,8 @@ const PHRASES: Record<string, string> = {
   'Default Timezone': 'ডিফল্ট টাইমজোন',
   'Default Locale': 'ডিফল্ট ভাষা',
   'Maintenance Mode': 'মেইনটেন্যান্স মোড',
-  'Enable maintenance mode for the storefront': 'স্টোরফ্রন্টে মেইনটেন্যান্স মোড চালু করুন',
-  'Enable size chart feature on the storefront': 'স্টোরফ্রন্টে সাইজ চার্ট চালু করুন',
+  'Enable maintenance mode for the EcoMate Website': 'EcoMate Website-এ মেইনটেন্যান্স মোড চালু করুন',
+  'Enable size chart feature on the EcoMate Website': 'EcoMate Website-এ সাইজ চার্ট চালু করুন',
   'Enable double-entry accounting. When on, expenses auto-create journal entries.': 'ডাবল-এন্ট্রি অ্যাকাউন্টিং চালু করুন। চালু থাকলে খরচ থেকে জার্নাল তৈরি হবে।',
   'Sync Historical Events': 'আগের ইভেন্ট সিঙ্ক করুন',
   'End-to-End Delivery': 'শুরু থেকে ডেলিভারি পর্যন্ত',
@@ -177,7 +177,7 @@ const PHRASES: Record<string, string> = {
   Secondary: 'সেকেন্ডারি',
   Storage: 'স্টোরেজ',
   'Store Availability Rules': 'স্টোর অ্যাভেইলেবিলিটির নিয়ম',
-  Storefront: 'স্টোরফ্রন্ট',
+  'EcoMate Website': 'EcoMate Website',
   'System Settings': 'সিস্টেম সেটিংস',
   'Tracking & Analytics': 'ট্র্যাকিং ও অ্যানালিটিক্স',
   // Common actions
@@ -1028,8 +1028,8 @@ const PHRASES: Record<string, string> = {
     'Meta, Google Merchant আর TikTok-এর জন্য অটো তৈরি প্রোডাক্ট ফিড',
   'Configure Meta (Facebook) Conversions API and TikTok Events API for server-side event tracking.':
     'সার্ভার-সাইড ইভেন্ট ট্র্যাকিংয়ের জন্য Meta (Facebook) Conversions API আর TikTok Events API সেট করুন।',
-  'Create roles, publish them to the storefront, and close them when hiring ends. Only published roles with a future deadline accept applications.':
-    'রোল তৈরি করুন, স্টোরফ্রন্টে পাবলিশ করুন, নিয়োগ শেষ হলে বন্ধ করুন। শুধু পাবলিশ করা আর ডেডলাইন বাকি থাকা রোলেই আবেদন আসবে।',
+  'Create roles, publish them to the EcoMate Website, and close them when hiring ends. Only published roles with a future deadline accept applications.':
+    'রোল তৈরি করুন, EcoMate Website-এ পাবলিশ করুন, নিয়োগ শেষ হলে বন্ধ করুন। শুধু পাবলিশ করা আর ডেডলাইন বাকি থাকা রোলেই আবেদন আসবে।',
   'Every application moves New → Shortlisted → Interview → Hired, or is rejected. Each change records who made it and when.':
     'প্রতিটা আবেদন New → Shortlisted → Interview → Hired এভাবে এগোয়, নয়তো রিজেক্ট হয়। কে কখন বদলালো, সব রেকর্ড থাকে।',
   'Manage content pages (rich text) and system pages (fixed-layout, each editable through its own settings fields). Toggle any system page on or off.':
@@ -1045,8 +1045,8 @@ const PHRASES: Record<string, string> = {
   'Category defaults per store.': 'প্রতিটা স্টোরের জন্য ক্যাটাগরি ডিফল্ট।',
   'Configure header navigation, mobile menu, and footer columns.':
     'হেডার নেভিগেশন, মোবাইল মেনু আর ফুটার কলাম সেট করুন।',
-  'Configure system-level settings, storefront appearance, and third-party integrations.':
-    'সিস্টেম সেটিংস, স্টোরফ্রন্টের লুক আর থার্ড-পার্টি ইন্টিগ্রেশন সেট করুন।',
+  'Configure system-level settings, EcoMate Website appearance, and third-party integrations.':
+    'সিস্টেম সেটিংস, EcoMate Website-এর লুক আর থার্ড-পার্টি ইন্টিগ্রেশন সেট করুন।',
   'Connect your own domain to your store — your customers see your brand, not an EcoMate subdomain.':
     'নিজের ডোমেইন স্টোরে কানেক্ট করুন — কাস্টমার আপনার ব্র্যান্ড দেখবে, EcoMate সাবডোমেইন নয়।',
   'Control inventory tracking, physical stock adjustments, and stock valuation.':
@@ -1057,19 +1057,19 @@ const PHRASES: Record<string, string> = {
     'অর্ডারের কুরিয়ার ডিসপ্যাচ — তৈরি, অ্যাসাইন, ট্র্যাক আর কুরিয়ার প্যানেলের সাথে সিঙ্ক করুন।',
   'Create a login account. To turn a user into an employee with payroll, attendance and leave, add an employee record for them from HR → Employees → Create Employee.':
     'লগইন অ্যাকাউন্ট তৈরি করুন। ইউজারকে পেরোল, অ্যাটেনড্যান্স আর ছুটিসহ এমপ্লয়ি করতে HR → Employees → Create Employee থেকে এমপ্লয়ি রেকর্ড যোগ করুন।',
-  'Customize, filter, and order product grids shown on the storefront home page.':
-    'স্টোরফ্রন্ট হোম পেজের প্রোডাক্ট গ্রিড সাজান, ফিল্টার করুন আর ক্রম ঠিক করুন।',
+  'Customize, filter, and order product grids shown on the EcoMate Website home page.':
+    'EcoMate Website হোম পেজের প্রোডাক্ট গ্রিড সাজান, ফিল্টার করুন আর ক্রম ঠিক করুন।',
   'Fixing writes real stock. Check & fix stock runs a dry-run first — nothing is written until you confirm the fix. The fix applies the rows marked Auto-fix and creates a backup automatically; rows marked Needs you need a human decision.':
     'ফিক্স করলে আসল স্টকে লেখা হয়। Check & fix stock আগে ড্রাই-রান করে — আপনি কনফার্ম না করা পর্যন্ত কিছু লেখা হয় না। Auto-fix লেখা রোগুলো ফিক্স হয় আর অটো ব্যাকআপ তৈরি হয়; Needs you লেখা রোতে আপনার সিদ্ধান্ত লাগবে।',
   'Manage Zone → Rack → Shelf structure.': 'Zone → Rack → Shelf স্ট্রাকচার ম্যানেজ করুন।',
-  'Messages sent from the storefront support page. Mark each one replied once you have answered it.':
-    'স্টোরফ্রন্ট সাপোর্ট পেজ থেকে পাঠানো মেসেজ। উত্তর দেওয়া হলে প্রতিটা replied মার্ক করুন।',
+  'Messages sent from the EcoMate Website support page. Mark each one replied once you have answered it.':
+    'EcoMate Website সাপোর্ট পেজ থেকে পাঠানো মেসেজ। উত্তর দেওয়া হলে প্রতিটা replied মার্ক করুন।',
   'Real-time security event monitoring, rate limiting insights, and threat intelligence.':
     'রিয়েল-টাইম সিকিউরিটি ইভেন্ট মনিটরিং, রেট লিমিটিং আর থ্রেট তথ্য।',
   'Refund ledger — new refunds are recorded from the payment list.':
     'রিফান্ডের হিসাব — নতুন রিফান্ড পেমেন্ট লিস্ট থেকে রেকর্ড হয়।',
-  'Showrooms, branches and offices shown on the storefront Stores page. Locations with no photo show an empty state — never a placeholder image.':
-    'স্টোরফ্রন্টের Stores পেজে দেখানো শোরুম, ব্রাঞ্চ আর অফিস। ছবি না থাকা লোকেশনে খালি অবস্থা দেখায় — কখনো প্লেসহোল্ডার ছবি নয়।',
+  'Showrooms, branches and offices shown on the EcoMate Website Stores page. Locations with no photo show an empty state — never a placeholder image.':
+    'EcoMate Website-এর Stores পেজে দেখানো শোরুম, ব্রাঞ্চ আর অফিস। ছবি না থাকা লোকেশনে খালি অবস্থা দেখায় — কখনো প্লেসহোল্ডার ছবি নয়।',
   'Text customers at each order status — choose which statuses send and what each message says.':
     'প্রতিটা অর্ডার স্ট্যাটাসে কাস্টমারকে মেসেজ পাঠান — কোন স্ট্যাটাসে যাবে আর মেসেজে কী থাকবে ঠিক করুন।',
   'Workforce presence, daily productivity, order operations, and compensation at a glance.':
@@ -1629,7 +1629,7 @@ const WORDS: Record<string, string> = {
   identity: 'পরিচিতি', domains: 'ডোমেইন', domain: 'ডোমেইন', homepage: 'হোমপেজ',
   sections: 'সেকশন', section: 'সেকশন', statuses: 'স্ট্যাটাস', gateways: 'গেটওয়ে',
   gateway: 'গেটওয়ে', reconciliation: 'রিকনসিলিয়েশন', storage: 'স্টোরেজ',
-  storefront: 'স্টোরফ্রন্ট', rules: 'নিয়ম', rule: 'নিয়ম', menu: 'মেনু',
+  rules: 'নিয়ম', rule: 'নিয়ম', menu: 'মেনু',
   secondary: 'সেকেন্ডারি', auth: 'অথ', sms: 'SMS', smtp: 'SMTP',
   sell: 'বিক্রি', money: 'টাকা-পয়সা', catalog: 'ক্যাটালগ', tools: 'টুলস', tool: 'টুল', people: 'পিপল', insights: 'ইনসাইট',
   insight: 'ইনসাইট', content: 'কনটেন্ট', operational: 'অপারেশনাল',

@@ -258,7 +258,7 @@ export function VerifyEmailClient() {
       ? 'Setup needs another try'
       : 'Setting up your workspace';
   const intro = progress.ready
-    ? 'Your admin and storefront are live. Sign in with the email and password you used at signup.'
+    ? 'Your admin and EcoMate Website are live. Sign in with the email and password you used at signup.'
     : progress.failed
       ? 'Your workspace was not finished. Retrying is safe — completed steps are reused.'
       : 'This page updates automatically. You can close it and we will email you when it is ready.';
@@ -316,7 +316,7 @@ export function VerifyEmailClient() {
           ) : null}
           {progress.ready && state.status?.urls?.storefront ? (
             <a className="button button--ghost" href={state.status.urls.storefront}>
-              Open storefront
+              Open EcoMate Website
             </a>
           ) : null}
           {progress.failed ? (
