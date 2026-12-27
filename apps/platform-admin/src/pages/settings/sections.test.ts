@@ -11,6 +11,10 @@ describe('settings sections registry', () => {
   it('has unique ids, labels, icons, groups and components', () => {
     const ids = SETTINGS_SECTIONS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
+    const icons = SETTINGS_SECTIONS.map((s) => s.icon);
+    expect(new Set(icons).size).toBe(icons.length);
+    const labels = SETTINGS_SECTIONS.map((s) => s.label);
+    expect(new Set(labels).size).toBe(labels.length);
     for (const section of SETTINGS_SECTIONS) {
       expect(section.label.length).toBeGreaterThan(0);
       expect(section.icon).toBeDefined();

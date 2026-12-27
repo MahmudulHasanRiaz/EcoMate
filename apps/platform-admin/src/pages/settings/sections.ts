@@ -27,6 +27,7 @@ import {
   Megaphone,
   MessageSquare,
   MessagesSquare,
+  LifeBuoy,
   Palette,
   Percent,
   Send,
@@ -167,7 +168,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
   {
     id: 'console-inbox',
     label: 'Sales & support inbox',
-    icon: MessagesSquare,
+    icon: LifeBuoy,
     group: 'Inbox',
     component: lazySection(() => import('./console-inbox'), 'ConsoleInboxSection'),
   },

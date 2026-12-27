@@ -100,6 +100,7 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
     <Link
       key={item.href}
       to={item.href}
+      title={item.title}
       aria-current={pathname === item.href ? 'page' : undefined}
       className={cn(
         buttonVariants({ variant: 'ghost' }),

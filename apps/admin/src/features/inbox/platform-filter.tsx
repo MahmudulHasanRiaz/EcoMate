@@ -74,6 +74,7 @@ export function InboxPlatformFilter() {
         key={value || 'all'}
         type='button'
         aria-pressed={selected}
+        aria-label={label}
         title={label}
         onClick={() => pick(value)}
         className={cn(
@@ -81,13 +82,13 @@ export function InboxPlatformFilter() {
           'group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0',
           selected
             ? brandColor
-              ? 'font-semibold'
+              ? 'font-semibold text-foreground'
               : 'bg-primary-soft font-semibold text-primary-ink'
             : 'font-medium text-muted-foreground hover:bg-muted hover:text-foreground',
         )}
         style={
           selected && brandColor
-            ? { backgroundColor: `${brandColor}1a`, color: brandColor }
+            ? { backgroundColor: `${brandColor}1a` }
             : undefined
         }
       >

@@ -38,9 +38,11 @@ function codGatewayCode(options: GatewayConfig[]): string | undefined {
   )
 }
 
-/** Fallback when nothing matches: the COD gateway, else the first enabled one. */
+/** Fallback when nothing matches: COD gateway only; never silently pick
+ * the first enabled gateway (order-dependent, not config-named). ''
+ * forces an explicit pick in the selector. */
 function fallbackGatewayCode(options: GatewayConfig[]): string {
-  return codGatewayCode(options) ?? options[0].code
+  return codGatewayCode(options) ?? ''
 }
 
 /**
@@ -55,7 +57,7 @@ function fallbackGatewayCode(options: GatewayConfig[]): string {
  *      the configured COD gateway;
  *   3. a partial name/code match (e.g. a renamed "bKash Business API");
  *   4. the documented fallback — the COD gateway when one is configured,
- *      otherwise the first enabled gateway.
+ *      otherwise '' (explicit pick required).
  *
  * Returns '' when no gateway is enabled/configured, which is the state the
  * shared selector already reports to the user.

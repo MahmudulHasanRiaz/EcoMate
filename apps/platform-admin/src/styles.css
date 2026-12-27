@@ -894,6 +894,11 @@ kbd,
   outline: none;
   padding: 0;
 }
+input::placeholder, textarea::placeholder {
+  color: var(--em-text-muted);
+  opacity: 1;
+}
+
 .search-palette-input::placeholder {
   color: var(--em-text-muted);
 }

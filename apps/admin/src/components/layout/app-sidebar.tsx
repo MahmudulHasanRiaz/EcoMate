@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { sidebarData } from './data/sidebar-data'
 import { NavGroup } from './nav-group'
+import { formatBuildStamp } from '@/lib/build-stamp'
 import { TeamSwitcher } from './team-switcher'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -231,6 +232,7 @@ export function AppSidebar() {
           <NavGroup title='' items={filteredFooter} />
         )}
         {showInboxGear && <InboxSettingsGear />}
+        <p className='px-2 pt-1 text-[10px] text-muted-foreground tabular-nums group-data-[collapsible=icon]:hidden' title='Build'>{formatBuildStamp()}</p>
         {/* Mobile + clock-applicable only (HR + Employee profile): account
             pinned at the sidebar bottom while the compact clock pill stays
             in the header. Otherwise the account stays in the header, so

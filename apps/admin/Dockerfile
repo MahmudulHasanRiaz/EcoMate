@@ -1,8 +1,10 @@
 FROM node:24.22.1-alpine AS builder
 ARG VITE_API_URL=/api
 ARG VITE_BASE=/admin/
+ARG VITE_BUILD_SHA=dev
 ENV VITE_API_URL=${VITE_API_URL}
 ENV VITE_BASE=${VITE_BASE}
+ENV VITE_BUILD_SHA=${VITE_BUILD_SHA}
 WORKDIR /app
 COPY package*.json ./
 COPY packages/shared-types packages/shared-types

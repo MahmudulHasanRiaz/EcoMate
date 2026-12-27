@@ -254,9 +254,9 @@ export function GatewaySettings() {
         accountId: g.accountId ?? null,
         staffAutoVerifiedOverride: g.staffAutoVerifiedOverride ?? null,
         editAllowedOverride: g.editAllowedOverride ?? null,
-        showOnStorefront: g.showOnStorefront ?? true,
-        showOnAdmin: g.showOnAdmin ?? true,
-        showOnPos: g.showOnPos ?? true,
+        showOnStorefront: g.showOnStorefront ?? false,
+        showOnAdmin: g.showOnAdmin ?? false,
+        showOnPos: g.showOnPos ?? false,
         logoUrl: g.logoUrl ?? null,
       },
     }))
@@ -266,6 +266,19 @@ export function GatewaySettings() {
     initGatewayEdit(g)
     setExpandedGateways(prev => ({ ...prev, [g.code]: !prev[g.code] }))
   }
+
+  const isGatewayDirty = (g: GatewayConfig, d: any) => JSON.stringify(d) !== JSON.stringify({
+    name: g.name, type: g.type, paymentOptionType: g.paymentOptionType,
+    sortOrder: g.sortOrder, enabled: g.enabled,
+    mode: g.mode || (g.type === 'api' ? 'sandbox' : 'personal'),
+    phoneNumber: g.phoneNumber || '', credentials: g.credentials || {},
+    accountId: g.accountId ?? null,
+    staffAutoVerifiedOverride: g.staffAutoVerifiedOverride ?? null,
+    editAllowedOverride: g.editAllowedOverride ?? null,
+    showOnStorefront: g.showOnStorefront ?? false,
+    showOnAdmin: g.showOnAdmin ?? false, showOnPos: g.showOnPos ?? false,
+    logoUrl: g.logoUrl ?? null,
+  })
 
   const handleGatewaySave = (code: string) => {
     const d = gatewayEditData[code]
@@ -478,9 +491,9 @@ export function GatewaySettings() {
                   accountId: g.accountId ?? null,
                   staffAutoVerifiedOverride: g.staffAutoVerifiedOverride ?? null,
                   editAllowedOverride: g.editAllowedOverride ?? null,
-                  showOnStorefront: g.showOnStorefront ?? true,
-                  showOnAdmin: g.showOnAdmin ?? true,
-                  showOnPos: g.showOnPos ?? true,
+                  showOnStorefront: g.showOnStorefront ?? false,
+                  showOnAdmin: g.showOnAdmin ?? false,
+                  showOnPos: g.showOnPos ?? false,
                   logoUrl: g.logoUrl ?? null,
                 }
 
@@ -516,7 +529,7 @@ export function GatewaySettings() {
                           <Button
                             size='sm'
                             onClick={() => updateGatewayMut.mutate({ code: g.code, data: d })}
-                            disabled={updateGatewayMut.isPending}
+                            disabled={updateGatewayMut.isPending || !isGatewayDirty(g, d)}
                           >
                             {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                             Save
@@ -684,7 +697,7 @@ export function GatewaySettings() {
                                     : <li className='flex gap-2'><Info className='h-3 w-3 shrink-0 mt-0.5' /> Check official <a href='https://developer.bka.sh/' target='_blank' rel='noreferrer' className='text-primary hover:underline'>bKash Documentation</a> for keys.</li>}
                                 </ul>
                                 <Separator className='my-2' />
-                                <Button size='sm' className='w-full' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending}>
+                                <Button size='sm' className='w-full' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending || !isGatewayDirty(g, d)}>
                                   {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                                   Save API Settings
                                 </Button>
@@ -743,7 +756,7 @@ export function GatewaySettings() {
                               </div>
                             )}
                             <div className='sm:col-span-2 flex justify-end'>
-                              <Button size='sm' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending}>
+                              <Button size='sm' onClick={() => handleGatewaySave(g.code)} disabled={updateGatewayMut.isPending || !isGatewayDirty(g, d)}>
                                 {updateGatewayMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-3.5 w-3.5 mr-2' />}
                                 Save Configuration
                               </Button>

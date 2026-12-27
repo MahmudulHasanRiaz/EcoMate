@@ -790,7 +790,7 @@ function ConversationList({
                       selectionMode ? 'block' : 'hidden md:block',
                       checked.size === 0 &&
                         !selectionMode &&
-                        'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                        'opacity-100',
                     )}
                     checked={checked.has(conversation.id)}
                     aria-label={`Select conversation with ${conversation.customerName}`}
@@ -815,10 +815,10 @@ function ConversationList({
                         className='size-8'
                       />
                       {conversation.priority === 'urgent' && (
-                        <span className='size-2 shrink-0 rounded-full bg-destructive' title='Urgent: waiting over 1 hour' />
+                        <span className='size-2 shrink-0 rounded-full bg-destructive' title='Urgent: waiting over 1 hour' role='img' aria-label='Urgent: waiting over 1 hour' />
                       )}
                       {conversation.priority === 'high' && (
-                        <span className='size-2 shrink-0 rounded-full bg-warning' title='High priority' />
+                        <span className='size-2 shrink-0 rounded-full bg-warning' title='High priority' role='img' aria-label='High priority' />
                       )}
                       <span data-no-translate className={cn('min-w-0 flex-1 truncate text-sm', conversation.unreadCount > 0 ? 'font-semibold' : 'font-medium')}>
                         {conversation.customerName}

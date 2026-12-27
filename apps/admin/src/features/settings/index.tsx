@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { PageInfo } from '@/components/page-info'
 import { Outlet, useLocation } from '@tanstack/react-router'
-import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup, ArrowRightLeft } from 'lucide-react'
+import { Monitor, Palette, HardDrive, CreditCard, Settings as SettingsIcon, Truck, RefreshCw, Store, Package, FileText, Radio, List, Mail, MessageSquare, Globe, Shield, Printer, DatabaseBackup, ArrowRightLeft, Warehouse, CalendarClock, KeyRound } from 'lucide-react'
 import { Separator } from '@/components/ui/separator'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -81,7 +81,7 @@ export function Settings() {
       groupLabel: 'Integrations',
       items: [
         ...gate(showGateways, { title: 'Payment Gateways', href: '/mon/settings/gateways', icon: <CreditCard size={18} /> }),
-        ...gate(showInventorySettings, { title: 'Inventory', href: '/mon/settings/inventory', icon: <Package size={18} /> }),
+        ...gate(showInventorySettings, { title: 'Inventory', href: '/mon/settings/inventory', icon: <Warehouse size={18} /> }),
         ...gate(showCourier, { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> }),
         ...gate(showShipping, { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> }),
         ...gate(showTracking, { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> }),
@@ -89,7 +89,7 @@ export function Settings() {
           ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
           : []),
         { title: 'SMS Notifications', href: '/mon/settings/sms', icon: <MessageSquare size={18} /> },
-        { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <Shield size={18} /> },
+        { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <KeyRound size={18} /> },
         // Owner-only: hidden entirely for everyone else.
         ...(isOwner
           ? [{ title: 'Security', href: '/mon/settings/security', icon: <Shield size={18} /> }]
@@ -101,7 +101,7 @@ export function Settings() {
           {
             groupLabel: 'Catalog',
             items: [
-              { title: 'Store Availability Rules', href: '/mon/settings/store-availability', icon: <Package size={18} /> },
+              { title: 'Store Availability Rules', href: '/mon/settings/store-availability', icon: <CalendarClock size={18} /> },
             ],
           },
         ]
