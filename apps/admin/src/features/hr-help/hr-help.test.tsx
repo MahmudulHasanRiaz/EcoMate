@@ -132,7 +132,7 @@ describe('HelpPage', () => {
       const text = document.body.textContent || ''
       // And it must positively state that admin is enough.
       expect(text).toMatch(/Everything can be done in this admin app/)
-      expect(text).toMatch(/there is no need to go to the storefront/)
+      expect(text).toMatch(/there is no need to go to the EcoMate Website/)
     }, { timeout: 4000 })
   })
 

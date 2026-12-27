@@ -55,7 +55,7 @@ describe('CustomerAvatar', () => {
     const svg = document.querySelector('svg[data-customer-avatar-style="7"]')
     expect(svg).not.toBeNull()
     expect(document.querySelector('img')).toBeNull()
-    expect(document.textContent).not.toContain('R')
+    expect(document.body.textContent ?? '').not.toContain('R')
   })
 
   it('renders the real photo first and falls back on load error', async () => {

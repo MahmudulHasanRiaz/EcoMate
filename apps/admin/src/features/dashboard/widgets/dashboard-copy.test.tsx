@@ -131,7 +131,7 @@ describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () =>
       )
 
       await expect
-        .element(view.getByText('Latest orders created · Today'))
+        .element(view.getByTitle('Latest orders created · Today'))
         .toBeInTheDocument()
       await expect
         .element(view.getByText(/across the store/))
@@ -150,7 +150,7 @@ describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () =>
       )
 
       await expect
-        .element(view.getByText('Cohort orders with their current status'))
+        .element(view.getByTitle('Cohort orders with their current status'))
         .toBeInTheDocument()
     })
   })
@@ -169,7 +169,7 @@ describe('dashboard widget copy — basis disclosure (audit G2/G3/G4/G6)', () =>
 
       await expect
         .element(
-          view.getByText(
+          view.getByTitle(
             'Orders created in the selected period, grouped by current status — funnel analysis lives in Analytics → Sales',
           ),
         )
