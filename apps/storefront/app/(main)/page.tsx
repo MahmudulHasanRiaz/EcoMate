@@ -75,10 +75,10 @@ async function fetchSectionProducts(sec: any, config: any): Promise<SectionData>
 }
 
 /** One homepage product section, streamed in behind its own Suspense boundary. */
-async function HomeSection({ sec, config, prioritizeFirstCards = false }: { sec: any; config: any; prioritizeFirstCards?: boolean }) {
+async function HomeSection({ sec, config, prioritizeFirstCards = false, density }: { sec: any; config: any; prioritizeFirstCards?: boolean; density?: "comfortable" | "compact" }) {
   const data = await fetchSectionProducts(sec, config);
   if (!data) return null;
-  return <ProductSection title={data.title} products={data.products} href={data.href} prioritizeFirstCards={prioritizeFirstCards} />;
+  return <ProductSection title={data.title} products={data.products} href={data.href} prioritizeFirstCards={prioritizeFirstCards} density={density} />;
 }
 
 async function HomeBrands() {
