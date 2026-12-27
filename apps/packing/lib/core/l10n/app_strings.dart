@@ -103,6 +103,7 @@ abstract class AppStrings {
   String get settingUpOrganization;
   String get diagnosticLabel;
   String get switchOrganization;
+  String get organizationLabel;
   String get signOut;
   String get signOutTitle;
   String get signOutMessage;

@@ -223,8 +223,22 @@ jobs:
       # signed with the SAME key every build (ANDROID_KEYSTORE_*
       # secrets below); debug-signed CI APKs use a fresh runner key
       # each time and Android rejects them as updates.
-      BUILD_NUMBER: ${{ github.run_number * 100 + github.run_attempt }}
+      # BUILD_NUMBER computed in first step (GitHub expressions
+      # have no arithmetic — env expression invalidated workflow).
     steps:
+      - name: Compute build number
+        if: matrix.platform != 'windows'
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: echo "BUILD_NUMBER=$((RUN_NUMBER * 100 + RUN_ATTEMPT))" >> "$GITHUB_ENV"
+      - name: Compute build number (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: '"BUILD_NUMBER=$([int]$env:RUN_NUMBER * 100 + [int]$env:RUN_ATTEMPT)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8'
       - uses: actions/checkout@v5
       # flutter-action's setup.sh shells out to `unzip`, which the
       # current windows-latest image does not provide (CI runs 19-20:

@@ -103,6 +103,7 @@ class BnStrings extends AppStrings {
   String get diagnosticLabel => 'ডায়াগনস্টিক';
   @override
   String get switchOrganization => 'অর্গানাইজেশন বদলান';
+  String get organizationLabel => 'অর্গানাইজেশন';
   @override
   String get signOut => 'সাইন আউট';
   @override

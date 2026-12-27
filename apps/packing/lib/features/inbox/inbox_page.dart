@@ -17,6 +17,7 @@ import '../../core/api/api_exceptions.dart';
 import '../../core/api/attendance_api.dart';
 import '../../core/api/inbox_api.dart';
 import '../../core/api/module_access_api.dart';
+import '../../core/api/tenant_api.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
@@ -1336,6 +1337,8 @@ class _InboxPageState extends State<InboxPage> {
                 },
               ),
               const SizedBox(height: 20),
+              _orgSection(strings, sheetContext),
+              const SizedBox(height: 16),
               Text(
                 strings.themeModeLabel,
                 style: TextStyle(
@@ -1435,6 +1438,111 @@ class _InboxPageState extends State<InboxPage> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Organization section in the user menu (Boss 2026-12-28): every
+  /// app must let multi-tenant staff switch inside the app, not only
+  /// the main app. Current organization always shown; the switch
+  /// list appears only with >1 organization (single-org staff see
+  /// the name only, no dead control). Switching reuses the same
+  /// flow as OrgPickerPage: resolve tenant host, set active
+  /// server-side + persist, remount `/app` — inbox data reloads,
+  /// in-memory drafts drop, cache is org-slug scoped, attendance
+  /// re-probes for the new tenant.
+  Widget _orgSection(AppStrings strings, BuildContext sheetContext) {
+    if (!GetIt.instance.isRegistered<AuthRepository>()) {
+      return const SizedBox.shrink();
+    }
+    final auth = GetIt.instance<AuthRepository>();
+    final labelStyle = TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0.8,
+      color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+    );
+    return FutureBuilder<(List<OrgItem>, ActiveOrg?)>(
+      future: () async {
+        final orgs = await auth.listOrganizations();
+        return (orgs, await auth.activeOrg);
+      }(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(strings.switchOrganization.toUpperCase(), style: labelStyle),
+              const SizedBox(height: 8),
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ],
+          );
+        }
+        final orgs = snapshot.data?.$1 ?? const <OrgItem>[];
+        final active = snapshot.data?.$2;
+        if (snapshot.hasError || orgs.isEmpty) {
+          // Name only from local session; never a broken switcher.
+          if ((active?.name ?? '').isEmpty) return const SizedBox.shrink();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(strings.switchOrganization.toUpperCase(), style: labelStyle),
+              const SizedBox(height: 4),
+              Text(active!.name, style: const TextStyle(fontSize: 15)),
+            ],
+          );
+        }
+        final multi = orgs.length > 1;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              (multi ? strings.switchOrganization : strings.organizationLabel)
+                  .toUpperCase(),
+              style: labelStyle,
+            ),
+            const SizedBox(height: 4),
+            for (final org in orgs)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(
+                  org.id == active?.id
+                      ? Icons.check_circle
+                      : Icons.circle_outlined,
+                  color: org.id == active?.id
+                      ? Theme.of(sheetContext).colorScheme.primary
+                      : Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                ),
+                title: Text(org.name),
+                subtitle: org.slug.isEmpty ? null : Text(org.slug),
+                onTap: !multi || org.id == active?.id
+                    ? null
+                    : () async {
+                        try {
+                          final host = GetIt.instance
+                                  .isRegistered<TenantApi>()
+                              ? (await GetIt.instance<TenantApi>()
+                                      .resolveTenantHost(org.id))
+                                  .host
+                              : null;
+                          await auth.setActiveOrganization(org, host: host);
+                          if (!mounted) return;
+                          Navigator.of(context).pushNamedAndRemoveUntil(
+                            '/app',
+                            (_) => false,
+                          );
+                        } on ApiException catch (e) {
+                          if (mounted) _snack(e.localizedMessage);
+                        }
+                      },
+              ),
+          ],
+        );
+      },
     );
   }
 
