@@ -146,6 +146,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(api.checkIns, 1);
+    await tester.pump(const Duration(milliseconds: 400));
     // Working: server workedSeconds 3661 -> 1:01:01 ticking.
     expect(find.textContaining('1:01:0'), findsOneWidget);
     await tester.pump(const Duration(seconds: 2));
