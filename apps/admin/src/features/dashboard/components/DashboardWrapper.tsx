@@ -62,10 +62,6 @@ export function DashboardWrapper({ route }: DashboardWrapperProps) {
               </span>
               <div className="min-w-0">
                 <h1 className="text-lg font-semibold tracking-tight sm:text-xl">Management Dashboard</h1>
-                <p className="text-xs text-muted-foreground">
-                  Now · what needs attention — trends, profit and comparisons live in{' '}
-                  <Link to="/mon/analytics" className="underline underline-offset-2">Analytics</Link>.
-                </p>
               </div>
             </div>
             <DateFilter />

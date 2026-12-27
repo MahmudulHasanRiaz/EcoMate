@@ -8,12 +8,30 @@ import { HeaderNotifications } from '@/components/layout/header-notifications'
 import { HeaderActions } from '@/components/layout/header-actions'
 import { GlobalSearchBar } from '@/components/global-search-bar'
 import { HeaderChromeContext } from '@/context/header-chrome-provider'
+import { EcoMateLogo } from '@/assets/ecomate-logo'
+import { usePublicBranding } from '@/features/auth/use-public-branding'
+import { resolveBrandMark } from '@/features/auth/branding'
+import { SafeImage } from '@/components/safe-image'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
   fixed?: boolean
   ref?: React.Ref<HTMLElement>
   /** True only for the layout-rendered fallback (see ShellHeaderFallback). */
   fallback?: boolean
+}
+
+function MobileCenterBrand() {
+  const { branding } = usePublicBranding()
+  const mark = resolveBrandMark(branding)
+  return (
+    <div aria-hidden className='pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center sm:hidden'>
+      {mark.src ? (
+        <SafeImage src={mark.src} alt='' className='h-7 w-auto max-w-28 object-contain' />
+      ) : (
+        <EcoMateLogo className='size-6 text-primary' />
+      )}
+    </div>
+  )
 }
 
 export function Header({ className, fixed, fallback, children, ...props }: HeaderProps) {
@@ -65,6 +83,7 @@ export function Header({ className, fixed, fallback, children, ...props }: Heade
           {/* Org (store) switcher — only renders for multi-org users. */}
           <OrgSwitcher />
         </div>
+        <MobileCenterBrand />
         {/* No absolute centre brand: at 360px it sat on top of the
             search/org switcher and the right cluster (visual overlap,
             pointer-events-none so it also masked nothing). Store

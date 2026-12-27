@@ -56,7 +56,7 @@ export function HeaderActions() {
           data-no-translate
           role='group'
           aria-label='Language'
-          className='flex h-10 shrink-0 items-center rounded-md border border-border/70 p-0.5 sm:h-8'
+          className='hidden h-10 shrink-0 items-center rounded-md border border-border/70 p-0.5 sm:flex sm:h-8'
         >
           {(
             [

@@ -1317,6 +1317,7 @@ const PHRASES: Record<string, string> = {
   'Admin Email': 'অ্যাডমিন ইমেইল',
   'Support Email': 'সাপোর্ট ইমেইল',
   'Management Dashboard': 'ম্যানেজমেন্ট ড্যাশবোর্ড',
+  Renews: 'রিনিউ হবে',
   Published: 'পাবলিশ হয়েছে',
   'New order': 'নতুন অর্ডার',
   'New product': 'নতুন প্রোডাক্ট',
