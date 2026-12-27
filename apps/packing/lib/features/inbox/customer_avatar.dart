@@ -311,8 +311,8 @@ class CustomerAvatar extends StatelessWidget {
     final hash = GeneratedAvatar.fnv1a(seed);
     final colors = GeneratedAvatar.palettes[hash % 8];
     final angle = ((hash >> 5) % 8) * 0.7853981633974483;
-    final name = (this.name ?? c?.customerName ?? '').trim();
-    final initials = name
+    final displayName = (name ?? c?.customerName ?? '').trim();
+    final initials = displayName
         .split(RegExp(r'\s+'))
         .where((w) => w.isNotEmpty)
         .take(2)
