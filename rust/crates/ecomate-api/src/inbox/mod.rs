@@ -4,6 +4,7 @@
 //! `admin_unified_inbox`, roles, permissions) runs in middleware.
 
 pub(crate) mod chat_upload;
+pub(crate) mod customer_profile;
 mod collect_summary;
 mod dto;
 mod handlers;
@@ -45,6 +46,10 @@ pub mod bridge {
     pub use super::handlers_send::post_message;
     pub use super::handlers_write::update_conversation;
 }
+pub(crate) use customer_profile::{
+    spawn_meta_profile_enrichment, store_customer_profile, valid_profile_picture_url,
+    visitor_profile_picture,
+};
 pub(crate) use handlers::website_chat_entitled;
 pub use handlers::{EnqueueFn, InboxState, PublishFn};
 pub use service::{InboxService, ResumePage, SocketSend};

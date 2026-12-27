@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::customer_profile::customer_avatar_seed;
 use super::dto::InboxActor;
 use super::repo;
 use crate::guard::can_use;
@@ -178,6 +179,10 @@ pub(super) fn conversation_view(mut row: Value) -> Value {
     row["salesChannelEntityPhone"] = conn["salesChannelEntity"]["phone"].clone();
     row["waitingMinutes"] = json!(waiting);
     row["priority"] = json!(priority);
+    if row.get("customerProfilePictureUrl").is_none() {
+        row["customerProfilePictureUrl"] = Value::Null;
+    }
+    row["customerAvatarSeed"] = json!(customer_avatar_seed(&row));
     row
 }
 

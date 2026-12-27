@@ -282,6 +282,7 @@ pub async fn known_visitor(
     Ok(row.and_then(|(id, name)| name.filter(|n| !n.trim().is_empty()).map(|n| (id, n))))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_visitor_conversation(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -290,6 +291,7 @@ pub async fn create_visitor_conversation(
     customer_id: Option<&str>,
     customer_name: Option<&str>,
     customer_phone: &str,
+    customer_profile_picture_url: Option<&str>,
 ) -> RepoResult<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let sql = format!(
@@ -307,9 +309,20 @@ pub async fn create_visitor_conversation(
         .bind(customer_id)
         .bind(customer_name)
         .bind(customer_phone)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    // Live Chat photo when the visitor surface supplied one;
+    // schema-guarded inside (generated avatar until DDL lands).
+    crate::inbox::store_customer_profile(
+        conn,
+        tenant_id,
+        &id,
+        None,
+        customer_profile_picture_url,
+        false,
+    )
+    .await?;
     Ok(id)
 }
 
@@ -328,6 +341,27 @@ pub async fn visitor_conversation(
     .fetch_optional(conn)
     .await
     .map_err(db_err)
+}
+
+/// Visitor profile update: name and/or Live Chat photo.
+pub async fn update_customer_profile(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    id: &str,
+    name: Option<&str>,
+    profile_picture_url: Option<&str>,
+) -> RepoResult<Option<String>> {
+    crate::inbox::store_customer_profile(
+        &mut *conn,
+        tenant_id,
+        id,
+        name,
+        profile_picture_url,
+        false,
+    )
+    .await?;
+    let row = visitor_conversation(conn, tenant_id, id).await?;
+    Ok(row.and_then(|(_, customer_name)| customer_name))
 }
 
 pub async fn update_customer_name(
@@ -648,7 +682,9 @@ pub async fn visitor_message_page(
 
 // ── Webhook ingest ──────────────────────────────────────────────────
 
-/// Find-or-create conversation for a provider thread.
+/// Find-or-create conversation for a provider thread. Existing rows
+/// are enriched too (name/phone/photo), never frozen at first sight.
+#[allow(clippy::too_many_arguments)]
 pub async fn ingest_conversation(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -657,6 +693,7 @@ pub async fn ingest_conversation(
     external_thread_id: &str,
     customer_name: Option<&str>,
     customer_phone: Option<&str>,
+    customer_profile_picture_url: Option<&str>,
 ) -> RepoResult<String> {
     let existing: Option<String> = sqlx::query_scalar(
         r#"SELECT id FROM "InboxConversation"
@@ -670,6 +707,28 @@ pub async fn ingest_conversation(
     .await
     .map_err(db_err)?;
     if let Some(id) = existing {
+        if customer_phone.is_some() {
+            sqlx::query(
+                r#"UPDATE "InboxConversation"
+                   SET "customerPhone" = COALESCE($3, "customerPhone")
+                   WHERE tenant_id = $1::uuid AND id = $2"#,
+            )
+            .bind(tenant_id)
+            .bind(&id)
+            .bind(customer_phone)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+        crate::inbox::store_customer_profile(
+            conn,
+            tenant_id,
+            &id,
+            customer_name,
+            customer_profile_picture_url,
+            false,
+        )
+        .await?;
         return Ok(id);
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -693,10 +752,19 @@ pub async fn ingest_conversation(
         .await
         .map_err(db_err)?;
     if let Some(id) = inserted {
+        crate::inbox::store_customer_profile(
+            conn,
+            tenant_id,
+            &id,
+            None,
+            customer_profile_picture_url,
+            false,
+        )
+        .await?;
         return Ok(id);
     }
-    // Race: re-read.
-    sqlx::query_scalar(
+    // Race: re-read, then enrich the winning row.
+    let id: String = sqlx::query_scalar(
         r#"SELECT id FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND "connectionId" = $2
              AND "externalThreadId" = $3 LIMIT 1"#,
@@ -704,9 +772,19 @@ pub async fn ingest_conversation(
     .bind(tenant_id)
     .bind(connection_id)
     .bind(external_thread_id)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await
-    .map_err(db_err)
+    .map_err(db_err)?;
+    crate::inbox::store_customer_profile(
+        conn,
+        tenant_id,
+        &id,
+        customer_name,
+        customer_profile_picture_url,
+        false,
+    )
+    .await?;
+    Ok(id)
 }
 
 /// Ingest one provider message, deduped by externalMessageId

@@ -41,6 +41,7 @@ import {
   isDisconnectedConversation,
   relativeTime,
 } from './shared'
+import { CustomerAvatar } from './customer-avatar'
 import { ThreadView } from './thread-view'
 import { useInboxChannelFilter } from './channel-filter-store'
 import { InboxInstallButton, useInboxPwaManifest } from './install-button'
@@ -807,9 +808,12 @@ function ConversationList({
                     className='flex min-w-0 flex-1 flex-col gap-0.5 text-left'
                   >
                     <span className='flex items-center gap-2'>
-                      <span className='flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-ink' aria-hidden>
-                        {(conversation.customerName || '?').trim().charAt(0).toUpperCase()}
-                      </span>
+                      <CustomerAvatar
+                        name={conversation.customerName}
+                        profilePictureUrl={conversation.customerProfilePictureUrl}
+                        avatarSeed={conversation.customerAvatarSeed ?? conversation.id}
+                        className='size-8'
+                      />
                       {conversation.priority === 'urgent' && (
                         <span className='size-2 shrink-0 rounded-full bg-destructive' title='Urgent: waiting over 1 hour' />
                       )}

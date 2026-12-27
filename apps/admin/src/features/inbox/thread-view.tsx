@@ -62,6 +62,7 @@ import {
 } from './api'
 import { CatalogPickerDialog } from './catalog-picker-dialog'
 import { CreateOrderDialog } from './create-order-dialog'
+import { CustomerAvatar } from './customer-avatar'
 import { CustomerPanel } from './customer-panel'
 import {
   MessageBody,
@@ -1170,6 +1171,12 @@ export function ThreadView({
           >
             <ArrowLeft className='size-4' aria-hidden />
           </Button>
+          <CustomerAvatar
+            name={conversation.customerName}
+            profilePictureUrl={conversation.customerProfilePictureUrl}
+            avatarSeed={conversation.customerAvatarSeed ?? conversation.id}
+            className='size-9'
+          />
           <div className='min-w-0 flex-1'>
             <p className='truncate text-sm leading-tight font-semibold'>
               {conversation.customerName}

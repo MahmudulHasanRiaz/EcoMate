@@ -349,6 +349,13 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     entityName: _string(json['salesChannelEntityName']) ?? '',
     entityUsername: _string(json['salesChannelEntityUsername']) ?? '',
     entityPhone: _string(json['salesChannelEntityPhone']) ?? '',
+    customerProfilePictureUrl:
+        _string(json['customerProfilePictureUrl']) ??
+        _string(json['profilePictureUrl']) ??
+        _string(json['customerAvatarUrl']) ??
+        _string(json['avatarUrl']),
+    customerAvatarSeed:
+        _string(json['customerAvatarSeed']) ?? _string(json['avatarSeed']),
     phone: _string(json['customerPhone']) ?? '',
     tags: <String>[
       if (tagsRaw is List)

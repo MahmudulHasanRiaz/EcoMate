@@ -97,6 +97,8 @@ export interface ConsoleConversation {
   status: string;
   customerName: string;
   customerPhone?: string;
+  customerProfilePictureUrl?: string | null;
+  customerAvatarSeed?: string;
   lastMessagePreview?: string;
   lastMessageAt?: string;
   unreadCount: number;
@@ -291,6 +293,20 @@ export function normalizeConversation(
     customerPhone:
       asString(pick(raw, ['customerPhone', 'phone'])) ??
       asString(customer.phone),
+    customerProfilePictureUrl:
+      asString(
+        pick(raw, [
+          'customerProfilePictureUrl',
+          'profilePictureUrl',
+          'customerAvatarUrl',
+          'avatarUrl',
+        ]),
+      ) ??
+      asString(pick(customer, ['profilePictureUrl', 'avatarUrl', 'photoUrl'])) ??
+      null,
+    customerAvatarSeed:
+      asString(pick(raw, ['customerAvatarSeed', 'avatarSeed'])) ??
+      asString(pick(customer, ['avatarSeed'])),
     lastMessagePreview:
       asString(
         pick(raw, ['lastMessagePreview', 'lastMessageBody', 'preview']),

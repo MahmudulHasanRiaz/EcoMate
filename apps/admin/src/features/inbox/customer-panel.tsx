@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, MapPin } from 'lucide-react'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
-import { PersonAvatar } from '@/components/person-avatar'
+import { CustomerAvatar } from './customer-avatar'
 import type { CustomerPanelData } from './api'
 import { ChannelIdentityBadge, type ChannelIdentity } from './shared'
 
@@ -19,12 +19,6 @@ function shortDate(iso?: string | null): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (!parts.length) return '?'
-  return (parts[0][0] + (parts[1]?.[0] ?? '')).toUpperCase()
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -59,12 +53,12 @@ export function CustomerPanel({
     <div className='flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3'>
       {/* Identity */}
       <div className='flex min-w-0 items-center gap-2.5'>
-        <PersonAvatar
+        <CustomerAvatar
           name={customer.name}
+          profilePictureUrl={customer.profilePictureUrl}
+          avatarSeed={customer.avatarSeed ?? customer.phone ?? customer.name}
           email={customer.email}
-          className='size-10 shrink-0'
-          fallbackClassName='bg-primary text-sm font-semibold text-primary-foreground'
-          fallback={initials(customer.name)}
+          className='size-10'
         />
         <div className='min-w-0 flex-1'>
           <p className='truncate text-sm font-semibold'>{customer.name}</p>

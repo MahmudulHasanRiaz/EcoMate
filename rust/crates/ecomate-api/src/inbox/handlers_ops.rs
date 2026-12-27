@@ -18,6 +18,7 @@ use super::handlers::{
     ApiErr, InboxState, assert_channel, conversation_view, enrich_messages,
     entitled_channel_values, err_response, realtime_message, tenant_uuid,
 };
+use super::customer_profile::spawn_meta_profile_enrichment;
 use super::repo;
 use super::repo_list;
 use super::repo_list::ListPlan;
@@ -267,6 +268,7 @@ pub async fn list_conversations(
     // responseTime + viewer per row: viewer presence is realtime-lane
     // state (null here); responseTime SQL aggregate not yet ported
     // (null = no completed segment shape) — coverage doc.
+    spawn_meta_profile_enrichment(state.clone(), tid, page.clone());
     let data: Vec<Value> = page
         .into_iter()
         .map(|row| {
@@ -365,6 +367,7 @@ pub async fn get_conversation(
         &stats_input,
         time::OffsetDateTime::now_utc().unix_timestamp() * 1000,
     );
+    spawn_meta_profile_enrichment(state.clone(), tid, vec![conversation.clone()]);
     let mut view = conversation_view(conversation);
     view["messages"] = json!(messages.iter().map(realtime_message).collect::<Vec<_>>());
     view["messageCount"] = json!(count);

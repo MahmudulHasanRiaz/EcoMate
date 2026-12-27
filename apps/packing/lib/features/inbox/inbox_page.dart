@@ -13,6 +13,7 @@ import '../../core/api/api_exceptions.dart';
 import '../../core/api/inbox_api.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/l10n/app_strings.dart';
+import 'customer_avatar.dart';
 import 'inbox_models.dart';
 import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
@@ -3971,51 +3972,16 @@ class _InboxPageState extends State<InboxPage> {
 
   Widget _avatar(InboxConversation c, {required double radius}) {
     final theme = Theme.of(context);
-    final name = c.customerName.trim();
-    // Soft per-customer gradient (Telegram-style colour identity),
-    // never a flat blue disc; unknown name = person icon, never "?".
-    const palettes = <List<Color>>[
-      <Color>[Color(0xFF5B8CFF), Color(0xFF3B6FE0)],
-      <Color>[Color(0xFF8B7CF6), Color(0xFF6D5BD0)],
-      <Color>[Color(0xFF2FBF9B), Color(0xFF1E9E7E)],
-      <Color>[Color(0xFFF2A65A), Color(0xFFE07B39)],
-      <Color>[Color(0xFFF2789F), Color(0xFFDE4D7E)],
-      <Color>[Color(0xFF4FC3D9), Color(0xFF2E9BB5)],
-    ];
-    final seed = name.isEmpty
-        ? c.channel.index
-        : name.codeUnits.fold<int>(0, (a, b) => a + b);
-    final colors = palettes[seed % palettes.length];
+    // Real provider/Live Chat photo first; otherwise the shared
+    // deterministic generated avatar (same seed as web/console).
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
-        Container(
-          width: radius * 2,
-          height: radius * 2,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: colors,
-            ),
-            shape: BoxShape.circle,
-          ),
-          alignment: Alignment.center,
-          child: name.isEmpty
-              ? Icon(Icons.person, size: radius * 0.95, color: Colors.white)
-              : Text(
-                  name
-                      .split(RegExp(r'\s+'))
-                      .where((w) => w.isNotEmpty)
-                      .take(2)
-                      .map((w) => w[0].toUpperCase())
-                      .join(),
-                  style: TextStyle(
-                    fontSize: radius * 0.72,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
+        CustomerAvatar(
+          name: c.customerName,
+          radius: radius,
+          profilePictureUrl: c.customerProfilePictureUrl,
+          avatarSeed: c.customerAvatarSeed ?? c.id,
         ),
         Positioned(
           right: -2,

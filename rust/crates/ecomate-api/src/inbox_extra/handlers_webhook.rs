@@ -31,7 +31,9 @@ use uuid::Uuid;
 use super::handlers::{ApiErr, err_response};
 use super::repo;
 use crate::guard::can_use;
-use crate::inbox::InboxState;
+use crate::inbox::{
+    InboxState, spawn_meta_profile_enrichment, valid_profile_picture_url,
+};
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
@@ -382,6 +384,7 @@ impl Ingest {
         external_thread_id: &str,
         customer_name: Option<&str>,
         customer_phone: Option<&str>,
+        customer_profile_picture_url: Option<&str>,
     ) -> Option<String> {
         let (tid, conn, ch, thread) = (
             self.tid.clone(),
@@ -389,9 +392,10 @@ impl Ingest {
             self.channel.clone(),
             external_thread_id.to_string(),
         );
-        let (name, phone) = (
+        let (name, phone, picture) = (
             customer_name.map(str::to_string),
             customer_phone.map(str::to_string),
+            customer_profile_picture_url.map(str::to_string),
         );
         with_tenant(&state.db, self.tenant_id, TxOptions::default(), |c| {
             Box::pin(async move {
@@ -403,6 +407,7 @@ impl Ingest {
                     &thread,
                     name.as_deref(),
                     phone.as_deref(),
+                    picture.as_deref(),
                 )
                 .await
                 .map_err(ApiErr::from)
@@ -410,6 +415,28 @@ impl Ingest {
         })
         .await
         .ok()
+    }
+
+    /// Messenger/Instagram real name + profile_pic enrichment
+    /// (background, bounded, fail-soft to generated avatar).
+    fn enrich_meta_profile(
+        &self,
+        state: &Arc<InboxState>,
+        conversation_id: &str,
+        external_thread_id: &str,
+    ) {
+        spawn_meta_profile_enrichment(
+            state.clone(),
+            self.tenant_id,
+            vec![json!({
+                "id": conversation_id,
+                "channel": self.channel.clone(),
+                "connectionId": self.connection_id.clone(),
+                "externalThreadId": external_thread_id,
+                "customerName": Value::Null,
+                "customerProfilePictureUrl": Value::Null,
+            })],
+        );
     }
 
     async fn message(
@@ -553,7 +580,8 @@ async fn handle_meta_event(
         } else {
             sender_id.clone()
         };
-        if let Some(cid) = ing.conversation(state, &thread, None, None).await {
+        if let Some(cid) = ing.conversation(state, &thread, None, None, None).await {
+            ing.enrich_meta_profile(state, &cid, &thread);
             let body = {
                 let text = s(&message["text"]);
                 if !text.is_empty() {
@@ -604,7 +632,8 @@ async fn handle_meta_event(
                 s(&postback["payload"])
             )
         });
-        if let Some(cid) = ing.conversation(state, &sender_id, None, None).await {
+        if let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await {
+            ing.enrich_meta_profile(state, &cid, &sender_id);
             let body = {
                 let title = s(&postback["title"]);
                 if title.is_empty() {
@@ -650,7 +679,7 @@ async fn handle_meta_event(
     for key in ["read", "seen"] {
         let read = rec(&event[key]);
         if (!read["watermark"].is_null() || !read["mid"].is_null())
-            && let Some(cid) = ing.conversation(state, &sender_id, None, None).await
+            && let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await
         {
             let wm = iso_from_ms(num(&read["watermark"]));
             let seen = str_field(&read["mid"]);
@@ -682,7 +711,7 @@ async fn handle_meta_event(
         })
         .await;
     } else if num(&delivery["watermark"]) != 0.0
-        && let Some(cid) = ing.conversation(state, &sender_id, None, None).await
+        && let Some(cid) = ing.conversation(state, &sender_id, None, None, None).await
         && let Some(wm) = iso_from_ms(num(&delivery["watermark"]))
     {
         let tid2 = ing.tid.clone();
@@ -893,6 +922,8 @@ async fn handle_whatsapp_message(
                 Some(profile_name)
             },
             phone.as_deref(),
+            // WhatsApp API gives no customer photo: generated avatar.
+            None,
         )
         .await
     {
@@ -1003,7 +1034,7 @@ pub async fn tiktok_events(
 
     if event_type == "im_mark_read_msg" || event_type.contains("mark_read") {
         if let Some(cid) = ing
-            .conversation(&state, &conversation_ext, None, None)
+            .conversation(&state, &conversation_ext, None, None, None)
             .await
         {
             let seen =
@@ -1111,8 +1142,15 @@ pub async fn tiktok_events(
         .or_else(|| str_field(&sender["display_name"]))
         .or_else(|| str_field(&sender["username"]))
         .or_else(|| str_field(&sender["name"]));
+    let profile_picture = tiktok_profile_picture(&data, &sender);
     if let Some(cid) = ing
-        .conversation(&state, &conversation_ext, name.as_deref(), None)
+        .conversation(
+            &state,
+            &conversation_ext,
+            name.as_deref(),
+            None,
+            profile_picture.as_deref(),
+        )
         .await
     {
         let body = if body.is_empty() {
@@ -1131,6 +1169,27 @@ pub async fn tiktok_events(
         .await;
     }
     Json(json!({ "received": true })).into_response()
+}
+
+/// TikTok customer avatar when the webhook payload carries one.
+/// Field shape is not yet provider-proven (see task report), so this
+/// is tolerant capture only: absent/invalid = generated avatar,
+/// never a fabricated URL.
+fn tiktok_profile_picture(data: &Value, sender: &Value) -> Option<String> {
+    let candidates = [
+        &data["sender_avatar_url"],
+        &data["sender_profile_picture_url"],
+        &data["avatar_url"],
+        &data["profile_picture_url"],
+        &sender["avatar_url"],
+        &sender["avatarUrl"],
+        &sender["profile_picture_url"],
+        &sender["profile_pic"],
+        &sender["avatar"],
+    ];
+    candidates
+        .into_iter()
+        .find_map(|value| valid_profile_picture_url(value.as_str()))
 }
 
 // ── OAuth surface (provider legs honest 501) ────────────────────────
@@ -1198,6 +1257,28 @@ mod tests {
         }));
         assert_eq!(a["kind"], "voice");
         assert_eq!(a["mimeType"], "audio/ogg");
+    }
+
+    #[test]
+    fn tiktok_avatar_capture_is_tolerant() {
+        let data = json!({ "sender_avatar_url": "https://cdn.example.com/a.jpg" });
+        assert_eq!(
+            tiktok_profile_picture(&data, &json!({})).as_deref(),
+            Some("https://cdn.example.com/a.jpg")
+        );
+        let sender = json!({ "avatar_url": "https://cdn.example.com/b.jpg" });
+        assert_eq!(
+            tiktok_profile_picture(&json!({}), &sender).as_deref(),
+            Some("https://cdn.example.com/b.jpg")
+        );
+        assert_eq!(tiktok_profile_picture(&json!({}), &json!({})), None);
+        assert_eq!(
+            tiktok_profile_picture(
+                &json!({ "avatar_url": "http://insecure.example.com/a.jpg" }),
+                &json!({})
+            ),
+            None
+        );
     }
 
     #[test]

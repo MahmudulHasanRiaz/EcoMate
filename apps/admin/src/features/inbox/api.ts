@@ -166,6 +166,10 @@ export interface ConversationSummary {
   status: string
   customerName: string
   customerPhone?: string
+  /** Real provider/Live Chat photo; absent = generated avatar. */
+  customerProfilePictureUrl?: string | null
+  /** Opaque stable seed for the deterministic generated avatar. */
+  customerAvatarSeed?: string
   lastMessagePreview?: string
   lastMessageAt?: string
   unreadCount: number
@@ -308,6 +312,8 @@ export interface RecentOrder {
 export interface CustomerPanelData {
   name: string
   phone?: string
+  profilePictureUrl?: string | null
+  avatarSeed?: string
   email?: string | null
   address?: string | null
   dateOfBirth?: string | null
@@ -470,6 +476,22 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     customerPhone:
       asString(pick(raw, ['customerPhone', 'phone'])) ??
       asString(customer.phone),
+    customerProfilePictureUrl:
+      asString(
+        pick(raw, [
+          'customerProfilePictureUrl',
+          'profilePictureUrl',
+          'customerAvatarUrl',
+          'avatarUrl',
+        ]),
+      ) ??
+      asString(
+        pick(customer, ['profilePictureUrl', 'avatarUrl', 'photoUrl']),
+      ) ??
+      null,
+    customerAvatarSeed:
+      asString(pick(raw, ['customerAvatarSeed', 'avatarSeed'])) ??
+      asString(pick(customer, ['avatarSeed'])),
     lastMessagePreview: previewLabel(
       asString(pick(raw, ['lastMessagePreview', 'lastMessageBody', 'preview'])) ??
         asString(lastMessage.body),
@@ -742,6 +764,15 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
     name:
       asString(pick(customer, ['name', 'customerName'])) ?? fallback.customerName,
     phone: asString(customer.phone) ?? fallback.customerPhone,
+    profilePictureUrl:
+      asString(
+        pick(customer, ['profilePictureUrl', 'avatarUrl', 'photoUrl']),
+      ) ??
+      asString(pick(summary, ['profilePictureUrl', 'avatarUrl'])) ??
+      fallback.customerProfilePictureUrl ??
+      null,
+    avatarSeed:
+      asString(pick(customer, ['avatarSeed'])) ?? fallback.customerAvatarSeed,
     email: asString(pick(summary, ['email'])) ?? asString(customer.email),
     dateOfBirth:
       asString(pick(summary, ['dateOfBirth'])) ?? asString(customer.dateOfBirth),

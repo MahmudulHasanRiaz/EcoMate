@@ -34,6 +34,7 @@ import {
   inboxApi,
   inboxSocketTarget,
   messageStatusLabel,
+  normalizeConversation,
   prepareChatImage,
   previewLabel,
   uploadInboxMedia,
@@ -44,6 +45,34 @@ import {
   overviewTotal,
   sortConversations,
 } from './api'
+
+describe('normalizeConversation customer avatar', () => {
+  it('keeps the real profile picture and deterministic seed', () => {
+    const conversation = normalizeConversation({
+      id: 'c1',
+      channel: 'MESSENGER',
+      customerName: 'Rahim',
+      customerProfilePictureUrl: 'https://cdn.example.test/rahim.jpg',
+      customerAvatarSeed: 'seed-1',
+    })
+    expect(conversation.customerProfilePictureUrl).toBe(
+      'https://cdn.example.test/rahim.jpg',
+    )
+    expect(conversation.customerAvatarSeed).toBe('seed-1')
+  })
+
+  it('leaves picture null for WhatsApp-style rows so fallback renders', () => {
+    const conversation = normalizeConversation({
+      id: 'c2',
+      channel: 'WHATSAPP',
+      customerName: 'Rahim',
+      customerProfilePictureUrl: null,
+      customerAvatarSeed: 'seed-2',
+    })
+    expect(conversation.customerProfilePictureUrl).toBeNull()
+    expect(conversation.customerAvatarSeed).toBe('seed-2')
+  })
+})
 
 describe('inboxApi paths', () => {
   beforeEach(() => {

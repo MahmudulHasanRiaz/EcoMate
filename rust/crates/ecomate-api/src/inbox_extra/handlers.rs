@@ -25,7 +25,9 @@ use uuid::Uuid;
 use super::dto;
 use super::repo;
 use crate::inbox::bridge;
-use crate::inbox::{InboxActor, InboxState, website_chat_entitled};
+use crate::inbox::{
+    InboxActor, InboxState, visitor_profile_picture, website_chat_entitled,
+};
 use crate::tenant_middleware::TenantContext;
 
 pub const SYSTEM_TENANT_SLUG: &str = "ecomate-support";
@@ -858,6 +860,7 @@ async fn start_visitor(
         .as_str()
         .map(|n| dto::slice_chars(n.trim(), 120))
         .filter(|n| !n.is_empty());
+    let profile_picture = visitor_profile_picture(body);
     let visitor_id = Uuid::new_v4().to_string();
     let visitor_id_tx = visitor_id.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
@@ -879,6 +882,7 @@ async fn start_visitor(
                 known.as_ref().and_then(|(id, _)| id.as_deref()),
                 customer_name.as_deref(),
                 &phone,
+                profile_picture.as_deref(),
             )
             .await
             .map_err(ApiErr::from)?;
@@ -976,15 +980,23 @@ async fn visitor_profile(
         .as_str()
         .map(|n| dto::slice_chars(n.trim(), 120))
         .filter(|n| !n.is_empty());
-    let Some(name) = name else {
+    let profile_picture = visitor_profile_picture(body);
+    if name.is_none() && profile_picture.is_none() {
         return Json(json!({ "ok": true, "customerName": conversation.1 })).into_response();
-    };
+    }
     let (tid_str, cid) = (tid.to_string(), conversation.0.clone());
+    let profile_picture_tx = profile_picture.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            repo::update_customer_name(conn, &tid_str, &cid, &name)
-                .await
-                .map_err(ApiErr::from)
+            repo::update_customer_profile(
+                conn,
+                &tid_str,
+                &cid,
+                name.as_deref(),
+                profile_picture_tx.as_deref(),
+            )
+            .await
+            .map_err(ApiErr::from)
         })
     })
     .await;
@@ -994,6 +1006,7 @@ async fn visitor_profile(
             "customerName": updated.unwrap_or_else(|| {
                 body["name"].as_str().unwrap_or("").trim().to_string()
             }),
+            "customerProfilePictureUrl": profile_picture,
         }))
         .into_response(),
         Err(ApiErr(e)) => err_response(&e, path),

@@ -10,6 +10,7 @@ import { Link } from '@tanstack/react-router';
 import { MessagesSquare, Plus, RefreshCw, Send } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, loadErrorMessage, readJson } from '../lib/api';
+import { CustomerAvatar } from '../components/customer-avatar';
 import { PageErrorState } from '../components/lane-a-error';
 import { humanizeKey } from '../lib/lane-a-guards';
 import { formatDateTime } from '../lib/format';
@@ -612,6 +613,12 @@ export function InboxPage() {
                         gap: 8,
                       }}
                     >
+                      <CustomerAvatar
+                        name={conversation.customerName}
+                        profilePictureUrl={conversation.customerProfilePictureUrl}
+                        avatarSeed={conversation.customerAvatarSeed ?? conversation.id}
+                        size={34}
+                      />
                       <strong
                         style={{
                           flex: 1,
@@ -714,7 +721,13 @@ export function InboxPage() {
           ) : (
             <>
               <div className="card-head">
-                <div style={{ minWidth: 0 }}>
+                <CustomerAvatar
+                  name={selected.customerName}
+                  profilePictureUrl={selected.customerProfilePictureUrl}
+                  avatarSeed={selected.customerAvatarSeed ?? selected.id}
+                  size={40}
+                />
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <h2 style={{ margin: 0 }}>{selected.customerName}</h2>
                   <p className="muted-note" style={{ marginTop: 4 }}>
                     {channelLabel(selected.channel.toUpperCase())}

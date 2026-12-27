@@ -55,6 +55,8 @@ class InboxConversation {
     this.entityName = '',
     this.entityUsername = '',
     this.entityPhone = '',
+    this.customerProfilePictureUrl,
+    this.customerAvatarSeed,
   });
 
   final String id;
@@ -106,6 +108,13 @@ class InboxConversation {
   final String entityUsername;
   final String entityPhone;
 
+  /// Real provider/Live Chat photo; null = generated avatar.
+  final String? customerProfilePictureUrl;
+
+  /// Opaque stable seed for the deterministic generated avatar
+  /// (same seed/algorithm as web + console).
+  final String? customerAvatarSeed;
+
   bool get isMine => assigneeName == InboxMe.name;
 
   bool isMineId(String? userId) =>
@@ -148,6 +157,8 @@ class InboxConversation {
       entityName: entityName,
       entityUsername: entityUsername,
       entityPhone: entityPhone,
+      customerProfilePictureUrl: customerProfilePictureUrl,
+      customerAvatarSeed: customerAvatarSeed,
       phone: phone,
       orderCount: orderCount,
       totalSpent: totalSpent,
