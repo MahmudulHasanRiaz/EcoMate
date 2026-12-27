@@ -430,6 +430,16 @@ abstract class AppStrings {
   String get inboxRecording;
   String get inboxSendVoice;
   String get inboxMicDenied;
+  String get themeModeLabel;
+  String get themeSystem;
+  String get themeLight;
+  String get themeDark;
+  String get inboxMicRationale;
+  String get inboxMicOpenSettings;
+  String get inboxMicAllow;
+  String get inboxReply;
+  String get inboxCopy;
+  String get inboxCancelReply;
   String get inboxSearchProducts;
   String get inboxNoProducts;
   String get inboxProductsFailed;

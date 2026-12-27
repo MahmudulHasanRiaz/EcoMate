@@ -56,6 +56,9 @@ dependencies:
   # Inbox Phase 3 work tools: file/image attach, voice record + play.
   file_selector: ^1.1.0
   record: ^7.2.0
+  # Mic permission status + one-tap app-settings deep link
+  # (voice permission flow, Boss 2026-12-28).
+  permission_handler: ^12.0.1
   audioplayers: ^6.8.1
 
 dev_dependencies:

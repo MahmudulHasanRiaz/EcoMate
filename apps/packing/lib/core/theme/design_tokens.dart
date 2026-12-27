@@ -28,6 +28,29 @@ class DesignTokens {
   static const Color textSecondaryLight = Color(0xFF5A665E);
   static const Color textSecondaryDark = Color(0xFF9AA7B4);
 
+  // -- Containers / surfaces (selected chips, sheets, bubbles) -------------
+  // Soft tint of primary, NEVER solid primary: selected pill/chip text
+  // sits on these, so onPrimaryContainer must contrast (Boss 2026-12-28:
+  // selected Instagram pill label vanished color-on-color).
+  static const Color primaryContainerLight = Color(0xFFDCE7FF);
+  static const Color primaryContainerDark = Color(0xFF1B2C5E);
+  static const Color onPrimaryContainerLight = Color(0xFF0A2A7A);
+  static const Color onPrimaryContainerDark = Color(0xFFDCE7FF);
+  static const Color surfaceContainerLowLight = Color(0xFFF0F3F6);
+  static const Color surfaceContainerLowDark = Color(0xFF111830);
+  static const Color surfaceContainerLight = Color(0xFFE8EDF2);
+  static const Color surfaceContainerDark = Color(0xFF161E3A);
+  static const Color surfaceContainerHighLight = Color(0xFFDFE6EE);
+  static const Color surfaceContainerHighDark = Color(0xFF1C2748);
+  static const Color surfaceContainerHighestLight = Color(0xFFD5DEE9);
+  static const Color surfaceContainerHighestDark = Color(0xFF24305A);
+  static const Color errorContainerLight = Color(0xFFFDE8E8);
+  static const Color errorContainerDark = Color(0xFF4A1616);
+  static const Color onErrorContainerLight = Color(0xFF7A1010);
+  static const Color onErrorContainerDark = Color(0xFFFDE8E8);
+  static const Color successLight = Color(0xFF15803D);
+  static const Color successDark = Color(0xFF4ADE80);
+
   // -- Borders / dividers --------------------------------------------------
   static const Color borderLight = Color(0xFFDCE3DC);
   static const Color borderDark = Color(0xFF232B45);

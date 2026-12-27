@@ -36,16 +36,76 @@ class AppTheme {
     final danger = isDark ? DesignTokens.dangerDark : DesignTokens.dangerLight;
     final amber = isDark ? DesignTokens.amberDark : DesignTokens.amberLight;
 
+    // Complete scheme: every role the UI reads is token-set for BOTH
+    // brightnesses. Unspecified roles used to default to solid primary
+    // (primaryContainer) / black-ish variants, which made selected
+    // chips color-on-color and dark surfaces wrong (Boss 2026-12-28).
     final colorScheme = ColorScheme(
       brightness: brightness,
       primary: primary,
       onPrimary: onPrimary,
+      primaryContainer:
+          isDark
+              ? DesignTokens.primaryContainerDark
+              : DesignTokens.primaryContainerLight,
+      onPrimaryContainer:
+          isDark
+              ? DesignTokens.onPrimaryContainerDark
+              : DesignTokens.onPrimaryContainerLight,
       secondary: primary,
       onSecondary: onPrimary,
+      secondaryContainer:
+          isDark
+              ? DesignTokens.primaryContainerDark
+              : DesignTokens.primaryContainerLight,
+      onSecondaryContainer:
+          isDark
+              ? DesignTokens.onPrimaryContainerDark
+              : DesignTokens.onPrimaryContainerLight,
+      tertiary: primary,
+      onTertiary: onPrimary,
+      tertiaryContainer:
+          isDark
+              ? DesignTokens.surfaceContainerHighDark
+              : DesignTokens.surfaceContainerHighLight,
+      onTertiaryContainer: text,
       surface: card,
       onSurface: text,
+      onSurfaceVariant: textSecondary,
+      surfaceContainerLowest: card,
+      surfaceContainerLow:
+          isDark
+              ? DesignTokens.surfaceContainerLowDark
+              : DesignTokens.surfaceContainerLowLight,
+      surfaceContainer:
+          isDark
+              ? DesignTokens.surfaceContainerDark
+              : DesignTokens.surfaceContainerLight,
+      surfaceContainerHigh:
+          isDark
+              ? DesignTokens.surfaceContainerHighDark
+              : DesignTokens.surfaceContainerHighLight,
+      surfaceContainerHighest:
+          isDark
+              ? DesignTokens.surfaceContainerHighestDark
+              : DesignTokens.surfaceContainerHighestLight,
+      outline: border,
+      outlineVariant: border,
       error: danger,
       onError: DesignTokens.onPrimaryLight,
+      errorContainer:
+          isDark
+              ? DesignTokens.errorContainerDark
+              : DesignTokens.errorContainerLight,
+      onErrorContainer:
+          isDark
+              ? DesignTokens.onErrorContainerDark
+              : DesignTokens.onErrorContainerLight,
+      inverseSurface: isDark ? DesignTokens.cardLight : DesignTokens.textLight,
+      onInverseSurface:
+          isDark ? DesignTokens.textLight : DesignTokens.onPrimaryLight,
+      shadow: DesignTokens.textLight,
+      scrim: DesignTokens.textLight,
     );
 
     final borderRadius = BorderRadius.circular(DesignTokens.radius);

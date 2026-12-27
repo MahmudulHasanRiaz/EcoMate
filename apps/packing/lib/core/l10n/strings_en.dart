@@ -835,6 +835,27 @@ class EnStrings extends AppStrings {
   @override
   String get inboxMicDenied => 'Microphone permission denied.';
   @override
+  String get themeModeLabel => 'Theme';
+  @override
+  String get themeSystem => 'System';
+  @override
+  String get themeLight => 'Light';
+  @override
+  String get themeDark => 'Dark';
+  @override
+  String get inboxMicRationale =>
+      'EcoMate Inbox needs microphone access to record voice messages.';
+  @override
+  String get inboxMicOpenSettings => 'Open settings';
+  @override
+  String get inboxMicAllow => 'Allow';
+  @override
+  String get inboxReply => 'Reply';
+  @override
+  String get inboxCopy => 'Copy';
+  @override
+  String get inboxCancelReply => 'Cancel reply';
+  @override
   String get inboxSearchProducts => 'Search products…';
   @override
   String get inboxNoProducts => 'No products found.';

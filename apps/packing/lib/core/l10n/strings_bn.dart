@@ -854,6 +854,27 @@ class BnStrings extends AppStrings {
   @override
   String get inboxMicDenied => 'মাইক্রোফোনের অনুমতি পাওয়া যায়নি।';
   @override
+  String get themeModeLabel => 'থিম';
+  @override
+  String get themeSystem => 'সিস্টেম';
+  @override
+  String get themeLight => 'লাইট';
+  @override
+  String get themeDark => 'ডার্ক';
+  @override
+  String get inboxMicRationale =>
+      'ভয়েস মেসেজ রেকর্ড করতে EcoMate Inbox-এর মাইক্রোফোনের অনুমতি লাগবে।';
+  @override
+  String get inboxMicOpenSettings => 'সেটিংস খুলুন';
+  @override
+  String get inboxMicAllow => 'অনুমতি দিন';
+  @override
+  String get inboxReply => 'রিপ্লাই';
+  @override
+  String get inboxCopy => 'কপি';
+  @override
+  String get inboxCancelReply => 'রিপ্লাই বাতিল';
+  @override
   String get inboxSearchProducts => 'প্রোডাক্ট খুঁজুন…';
   @override
   String get inboxNoProducts => 'কোনো প্রোডাক্ট পাওয়া যায়নি।';

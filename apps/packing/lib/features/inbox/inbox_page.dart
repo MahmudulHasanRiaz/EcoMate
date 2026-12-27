@@ -7,6 +7,7 @@ import 'package:get_it/get_it.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../../core/api/api_exceptions.dart';
@@ -16,6 +17,7 @@ import '../../core/api/module_access_api.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/theme/theme_controller.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
 import 'inbox_cache.dart';
@@ -1072,6 +1074,11 @@ class _InboxPageState extends State<InboxPage> {
         ),
         actions: <Widget>[
           IconButton(
+            tooltip: strings.settings,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _settingsSheet(strings),
+          ),
+          IconButton(
             tooltip: strings.inboxFilters,
             icon: Badge(
               isLabelVisible: _activeFilterCount > 0,
@@ -1106,7 +1113,7 @@ class _InboxPageState extends State<InboxPage> {
                         decoration: BoxDecoration(
                           color:
                               (_live
-                                      ? Colors.green.shade600
+                                      ? const Color(0xFF16A34A)
                                       : theme.colorScheme.error)
                                   .withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(999),
@@ -1118,7 +1125,7 @@ class _InboxPageState extends State<InboxPage> {
                               Icons.circle,
                               size: 8,
                               color: _live
-                                  ? Colors.green.shade600
+                                  ? const Color(0xFF16A34A)
                                   : theme.colorScheme.error,
                             ),
                             const SizedBox(width: 5),
@@ -1141,7 +1148,7 @@ class _InboxPageState extends State<InboxPage> {
                       decoration: BoxDecoration(
                         color:
                             (_live
-                                    ? Colors.green.shade600
+                                    ? const Color(0xFF16A34A)
                                     : theme.colorScheme.error)
                                 .withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(999),
@@ -1153,7 +1160,7 @@ class _InboxPageState extends State<InboxPage> {
                             Icons.circle,
                             size: 8,
                             color: _live
-                                ? Colors.green.shade600
+                                ? const Color(0xFF16A34A)
                                 : theme.colorScheme.error,
                           ),
                           const SizedBox(width: 5),
@@ -1332,6 +1339,74 @@ class _InboxPageState extends State<InboxPage> {
   /// real brand glyphs, only when >1 platform actually present.
   /// Account/Page, status, sort, tag, dates stay in the sheet:
   /// needed rarely, would crowd the daily path.
+  /// Obvious settings place (header gear): theme System/Light/Dark,
+  /// persisted, default system (Boss 2026-12-28).
+  void _settingsSheet(AppStrings strings) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                strings.settings,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                strings.themeModeLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              AnimatedBuilder(
+                animation: ThemeController.instance,
+                builder: (context, _) => SegmentedButton<ThemeMode>(
+                  showSelectedIcon: false,
+                  segments: <ButtonSegment<ThemeMode>>[
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.system,
+                      icon: const Icon(Icons.brightness_auto_outlined),
+                      label: Text(strings.themeSystem),
+                    ),
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.light,
+                      icon: const Icon(Icons.light_mode_outlined),
+                      label: Text(strings.themeLight),
+                    ),
+                    ButtonSegment<ThemeMode>(
+                      value: ThemeMode.dark,
+                      icon: const Icon(Icons.dark_mode_outlined),
+                      label: Text(strings.themeDark),
+                    ),
+                  ],
+                  selected: <ThemeMode>{ThemeController.instance.mode},
+                  onSelectionChanged: (selection) => unawaited(
+                    ThemeController.instance.setMode(selection.first),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _filterChips(AppStrings strings) {
     final queue = <({String label, int? count, bool on, VoidCallback tap})>[
       (
@@ -1462,8 +1537,13 @@ class _InboxPageState extends State<InboxPage> {
     bool outlined = false,
   }) {
     final theme = Theme.of(context);
+    // Selected outlined pill sits on primaryContainer: text must be
+    // onPrimaryContainer, never primary-on-primary (Boss screenshot:
+    // selected Instagram label invisible).
     final fg = selected
-        ? theme.colorScheme.primary
+        ? (outlined
+              ? theme.colorScheme.onPrimaryContainer
+              : theme.colorScheme.primary)
         : theme.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
@@ -1656,7 +1736,7 @@ class _InboxPageState extends State<InboxPage> {
               }
 
               Widget sectionLabel(String title) => Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
                 child: Text(
                   title.toUpperCase(),
                   style: TextStyle(
@@ -1677,24 +1757,22 @@ class _InboxPageState extends State<InboxPage> {
                 return Material(
                   color: selected
                       ? theme.colorScheme.primaryContainer
-                      : theme.colorScheme.surfaceContainerHighest.withValues(
-                          alpha: 0.5,
-                        ),
+                      : theme.colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(999),
                   child: InkWell(
                     onTap: onTap,
                     borderRadius: BorderRadius.circular(999),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 9,
+                        horizontal: 11,
+                        vertical: 7,
                       ),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
                           color: selected
                               ? theme.colorScheme.primary.withValues(alpha: 0.5)
-                              : Colors.transparent,
+                              : theme.colorScheme.outlineVariant,
                         ),
                       ),
                       child: Row(
@@ -1707,7 +1785,7 @@ class _InboxPageState extends State<InboxPage> {
                           Text(
                             label,
                             style: TextStyle(
-                              fontSize: 13.5,
+                              fontSize: 13,
                               fontWeight: selected
                                   ? FontWeight.w700
                                   : FontWeight.w500,
@@ -2371,7 +2449,7 @@ class _InboxPageState extends State<InboxPage> {
         rightAction: _SwipeAction(
           icon: Icons.check_circle_outline,
           label: strings.inboxResolve,
-          color: Colors.green.shade700,
+          color: const Color(0xFF15803D),
           onTap: () => unawaited(_confirmResolve(c)),
         ),
         child: Material(
@@ -2418,7 +2496,7 @@ class _InboxPageState extends State<InboxPage> {
                                     size: 8,
                                     color: c.priority == InboxPriority.urgent
                                         ? theme.colorScheme.error
-                                        : Colors.amber.shade700,
+                                        : const Color(0xFFB45309),
                                   ),
                                 ),
                               ),
@@ -2575,7 +2653,7 @@ class _InboxPageState extends State<InboxPage> {
                                   vertical: 1,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: Colors.green.shade600.withValues(
+                                  color: const Color(0xFF16A34A).withValues(
                                     alpha: 0.14,
                                   ),
                                   borderRadius: BorderRadius.circular(999),
@@ -2585,7 +2663,7 @@ class _InboxPageState extends State<InboxPage> {
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
-                                    color: Colors.green.shade800,
+                                    color: const Color(0xFF166534),
                                   ),
                                 ),
                               ),
@@ -2629,7 +2707,13 @@ class _InboxPageState extends State<InboxPage> {
         : c.entityPhone.trim();
     final label = _channelLabel(c.channel);
     if (source.isEmpty) return label;
-    return detail.isEmpty ? '$label · $source' : '$label · $source · $detail';
+    // Dedupe: entity name and username are often identical
+    // ("panjabiclub.bd · panjabiclub.bd" in Boss screenshot).
+    if (detail.isEmpty ||
+        detail.toLowerCase() == source.toLowerCase()) {
+      return '$label · $source';
+    }
+    return '$label · $source · $detail';
   }
 
   /// Row clock from real `lastMessageAt`: today HH:mm, older dd/MM.
@@ -2863,16 +2947,17 @@ class _InboxPageState extends State<InboxPage> {
                                     vertical: 4,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: theme.colorScheme.onSurface
-                                        .withValues(alpha: 0.45),
+                                    color: theme.colorScheme.inverseSurface
+                                        .withValues(alpha: 0.55),
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Text(
                                     strings.inboxToday,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.white,
+                                      color:
+                                          theme.colorScheme.onInverseSurface,
                                     ),
                                   ),
                                 ),
@@ -2959,8 +3044,9 @@ class _InboxPageState extends State<InboxPage> {
           onTap: m.status == InboxMessageStatus.failed && _real
               ? () => _retrySend(m)
               : null,
-          onLongPress: _real && !m.deleted
-              ? () => unawaited(_reactTo(m))
+          onLongPressStart: _real && !m.deleted
+              ? (details) =>
+                    unawaited(_reactTo(m, anchor: details.globalPosition))
               : null,
           child: Align(
             alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -3269,22 +3355,148 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  Future<void> _reactTo(InboxMessage m) async {
+  /// Long-press: Telegram/Messenger-style reaction pill anchored
+  /// at the message (spring scale+fade, haptic), with Reply/Copy
+  /// actions under it. Tap outside dismisses (Boss 2026-12-28:
+  /// bottom-sheet reactions were neither smooth nor beautiful).
+  Future<void> _reactTo(InboxMessage m, {Offset? anchor}) async {
     const emojis = <String>['❤️', '👍', '😂', '😮', '😢', '🙏'];
-    final picked = await showModalBottomSheet<String>(
+    HapticFeedback.mediumImpact();
+    final strings = context.strings;
+    final size = MediaQuery.sizeOf(context);
+    final picked = await showGeneralDialog<String>(
       context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      barrierDismissible: true,
+      barrierLabel: strings.cancel,
+      barrierColor: Colors.black.withValues(alpha: 0.25),
+      transitionDuration: const Duration(milliseconds: 220),
+      transitionBuilder: (context, animation, secondary, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutBack,
+          reverseCurve: Curves.easeIn,
+        );
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: curved, child: child),
+        );
+      },
+      pageBuilder: (dialogContext, animation, secondary) {
+        final theme = Theme.of(dialogContext);
+        const pillWidth = 288.0;
+        final left = ((anchor?.dx ?? size.width / 2) - pillWidth / 2)
+            .clamp(12.0, size.width - pillWidth - 12);
+        final top = ((anchor?.dy ?? size.height / 2) - 128).clamp(
+          48.0,
+          size.height - 190,
+        );
+        return Stack(
           children: <Widget>[
-            for (final emoji in emojis)
-              IconButton(
-                icon: Text(emoji, style: const TextStyle(fontSize: 24)),
-                onPressed: () => Navigator.of(sheetContext).pop(emoji),
+            Positioned(
+              left: left,
+              top: top,
+              width: pillWidth,
+              child: Material(
+                color: Colors.transparent,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        borderRadius: BorderRadius.circular(999),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: theme.colorScheme.shadow.withValues(
+                              alpha: 0.22,
+                            ),
+                            blurRadius: 18,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: <Widget>[
+                          for (final emoji in emojis)
+                            InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: () =>
+                                  Navigator.of(dialogContext).pop(emoji),
+                              child: Container(
+                                width: 42,
+                                height: 42,
+                                alignment: Alignment.center,
+                                decoration: m.reactions.contains(emoji)
+                                    ? BoxDecoration(
+                                        color:
+                                            theme.colorScheme.primaryContainer,
+                                        shape: BoxShape.circle,
+                                      )
+                                    : null,
+                                child: Text(
+                                  emoji,
+                                  style: const TextStyle(fontSize: 24),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        borderRadius: BorderRadius.circular(18),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: theme.colorScheme.shadow.withValues(
+                              alpha: 0.18,
+                            ),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.reply_outlined),
+                            title: Text(strings.inboxReply),
+                            onTap: () {
+                              Navigator.of(dialogContext).pop();
+                              setState(() => _replyTo = m);
+                            },
+                          ),
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.copy_outlined),
+                            title: Text(strings.inboxCopy),
+                            onTap: () {
+                              Navigator.of(dialogContext).pop();
+                              unawaited(
+                                Clipboard.setData(
+                                  ClipboardData(text: m.body),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            ),
           ],
-        ),
-      ),
+        );
+      },
     );
     if (picked == null || !mounted) return;
     final open = _open;
@@ -3394,29 +3606,56 @@ class _InboxPageState extends State<InboxPage> {
               ),
             ),
           if (_replyTo != null)
-            Container(
-              margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                children: <Widget>[
-                  const Icon(Icons.reply_outlined, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _replyTo!.body,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            // Quote bar: X cancels the quote only (draft kept),
+            // swipe-down also cancels — accidental swipe-to-reply
+            // must be undoable (Boss 2026-12-28).
+            GestureDetector(
+              onVerticalDragEnd: (details) {
+                if ((details.primaryVelocity ?? 0) > 120) {
+                  setState(() => _replyTo = null);
+                }
+              },
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 3,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primary,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => setState(() => _replyTo = null),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    const Icon(Icons.reply_outlined, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _replyTo!.body,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: strings.inboxCancelReply,
+                      style: IconButton.styleFrom(
+                        backgroundColor:
+                            theme.colorScheme.surfaceContainerHighest,
+                        fixedSize: const Size(32, 32),
+                        minimumSize: const Size(32, 32),
+                        padding: EdgeInsets.zero,
+                      ),
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _replyTo = null),
+                    ),
+                  ],
+                ),
               ),
             ),
           if (_recording || _voicePreviewPath != null) _voiceBar(c, strings),
@@ -3491,8 +3730,18 @@ class _InboxPageState extends State<InboxPage> {
                         : () => _attachSheet(c, strings),
                   ),
                   Expanded(
-                    child: TextField(
-                      controller: _composer,
+                    child: Focus(
+                      onKeyEvent: (node, event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.escape &&
+                            _replyTo != null) {
+                          setState(() => _replyTo = null);
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TextField(
+                        controller: _composer,
                       minLines: 1,
                       maxLines: 5,
                       onChanged: _onComposerChanged,
@@ -3509,9 +3758,10 @@ class _InboxPageState extends State<InboxPage> {
                           horizontal: 6,
                           vertical: 10,
                         ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                        ),
                       ),
                     ),
                   ),
@@ -4074,6 +4324,100 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
+  /// Mic permission flow, never a dead-end toast: granted ->
+  /// record; not yet asked/denied -> rationale sheet with Allow
+  /// (in-app request); permanently denied -> one-tap Open
+  /// settings + retry. Returns true when recording may start.
+  Future<bool> _ensureMicPermission(AppStrings strings) async {
+    var status = await Permission.microphone.status;
+    if (status.isGranted || status.isLimited) return true;
+    if (!mounted) return false;
+    if (status.isPermanentlyDenied || status.isRestricted) {
+      final open = await showModalBottomSheet<bool>(
+        context: context,
+        showDragHandle: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Icon(Icons.mic_off_outlined, size: 36),
+                const SizedBox(height: 12),
+                Text(
+                  strings.inboxMicRationale,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 15),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(true),
+                  child: Text(strings.inboxMicOpenSettings),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(false),
+                  child: Text(strings.cancel),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (open == true) await openAppSettings();
+      status = await Permission.microphone.status;
+      return status.isGranted || status.isLimited;
+    }
+    // First ask / soft-denied: rationale first, then the system
+    // prompt from inside the app.
+    final allow = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Icon(Icons.mic_none_outlined, size: 36),
+              const SizedBox(height: 12),
+              Text(
+                strings.inboxMicRationale,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 15),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => Navigator.of(sheetContext).pop(true),
+                child: Text(strings.inboxMicAllow),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(sheetContext).pop(false),
+                child: Text(strings.cancel),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (allow != true) return false;
+    status = await Permission.microphone.request();
+    if (status.isGranted || status.isLimited) return true;
+    // Just became permanently denied: offer settings immediately.
+    if (mounted &&
+        (status.isPermanentlyDenied || status.isRestricted)) {
+      return _ensureMicPermission(strings);
+    }
+    return false;
+  }
+
   Future<void> _startRecording(
     InboxConversation c, {
     bool locked = false,
@@ -4102,10 +4446,7 @@ class _InboxPageState extends State<InboxPage> {
       return;
     }
     try {
-      if (!await _recorder.hasPermission()) {
-        if (mounted) _snack(strings.inboxMicDenied);
-        return;
-      }
+      if (!await _ensureMicPermission(strings)) return;
       final dir = await getTemporaryDirectory();
       final path =
           '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';

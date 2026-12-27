@@ -9,6 +9,7 @@ import '../core/auth/auth_repository.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/l10n/locale_controller.dart';
 import '../core/theme/app_theme.dart';
+import '../core/theme/theme_controller.dart';
 import '../core/utils/logger.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'app_flavor.dart';
@@ -67,12 +68,15 @@ class _AppState extends State<App> {
     // Instant language switching: rebuild the whole app (one
     // MaterialApp, new locale + strings) on controller change.
     LocaleController.instance.addListener(_onLanguageChanged);
+    ThemeController.instance.addListener(_onLanguageChanged);
+    unawaited(ThemeController.instance.loadPersisted());
     _restore();
   }
 
   @override
   void dispose() {
     LocaleController.instance.removeListener(_onLanguageChanged);
+    ThemeController.instance.removeListener(_onLanguageChanged);
     super.dispose();
   }
 
@@ -117,7 +121,7 @@ class _AppState extends State<App> {
       title: widget.flavor.displayName,
       theme: AppTheme.lightFor(bangla: language == AppLanguage.bn),
       darkTheme: AppTheme.darkFor(bangla: language == AppLanguage.bn),
-      themeMode: ThemeMode.system,
+      themeMode: ThemeController.instance.mode,
       scrollBehavior: const _AppScrollBehavior(),
       navigatorKey: rootNavigatorKey,
       locale: language.locale,
