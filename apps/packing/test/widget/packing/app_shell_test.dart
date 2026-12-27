@@ -150,17 +150,13 @@ void main() {
       await pumpShell(tester);
     }
 
-    testWidgets('wide window shows the rail and no bottom nav', (
-      tester,
-    ) async {
+    testWidgets('wide window shows the rail and no bottom nav', (tester) async {
       await pumpWideShell(tester);
 
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(BottomNavigationBar), findsNothing);
       // Same registry sections drive the rail.
-      final rail = tester.widget<NavigationRail>(
-        find.byType(NavigationRail),
-      );
+      final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
       expect(rail.destinations.length, packingSections.length);
       // 'Queue' also appears in the Home page summary — scope to the rail.
       expect(
@@ -176,9 +172,7 @@ void main() {
         'fills the detail pane without a route push', (tester) async {
       await pumpWideShell(tester);
 
-      final rail = tester.widget<NavigationRail>(
-        find.byType(NavigationRail),
-      );
+      final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
       rail.onDestinationSelected!(1); // Queue
       await tester.pumpAndSettle();
 
@@ -230,5 +224,25 @@ void main() {
       expect(find.byType(NavigationRail), findsNothing);
       expect(find.byType(BottomNavigationBar), findsOneWidget);
     });
+  });
+
+  testWidgets('standalone inbox module has no bottom nav', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final inbox = allModules.firstWhere((m) => m.id == 'inbox');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppShell(
+          modules: [inbox],
+          repository: repository,
+          printer: FakeStickerPrinter(),
+          enableCamera: false,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(BottomNavigationBar), findsNothing);
+    await tester.pump(const Duration(milliseconds: 700));
   });
 }

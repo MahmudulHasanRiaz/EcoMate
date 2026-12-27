@@ -51,6 +51,10 @@ class InboxConversation {
     this.status = 'OPEN',
     this.accountName = '',
     this.customerReadThroughAt,
+    this.lastMessageAt,
+    this.entityName = '',
+    this.entityUsername = '',
+    this.entityPhone = '',
   });
 
   final String id;
@@ -92,6 +96,16 @@ class InboxConversation {
   /// Customer read watermark ISO time, when reported.
   final String? customerReadThroughAt;
 
+  /// Last message time (server `lastMessageAt`), for the row clock.
+  final DateTime? lastMessageAt;
+
+  /// Source identity (web ChannelIdentityBadge parity):
+  /// sales-channel entity name/username/phone — for Website Live
+  /// Chat this is WHICH website; for Messenger/IG the Page/account.
+  final String entityName;
+  final String entityUsername;
+  final String entityPhone;
+
   bool get isMine => assigneeName == InboxMe.name;
 
   bool isMineId(String? userId) =>
@@ -130,6 +144,10 @@ class InboxConversation {
       accountName: accountName,
       customerReadThroughAt:
           customerReadThroughAt ?? this.customerReadThroughAt,
+      lastMessageAt: lastMessageAt,
+      entityName: entityName,
+      entityUsername: entityUsername,
+      entityPhone: entityPhone,
       phone: phone,
       orderCount: orderCount,
       totalSpent: totalSpent,

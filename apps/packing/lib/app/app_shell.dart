@@ -463,7 +463,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               body: wide
                   ? _wideBody(module, sections, currentNavIndex)
                   : _narrowBody(module, sections, currentNavIndex),
-              bottomNavigationBar: wide
+              // Single-module app with no sections (EcoMate Inbox)
+              // gets NO bottom nav — a one-item bar is dead space.
+              // All-in-one switches modules via the chips row.
+              bottomNavigationBar: wide || sections.length <= 1
                   ? null
                   : SafeArea(
                       top: false,

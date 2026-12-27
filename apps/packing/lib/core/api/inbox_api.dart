@@ -110,6 +110,17 @@ abstract class InboxApi {
 
   /// Tenant origin for the Socket.IO gateway (same host as REST).
   Future<String> tenantOrigin();
+
+  /// `GET /inbox/channels` — connection rows (account filter).
+  Future<List<dynamic>> channels();
+
+  /// `GET /inbox/channels/entities` — sales-channel entities
+  /// (Page/account/website filter options).
+  Future<List<dynamic>> channelEntities();
+
+  /// `GET /inbox/staff-candidates` — assignee filter options
+  /// (currently a Rust stub returning [], kept honest).
+  Future<List<dynamic>> staffCandidates();
 }
 
 class HttpInboxApi implements InboxApi {
@@ -174,6 +185,11 @@ class HttpInboxApi implements InboxApi {
         'results',
         'tags',
         'savedReplies',
+        'channels',
+        'entities',
+        'staff',
+        'candidates',
+        'users',
       ]) {
         final value = body[key];
         if (value is List) return value;
@@ -354,4 +370,15 @@ class HttpInboxApi implements InboxApi {
     final (_, origin) = await _endpoint('/inbox/overview');
     return origin;
   }
+
+  @override
+  Future<List<dynamic>> channels() => _callList('/inbox/channels');
+
+  @override
+  Future<List<dynamic>> channelEntities() =>
+      _callList('/inbox/channels/entities');
+
+  @override
+  Future<List<dynamic>> staffCandidates() =>
+      _callList('/inbox/staff-candidates');
 }

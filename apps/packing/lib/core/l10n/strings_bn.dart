@@ -672,7 +672,7 @@ class BnStrings extends AppStrings {
   @override
   String get inboxTyping => 'লিখছেন…';
   @override
-  String get inboxComposerHint => 'মেসেজ লিখুন…  ( / সেভড রিপ্লাই )';
+  String get inboxComposerHint => 'মেসেজ';
   @override
   String get inboxSavedReplies => 'সেভড রিপ্লাই';
   @override
@@ -709,6 +709,81 @@ class BnStrings extends AppStrings {
   String get inboxJumpToLatest => 'সর্বশেষ';
   @override
   String get inboxToday => 'আজ';
+
+  @override
+  String get inboxUnknownCustomer => 'অজানা কাস্টমার';
+
+  @override
+  String get inboxNoMessages => 'এখনো কোনো মেসেজ নেই';
+
+  @override
+  String get inboxUndo => 'ফিরিয়ে নিন';
+
+  @override
+  String get inboxFilters => 'ফিল্টার';
+
+  @override
+  String get inboxClearAll => 'সব মুছুন';
+
+  @override
+  String get inboxAllChannels => 'সব চ্যানেল';
+
+  @override
+  String get inboxAccount => 'অ্যাকাউন্ট / পেজ';
+
+  @override
+  String get inboxStatusLabel => 'অবস্থা';
+
+  @override
+  String get inboxSortLabel => 'সাজানো';
+
+  @override
+  String get inboxNewest => 'নতুন আগে';
+
+  @override
+  String get inboxOldest => 'পুরনো আগে';
+
+  @override
+  String get inboxWaitingLongest => 'বেশি অপেক্ষা আগে';
+
+  @override
+  String get inboxMostUnread => 'বেশি আনরিড আগে';
+
+  @override
+  String get inboxAnyone => 'যে কেউ';
+
+  @override
+  String get inboxAnyTag => 'যেকোনো ট্যাগ';
+
+  @override
+  String get inboxActivityFrom => 'কার্যকলাপ শুরু';
+
+  @override
+  String get inboxActivityTo => 'কার্যকলাপ শেষ';
+
+  @override
+  String get inboxKnownCustomer => 'পরিচিত কাস্টমার';
+
+  @override
+  String get inboxHasOrders => 'অর্ডার আছে';
+
+  @override
+  String get inboxNoOrders => 'অর্ডার নেই';
+
+  @override
+  String get inboxUnreadOnly => 'শুধু আনরিড';
+
+  @override
+  String get inboxOpen => 'খোলা';
+
+  @override
+  String get inboxPending => 'অপেক্ষমাণ';
+
+  @override
+  String get inboxAnyCustomer => 'যেকোনো কাস্টমার';
+
+  @override
+  String get inboxAnyOrders => 'যেকোনো অর্ডার ইতিহাস';
   @override
   String get inboxVoiceMessage => 'ভয়েস মেসেজ';
   @override

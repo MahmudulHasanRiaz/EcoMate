@@ -10,6 +10,15 @@ class _FakeInboxApi implements InboxApi {
   bool failSend = false;
 
   @override
+  Future<List<dynamic>> channels() async => const <dynamic>[];
+
+  @override
+  Future<List<dynamic>> channelEntities() async => const <dynamic>[];
+
+  @override
+  Future<List<dynamic>> staffCandidates() async => const <dynamic>[];
+
+  @override
   Future<Map<String, dynamic>> conversationsPage(
     Map<String, String> query,
   ) async {

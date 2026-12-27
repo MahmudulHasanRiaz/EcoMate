@@ -653,7 +653,7 @@ class EnStrings extends AppStrings {
   @override
   String get inboxTyping => 'typing…';
   @override
-  String get inboxComposerHint => 'Message…  ( / saved reply )';
+  String get inboxComposerHint => 'Message';
   @override
   String get inboxSavedReplies => 'Saved replies';
   @override
@@ -690,6 +690,81 @@ class EnStrings extends AppStrings {
   String get inboxJumpToLatest => 'Latest';
   @override
   String get inboxToday => 'Today';
+
+  @override
+  String get inboxUnknownCustomer => 'Unknown customer';
+
+  @override
+  String get inboxNoMessages => 'No messages yet';
+
+  @override
+  String get inboxUndo => 'Undo';
+
+  @override
+  String get inboxFilters => 'Filters';
+
+  @override
+  String get inboxClearAll => 'Clear all';
+
+  @override
+  String get inboxAllChannels => 'All channels';
+
+  @override
+  String get inboxAccount => 'Account / Page';
+
+  @override
+  String get inboxStatusLabel => 'Status';
+
+  @override
+  String get inboxSortLabel => 'Sort';
+
+  @override
+  String get inboxNewest => 'Newest';
+
+  @override
+  String get inboxOldest => 'Oldest';
+
+  @override
+  String get inboxWaitingLongest => 'Waiting longest';
+
+  @override
+  String get inboxMostUnread => 'Most unread';
+
+  @override
+  String get inboxAnyone => 'Anyone';
+
+  @override
+  String get inboxAnyTag => 'Any tag';
+
+  @override
+  String get inboxActivityFrom => 'Activity from';
+
+  @override
+  String get inboxActivityTo => 'Activity to';
+
+  @override
+  String get inboxKnownCustomer => 'Known customer';
+
+  @override
+  String get inboxHasOrders => 'Has orders';
+
+  @override
+  String get inboxNoOrders => 'No orders';
+
+  @override
+  String get inboxUnreadOnly => 'Unread only';
+
+  @override
+  String get inboxOpen => 'Open';
+
+  @override
+  String get inboxPending => 'Pending';
+
+  @override
+  String get inboxAnyCustomer => 'Any customer';
+
+  @override
+  String get inboxAnyOrders => 'Any order history';
   @override
   String get inboxVoiceMessage => 'Voice message';
   @override

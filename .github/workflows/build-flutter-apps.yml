@@ -324,9 +324,10 @@ jobs:
             # APK; keep build/debug-info from the run if a crash ever
             # needs symbolication), explicit icon tree-shaking.
             flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --split-per-abi --obfuscate --split-debug-info=build/debug-info/android --tree-shake-icons
-            # arm64 is the primary download name; other ABIs ship
-            # beside it with explicit suffixes.
-            cp "build/app/outputs/flutter-apk/app-arm64-v8a-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
+            # Split APK names self-explain (Boss): -arm64 = most
+            # phones (main), -armeabi-v7a = old 32-bit, -x86_64 =
+            # emulator. Artifact contains all three.
+            cp "build/app/outputs/flutter-apk/app-arm64-v8a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-arm64.apk"
             cp "build/app/outputs/flutter-apk/app-armeabi-v7a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-armeabi-v7a.apk"
             cp "build/app/outputs/flutter-apk/app-x86_64-$APP-release.apk" "../../mobile-builds/$ARTIFACT-x86_64.apk"
           else

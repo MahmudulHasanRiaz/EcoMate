@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:get_it/get_it.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -114,6 +115,39 @@ class _InboxPageState extends State<InboxPage> {
   InboxFolder _folder = InboxFolder.all;
   InboxChannel? _channel;
   String _query = '';
+  bool _searchOpen = false;
+
+  // Web-admin filter parity (server params only).
+  String _fStatus = '';
+  String _fSort = 'newest';
+  String _fAssigned = '';
+  String _fTag = '';
+  String _fActivityFrom = '';
+  String _fActivityTo = '';
+  String _fCustomerState = '';
+  String _fOrderState = '';
+  bool _fUnreadOnly = false;
+  String _fAccountId = '';
+  bool _fAccountIsEntity = true;
+  String _fAccountLabel = '';
+
+  Map<String, String> get _extraFilters => <String, String>{
+    if (_fStatus.isNotEmpty) 'status': _fStatus,
+    if (_fSort != 'newest') 'sort': _fSort,
+    if (_fAssigned.isNotEmpty) 'assigned': _fAssigned,
+    if (_fTag.isNotEmpty) 'tag': _fTag,
+    if (_fActivityFrom.isNotEmpty) 'activityFrom': _fActivityFrom,
+    if (_fActivityTo.isNotEmpty) 'activityTo': _fActivityTo,
+    if (_fCustomerState.isNotEmpty) 'customerState': _fCustomerState,
+    if (_fOrderState.isNotEmpty) 'orderState': _fOrderState,
+    if (_fUnreadOnly) 'unread': 'true',
+    if (_fAccountId.isNotEmpty && _fAccountIsEntity)
+      'salesChannelEntityId': _fAccountId,
+    if (_fAccountId.isNotEmpty && !_fAccountIsEntity)
+      'connectionId': _fAccountId,
+  };
+
+  int get _activeFilterCount => _extraFilters.length;
   String? _openId;
   bool _mobileThread = false;
   bool _customerOpen = false;
@@ -133,6 +167,21 @@ class _InboxPageState extends State<InboxPage> {
   Timer? _recordTicker;
   int _recordSeconds = 0;
   String? _playingMessageId;
+
+  // Telegram-grade voice state machine: hold -> (slide left cancel /
+  // slide up lock) -> locked pause/resume -> preview -> send.
+  bool _voiceLocked = false;
+  bool _voicePaused = false;
+  bool _voiceCancelArmed = false;
+  String? _voicePreviewPath;
+  int _voicePreviewSeconds = 0;
+  bool _voicePreviewPlaying = false;
+  final List<double> _amplitudes = <double>[];
+  StreamSubscription<Amplitude>? _amplitudeSub;
+  double _playProgress = 0;
+  double _playRate = 1;
+  final Set<String> _listened = <String>{};
+  final List<String> _recentSaved = <String>[];
 
   @override
   void initState() {
@@ -220,6 +269,7 @@ class _InboxPageState extends State<InboxPage> {
     }
     _recordTicker?.cancel();
     unawaited(_recorder.dispose());
+    unawaited(_amplitudeSub?.cancel());
     unawaited(_player.dispose());
     _composer.dispose();
     _composerRevision.dispose();
@@ -258,6 +308,7 @@ class _InboxPageState extends State<InboxPage> {
         channel: _channel,
         search: _query,
         cursor: more ? _nextCursor : null,
+        extra: _extraFilters,
       );
       if (!mounted || seq != _loadSeq) return;
       setState(() {
@@ -539,14 +590,15 @@ class _InboxPageState extends State<InboxPage> {
   bool _isMine(InboxConversation c) => _real ? c.isMineId(_myUserId) : c.isMine;
 
   void _assignToMe(InboxConversation c) {
+    final strings = context.strings;
     if (!_real) {
       _update(c.copyWith(assigneeName: InboxMe.name));
-      _snack(context.strings.inboxAssigned);
+      _undoSnack(strings.inboxAssigned, () => _update(c));
       return;
     }
     final myId = _myUserId;
     if (myId == null || myId.isEmpty) {
-      _snack(context.strings.inboxLoadFailed);
+      _snack(strings.inboxLoadFailed);
       return;
     }
     final previous = c;
@@ -554,13 +606,40 @@ class _InboxPageState extends State<InboxPage> {
     unawaited(() async {
       try {
         await _api.updateConversation(c.id, {'assignedToUserId': myId});
-        if (mounted) _snack(context.strings.inboxAssigned);
+        if (!mounted) return;
+        // Undo restores the previous assignee through the same real
+        // PATCH route (null unassigns) — Boss swipe-guard rule.
+        _undoSnack(strings.inboxAssigned, () {
+          _update(previous);
+          unawaited(
+            _api
+                .updateConversation(c.id, {
+                  'assignedToUserId': previous.assigneeId,
+                })
+                .catchError((Object _) => <String, dynamic>{}),
+          );
+        });
       } catch (_) {
         if (!mounted) return;
         _update(previous);
-        _snack(context.strings.inboxLoadFailed);
+        _snack(strings.inboxLoadFailed);
       }
     }());
+  }
+
+  void _undoSnack(String message, VoidCallback onUndo) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(
+            label: context.strings.inboxUndo,
+            onPressed: onUndo,
+          ),
+        ),
+      );
   }
 
   Future<bool> _confirmResolve(InboxConversation c) async {
@@ -602,7 +681,21 @@ class _InboxPageState extends State<InboxPage> {
           return false;
         }
       }
-      if (mounted) _snack(strings.inboxResolved);
+      if (mounted) {
+        // Undo reopens (status OPEN) — clear way back besides the
+        // Resolved status filter. Inbound messages also auto-reopen
+        // server-side (intake upsert sets status='OPEN').
+        _undoSnack(strings.inboxResolved, () {
+          _update(c);
+          if (_real) {
+            unawaited(
+              _api
+                  .updateConversation(c.id, const {'status': 'OPEN'})
+                  .catchError((Object _) => <String, dynamic>{}),
+            );
+          }
+        });
+      }
     }
     return false; // Row removal is state-driven, never dismiss-driven.
   }
@@ -814,27 +907,65 @@ class _InboxPageState extends State<InboxPage> {
           );
     return Scaffold(
       appBar: AppBar(
-        title: Text(strings.inboxTitle),
+        toolbarHeight: 52,
+        centerTitle: false,
+        titleSpacing: 16,
+        title: const Text(
+          'EcoMate Inbox',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        ),
         actions: <Widget>[
+          IconButton(
+            tooltip: strings.inboxFilters,
+            icon: Badge(
+              isLabelVisible: _activeFilterCount > 0,
+              label: Text(strings.numText(_activeFilterCount)),
+              child: const Icon(Icons.tune),
+            ),
+            onPressed: () => unawaited(_filterSheet(strings)),
+          ),
+          IconButton(
+            tooltip: strings.inboxSearchHint,
+            icon: Icon(_searchOpen ? Icons.close : Icons.search),
+            onPressed: () => setState(() {
+              _searchOpen = !_searchOpen;
+              if (!_searchOpen && _query.isNotEmpty) {
+                _query = '';
+                _reloadForFilter();
+              }
+            }),
+          ),
           if (_real)
             Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.circle,
-                    size: 9,
-                    color: _live
-                        ? Colors.green.shade600
-                        : theme.colorScheme.error,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    _live ? strings.inboxLive : strings.inboxOffline,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
+              padding: const EdgeInsets.only(right: 16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color:
+                      (_live ? Colors.green.shade600 : theme.colorScheme.error)
+                          .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.circle,
+                      size: 8,
+                      color: _live
+                          ? Colors.green.shade600
+                          : theme.colorScheme.error,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      _live ? strings.inboxLive : strings.inboxOffline,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             )
           else
@@ -847,37 +978,67 @@ class _InboxPageState extends State<InboxPage> {
       ),
       body: Column(
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: TextField(
-              onChanged: (value) {
-                // Real mode: server filters; a page setState per
-                // keystroke only rebuilds the list for nothing.
-                if (_real) {
-                  _query = value;
-                } else {
-                  setState(() => _query = value);
-                }
-                if (_real) {
-                  _searchDebounce?.cancel();
-                  _searchDebounce = Timer(
-                    const Duration(milliseconds: 350),
-                    _reloadForFilter,
-                  );
-                }
-              },
-              decoration: InputDecoration(
-                hintText: strings.inboxSearchHint,
-                prefixIcon: const Icon(Icons.search),
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+          if (_searchOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: SizedBox(
+                height: 44,
+                child: TextField(
+                  autofocus: true,
+                  onChanged: (value) {
+                    // Real mode: server filters; a page setState per
+                    // keystroke only rebuilds the list for nothing.
+                    if (_real) {
+                      _query = value;
+                    } else {
+                      setState(() => _query = value);
+                    }
+                    if (_real) {
+                      _searchDebounce?.cancel();
+                      _searchDebounce = Timer(
+                        const Duration(milliseconds: 350),
+                        _reloadForFilter,
+                      );
+                    }
+                  },
+                  style: const TextStyle(fontSize: 15),
+                  decoration: InputDecoration(
+                    hintText: strings.inboxSearchHint,
+                    hintStyle: TextStyle(
+                      fontSize: 14.5,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    prefixIcon: Icon(
+                      Icons.search,
+                      size: 20,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    isDense: true,
+                    filled: true,
+                    fillColor: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.55),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(
+                        color: theme.colorScheme.primary,
+                        width: 1.4,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-          _folderChips(strings),
-          _channelChips(strings),
+          _filterChips(strings),
+          if (_activeFilterCount > 0) _activeFilterChips(strings),
           if (_stale)
             Material(
               color: theme.colorScheme.errorContainer,
@@ -941,7 +1102,7 @@ class _InboxPageState extends State<InboxPage> {
                       scrollCacheExtent: const ScrollCacheExtent.pixels(720),
                       // Fixed row height = virtualisation without
                       // measuring; the Telegram-smooth shape.
-                      itemExtent: 72,
+                      itemExtent: 84,
                       itemCount: rows.length + (_loadingMore ? 1 : 0),
                       itemBuilder: (context, index) {
                         if (index >= rows.length) {
@@ -963,7 +1124,10 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  Widget _folderChips(AppStrings strings) {
+  /// One slim pill row: work folders, divider, channels. Two bulky
+  /// ChoiceChip rows ate a quarter of the screen (Boss device
+  /// screenshot 2026-12-27) — Telegram folders are one line.
+  Widget _filterChips(AppStrings strings) {
     final labels = <InboxFolder, String>{
       InboxFolder.all: strings.inboxFolderAll,
       InboxFolder.unread: strings.inboxFolderUnread,
@@ -971,65 +1135,511 @@ class _InboxPageState extends State<InboxPage> {
       InboxFolder.unassigned: strings.inboxFolderUnassigned,
       InboxFolder.waiting: strings.inboxFolderWaiting,
     };
-    return SizedBox(
-      height: 44,
+    return Container(
+      height: 46,
+      margin: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest
+            .withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(999),
+      ),
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
         children: <Widget>[
           for (final folder in InboxFolder.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                label: Text(
-                  '${labels[folder]} '
-                  '${strings.numText(_real ? (_overview?.countFor(folder) ?? (_folder == folder ? _conversations.length : 0)) : InboxFilter.count(_conversations, folder: folder, channel: _channel))}',
-                ),
-                selected: _folder == folder,
-                onSelected: (_) {
-                  setState(() => _folder = folder);
-                  _reloadForFilter();
-                },
-              ),
+            _pill(
+              label: labels[folder]!,
+              count: _real
+                  ? (_overview?.countFor(folder) ??
+                        (_folder == folder ? _conversations.length : 0))
+                  : InboxFilter.count(
+                      _conversations,
+                      folder: folder,
+                      channel: _channel,
+                    ),
+              selected: _folder == folder,
+              onTap: () {
+                setState(() => _folder = folder);
+                _reloadForFilter();
+              },
+            ),
+          Container(
+            width: 1,
+            height: 20,
+            margin: const EdgeInsets.fromLTRB(2, 7, 10, 7),
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+          _pill(
+            label: strings.inboxFolderAll,
+            selected: _channel == null,
+            onTap: () {
+              setState(() => _channel = null);
+              _reloadForFilter();
+            },
+          ),
+          for (final channel in InboxChannel.values)
+            _pill(
+              label: _channelLabel(channel),
+              icon: _channelIcon(channel),
+              iconColor: _channelColor(channel),
+              selected: _channel == channel,
+              onTap: () {
+                setState(() => _channel = _channel == channel ? null : channel);
+                _reloadForFilter();
+              },
             ),
         ],
       ),
     );
   }
 
-  Widget _channelChips(AppStrings strings) {
-    return SizedBox(
-      height: 40,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(strings.inboxFolderAll),
-              selected: _channel == null,
-              onSelected: (_) {
-                setState(() => _channel = null);
-                _reloadForFilter();
-              },
+  Widget _pill({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    int? count,
+    IconData? icon,
+    Color? iconColor,
+  }) {
+    final theme = Theme.of(context);
+    final fg = selected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          child: Container(
+            height: 32,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: selected ? theme.colorScheme.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: selected
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: theme.colorScheme.shadow.withValues(alpha: 0.12),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (icon != null) ...<Widget>[
+                  Icon(icon, size: 14, color: selected ? fg : iconColor),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: fg,
+                  ),
+                ),
+                if (count != null) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      context.strings.numText(count),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: selected ? theme.colorScheme.onPrimary : fg,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-          for (final channel in InboxChannel.values)
+        ),
+      ),
+    );
+  }
+
+  /// Removable active-filter chips (web parity).
+  Widget _activeFilterChips(AppStrings strings) {
+    final chips = <({String label, VoidCallback clear})>[
+      if (_fAccountId.isNotEmpty)
+        (
+          label: _fAccountLabel.isEmpty ? strings.inboxAccount : _fAccountLabel,
+          clear: () => setState(() {
+            _fAccountId = '';
+            _fAccountLabel = '';
+          }),
+        ),
+      if (_fStatus.isNotEmpty)
+        (label: _fStatus, clear: () => setState(() => _fStatus = '')),
+      if (_fSort != 'newest')
+        (label: _fSort, clear: () => setState(() => _fSort = 'newest')),
+      if (_fAssigned.isNotEmpty)
+        (
+          label: _fAssigned == 'me'
+              ? strings.inboxFolderMine
+              : _fAssigned == 'unassigned'
+              ? strings.inboxUnassignedLabel
+              : strings.inboxAssignee,
+          clear: () => setState(() => _fAssigned = ''),
+        ),
+      if (_fTag.isNotEmpty)
+        (label: _fTag, clear: () => setState(() => _fTag = '')),
+      if (_fActivityFrom.isNotEmpty || _fActivityTo.isNotEmpty)
+        (
+          label: '$_fActivityFrom → $_fActivityTo',
+          clear: () => setState(() {
+            _fActivityFrom = '';
+            _fActivityTo = '';
+          }),
+        ),
+      if (_fCustomerState.isNotEmpty)
+        (
+          label: _fCustomerState == 'matched'
+              ? strings.inboxKnownCustomer
+              : strings.inboxUnknownCustomer,
+          clear: () => setState(() => _fCustomerState = ''),
+        ),
+      if (_fOrderState.isNotEmpty)
+        (
+          label: _fOrderState == 'has_orders'
+              ? strings.inboxHasOrders
+              : strings.inboxNoOrders,
+          clear: () => setState(() => _fOrderState = ''),
+        ),
+      if (_fUnreadOnly)
+        (
+          label: strings.inboxUnreadOnly,
+          clear: () => setState(() => _fUnreadOnly = false),
+        ),
+    ];
+    return SizedBox(
+      height: 36,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        children: <Widget>[
+          for (final chip in chips)
             Padding(
               padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                avatar: Icon(_channelIcon(channel), size: 16),
-                label: Text(_channelLabel(channel)),
-                selected: _channel == channel,
-                onSelected: (selected) {
-                  setState(() => _channel = selected ? channel : null);
+              child: InputChip(
+                label: Text(chip.label, style: const TextStyle(fontSize: 12)),
+                visualDensity: VisualDensity.compact,
+                onDeleted: () {
+                  chip.clear();
                   _reloadForFilter();
                 },
               ),
             ),
+          TextButton(
+            onPressed: () {
+              setState(_clearFilters);
+              _reloadForFilter();
+            },
+            child: Text(strings.inboxClearAll),
+          ),
         ],
       ),
+    );
+  }
+
+  void _clearFilters() {
+    _fStatus = '';
+    _fSort = 'newest';
+    _fAssigned = '';
+    _fTag = '';
+    _fActivityFrom = '';
+    _fActivityTo = '';
+    _fCustomerState = '';
+    _fOrderState = '';
+    _fUnreadOnly = false;
+    _fAccountId = '';
+    _fAccountLabel = '';
+  }
+
+  /// Filter sheet — every web-admin filter, server-side params.
+  Future<void> _filterSheet(AppStrings strings) async {
+    final accounts = _real
+        ? await _repo!.accountOptions()
+        : const <({String id, bool isEntity, String label, String channel})>[];
+    final staff = _real
+        ? await _repo!.staffOptions()
+        : const <({String id, String name})>[];
+    final tags = _real
+        ? (await _repo!.tags()).map((t) => t.name).toList(growable: false)
+        : const <String>[];
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            void apply(VoidCallback change) {
+              setState(change);
+              setSheet(() {});
+              _reloadForFilter();
+            }
+
+            Widget section(
+              String title,
+              List<({String value, String label})> options,
+              String current,
+              ValueChanged<String> onPick,
+            ) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final option in options)
+                          ChoiceChip(
+                            label: Text(option.label),
+                            selected: current == option.value,
+                            onSelected: (_) =>
+                                apply(() => onPick(option.value)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 12, 0),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              strings.inboxFilters,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (_activeFilterCount > 0)
+                            TextButton(
+                              onPressed: () => apply(_clearFilters),
+                              child: Text(strings.inboxClearAll),
+                            ),
+                        ],
+                      ),
+                    ),
+                    section(
+                      strings.inboxAccount,
+                      <({String value, String label})>[
+                        (value: '', label: strings.inboxAllChannels),
+                        for (final account in accounts)
+                          (
+                            value:
+                                '${account.isEntity ? 'entity' : 'connection'}:${account.id}',
+                            label: account.label,
+                          ),
+                      ],
+                      _fAccountId.isEmpty
+                          ? ''
+                          : '${_fAccountIsEntity ? 'entity' : 'connection'}:$_fAccountId',
+                      (value) {
+                        if (value.isEmpty) {
+                          _fAccountId = '';
+                          _fAccountLabel = '';
+                        } else {
+                          final parts = value.split(':');
+                          _fAccountIsEntity = parts.first == 'entity';
+                          _fAccountId = parts.sublist(1).join(':');
+                          _fAccountLabel =
+                              accounts
+                                  .where((a) => a.id == _fAccountId)
+                                  .map((a) => a.label)
+                                  .firstOrNull ??
+                              '';
+                        }
+                      },
+                    ),
+                    section(
+                      strings.inboxStatusLabel,
+                      <({String value, String label})>[
+                        (value: '', label: strings.inboxFolderAll),
+                        (value: 'OPEN', label: strings.inboxOpen),
+                        (value: 'PENDING', label: strings.inboxPending),
+                        (value: 'RESOLVED', label: strings.inboxResolved),
+                      ],
+                      _fStatus,
+                      (value) => _fStatus = value,
+                    ),
+                    section(
+                      strings.inboxSortLabel,
+                      <({String value, String label})>[
+                        (value: 'newest', label: strings.inboxNewest),
+                        (value: 'waiting', label: strings.inboxWaitingLongest),
+                        (value: 'unread', label: strings.inboxMostUnread),
+                        (value: 'oldest', label: strings.inboxOldest),
+                      ],
+                      _fSort,
+                      (value) => _fSort = value,
+                    ),
+                    section(
+                      strings.inboxAssignee,
+                      <({String value, String label})>[
+                        (value: '', label: strings.inboxAnyone),
+                        (value: 'me', label: strings.inboxFolderMine),
+                        (
+                          value: 'unassigned',
+                          label: strings.inboxUnassignedLabel,
+                        ),
+                        for (final member in staff)
+                          (value: member.id, label: member.name),
+                      ],
+                      _fAssigned,
+                      (value) => _fAssigned = value,
+                    ),
+                    if (tags.isNotEmpty)
+                      section(
+                        strings.inboxTags,
+                        <({String value, String label})>[
+                          (value: '', label: strings.inboxAnyTag),
+                          for (final tag in tags) (value: tag, label: tag),
+                        ],
+                        _fTag,
+                        (value) => _fTag = value,
+                      ),
+                    section(
+                      strings.inboxCustomer,
+                      <({String value, String label})>[
+                        (value: '', label: strings.inboxAnyCustomer),
+                        (value: 'matched', label: strings.inboxKnownCustomer),
+                        (
+                          value: 'unmatched',
+                          label: strings.inboxUnknownCustomer,
+                        ),
+                      ],
+                      _fCustomerState,
+                      (value) => _fCustomerState = value,
+                    ),
+                    section(
+                      strings.inboxOrders,
+                      <({String value, String label})>[
+                        (value: '', label: strings.inboxAnyOrders),
+                        (value: 'has_orders', label: strings.inboxHasOrders),
+                        (value: 'no_orders', label: strings.inboxNoOrders),
+                      ],
+                      _fOrderState,
+                      (value) => _fOrderState = value,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              icon: const Icon(
+                                Icons.calendar_today_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _fActivityFrom.isEmpty
+                                    ? strings.inboxActivityFrom
+                                    : _fActivityFrom,
+                              ),
+                              onPressed: () async {
+                                final picked = await showDatePicker(
+                                  context: sheetContext,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime.now(),
+                                );
+                                if (picked != null) {
+                                  apply(
+                                    () => _fActivityFrom = picked
+                                        .toIso8601String()
+                                        .substring(0, 10),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              icon: const Icon(
+                                Icons.calendar_today_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _fActivityTo.isEmpty
+                                    ? strings.inboxActivityTo
+                                    : _fActivityTo,
+                              ),
+                              onPressed: () async {
+                                final picked = await showDatePicker(
+                                  context: sheetContext,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime.now(),
+                                );
+                                if (picked != null) {
+                                  apply(
+                                    () => _fActivityTo = picked
+                                        .toIso8601String()
+                                        .substring(0, 10),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SwitchListTile(
+                      title: Text(strings.inboxUnreadOnly),
+                      value: _fUnreadOnly,
+                      onChanged: (value) => apply(() => _fUnreadOnly = value),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1182,33 +1792,44 @@ class _InboxPageState extends State<InboxPage> {
     final strings = context.strings;
     final theme = Theme.of(context);
     final selected = _selected.contains(c.id);
+    // Empty server name must never let the preview pose as the name
+    // (Boss screenshot: greeting/"Price" sat on the name line with a
+    // "?" disc). Name line always carries a name; preview is line 2.
+    final name = c.customerName.trim().isEmpty
+        ? strings.inboxUnknownCustomer
+        : c.customerName.trim();
+    final preview = c.typing
+        ? strings.inboxTyping
+        : c.preview.trim().isNotEmpty
+        ? c.preview.trim()
+        : c.accountName.trim().isNotEmpty
+        ? c.accountName.trim()
+        : _channelLabel(c.channel);
+    final time = _timeLabel(strings, c.lastMessageAt);
     return RepaintBoundary(
-      child: Dismissible(
+      // Swipe GUARD (Boss): a swipe only REVEALS the action button;
+      // nothing executes on release/full-swipe. Execution needs a
+      // tap on the revealed button (resolve still confirm-gated,
+      // assign carries a 5s Undo).
+      child: _SwipeReveal(
         key: ValueKey<String>('inbox-row-${c.id}'),
-        background: _swipeBackground(
-          alignment: Alignment.centerLeft,
-          color: theme.colorScheme.primary,
+        leftAction: _SwipeAction(
           icon: Icons.person_add_alt_outlined,
           label: strings.inboxAssignToMe,
+          color: theme.colorScheme.primary,
+          onTap: () => _assignToMe(c),
         ),
-        secondaryBackground: _swipeBackground(
-          alignment: Alignment.centerRight,
-          color: Colors.green.shade700,
+        rightAction: _SwipeAction(
           icon: Icons.check_circle_outline,
           label: strings.inboxResolve,
+          color: Colors.green.shade700,
+          onTap: () => unawaited(_confirmResolve(c)),
         ),
-        confirmDismiss: (direction) async {
-          if (direction == DismissDirection.startToEnd) {
-            _assignToMe(c);
-            return false;
-          }
-          return _confirmResolve(c);
-        },
         child: Material(
           color: selected
               ? theme.colorScheme.primaryContainer.withValues(alpha: 0.5)
               : _openId == c.id
-              ? theme.colorScheme.surfaceContainerHighest
+              ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6)
               : theme.scaffoldBackgroundColor,
           child: InkWell(
             onTap: () {
@@ -1224,10 +1845,10 @@ class _InboxPageState extends State<InboxPage> {
               selected ? _selected.remove(c.id) : _selected.add(c.id);
             }),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Row(
                 children: <Widget>[
-                  _avatar(c, radius: 24),
+                  _avatar(c, radius: 28),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1245,7 +1866,7 @@ class _InboxPageState extends State<InboxPage> {
                                       : strings.inboxPriorityHigh,
                                   child: Icon(
                                     Icons.circle,
-                                    size: 9,
+                                    size: 8,
                                     color: c.priority == InboxPriority.urgent
                                         ? theme.colorScheme.error
                                         : Colors.amber.shade700,
@@ -1254,36 +1875,64 @@ class _InboxPageState extends State<InboxPage> {
                               ),
                             Expanded(
                               child: Text(
-                                c.customerName,
+                                name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleSmall?.copyWith(
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  height: 1.15,
                                   fontWeight: c.unread > 0
                                       ? FontWeight.w700
                                       : FontWeight.w600,
+                                  color: theme.colorScheme.onSurface,
                                 ),
                               ),
                             ),
-                            Text(
-                              _waitingLabel(strings, c.waitingMinutes),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: c.waitingMinutes >= 30
-                                    ? theme.colorScheme.error
-                                    : theme.colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
+                            if (time.isNotEmpty) ...<Widget>[
+                              const SizedBox(width: 8),
+                              Text(
+                                time,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: c.unread > 0
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: c.unread > 0
+                                      ? theme.colorScheme.primary
+                                      : theme.colorScheme.onSurfaceVariant,
+                                ),
                               ),
-                            ),
+                            ],
                           ],
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 3),
                         Row(
                           children: <Widget>[
                             Expanded(
-                              child: Text(
-                                c.typing ? strings.inboxTyping : c.preview,
+                              child: Text.rich(
+                                TextSpan(
+                                  children: <InlineSpan>[
+                                    TextSpan(text: preview),
+                                    if (c.waitingMinutes > 0)
+                                      TextSpan(
+                                        text:
+                                            '  ·  ${_waitingLabel(strings, c.waitingMinutes)}',
+                                        style: TextStyle(
+                                          color: c.waitingMinutes >= 30
+                                              ? theme.colorScheme.error
+                                              : theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  height: 1.15,
                                   color: c.typing
                                       ? theme.colorScheme.primary
                                       : theme.colorScheme.onSurfaceVariant,
@@ -1294,29 +1943,48 @@ class _InboxPageState extends State<InboxPage> {
                               ),
                             ),
                             if (c.assigneeName != null || c.assigneeId != null)
-                              Tooltip(
-                                message:
-                                    c.assigneeName ??
-                                    (_isMine(c)
-                                        ? (_myName ?? strings.inboxFolderMine)
-                                        : strings.inboxAssignee),
-                                child: CircleAvatar(
-                                  radius: 10,
-                                  child:
-                                      (c.assigneeName ?? _myName) != null &&
-                                          (_isMine(c) || c.assigneeName != null)
-                                      ? Text(
-                                          (c.assigneeName ?? _myName)![0],
-                                          style: const TextStyle(fontSize: 10),
-                                        )
-                                      : const Icon(Icons.person, size: 12),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: Tooltip(
+                                  message:
+                                      c.assigneeName ??
+                                      (_isMine(c)
+                                          ? (_myName ?? strings.inboxFolderMine)
+                                          : strings.inboxAssignee),
+                                  child: CircleAvatar(
+                                    radius: 9,
+                                    backgroundColor:
+                                        theme.colorScheme.primaryContainer,
+                                    child:
+                                        (c.assigneeName ?? _myName) != null &&
+                                            (_isMine(c) ||
+                                                c.assigneeName != null)
+                                        ? Text(
+                                            (c.assigneeName ?? _myName)![0],
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w700,
+                                              color: theme
+                                                  .colorScheme
+                                                  .onPrimaryContainer,
+                                            ),
+                                          )
+                                        : Icon(
+                                            Icons.person,
+                                            size: 11,
+                                            color: theme
+                                                .colorScheme
+                                                .onPrimaryContainer,
+                                          ),
+                                  ),
                                 ),
                               ),
                             if (c.unread > 0) ...<Widget>[
                               const SizedBox(width: 6),
                               Container(
+                                constraints: const BoxConstraints(minWidth: 20),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
+                                  horizontal: 6,
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
@@ -1325,6 +1993,7 @@ class _InboxPageState extends State<InboxPage> {
                                 ),
                                 child: Text(
                                   strings.numText(c.unread),
+                                  textAlign: TextAlign.center,
                                   style: TextStyle(
                                     color: theme.colorScheme.onPrimary,
                                     fontSize: 11,
@@ -1333,6 +2002,29 @@ class _InboxPageState extends State<InboxPage> {
                                 ),
                               ),
                             ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              _channelIcon(c.channel),
+                              size: 12,
+                              color: _channelColor(c.channel),
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                _sourceLabel(c),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],
@@ -1347,31 +2039,34 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  Widget _swipeBackground({
-    required Alignment alignment,
-    required Color color,
-    required IconData icon,
-    required String label,
-  }) {
-    return Container(
-      color: color,
-      alignment: alignment,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(icon, color: Colors.white),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
+  /// Where the chat came from: platform + Page/account/website
+  /// name when the backend provides it (entity first, then
+  /// account). Website = which website; never invented.
+  String _sourceLabel(InboxConversation c) {
+    final source = c.entityName.trim().isNotEmpty
+        ? c.entityName.trim()
+        : c.accountName.trim();
+    final detail = c.entityUsername.trim().isNotEmpty
+        ? c.entityUsername.trim()
+        : c.entityPhone.trim();
+    final label = _channelLabel(c.channel);
+    if (source.isEmpty) return label;
+    return detail.isEmpty ? '$label · $source' : '$label · $source · $detail';
+  }
+
+  /// Row clock from real `lastMessageAt`: today HH:mm, older dd/MM.
+  /// Empty when the server sent no time — never invented.
+  String _timeLabel(AppStrings strings, DateTime? at) {
+    if (at == null) return '';
+    final local = at.toLocal();
+    final now = DateTime.now();
+    String two(int v) => strings.digits(v.toString().padLeft(2, '0'));
+    if (local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day) {
+      return '${two(local.hour)}:${two(local.minute)}';
+    }
+    return '${two(local.day)}/${two(local.month)}';
   }
 
   // ---- Thread ----------------------------------------------------------
@@ -1404,7 +2099,11 @@ class _InboxPageState extends State<InboxPage> {
     // every keystroke/typing tick): the reverse list indexes into
     // [messages] from the end instead.
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         leading: mobile
             ? IconButton(
                 icon: const Icon(Icons.arrow_back),
@@ -1417,22 +2116,30 @@ class _InboxPageState extends State<InboxPage> {
             : null,
         title: Row(
           children: <Widget>[
-            _avatar(c, radius: 18),
+            _avatar(c, radius: 20),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    c.customerName,
+                    c.customerName.trim().isEmpty
+                        ? strings.inboxUnknownCustomer
+                        : c.customerName.trim(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   Text(
-                    c.typing ? strings.inboxTyping : _channelLabel(c.channel),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                    c.typing ? strings.inboxTyping : _sourceLabel(c),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: c.typing
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1467,128 +2174,178 @@ class _InboxPageState extends State<InboxPage> {
           ),
         ],
       ),
-      body: Stack(
-        children: <Widget>[
-          Column(
-            children: <Widget>[
-              if (_real && _threadError)
-                Material(
-                  color: theme.colorScheme.errorContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[
+              theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
+              theme.scaffoldBackgroundColor,
+              theme.colorScheme.tertiaryContainer.withValues(alpha: 0.30),
+            ],
+          ),
+        ),
+        child: Stack(
+          children: <Widget>[
+            Column(
+              children: <Widget>[
+                if (_real && _threadError)
+                  Material(
+                    color: theme.colorScheme.errorContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(child: Text(strings.inboxLoadFailed)),
+                          TextButton(
+                            onPressed: () => unawaited(_loadThread(c)),
+                            child: Text(strings.inboxRetry),
+                          ),
+                        ],
+                      ),
                     ),
+                  ),
+                Expanded(
+                  child: _threadLoading
+                      ? const Center(child: CircularProgressIndicator())
+                      : messages.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                width: 72,
+                                height: 72,
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primaryContainer
+                                      .withValues(alpha: 0.55),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.forum_outlined,
+                                  size: 32,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                strings.inboxNoMessages,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : ListView.builder(
+                          controller: _threadScroll,
+                          reverse: true,
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(
+                            1000,
+                          ),
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                          itemCount:
+                              messages.length +
+                              1 +
+                              (_real &&
+                                      _olderCursor != null &&
+                                      _threadTotal > messages.length
+                                  ? 1
+                                  : 0),
+                          itemBuilder: (context, index) {
+                            final hasOlder =
+                                _real &&
+                                _olderCursor != null &&
+                                _threadTotal > messages.length;
+                            if (hasOlder && index == messages.length + 1) {
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: OutlinedButton(
+                                    onPressed: _loadingOlder
+                                        ? null
+                                        : () => unawaited(_loadOlder(c)),
+                                    child: Text(strings.inboxLoadOlder),
+                                  ),
+                                ),
+                              );
+                            }
+                            if (index == messages.length) {
+                              return Center(
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.45),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    strings.inboxToday,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                            final originalIndex = messages.length - 1 - index;
+                            final message = messages[originalIndex];
+                            final grouped =
+                                originalIndex > 0 &&
+                                messages[originalIndex - 1].fromCustomer ==
+                                    message.fromCustomer;
+                            return _bubble(message, grouped: grouped);
+                          },
+                        ),
+                ),
+                if (c.typing)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                     child: Row(
                       children: <Widget>[
-                        Expanded(child: Text(strings.inboxLoadFailed)),
-                        TextButton(
-                          onPressed: () => unawaited(_loadThread(c)),
-                          child: Text(strings.inboxRetry),
+                        const _TypingDots(),
+                        const SizedBox(width: 8),
+                        Text(
+                          strings.inboxTyping,
+                          style: theme.textTheme.bodySmall,
                         ),
                       ],
                     ),
                   ),
+                ValueListenableBuilder<int>(
+                  valueListenable: _composerRevision,
+                  builder: (context, _, _) => _composerBar(c, strings),
                 ),
-              Expanded(
-                child: _threadLoading
-                    ? const Center(child: CircularProgressIndicator())
-                    : ListView.builder(
-                        controller: _threadScroll,
-                        reverse: true,
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                        itemCount:
-                            messages.length +
-                            1 +
-                            (_real &&
-                                    _olderCursor != null &&
-                                    _threadTotal > messages.length
-                                ? 1
-                                : 0),
-                        itemBuilder: (context, index) {
-                          final hasOlder =
-                              _real &&
-                              _olderCursor != null &&
-                              _threadTotal > messages.length;
-                          if (hasOlder && index == messages.length + 1) {
-                            return Center(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: OutlinedButton(
-                                  onPressed: _loadingOlder
-                                      ? null
-                                      : () => unawaited(_loadOlder(c)),
-                                  child: Text(strings.inboxLoadOlder),
-                                ),
-                              ),
-                            );
-                          }
-                          if (index == messages.length) {
-                            return Center(
-                              child: Container(
-                                margin: const EdgeInsets.only(bottom: 12),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color:
-                                      theme.colorScheme.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  strings.inboxToday,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ),
-                            );
-                          }
-                          final originalIndex = messages.length - 1 - index;
-                          final message = messages[originalIndex];
-                          final grouped =
-                              originalIndex > 0 &&
-                              messages[originalIndex - 1].fromCustomer ==
-                                  message.fromCustomer;
-                          return _bubble(message, grouped: grouped);
-                        },
-                      ),
-              ),
-              if (c.typing)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                  child: Row(
-                    children: <Widget>[
-                      const _TypingDots(),
-                      const SizedBox(width: 8),
-                      Text(
-                        strings.inboxTyping,
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              ValueListenableBuilder<int>(
-                valueListenable: _composerRevision,
-                builder: (context, _, _) => _composerBar(c, strings),
-              ),
-            ],
-          ),
-          if (_showJump)
-            Positioned(
-              right: 16,
-              bottom: 92,
-              child: FloatingActionButton.small(
-                tooltip: strings.inboxJumpToLatest,
-                onPressed: () => _threadScroll.animateTo(
-                  0,
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeOut,
-                ),
-                child: const Icon(Icons.keyboard_arrow_down),
-              ),
+              ],
             ),
-        ],
+            if (_showJump)
+              Positioned(
+                right: 16,
+                bottom: 92,
+                child: FloatingActionButton.small(
+                  tooltip: strings.inboxJumpToLatest,
+                  onPressed: () => _threadScroll.animateTo(
+                    0,
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                  ),
+                  child: const Icon(Icons.keyboard_arrow_down),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1638,8 +2395,8 @@ class _InboxPageState extends State<InboxPage> {
               decoration: BoxDecoration(
                 color: bubbleColor,
                 borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(16),
-                  topRight: const Radius.circular(16),
+                  topLeft: const Radius.circular(18),
+                  topRight: const Radius.circular(18),
                   bottomLeft: Radius.circular(mine ? 16 : 4),
                   bottomRight: Radius.circular(mine ? 4 : 16),
                 ),
@@ -1748,12 +2505,54 @@ class _InboxPageState extends State<InboxPage> {
                             color: textColor,
                           ),
                           const SizedBox(width: 6),
-                          _waveform(textColor),
+                          _waveform(
+                            textColor,
+                            progress: _playingMessageId == m.id
+                                ? _playProgress
+                                : _listened.contains(m.id)
+                                ? 1
+                                : 0,
+                          ),
                           const SizedBox(width: 8),
                           Text(
                             '${strings.numText(m.voiceSeconds)}s',
                             style: TextStyle(color: textColor),
                           ),
+                          if (!m.fromCustomer || _listened.contains(m.id))
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6),
+                              child: Icon(
+                                Icons.circle,
+                                size: 7,
+                                color: _listened.contains(m.id)
+                                    ? Colors.lightBlueAccent
+                                    : textColor.withValues(alpha: 0.5),
+                              ),
+                            ),
+                          if (_playingMessageId == m.id)
+                            GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _playRate = _playRate == 1
+                                      ? 1.5
+                                      : _playRate == 1.5
+                                      ? 2
+                                      : 1;
+                                });
+                                unawaited(_player.setPlaybackRate(_playRate));
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  '${_playRate}x',
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     )
@@ -1844,43 +2643,44 @@ class _InboxPageState extends State<InboxPage> {
                   else
                     Text(
                       m.body,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: textColor,
-                      ),
+                      style: TextStyle(fontSize: 15.5, color: textColor),
                     ),
                   const SizedBox(height: 2),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      for (final reaction in m.reactions)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: Text(reaction),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        for (final reaction in m.reactions)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Text(reaction),
+                          ),
+                        Text(
+                          m.timeLabel,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: textColor.withValues(alpha: 0.75),
+                            fontSize: 11,
+                          ),
                         ),
-                      Text(
-                        m.timeLabel,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: textColor.withValues(alpha: 0.75),
-                          fontSize: 11,
-                        ),
-                      ),
-                      if (mine && !m.isNote) ...<Widget>[
-                        const SizedBox(width: 4),
-                        Icon(
-                          m.status == InboxMessageStatus.sending
-                              ? Icons.schedule
-                              : m.status == InboxMessageStatus.failed
-                              ? Icons.error_outline
-                              : Icons.done_all,
-                          size: 14,
-                          color: m.status == InboxMessageStatus.seen
-                              ? Colors.lightBlueAccent
-                              : m.status == InboxMessageStatus.failed
-                              ? theme.colorScheme.error
-                              : textColor.withValues(alpha: 0.75),
-                        ),
+                        if (mine && !m.isNote) ...<Widget>[
+                          const SizedBox(width: 4),
+                          Icon(
+                            m.status == InboxMessageStatus.sending
+                                ? Icons.schedule
+                                : m.status == InboxMessageStatus.failed
+                                ? Icons.error_outline
+                                : Icons.done_all,
+                            size: 14,
+                            color: m.status == InboxMessageStatus.seen
+                                ? Colors.lightBlueAccent
+                                : m.status == InboxMessageStatus.failed
+                                ? theme.colorScheme.error
+                                : textColor.withValues(alpha: 0.75),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ],
               ),
@@ -1942,18 +2742,20 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  Widget _waveform(Color color) {
-    const heights = <double>[8, 14, 20, 12, 18, 10, 16, 9, 15, 11];
+  Widget _waveform(Color color, {double progress = 0}) {
+    const heights = <double>[8, 14, 20, 12, 18, 10, 16, 9, 15, 11, 17, 13];
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (final h in heights)
+        for (var i = 0; i < heights.length; i++)
           Container(
             width: 3,
-            height: h,
+            height: heights[i],
             margin: const EdgeInsets.only(right: 2),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.8),
+              color: color.withValues(
+                alpha: (i + 1) / heights.length <= progress ? 1 : 0.45,
+              ),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -2039,88 +2841,170 @@ class _InboxPageState extends State<InboxPage> {
                 ],
               ),
             ),
-          if (_recording)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    Icons.fiber_manual_record,
-                    color: theme.colorScheme.error,
-                    size: 14,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${strings.inboxRecording} '
-                    '${strings.numText(_recordSeconds)}s',
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => unawaited(_cancelRecording()),
-                    child: Text(strings.cancel),
-                  ),
-                  FilledButton(
-                    onPressed: () => unawaited(_stopAndSendVoice(c)),
-                    child: Text(strings.inboxSendVoice),
+          if (_recording || _voicePreviewPath != null) _voiceBar(c, strings),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+            child: Container(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: theme.colorScheme.shadow.withValues(alpha: 0.14),
+                    blurRadius: 14,
+                    offset: const Offset(0, 4),
                   ),
                 ],
               ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                // Attach: image/file upload + create order are real
-                // (Phase 3). Catalog send stays hidden in real mode:
-                // Rust accepts catalogProductIds but does not store
-                // the snapshot yet (handlers_send.rs), so sending
-                // would drop the products — never a fake button.
-                IconButton(
-                  tooltip: strings.inboxAttach,
-                  icon: _uploading
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.add_circle_outline),
-                  onPressed: _uploading ? null : () => _attachSheet(c, strings),
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _composer,
-                    minLines: 1,
-                    maxLines: 5,
-                    onChanged: _onComposerChanged,
-                    decoration: InputDecoration(
-                      hintText: strings.inboxComposerHint,
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  IconButton(
+                    tooltip: strings.inboxSavedReplies,
+                    iconSize: 22,
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size(40, 40),
+                      minimumSize: const Size(40, 40),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: const Icon(Icons.bolt_outlined),
+                    onPressed: () => unawaited(_savedReplySheet(c, strings)),
+                  ),
+                  IconButton(
+                    tooltip: strings.inboxSavedReplies,
+                    iconSize: 24,
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size(40, 40),
+                      minimumSize: const Size(40, 40),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: const Icon(Icons.emoji_emotions_outlined),
+                    onPressed: () {
+                      _composer.text = '/';
+                      _composer.selection = const TextSelection.collapsed(
+                        offset: 1,
+                      );
+                      _composerRevision.value++;
+                    },
+                  ),
+                  // Attach: image/file upload + create order are real
+                  // (Phase 3). Catalog send stays hidden in real mode:
+                  // Rust accepts catalogProductIds but does not store
+                  // the snapshot yet (handlers_send.rs), so sending
+                  // would drop the products — never a fake button.
+                  IconButton(
+                    tooltip: strings.inboxAttach,
+                    iconSize: 24,
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size(40, 40),
+                      minimumSize: const Size(40, 40),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: _uploading
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add_circle_outline),
+                    onPressed: _uploading
+                        ? null
+                        : () => _attachSheet(c, strings),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _composer,
+                      minLines: 1,
+                      maxLines: 5,
+                      onChanged: _onComposerChanged,
+                      style: const TextStyle(fontSize: 15.5),
+                      decoration: InputDecoration(
+                        hintText: strings.inboxComposerHint,
+                        hintStyle: TextStyle(
+                          fontSize: 15.5,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        isDense: true,
+                        filled: false,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 160),
-                  child: text.trim().isEmpty
-                      ? IconButton.filled(
-                          key: const ValueKey<String>('mic'),
-                          tooltip: strings.inboxVoiceMessage,
-                          icon: const Icon(Icons.mic_none_outlined),
-                          onPressed: _real
-                              ? () => unawaited(_startRecording(c))
-                              : () => _snack(strings.inboxVoiceMessage),
-                        )
-                      : IconButton.filled(
-                          key: const ValueKey<String>('send'),
-                          icon: const Icon(Icons.send),
-                          onPressed: _send,
-                        ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    child: text.trim().isEmpty
+                        ? GestureDetector(
+                            key: const ValueKey<String>('mic'),
+                            onTap: () =>
+                                unawaited(_startRecording(c, locked: true)),
+                            onLongPressStart: (_) =>
+                                unawaited(_startRecording(c)),
+                            onLongPressMoveUpdate: (details) {
+                              final dx = details.offsetFromOrigin.dx;
+                              final dy = details.offsetFromOrigin.dy;
+                              if (dy < -56 && !_voiceLocked) {
+                                setState(() => _voiceLocked = true);
+                                HapticFeedback.mediumImpact();
+                              }
+                              final armed = dx < -64 && !_voiceLocked;
+                              if (armed != _voiceCancelArmed) {
+                                setState(() => _voiceCancelArmed = armed);
+                                if (armed) HapticFeedback.heavyImpact();
+                              }
+                            },
+                            onLongPressEnd: (_) {
+                              if (_voiceLocked) return;
+                              if (_voiceCancelArmed) {
+                                unawaited(_cancelRecording());
+                              } else {
+                                unawaited(_stopAndSendVoice(c));
+                              }
+                            },
+                            child: AnimatedScale(
+                              scale: _recording && !_voiceLocked ? 1.35 : 1,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOut,
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: _voiceCancelArmed
+                                      ? theme.colorScheme.error
+                                      : theme.colorScheme.primary,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  _voiceCancelArmed
+                                      ? Icons.delete_outline
+                                      : Icons.mic_none_outlined,
+                                  size: 21,
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              ),
+                            ),
+                          )
+                        : IconButton.filled(
+                            key: const ValueKey<String>('send'),
+                            iconSize: 20,
+                            style: IconButton.styleFrom(
+                              fixedSize: const Size(40, 40),
+                              minimumSize: const Size(40, 40),
+                              padding: EdgeInsets.zero,
+                            ),
+                            icon: const Icon(Icons.send),
+                            onPressed: _send,
+                          ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -2297,8 +3181,348 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  Future<void> _startRecording(InboxConversation c) async {
+  /// Telegram voice bar: hold state (slide-left cancel / slide-up
+  /// lock hints), locked pause/resume/delete, preview play + send.
+  /// Fixed height — composer never jumps.
+  Widget _voiceBar(InboxConversation c, AppStrings strings) {
+    final theme = Theme.of(context);
+    final preview = _voicePreviewPath != null;
+    final seconds = preview ? _voicePreviewSeconds : _recordSeconds;
+    final mm = strings.digits((seconds ~/ 60).toString().padLeft(2, '0'));
+    final ss = strings.digits((seconds % 60).toString().padLeft(2, '0'));
+    return Container(
+      height: 56,
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: theme.colorScheme.shadow.withValues(alpha: 0.14),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: <Widget>[
+          IconButton(
+            tooltip: strings.cancel,
+            icon: Icon(
+              Icons.delete_outline,
+              color: _voiceCancelArmed
+                  ? theme.colorScheme.error
+                  : theme.colorScheme.onSurfaceVariant,
+            ),
+            onPressed: () => unawaited(_cancelRecording()),
+          ),
+          if (preview)
+            IconButton.filled(
+              icon: Icon(_voicePreviewPlaying ? Icons.pause : Icons.play_arrow),
+              onPressed: () => unawaited(_togglePreview()),
+            )
+          else
+            _PulseDot(active: !_voicePaused),
+          const SizedBox(width: 8),
+          Text(
+            '$mm:$ss',
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: _amplitudeBars(theme)),
+          if (!preview && !_voiceLocked)
+            Text(
+              _voiceCancelArmed ? '‹‹‹' : '‹  🔒 ↑',
+              style: TextStyle(
+                fontSize: 12,
+                color: _voiceCancelArmed
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          if (!preview && _voiceLocked) ...<Widget>[
+            IconButton(
+              icon: Icon(_voicePaused ? Icons.play_arrow : Icons.pause),
+              onPressed: () => unawaited(_togglePauseRecording()),
+            ),
+            IconButton(
+              icon: const Icon(Icons.stop_circle_outlined),
+              onPressed: () => unawaited(_stopToPreview()),
+            ),
+          ],
+          if (preview || _voiceLocked)
+            IconButton.filled(
+              icon: const Icon(Icons.send, size: 19),
+              onPressed: () =>
+                  unawaited(preview ? _sendPreview(c) : _stopAndSendVoice(c)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _amplitudeBars(ThemeData theme) {
+    final bars = _amplitudes.length > 36
+        ? _amplitudes.sublist(_amplitudes.length - 36)
+        : _amplitudes;
+    return SizedBox(
+      height: 28,
+      child: Row(
+        children: <Widget>[
+          for (final level in bars)
+            Container(
+              width: 3,
+              height: 4 + level * 24,
+              margin: const EdgeInsets.only(right: 2),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _togglePauseRecording() async {
+    if (!_real) {
+      setState(() => _voicePaused = !_voicePaused);
+      return;
+    }
+    try {
+      if (_voicePaused) {
+        await _recorder.resume();
+      } else {
+        await _recorder.pause();
+      }
+      if (mounted) setState(() => _voicePaused = !_voicePaused);
+    } catch (_) {}
+  }
+
+  Future<void> _stopToPreview() async {
+    _recordTicker?.cancel();
+    await _amplitudeSub?.cancel();
+    String? path;
+    if (_real) {
+      try {
+        path = await _recorder.stop();
+      } catch (_) {}
+    } else {
+      path = 'seed-preview';
+    }
+    if (!mounted) return;
+    setState(() {
+      _recording = false;
+      _voicePaused = false;
+      _voicePreviewPath = path;
+      _voicePreviewSeconds = _recordSeconds;
+    });
+  }
+
+  Future<void> _togglePreview() async {
+    final path = _voicePreviewPath;
+    if (path == null) return;
+    if (_voicePreviewPlaying) {
+      await _player.pause();
+      if (mounted) setState(() => _voicePreviewPlaying = false);
+      return;
+    }
+    if (!_real) {
+      setState(() => _voicePreviewPlaying = true);
+      return;
+    }
+    setState(() => _voicePreviewPlaying = true);
+    _player.onPlayerComplete.first.then((_) {
+      if (mounted) setState(() => _voicePreviewPlaying = false);
+    }).ignore();
+    await _player.play(DeviceFileSource(path));
+  }
+
+  Future<void> _sendPreview(InboxConversation c) async {
+    final path = _voicePreviewPath;
+    final seconds = _voicePreviewSeconds;
+    setState(() {
+      _voicePreviewPath = null;
+      _voicePreviewPlaying = false;
+      _voiceLocked = false;
+      _amplitudes.clear();
+    });
+    HapticFeedback.lightImpact();
+    if (path == null || seconds < 1) return;
+    if (!_real) {
+      _snack(context.strings.inboxVoiceMessage);
+      return;
+    }
+    await _player.stop();
+    final bytes = await File(path).readAsBytes();
+    unawaited(File(path).delete().catchError((_) => File(path)));
+    if (!mounted) return;
+    await _uploadAndSend(
+      c,
+      bytes: bytes,
+      filename: 'voice.m4a',
+      mimeType: 'audio/x-m4a',
+      durationSeconds: seconds,
+    );
+  }
+
+  /// Saved-reply picker: compact sheet, search, recent first, tap
+  /// inserts for edit, row send icon sends immediately (guard:
+  /// default tap never sends).
+  Future<void> _savedReplySheet(InboxConversation c, AppStrings strings) async {
+    final all = _real
+        ? _savedReplies
+              .map((r) => (title: r.title, body: r.body))
+              .toList(growable: false)
+        : InboxSeedData.savedReplies
+              .map((body) => (title: '', body: body))
+              .toList(growable: false);
+    final sorted = <({String title, String body})>[
+      ...all.where((r) => _recentSaved.contains(r.body)),
+      ...all.where((r) => !_recentSaved.contains(r.body)),
+    ];
+    var query = '';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheet) {
+            final rows = sorted
+                .where(
+                  (r) =>
+                      query.isEmpty ||
+                      r.title.toLowerCase().contains(query) ||
+                      r.body.toLowerCase().contains(query),
+                )
+                .toList(growable: false);
+            return SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.55,
+              child: Column(
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TextField(
+                      autofocus: true,
+                      onChanged: (value) =>
+                          setSheet(() => query = value.trim().toLowerCase()),
+                      decoration: InputDecoration(
+                        hintText: strings.inboxSavedReplies,
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        isDense: true,
+                        filled: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: rows.isEmpty
+                        ? Center(child: Text(strings.inboxEmptyFolder))
+                        : ListView.builder(
+                            itemCount: rows.length,
+                            itemBuilder: (context, index) {
+                              final reply = rows[index];
+                              return ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.bolt_outlined),
+                                title: Text(
+                                  reply.title.isEmpty
+                                      ? reply.body
+                                      : reply.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: reply.title.isEmpty
+                                    ? null
+                                    : Text(
+                                        reply.body,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.send, size: 19),
+                                  onPressed: () {
+                                    Navigator.of(sheetContext).pop();
+                                    _useSavedReply(reply.body, send: true);
+                                  },
+                                ),
+                                onTap: () {
+                                  Navigator.of(sheetContext).pop();
+                                  _useSavedReply(reply.body, send: false);
+                                },
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _useSavedReply(String body, {required bool send}) {
+    _recentSaved
+      ..remove(body)
+      ..insert(0, body);
+    if (send) {
+      _composer.text = body;
+      _send();
+    } else {
+      _composer.text = body;
+      _composer.selection = TextSelection.collapsed(offset: body.length);
+      _composerRevision.value++;
+    }
+  }
+
+  Future<void> _startRecording(
+    InboxConversation c, {
+    bool locked = false,
+  }) async {
     final strings = context.strings;
+    if (_recording) return;
+    HapticFeedback.mediumImpact();
+    if (!_real) {
+      // Seed/preview: same state machine, no device recorder.
+      setState(() {
+        _recording = true;
+        _voiceLocked = locked;
+        _voicePaused = false;
+        _voiceCancelArmed = false;
+        _recordSeconds = 0;
+        _amplitudes.clear();
+      });
+      _recordTicker?.cancel();
+      _recordTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (!mounted || _voicePaused) return;
+        setState(() {
+          _amplitudes.add(0.3 + (_amplitudes.length % 5) * 0.14);
+          if (_amplitudes.length % 4 == 0) _recordSeconds++;
+        });
+      });
+      return;
+    }
     try {
       if (!await _recorder.hasPermission()) {
         if (mounted) _snack(strings.inboxMicDenied);
@@ -2314,12 +3538,24 @@ class _InboxPageState extends State<InboxPage> {
       if (!mounted) return;
       setState(() {
         _recording = true;
+        _voiceLocked = locked;
+        _voicePaused = false;
+        _voiceCancelArmed = false;
         _recordSeconds = 0;
+        _amplitudes.clear();
         _recordStartedAt = DateTime.now();
       });
+      await _amplitudeSub?.cancel();
+      _amplitudeSub = _recorder
+          .onAmplitudeChanged(const Duration(milliseconds: 100))
+          .listen((amp) {
+            if (!mounted || _voicePaused) return;
+            final level = ((amp.current + 60) / 60).clamp(0.05, 1.0);
+            setState(() => _amplitudes.add(level));
+          });
       _recordTicker?.cancel();
       _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted) return;
+        if (!mounted || _voicePaused) return;
         setState(() => _recordSeconds++);
         // Server voice cap is 120s (chat_upload.rs); stop at cap.
         if (_recordSeconds >= 120) unawaited(_stopAndSendVoice(c));
@@ -2330,18 +3566,58 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   Future<void> _cancelRecording() async {
+    HapticFeedback.heavyImpact();
     _recordTicker?.cancel();
+    await _amplitudeSub?.cancel();
+    if (!_real) {
+      if (mounted) {
+        setState(() {
+          _recording = false;
+          _voiceLocked = false;
+          _voicePaused = false;
+          _voiceCancelArmed = false;
+          _voicePreviewPath = null;
+          _amplitudes.clear();
+        });
+      }
+      return;
+    }
     try {
       final path = await _recorder.stop();
       if (path != null) {
         unawaited(File(path).delete().catchError((_) => File(path)));
       }
     } catch (_) {}
-    if (mounted) setState(() => _recording = false);
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _voiceLocked = false;
+        _voicePaused = false;
+        _voiceCancelArmed = false;
+        _voicePreviewPath = null;
+        _amplitudes.clear();
+      });
+    }
   }
 
   Future<void> _stopAndSendVoice(InboxConversation c) async {
+    HapticFeedback.lightImpact();
     _recordTicker?.cancel();
+    await _amplitudeSub?.cancel();
+    if (!_real) {
+      final seconds = _recordSeconds;
+      if (mounted) {
+        setState(() {
+          _recording = false;
+          _voiceLocked = false;
+          _amplitudes.clear();
+        });
+      }
+      if (seconds >= 1 && mounted) {
+        _snack(context.strings.inboxVoiceMessage);
+      }
+      return;
+    }
     final seconds = _recordStartedAt == null
         ? _recordSeconds
         : DateTime.now().difference(_recordStartedAt!).inSeconds;
@@ -2349,7 +3625,14 @@ class _InboxPageState extends State<InboxPage> {
     try {
       path = await _recorder.stop();
     } catch (_) {}
-    if (mounted) setState(() => _recording = false);
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _voiceLocked = false;
+        _voicePaused = false;
+        _amplitudes.clear();
+      });
+    }
     if (path == null || seconds < 1) return;
     final bytes = await File(path).readAsBytes();
     unawaited(File(path).delete().catchError((_) => File(path!)));
@@ -2371,12 +3654,26 @@ class _InboxPageState extends State<InboxPage> {
     }
     await _player.stop();
     if (!mounted) return;
-    setState(() => _playingMessageId = m.id);
+    setState(() {
+      _playingMessageId = m.id;
+      _playProgress = 0;
+      _listened.add(m.id);
+    });
+    _player.onPositionChanged.listen((position) {
+      if (!mounted || _playingMessageId != m.id || m.voiceSeconds <= 0) {
+        return;
+      }
+      setState(
+        () => _playProgress =
+            (position.inMilliseconds / (m.voiceSeconds * 1000)).clamp(0, 1),
+      );
+    });
     _player.onPlayerComplete.first.then((_) {
       if (mounted && _playingMessageId == m.id) {
         setState(() => _playingMessageId = null);
       }
     }).ignore();
+    await _player.setPlaybackRate(_playRate);
     await _player.play(UrlSource(m.attachmentUrl!));
   }
 
@@ -2461,14 +3758,21 @@ class _InboxPageState extends State<InboxPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
-          Center(child: _avatar(fresh, radius: 36)),
+          Center(child: _avatar(fresh, radius: 32)),
           const SizedBox(height: 10),
           Center(
-            child: Text(fresh.customerName, style: theme.textTheme.titleMedium),
+            child: Text(
+              fresh.customerName.trim().isEmpty
+                  ? strings.inboxUnknownCustomer
+                  : fresh.customerName.trim(),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
           ),
           Center(
             child: Text(
-              '${_channelLabel(fresh.channel)} · ${fresh.phone}',
+              fresh.phone.isEmpty
+                  ? _sourceLabel(fresh)
+                  : '${_sourceLabel(fresh)} · ${fresh.phone}',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -2667,20 +3971,51 @@ class _InboxPageState extends State<InboxPage> {
 
   Widget _avatar(InboxConversation c, {required double radius}) {
     final theme = Theme.of(context);
+    final name = c.customerName.trim();
+    // Soft per-customer gradient (Telegram-style colour identity),
+    // never a flat blue disc; unknown name = person icon, never "?".
+    const palettes = <List<Color>>[
+      <Color>[Color(0xFF5B8CFF), Color(0xFF3B6FE0)],
+      <Color>[Color(0xFF8B7CF6), Color(0xFF6D5BD0)],
+      <Color>[Color(0xFF2FBF9B), Color(0xFF1E9E7E)],
+      <Color>[Color(0xFFF2A65A), Color(0xFFE07B39)],
+      <Color>[Color(0xFFF2789F), Color(0xFFDE4D7E)],
+      <Color>[Color(0xFF4FC3D9), Color(0xFF2E9BB5)],
+    ];
+    final seed = name.isEmpty
+        ? c.channel.index
+        : name.codeUnits.fold<int>(0, (a, b) => a + b);
+    final colors = palettes[seed % palettes.length];
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
-        CircleAvatar(
-          radius: radius,
-          backgroundColor: theme.colorScheme.primaryContainer,
-          child: Text(
-            c.customerName.isEmpty ? '?' : c.customerName[0],
-            style: TextStyle(
-              fontSize: radius * 0.8,
-              fontWeight: FontWeight.w700,
-              color: theme.colorScheme.onPrimaryContainer,
+        Container(
+          width: radius * 2,
+          height: radius * 2,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: colors,
             ),
+            shape: BoxShape.circle,
           ),
+          alignment: Alignment.center,
+          child: name.isEmpty
+              ? Icon(Icons.person, size: radius * 0.95, color: Colors.white)
+              : Text(
+                  name
+                      .split(RegExp(r'\s+'))
+                      .where((w) => w.isNotEmpty)
+                      .take(2)
+                      .map((w) => w[0].toUpperCase())
+                      .join(),
+                  style: TextStyle(
+                    fontSize: radius * 0.72,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
         ),
         Positioned(
           right: -2,
@@ -3081,13 +4416,13 @@ class _InboxSkeleton extends StatelessWidget {
     final theme = Theme.of(context);
     final base = theme.colorScheme.surfaceContainerHighest;
     return ListView.builder(
-      itemExtent: 72,
+      itemExtent: 84,
       itemCount: 8,
       itemBuilder: (context, index) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(
           children: <Widget>[
-            CircleAvatar(radius: 24, backgroundColor: base),
+            CircleAvatar(radius: 28, backgroundColor: base),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -3148,6 +4483,210 @@ class _TypingDotsState extends State<_TypingDots>
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// One revealed swipe action (Boss swipe guard).
+class _SwipeAction {
+  const _SwipeAction({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+}
+
+/// Reveal-only swipe: dragging a chat row slides it to expose an
+/// action button and STOPS there — release, however far, executes
+/// nothing. Only tapping the revealed button runs the action, so an
+/// accidental swipe can never assign/resolve/delete a chat. A haptic
+/// tick fires when the reveal threshold is crossed; tapping the row
+/// or swiping back closes it.
+class _SwipeReveal extends StatefulWidget {
+  const _SwipeReveal({
+    super.key,
+    required this.leftAction,
+    required this.rightAction,
+    required this.child,
+  });
+
+  /// Revealed by swiping right (button sits on the left).
+  final _SwipeAction leftAction;
+
+  /// Revealed by swiping left (button sits on the right).
+  final _SwipeAction rightAction;
+  final Widget child;
+
+  @override
+  State<_SwipeReveal> createState() => _SwipeRevealState();
+}
+
+class _SwipeRevealState extends State<_SwipeReveal>
+    with SingleTickerProviderStateMixin {
+  static const double _revealWidth = 92;
+  static const double _threshold = 56;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+  double _offset = 0;
+  bool _hapticFired = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _snapTo(double target) {
+    final begin = _offset;
+    _controller
+      ..reset()
+      ..addListener(() {
+        if (!mounted) return;
+        setState(
+          () => _offset =
+              begin +
+              (target - begin) * Curves.easeOut.transform(_controller.value),
+        );
+      })
+      ..forward();
+  }
+
+  void _close() {
+    if (_offset != 0) _snapTo(0);
+  }
+
+  Widget _button(_SwipeAction action, Alignment alignment) {
+    return Align(
+      alignment: alignment,
+      child: SizedBox(
+        width: _revealWidth,
+        child: Material(
+          color: action.color,
+          child: InkWell(
+            onTap: () {
+              _close();
+              action.onTap();
+            },
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(action.icon, color: Colors.white, size: 22),
+                const SizedBox(height: 4),
+                Text(
+                  action.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: <Widget>[
+        // Only the revealed side renders (perf + semantics: hidden
+        // buttons must not exist in the tree for every row).
+        if (_offset > 0)
+          Positioned.fill(
+            child: _button(widget.leftAction, Alignment.centerLeft),
+          ),
+        if (_offset < 0)
+          Positioned.fill(
+            child: _button(widget.rightAction, Alignment.centerRight),
+          ),
+        Transform.translate(
+          offset: Offset(_offset, 0),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragUpdate: (details) {
+              setState(() {
+                _offset = (_offset + details.delta.dx).clamp(
+                  -_revealWidth,
+                  _revealWidth,
+                );
+              });
+              if (!_hapticFired && _offset.abs() >= _threshold) {
+                _hapticFired = true;
+                HapticFeedback.selectionClick();
+              }
+              if (_offset.abs() < _threshold / 2) _hapticFired = false;
+            },
+            onHorizontalDragEnd: (_) {
+              // Snap open only past the high threshold; NEVER execute
+              // here — execution is the revealed button's tap alone.
+              if (_offset >= _threshold) {
+                _snapTo(_revealWidth);
+              } else if (_offset <= -_threshold) {
+                _snapTo(-_revealWidth);
+              } else {
+                _snapTo(0);
+              }
+            },
+            onTap: _offset != 0 ? _close : null,
+            child: widget.child,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Recording red dot with a soft pulse (static when paused).
+class _PulseDot extends StatefulWidget {
+  const _PulseDot({required this.active});
+
+  final bool active;
+
+  @override
+  State<_PulseDot> createState() => _PulseDotState();
+}
+
+class _PulseDotState extends State<_PulseDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) => Container(
+        width: 11,
+        height: 11,
+        decoration: BoxDecoration(
+          color: Colors.red.withValues(
+            alpha: widget.active ? 0.55 + _controller.value * 0.45 : 0.4,
+          ),
+          shape: BoxShape.circle,
+        ),
       ),
     );
   }

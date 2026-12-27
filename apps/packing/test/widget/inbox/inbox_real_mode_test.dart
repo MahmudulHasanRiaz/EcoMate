@@ -32,6 +32,15 @@ class _FakeApi implements InboxApi {
   };
 
   @override
+  Future<List<dynamic>> channels() async => const <dynamic>[];
+
+  @override
+  Future<List<dynamic>> channelEntities() async => const <dynamic>[];
+
+  @override
+  Future<List<dynamic>> staffCandidates() async => const <dynamic>[];
+
+  @override
   Future<Map<String, dynamic>> overview() async => <String, dynamic>{
     'queues': <String, dynamic>{
       'all': 1,

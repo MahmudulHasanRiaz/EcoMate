@@ -103,6 +103,7 @@ abstract final class InboxWire {
     String search = '',
     String? cursor,
     int limit = 30,
+    Map<String, String> extra = const <String, String>{},
   }) {
     return <String, String>{
       'limit': '$limit',
@@ -111,6 +112,11 @@ abstract final class InboxWire {
       if (channel != null) 'channel': channelValue(channel),
       if (search.trim().isNotEmpty) 'search': search.trim(),
       if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      // Web-admin filter parity: status/assigned/tag/activityFrom/
+      // activityTo/customerState/orderState/unread/connectionId/
+      // salesChannelEntityId/sort — server-side only, never faked
+      // client filtering over a partial page.
+      ...extra,
     };
   }
 }
@@ -140,6 +146,7 @@ class InboxRepository {
     String search = '',
     String? cursor,
     int limit = 30,
+    Map<String, String> extra = const <String, String>{},
   }) async {
     final json = await api.conversationsPage(
       InboxWire.listQuery(
@@ -148,6 +155,7 @@ class InboxRepository {
         search: search,
         cursor: cursor,
         limit: limit,
+        extra: extra,
       ),
     );
     final data = json['data'];
@@ -229,6 +237,76 @@ class InboxRepository {
     ].where((product) => product.id.isNotEmpty).toList(growable: false);
   }
 
+  /// Account/Page/website filter options (web parity): entities
+  /// first (`salesChannelEntityId`), then unlinked connections
+  /// (`connectionId`). Labels are server names, never invented.
+  Future<List<({String id, bool isEntity, String label, String channel})>>
+  accountOptions() async {
+    final options =
+        <({String id, bool isEntity, String label, String channel})>[];
+    try {
+      for (final row in await api.channelEntities()) {
+        if (row is! Map) continue;
+        final json = _stringMap(row);
+        final id = _string(json['id']) ?? '';
+        final name = _string(json['name']) ?? '';
+        if (id.isEmpty || name.isEmpty) continue;
+        options.add((
+          id: id,
+          isEntity: true,
+          label: name,
+          channel:
+              _string(json['inboxChannel']) ?? _string(json['platform']) ?? '',
+        ));
+      }
+    } catch (_) {
+      // Options degrade to connections only; list still works.
+    }
+    try {
+      for (final row in await api.channels()) {
+        if (row is! Map) continue;
+        final json = _stringMap(row);
+        final connectionId = _string(json['connectionId']) ?? '';
+        if (connectionId.isEmpty) continue;
+        if ((_string(json['salesChannelEntityId']) ?? '').isNotEmpty) {
+          continue;
+        }
+        options.add((
+          id: connectionId,
+          isEntity: false,
+          label:
+              _string(json['displayName']) ??
+              _string(json['externalAccountId']) ??
+              'Account',
+          channel: _string(json['channel']) ?? '',
+        ));
+      }
+    } catch (_) {}
+    return options;
+  }
+
+  /// Staff assignee options (Rust stub [] today — honest empty).
+  Future<List<({String id, String name})>> staffOptions() async {
+    try {
+      return <({String id, String name})>[
+        for (final row in await api.staffCandidates())
+          if (row is Map &&
+              (_string(_stringMap(row)['id']) ??
+                      _string(_stringMap(row)['userId']) ??
+                      '')
+                  .isNotEmpty)
+            (
+              id:
+                  _string(_stringMap(row)['id']) ??
+                  _string(_stringMap(row)['userId'])!,
+              name: _string(_stringMap(row)['name']) ?? 'Unknown',
+            ),
+      ];
+    } catch (_) {
+      return const <({String id, String name})>[];
+    }
+  }
+
   /// All tenant tags as id+name (remove-by-id needs the id).
   Future<List<({String id, String name})>> tags() async {
     final rows = await api.tags();
@@ -265,6 +343,12 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     status: status,
     accountName: _string(json['accountName']) ?? '',
     customerReadThroughAt: _string(json['customerReadThroughAt']),
+    lastMessageAt: DateTime.tryParse(
+      _string(json['lastMessageAt']) ?? _string(json['updatedAt']) ?? '',
+    ),
+    entityName: _string(json['salesChannelEntityName']) ?? '',
+    entityUsername: _string(json['salesChannelEntityUsername']) ?? '',
+    entityPhone: _string(json['salesChannelEntityPhone']) ?? '',
     phone: _string(json['customerPhone']) ?? '',
     tags: <String>[
       if (tagsRaw is List)

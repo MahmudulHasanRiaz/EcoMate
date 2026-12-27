@@ -1,5 +1,6 @@
 import 'package:ecomate_packing/core/l10n/app_strings.dart';
 import 'package:ecomate_packing/core/l10n/locale_controller.dart';
+import 'package:ecomate_packing/features/inbox/inbox_models.dart';
 import 'package:ecomate_packing/features/inbox/inbox_page.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,7 +26,7 @@ void main() {
     await tester.pumpWidget(_app(size: const Size(400, 800)));
     await tester.pump();
 
-    expect(find.text('Inbox'), findsWidgets);
+    expect(find.text('EcoMate Inbox'), findsWidgets);
     expect(find.textContaining('All'), findsWidgets);
     // Folder chips scroll horizontally; later folders build on scroll.
     expect(find.textContaining('Unread'), findsWidgets);
@@ -90,7 +91,143 @@ void main() {
     await tester.pumpWidget(_app(size: const Size(400, 800)));
     await tester.pump();
 
-    expect(find.text('ইনবক্স'), findsWidgets);
+    expect(find.text('EcoMate Inbox'), findsWidgets);
     expect(find.textContaining('অ্যাসাইন হয়নি'), findsWidgets);
+  });
+
+  // Boss device screenshot 2026-12-27: empty server name let the
+  // preview pose as the name with a "?" disc, no time, no second
+  // line. Row must show a real name line + preview + clock + unread.
+  testWidgets('unknown name row: name line, preview, time, unread', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: InboxPage(
+          loadingDuration: Duration.zero,
+          seedConversations: <InboxConversation>[
+            InboxConversation(
+              id: 'unknown-1',
+              customerName: '',
+              channel: InboxChannel.messenger,
+              preview: 'Price',
+              waitingMinutes: 45,
+              unread: 3,
+              lastMessageAt: DateTime(now.year, now.month, now.day, 9, 5),
+            ),
+            const InboxConversation(
+              id: 'named-1',
+              customerName: 'Riaz',
+              channel: InboxChannel.website,
+              preview: '',
+              waitingMinutes: 0,
+              unread: 0,
+            ),
+          ],
+          seedMessages: const <String, List<InboxMessage>>{
+            'unknown-1': <InboxMessage>[],
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Unknown customer'), findsOneWidget);
+    expect(find.textContaining('Price'), findsOneWidget);
+    expect(find.text('09:05'), findsOneWidget);
+    expect(find.text('3'), findsWidgets);
+    expect(find.text('?'), findsNothing);
+    // Named row with empty preview still gets a second line.
+    expect(find.text('Riaz'), findsOneWidget);
+    expect(find.text('Website'), findsWidgets);
+
+    // Empty thread: centred empty state, no floating Today pill,
+    // composer hint is just "Message".
+    await tester.tap(find.text('Unknown customer'));
+    await tester.pumpAndSettle();
+    expect(find.text('No messages yet'), findsOneWidget);
+    expect(find.text('Today'), findsNothing);
+    final field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.decoration?.hintText, 'Message');
+  });
+
+  // Boss swipe guard: swipe alone must NOT assign/resolve; only
+  // tapping the revealed button executes.
+  testWidgets('swipe reveals only; tap revealed button assigns', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_app(size: const Size(400, 800)));
+    await tester.pump();
+
+    // Tanvir Hasan is unassigned in seed data.
+    await tester.drag(find.text('Tanvir Hasan'), const Offset(140, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Assign to me'), findsOneWidget);
+    expect(find.text('Assigned'), findsNothing);
+
+    await tester.tap(find.text('Assign to me'));
+    await tester.pump();
+    expect(find.text('Assigned'), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('voice: tap mic locks, pause, preview, delete', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_app(size: const Size(400, 800)));
+    await tester.pump();
+    await tester.tap(find.text('Ariful Islam'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.mic_none_outlined));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byIcon(Icons.pause), findsWidgets);
+    expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.pause).last);
+    await tester.pump();
+    expect(find.byIcon(Icons.play_arrow), findsWidgets);
+
+    await tester.tap(find.byIcon(Icons.stop_circle_outlined));
+    await tester.pump();
+    // Preview: play + send visible.
+    expect(find.byIcon(Icons.send), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pump();
+    expect(find.byIcon(Icons.mic_none_outlined), findsOneWidget);
+  });
+
+  testWidgets('saved reply sheet: search + tap inserts, no send', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_app(size: const Size(400, 800)));
+    await tester.pump();
+    await tester.tap(find.text('Ariful Islam'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.bolt_outlined));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cash on delivery'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).last, 'Cash');
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Cash on delivery'));
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(find.byType(TextField).last);
+    expect(field.controller?.text, contains('Cash on delivery'));
   });
 }
