@@ -440,6 +440,10 @@ abstract class AppStrings {
   String get inboxReply;
   String get inboxCopy;
   String get inboxCancelReply;
+  String get inboxGallery;
+  String get inboxCamera;
+  String get inboxCaptionHint;
+  String get inboxPhotosRationale;
   String get inboxSearchProducts;
   String get inboxNoProducts;
   String get inboxProductsFailed;

@@ -856,6 +856,15 @@ class EnStrings extends AppStrings {
   @override
   String get inboxCancelReply => 'Cancel reply';
   @override
+  String get inboxGallery => 'Gallery';
+  @override
+  String get inboxCamera => 'Camera';
+  @override
+  String get inboxCaptionHint => 'Add a caption…';
+  @override
+  String get inboxPhotosRationale =>
+      'EcoMate Inbox needs photo access to show your recent pictures here.';
+  @override
   String get inboxSearchProducts => 'Search products…';
   @override
   String get inboxNoProducts => 'No products found.';

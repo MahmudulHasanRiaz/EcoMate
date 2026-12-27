@@ -51,8 +51,15 @@ class ModuleAccess {
 
   /// `*` in entitlements means every feature (platform/owner
   /// packages) — honour it instead of exact-matching only.
-  bool hasFeature(String key) =>
-      features.contains('*') || features.contains(key);
+  bool hasFeature(String key) {
+    // Add-on slugs arrive hyphenated (`admin-hr`) while feature
+    // keys are underscored (`admin_hr`) — normalize both sides
+    // (root cause: attendance widget never showed for entitled
+    // tenants, Boss 2026-12-28).
+    String norm(String s) => s.replaceAll('-', '_');
+    return features.contains('*') ||
+        features.map(norm).contains(norm(key));
+  }
 }
 
 abstract class ModuleAccessApi {

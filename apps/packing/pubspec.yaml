@@ -59,6 +59,9 @@ dependencies:
   # Mic permission status + one-tap app-settings deep link
   # (voice permission flow, Boss 2026-12-28).
   permission_handler: ^12.0.1
+  # Telegram-style attach sheet: recent gallery grid + camera.
+  photo_manager: ^3.6.4
+  image_picker: ^1.1.2
   audioplayers: ^6.8.1
 
 dev_dependencies:

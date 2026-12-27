@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
@@ -7,7 +8,9 @@ import 'package:get_it/get_it.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:photo_manager/photo_manager.dart';
 import 'package:record/record.dart';
 
 import '../../core/api/api_exceptions.dart';
@@ -17,6 +20,7 @@ import '../../core/api/module_access_api.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/l10n/locale_controller.dart';
 import '../../core/theme/theme_controller.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
@@ -1074,11 +1078,6 @@ class _InboxPageState extends State<InboxPage> {
         ),
         actions: <Widget>[
           IconButton(
-            tooltip: strings.settings,
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => _settingsSheet(strings),
-          ),
-          IconButton(
             tooltip: strings.inboxFilters,
             icon: Badge(
               isLabelVisible: _activeFilterCount > 0,
@@ -1098,84 +1097,15 @@ class _InboxPageState extends State<InboxPage> {
               }
             }),
           ),
-          if (_real)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: _hrEntitled && _attendanceApi != null
-                  ? AttendancePill(
-                      api: _attendanceApi!,
-                      live: _live,
-                      fallback: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              (_live
-                                      ? const Color(0xFF16A34A)
-                                      : theme.colorScheme.error)
-                                  .withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(
-                              Icons.circle,
-                              size: 8,
-                              color: _live
-                                  ? const Color(0xFF16A34A)
-                                  : theme.colorScheme.error,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              _live ? strings.inboxLive : strings.inboxOffline,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color:
-                            (_live
-                                    ? const Color(0xFF16A34A)
-                                    : theme.colorScheme.error)
-                                .withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            Icons.circle,
-                            size: 8,
-                            color: _live
-                                ? const Color(0xFF16A34A)
-                                : theme.colorScheme.error,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _live ? strings.inboxLive : strings.inboxOffline,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-            )
-          else
+          if (_real) ...<Widget>[
+            if (_hrEntitled && _attendanceApi != null)
+              AttendancePill(
+                api: _attendanceApi!,
+                live: _live,
+                fallback: const SizedBox.shrink(),
+              ),
+            _userWidget(strings),
+          ] else
             IconButton(
               tooltip: strings.inboxSeedNotice,
               icon: const Icon(Icons.info_outline),
@@ -1355,14 +1285,57 @@ class _InboxPageState extends State<InboxPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                strings.settings,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
+              Builder(
+                builder: (context) {
+                  final user = GetIt.instance.isRegistered<AuthRepository>()
+                      ? GetIt.instance<AuthRepository>().currentUser
+                      : null;
+                  final name = (user?.name ?? '').trim().isNotEmpty
+                      ? user!.name!.trim()
+                      : (user?.email ?? '');
+                  return Row(
+                    children: <Widget>[
+                      CircleAvatar(
+                        radius: 22,
+                        child: Text(
+                          name.isEmpty ? '?' : name[0].toUpperCase(),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if ((user?.email ?? '').isNotEmpty &&
+                                user!.email != name)
+                              Text(
+                                user.email,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
               Text(
                 strings.themeModeLabel,
                 style: TextStyle(
@@ -1400,8 +1373,163 @@ class _InboxPageState extends State<InboxPage> {
                   ),
                 ),
               ),
+              const SizedBox(height: 16),
+              Text(
+                strings.languageTitle,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              AnimatedBuilder(
+                animation: LocaleController.instance,
+                builder: (context, _) => SegmentedButton<AppLanguage>(
+                  showSelectedIcon: false,
+                  segments: <ButtonSegment<AppLanguage>>[
+                    ButtonSegment<AppLanguage>(
+                      value: AppLanguage.en,
+                      label: Text(strings.languageEnglish),
+                    ),
+                    ButtonSegment<AppLanguage>(
+                      value: AppLanguage.bn,
+                      label: Text(strings.languageBangla),
+                    ),
+                  ],
+                  selected: <AppLanguage>{
+                    LocaleController.instance.language,
+                  },
+                  onSelectionChanged: (selection) => unawaited(
+                    LocaleController.instance.setLanguage(selection.first),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.logout_outlined,
+                  color: Theme.of(sheetContext).colorScheme.error,
+                ),
+                title: Text(
+                  strings.signOut,
+                  style: TextStyle(
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                ),
+                onTap: () async {
+                  Navigator.of(sheetContext).pop();
+                  if (GetIt.instance.isRegistered<AuthRepository>()) {
+                    await GetIt.instance<AuthRepository>().signOut();
+                  }
+                  if (mounted) {
+                    Navigator.of(
+                      context,
+                    ).pushNamedAndRemoveUntil('/login', (_) => false);
+                  }
+                },
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Header user widget: avatar + live dot (the old standalone
+  /// Live pill is merged here); tap opens profile/theme/language/
+  /// logout menu. Attendance pill sits beside it when entitled.
+  Widget _userWidget(AppStrings strings) {
+    final theme = Theme.of(context);
+    final user = GetIt.instance.isRegistered<AuthRepository>()
+        ? GetIt.instance<AuthRepository>().currentUser
+        : null;
+    final name = (user?.name ?? '').trim().isNotEmpty
+        ? user!.name!.trim()
+        : (user?.email ?? '');
+    return Padding(
+      padding: const EdgeInsets.only(right: 14, left: 4),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => _settingsSheet(strings),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            CircleAvatar(
+              radius: 17,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              child: Text(
+                name.isEmpty ? '?' : name[0].toUpperCase(),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+            Positioned(
+              right: -1,
+              bottom: -1,
+              child: Container(
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  color: _live
+                      ? const Color(0xFF16A34A)
+                      : theme.colorScheme.error,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: theme.scaffoldBackgroundColor,
+                    width: 2,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Desktop emoji grid: inserts at cursor (never '/').
+  void _emojiPicker() {
+    const emojis = <String>[
+      '😀', '😂', '😍', '🙏', '👍', '❤️', '🔥', '🎉',
+      '😮', '😢', '👏', '💯', '✅', '⭐', '🙂', '🤝',
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: GridView.count(
+          crossAxisCount: 8,
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: <Widget>[
+            for (final emoji in emojis)
+              InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () {
+                  final selection = _composer.selection;
+                  final text = _composer.text;
+                  final start = selection.start < 0
+                      ? text.length
+                      : selection.start;
+                  final end = selection.end < 0 ? text.length : selection.end;
+                  _composer.text = text.replaceRange(start, end, emoji);
+                  _composer.selection = TextSelection.collapsed(
+                    offset: start + emoji.length,
+                  );
+                  _composerRevision.value++;
+                  Navigator.of(sheetContext).pop();
+                },
+                child: Center(
+                  child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -3688,23 +3816,20 @@ class _InboxPageState extends State<InboxPage> {
                     icon: const Icon(Icons.bolt_outlined),
                     onPressed: () => unawaited(_savedReplySheet(c, strings)),
                   ),
-                  IconButton(
-                    tooltip: strings.inboxSavedReplies,
-                    iconSize: 24,
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size(40, 40),
-                      minimumSize: const Size(40, 40),
-                      padding: EdgeInsets.zero,
+                  // No emoji button on mobile (keyboard has emoji,
+                  // space is precious — Boss 2026-12-28). Desktop
+                  // keeps one, with a real emoji grid.
+                  if (MediaQuery.sizeOf(context).width >= 700)
+                    IconButton(
+                      iconSize: 24,
+                      style: IconButton.styleFrom(
+                        fixedSize: const Size(40, 40),
+                        minimumSize: const Size(40, 40),
+                        padding: EdgeInsets.zero,
+                      ),
+                      icon: const Icon(Icons.emoji_emotions_outlined),
+                      onPressed: () => _emojiPicker(),
                     ),
-                    icon: const Icon(Icons.emoji_emotions_outlined),
-                    onPressed: () {
-                      _composer.text = '/';
-                      _composer.selection = const TextSelection.collapsed(
-                        offset: 1,
-                      );
-                      _composerRevision.value++;
-                    },
-                  ),
                   // Attach: image/file upload + create order are real
                   // (Phase 3). Catalog send stays hidden in real mode:
                   // Rust accepts catalogProductIds but does not store
@@ -3840,63 +3965,97 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
+  /// Telegram-style attach sheet: recent gallery grid (camera
+  /// tile first, multi-select circles), selected preview +
+  /// caption + send, bottom option row with only real options
+  /// (Gallery/File/Create order/Saved reply; catalog only when
+  /// supported). No fake Location/Contact/Music.
   void _attachSheet(InboxConversation c, AppStrings strings) {
+    final mobile = MediaQuery.sizeOf(context).width < 700;
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: Text(strings.inboxAttachImage),
-              onTap: () {
-                Navigator.of(sheetContext).pop();
-                if (_real) {
-                  unawaited(_pickAndSend(c, imagesOnly: true));
-                } else {
-                  _snack(strings.inboxAttachImage);
-                }
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.attach_file_outlined),
-              title: Text(strings.inboxAttachFile),
-              onTap: () {
-                Navigator.of(sheetContext).pop();
-                if (_real) {
-                  unawaited(_pickAndSend(c, imagesOnly: false));
-                } else {
-                  _snack(strings.inboxAttachFile);
-                }
-              },
-            ),
-            // Catalog send hidden in real mode (Rust snapshot gap,
-            // see composer comment); seed preview keeps the tile.
-            if (!_real)
-              ListTile(
-                leading: const Icon(Icons.shopping_bag_outlined),
-                title: Text(strings.inboxAttachCatalog),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _snack(strings.inboxAttachCatalog);
-                },
-              ),
-            ListTile(
-              leading: const Icon(Icons.receipt_long_outlined),
-              title: Text(strings.inboxCreateOrder),
-              onTap: () {
-                Navigator.of(sheetContext).pop();
-                if (_real) {
-                  unawaited(_createOrderFlow(c));
-                } else {
-                  _snack(strings.inboxCreateOrder);
-                }
-              },
-            ),
-          ],
-        ),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => _AttachSheet(
+        strings: strings,
+        mobile: mobile,
+        showCatalog: !_real,
+        onCamera: () async {
+          Navigator.of(sheetContext).pop();
+          if (!_real) {
+            _snack(strings.inboxCamera);
+            return;
+          }
+          final picked = await ImagePicker().pickImage(
+            source: ImageSource.camera,
+          );
+          if (picked == null || !mounted) return;
+          final bytes = await picked.readAsBytes();
+          if (!mounted) return;
+          await _uploadAndSend(
+            c,
+            bytes: bytes,
+            filename: picked.name,
+            mimeType: picked.mimeType ?? mimeForFilename(picked.name),
+          );
+        },
+        onGalleryFile: () {
+          Navigator.of(sheetContext).pop();
+          if (_real) {
+            unawaited(_pickAndSend(c, imagesOnly: true));
+          } else {
+            _snack(strings.inboxGallery);
+          }
+        },
+        onFile: () {
+          Navigator.of(sheetContext).pop();
+          if (_real) {
+            unawaited(_pickAndSend(c, imagesOnly: false));
+          } else {
+            _snack(strings.inboxAttachFile);
+          }
+        },
+        onCreateOrder: () {
+          Navigator.of(sheetContext).pop();
+          if (_real) {
+            unawaited(_createOrderFlow(c));
+          } else {
+            _snack(strings.inboxCreateOrder);
+          }
+        },
+        onSavedReply: () {
+          Navigator.of(sheetContext).pop();
+          unawaited(_savedReplySheet(c, strings));
+        },
+        onCatalog: () {
+          Navigator.of(sheetContext).pop();
+          _snack(strings.inboxAttachCatalog);
+        },
+        onSendPhotos: (assets, caption) async {
+          Navigator.of(sheetContext).pop();
+          if (!_real) {
+            _snack(strings.inboxGallery);
+            return;
+          }
+          var first = true;
+          for (final asset in assets) {
+            final file = await asset.file;
+            if (file == null || !mounted) continue;
+            final bytes = await file.readAsBytes();
+            if (!mounted) return;
+            await _uploadAndSend(
+              c,
+              bytes: bytes,
+              filename: asset.title ?? file.path.split('/').last,
+              mimeType: mimeForFilename(file.path),
+              caption: first ? caption : '',
+            );
+            first = false;
+          }
+        },
       ),
     );
   }
@@ -3956,6 +4115,7 @@ class _InboxPageState extends State<InboxPage> {
     required String filename,
     required String mimeType,
     int? durationSeconds,
+    String caption = '',
   }) async {
     final strings = context.strings;
     setState(() => _uploading = true);
@@ -3983,7 +4143,7 @@ class _InboxPageState extends State<InboxPage> {
       final optimistic = InboxMessage(
         id: 'optimistic:$clientMessageId',
         conversationId: c.id,
-        body: '',
+        body: caption,
         fromCustomer: false,
         timeLabel: formatMessageTime(DateTime.now()),
         createdAt: DateTime.now().toUtc(),
@@ -5523,6 +5683,364 @@ class _PulseDotState extends State<_PulseDot>
             alpha: widget.active ? 0.55 + _controller.value * 0.45 : 0.4,
           ),
           shape: BoxShape.circle,
+        ),
+      ),
+    );
+  }
+}
+
+/// Attach sheet body: loads recent photos (permission flow like
+/// mic: rationale -> in-app request -> settings one-tap),
+/// multi-select with circles, caption + send when selected.
+class _AttachSheet extends StatefulWidget {
+  const _AttachSheet({
+    required this.strings,
+    required this.mobile,
+    required this.showCatalog,
+    required this.onCamera,
+    required this.onGalleryFile,
+    required this.onFile,
+    required this.onCreateOrder,
+    required this.onSavedReply,
+    required this.onCatalog,
+    required this.onSendPhotos,
+  });
+
+  final AppStrings strings;
+  final bool mobile;
+  final bool showCatalog;
+  final VoidCallback onCamera;
+  final VoidCallback onGalleryFile;
+  final VoidCallback onFile;
+  final VoidCallback onCreateOrder;
+  final VoidCallback onSavedReply;
+  final VoidCallback onCatalog;
+  final Future<void> Function(List<AssetEntity> assets, String caption)
+  onSendPhotos;
+
+  @override
+  State<_AttachSheet> createState() => _AttachSheetState();
+}
+
+class _AttachSheetState extends State<_AttachSheet> {
+  List<AssetEntity>? _assets;
+  final Set<String> _selected = <String>{};
+  final TextEditingController _caption = TextEditingController();
+  bool _denied = false;
+  bool _permanent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.mobile) unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _caption.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    var status = await Permission.photos.status;
+    if (!status.isGranted && !status.isLimited) {
+      status = await Permission.photos.request();
+    }
+    if (!mounted) return;
+    if (!status.isGranted && !status.isLimited) {
+      setState(() {
+        _denied = true;
+        _permanent = status.isPermanentlyDenied || status.isRestricted;
+        _assets = const <AssetEntity>[];
+      });
+      return;
+    }
+    try {
+      final paths = await PhotoManager.getAssetPathList(
+        type: RequestType.image,
+        onlyAll: true,
+      );
+      if (paths.isEmpty) {
+        if (mounted) setState(() => _assets = const <AssetEntity>[]);
+        return;
+      }
+      final assets = await paths.first.getAssetListPaged(page: 0, size: 60);
+      if (mounted) setState(() => _assets = assets);
+    } catch (_) {
+      if (mounted) setState(() => _assets = const <AssetEntity>[]);
+    }
+  }
+
+  Widget _option(IconData icon, String label, VoidCallback onTap) {
+    final theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: SizedBox(
+        width: 72,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primaryContainer,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                icon,
+                color: theme.colorScheme.onPrimaryContainer,
+                size: 22,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final strings = widget.strings;
+    final assets = _assets;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (widget.mobile)
+              Flexible(
+                child: _denied
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.photo_library_outlined,
+                              size: 36,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              strings.inboxPhotosRationale,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: () async {
+                                if (_permanent) {
+                                  await openAppSettings();
+                                }
+                                await _load();
+                              },
+                              child: Text(
+                                _permanent
+                                    ? strings.inboxMicOpenSettings
+                                    : strings.inboxMicAllow,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : assets == null
+                    ? const Padding(
+                        padding: EdgeInsets.all(28),
+                        child: CircularProgressIndicator(),
+                      )
+                    : GridView.builder(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 4,
+                              mainAxisSpacing: 4,
+                              crossAxisSpacing: 4,
+                            ),
+                        itemCount: assets.length + 1,
+                        itemBuilder: (context, index) {
+                          if (index == 0) {
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: widget.onCamera,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color:
+                                      theme.colorScheme.surfaceContainerHigh,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.photo_camera_outlined,
+                                      color: theme.colorScheme.primary,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      strings.inboxCamera,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }
+                          final asset = assets[index - 1];
+                          final selected = _selected.contains(asset.id);
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => setState(() {
+                              if (selected) {
+                                _selected.remove(asset.id);
+                              } else {
+                                _selected.add(asset.id);
+                              }
+                            }),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: <Widget>[
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: FutureBuilder<Uint8List?>(
+                                    future: asset.thumbnailDataWithSize(
+                                      const ThumbnailSize.square(240),
+                                    ),
+                                    builder: (context, snap) {
+                                      final data = snap.data;
+                                      if (data == null) {
+                                        return Container(
+                                          color: theme
+                                              .colorScheme
+                                              .surfaceContainerHigh,
+                                        );
+                                      }
+                                      return Image.memory(
+                                        data,
+                                        fit: BoxFit.cover,
+                                        gaplessPlayback: true,
+                                      );
+                                    },
+                                  ),
+                                ),
+                                Positioned(
+                                  top: 6,
+                                  right: 6,
+                                  child: Container(
+                                    width: 22,
+                                    height: 22,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: selected
+                                          ? theme.colorScheme.primary
+                                          : Colors.black.withValues(
+                                              alpha: 0.35,
+                                            ),
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 1.6,
+                                      ),
+                                    ),
+                                    child: selected
+                                        ? Icon(
+                                            Icons.check,
+                                            size: 14,
+                                            color:
+                                                theme.colorScheme.onPrimary,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            if (_selected.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _caption,
+                        decoration: InputDecoration(
+                          hintText: strings.inboxCaptionHint,
+                          isDense: true,
+                          filled: true,
+                          fillColor: theme.colorScheme.surfaceContainerLow,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton.icon(
+                      onPressed: () {
+                        final chosen = (assets ?? const <AssetEntity>[])
+                            .where((a) => _selected.contains(a.id))
+                            .toList(growable: false);
+                        unawaited(
+                          widget.onSendPhotos(chosen, _caption.text.trim()),
+                        );
+                      },
+                      icon: const Icon(Icons.send, size: 18),
+                      label: Text(strings.numText(_selected.length)),
+                    ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    _option(
+                      Icons.photo_library_outlined,
+                      strings.inboxGallery,
+                      widget.onGalleryFile,
+                    ),
+                    _option(
+                      Icons.attach_file_outlined,
+                      strings.inboxAttachFile,
+                      widget.onFile,
+                    ),
+                    _option(
+                      Icons.receipt_long_outlined,
+                      strings.inboxCreateOrder,
+                      widget.onCreateOrder,
+                    ),
+                    _option(
+                      Icons.bolt_outlined,
+                      strings.inboxSavedReplies,
+                      widget.onSavedReply,
+                    ),
+                    if (widget.showCatalog)
+                      _option(
+                        Icons.shopping_bag_outlined,
+                        strings.inboxAttachCatalog,
+                        widget.onCatalog,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

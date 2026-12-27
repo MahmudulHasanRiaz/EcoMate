@@ -875,6 +875,15 @@ class BnStrings extends AppStrings {
   @override
   String get inboxCancelReply => 'রিপ্লাই বাতিল';
   @override
+  String get inboxGallery => 'গ্যালারি';
+  @override
+  String get inboxCamera => 'ক্যামেরা';
+  @override
+  String get inboxCaptionHint => 'ক্যাপশন লিখুন…';
+  @override
+  String get inboxPhotosRationale =>
+      'সাম্প্রতিক ছবি দেখাতে EcoMate Inbox-এর ছবির অনুমতি লাগবে।';
+  @override
   String get inboxSearchProducts => 'প্রোডাক্ট খুঁজুন…';
   @override
   String get inboxNoProducts => 'কোনো প্রোডাক্ট পাওয়া যায়নি।';
