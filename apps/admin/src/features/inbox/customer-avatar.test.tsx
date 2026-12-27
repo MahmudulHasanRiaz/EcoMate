@@ -36,12 +36,12 @@ describe('customerAvatarTraits', () => {
 
   it('is deterministic per customer and varied across customers', () => {
     expect(customerAvatarTraits('seed-a')).toEqual(
-      customerAvatarTraits('seed-a'),
+      customerAvatarTraits('seed-a')
     )
     const styles = new Set(
       ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(
-        (seed) => customerAvatarTraits(seed).style,
-      ),
+        (seed) => customerAvatarTraits(seed).style
+      )
     )
     expect(styles.size).toBeGreaterThanOrEqual(6)
   })
@@ -49,41 +49,35 @@ describe('customerAvatarTraits', () => {
 
 describe('CustomerAvatar', () => {
   it('renders the generated illustration when there is no real photo', async () => {
-    const screen = await render(
-      <CustomerAvatar name='Rahim' avatarSeed='customer-1' className='size-8' />,
+    await render(
+      <CustomerAvatar name='Rahim' avatarSeed='customer-1' className='size-8' />
     )
-    const svg = screen.container.querySelector(
-      'svg[data-customer-avatar-style="7"]',
-    )
+    const svg = document.querySelector('svg[data-customer-avatar-style="7"]')
     expect(svg).not.toBeNull()
-    expect(screen.container.querySelector('img')).toBeNull()
-    expect(screen.container.textContent).not.toContain('R')
+    expect(document.querySelector('img')).toBeNull()
+    expect(document.textContent).not.toContain('R')
   })
 
   it('renders the real photo first and falls back on load error', async () => {
-    const screen = await render(
+    await render(
       <CustomerAvatar
         name='Rahim'
         avatarSeed='customer-1'
         profilePictureUrl='https://cdn.example.test/rahim.jpg'
         className='size-8'
-      />,
+      />
     )
-    const img = screen.container.querySelector('img')
-    expect(img?.getAttribute('src')).toBe(
-      'https://cdn.example.test/rahim.jpg',
-    )
+    const img = document.querySelector('img')
+    expect(img?.getAttribute('src')).toBe('https://cdn.example.test/rahim.jpg')
     img?.dispatchEvent(new Event('error'))
     await expect
-      .poll(() =>
-        screen.container.querySelector('svg[data-customer-avatar-style]'),
-      )
+      .poll(() => document.querySelector('svg[data-customer-avatar-style]'))
       .not.toBeNull()
   })
 
   it('generated avatar is decorative for assistive tech', async () => {
-    const screen = await render(<GeneratedCustomerAvatar seed='seed-a' />)
-    const svg = screen.container.querySelector('svg')
+    await render(<GeneratedCustomerAvatar seed='seed-a' />)
+    const svg = document.querySelector('svg')
     expect(svg?.getAttribute('aria-hidden')).toBe('true')
   })
 })

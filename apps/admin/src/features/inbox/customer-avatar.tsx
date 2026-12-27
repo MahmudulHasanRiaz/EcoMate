@@ -25,7 +25,9 @@ export interface CustomerAvatarTraits {
   accessory: number
 }
 
-export const CUSTOMER_AVATAR_BACKGROUNDS: ReadonlyArray<readonly [string, string]> = [
+export const CUSTOMER_AVATAR_BACKGROUNDS: ReadonlyArray<
+  readonly [string, string]
+> = [
   ['#BFE3FF', '#5B8CFF'],
   ['#FFE3B3', '#F2A65A'],
   ['#C9F2DF', '#2FBF9B'],
@@ -92,7 +94,15 @@ export function customerAvatarTraits(seed: string): CustomerAvatarTraits {
   }
 }
 
-function HairBehind({ style, hair, shirt }: { style: number; hair: string; shirt: string }) {
+function HairBehind({
+  style,
+  hair,
+  shirt,
+}: {
+  style: number
+  hair: string
+  shirt: string
+}) {
   if (style === 3) {
     return (
       <path
@@ -108,7 +118,11 @@ function HairBehind({ style, hair, shirt }: { style: number; hair: string; shirt
           d='M48 8 C32 8 24 22 24 40 C24 58 30 74 38 84 H58 C66 74 72 58 72 40 C72 22 64 8 48 8 Z'
           fill={hair}
         />
-        <path d='M30 82 C38 74 58 74 66 82 L70 96 H26 Z' fill={hair} opacity='0.88' />
+        <path
+          d='M30 82 C38 74 58 74 66 82 L70 96 H26 Z'
+          fill={hair}
+          opacity='0.88'
+        />
         <circle cx='48' cy='16' r='3' fill={shirt} />
       </>
     )
@@ -116,15 +130,31 @@ function HairBehind({ style, hair, shirt }: { style: number; hair: string; shirt
   return null
 }
 
-function HairFront({ style, hair, shirt }: { style: number; hair: string; shirt: string }) {
+function HairFront({
+  style,
+  hair,
+  shirt,
+}: {
+  style: number
+  hair: string
+  shirt: string
+}) {
   switch (style) {
     case 0:
-      return <path d='M30 40 C29 24 37 16 48 16 C59 16 67 24 66 40 C60 30 55 28 48 28 C41 28 36 30 30 40 Z' fill={hair} />
+      return (
+        <path
+          d='M30 40 C29 24 37 16 48 16 C59 16 67 24 66 40 C60 30 55 28 48 28 C41 28 36 30 30 40 Z'
+          fill={hair}
+        />
+      )
     case 1:
       return (
         <>
           <circle cx='48' cy='13' r='9' fill={hair} />
-          <path d='M30 40 C30 25 38 17 48 17 C58 17 66 25 66 40 C60 31 55 29 48 29 C41 29 36 31 30 40 Z' fill={hair} />
+          <path
+            d='M30 40 C30 25 38 17 48 17 C58 17 66 25 66 40 C60 31 55 29 48 29 C41 29 36 31 30 40 Z'
+            fill={hair}
+          />
         </>
       )
     case 2:
@@ -138,12 +168,23 @@ function HairFront({ style, hair, shirt }: { style: number; hair: string; shirt:
         </g>
       )
     case 3:
-      return <path d='M31 38 C32 24 39 17 48 17 C57 17 64 24 65 38 C59 29 54 27 48 27 C42 27 37 29 31 38 Z' fill={hair} />
+      return (
+        <path
+          d='M31 38 C32 24 39 17 48 17 C57 17 64 24 65 38 C59 29 54 27 48 27 C42 27 37 29 31 38 Z'
+          fill={hair}
+        />
+      )
     case 4:
       return (
         <>
-          <path d='M29 36 C31 22 39 15 48 15 C57 15 65 22 67 36 Z' fill={shirt} />
-          <path d='M24 38 C36 33 60 33 72 38 C68 43 58 45 48 45 C38 45 28 43 24 38 Z' fill={hair} />
+          <path
+            d='M29 36 C31 22 39 15 48 15 C57 15 65 22 67 36 Z'
+            fill={shirt}
+          />
+          <path
+            d='M24 38 C36 33 60 33 72 38 C68 43 58 45 48 45 C38 45 28 43 24 38 Z'
+            fill={hair}
+          />
           <circle cx='48' cy='15' r='3.5' fill={hair} />
         </>
       )
@@ -187,7 +228,8 @@ export function GeneratedCustomerAvatar({
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const gradientId = `customer-avatar-${rawId}`
   const [bgFrom, bgTo] =
-    CUSTOMER_AVATAR_BACKGROUNDS[traits.background] ?? CUSTOMER_AVATAR_BACKGROUNDS[0]
+    CUSTOMER_AVATAR_BACKGROUNDS[traits.background] ??
+    CUSTOMER_AVATAR_BACKGROUNDS[0]
   const skin = CUSTOMER_AVATAR_SKINS[traits.skin] ?? '#E0AC69'
   const hair = CUSTOMER_AVATAR_HAIRS[traits.hair] ?? '#2B2118'
   const shirt = CUSTOMER_AVATAR_SHIRTS[traits.shirt] ?? '#2563EB'
@@ -212,7 +254,11 @@ export function GeneratedCustomerAvatar({
       <HairBehind style={traits.style} hair={hair} shirt={shirt} />
       {/* Shoulders / shirt */}
       <path d='M12 96 C16 77 31 68 48 68 C65 68 80 77 84 96 Z' fill={shirt} />
-      <path d='M39 69 L48 80 L57 69 C53 67 43 67 39 69 Z' fill='#FFFFFF' opacity='0.9' />
+      <path
+        d='M39 69 L48 80 L57 69 C53 67 43 67 39 69 Z'
+        fill='#FFFFFF'
+        opacity='0.9'
+      />
       {/* Neck + ears + face */}
       <rect x='42' y='56' width='12' height='15' rx='5' fill={skin} />
       <circle cx='30' cy='44' r='5' fill={skin} />
@@ -220,12 +266,36 @@ export function GeneratedCustomerAvatar({
       <ellipse cx='48' cy='43' rx='18' ry='21' fill={skin} />
       <HairFront style={traits.style} hair={hair} shirt={shirt} />
       {/* Face */}
-      <path d='M36 40 Q40 37 44 40' fill='none' stroke={hair} strokeWidth='2.4' strokeLinecap='round' />
-      <path d='M52 40 Q56 37 60 40' fill='none' stroke={hair} strokeWidth='2.4' strokeLinecap='round' />
+      <path
+        d='M36 40 Q40 37 44 40'
+        fill='none'
+        stroke={hair}
+        strokeWidth='2.4'
+        strokeLinecap='round'
+      />
+      <path
+        d='M52 40 Q56 37 60 40'
+        fill='none'
+        stroke={hair}
+        strokeWidth='2.4'
+        strokeLinecap='round'
+      />
       <circle cx='40' cy='45' r='2.2' fill='#241A12' />
       <circle cx='56' cy='45' r='2.2' fill='#241A12' />
-      <path d='M48 46 L46.5 52 Q48 53.5 50 52.5' fill='none' stroke='#00000033' strokeWidth='1.8' strokeLinecap='round' />
-      <path d='M41 57 Q48 63 55 57' fill='none' stroke='#7C2D12' strokeWidth='2.6' strokeLinecap='round' />
+      <path
+        d='M48 46 L46.5 52 Q48 53.5 50 52.5'
+        fill='none'
+        stroke='#00000033'
+        strokeWidth='1.8'
+        strokeLinecap='round'
+      />
+      <path
+        d='M41 57 Q48 63 55 57'
+        fill='none'
+        stroke='#7C2D12'
+        strokeWidth='2.6'
+        strokeLinecap='round'
+      />
       <circle cx='35' cy='53' r='3.4' fill='#FB7185' opacity='0.45' />
       <circle cx='61' cy='53' r='3.4' fill='#FB7185' opacity='0.45' />
       {traits.accessory === 1 && (
@@ -239,7 +309,13 @@ export function GeneratedCustomerAvatar({
         <>
           <circle cx='30' cy='51' r='2.6' fill='#FACC15' />
           <circle cx='66' cy='51' r='2.6' fill='#FACC15' />
-          <path d='M39 70 Q48 79 57 70' fill='none' stroke='#FACC15' strokeWidth='2.4' strokeLinecap='round' />
+          <path
+            d='M39 70 Q48 79 57 70'
+            fill='none'
+            stroke='#FACC15'
+            strokeWidth='2.4'
+            strokeLinecap='round'
+          />
         </>
       )}
       {traits.accessory === 3 && (
@@ -284,7 +360,7 @@ export function CustomerAvatar({
     <span
       className={cn(
         'inline-flex shrink-0 overflow-hidden rounded-full bg-muted',
-        className,
+        className
       )}
       aria-hidden='true'
       title={name ?? undefined}
