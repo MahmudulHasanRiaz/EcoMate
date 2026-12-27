@@ -226,8 +226,12 @@ jobs:
       # BUILD_NUMBER computed in first step (GitHub expressions
       # have no arithmetic — env expression invalidated workflow).
     steps:
+      - uses: actions/checkout@v7.0.1
+      # After checkout + working-directory override: job default is
+      # apps/packing, which does not exist before checkout (#73).
       - name: Compute build number
         if: matrix.platform != 'windows'
+        working-directory: .
         env:
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -235,11 +239,11 @@ jobs:
       - name: Compute build number (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
+        working-directory: .
         env:
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: '"BUILD_NUMBER=$([int]$env:RUN_NUMBER * 100 + [int]$env:RUN_ATTEMPT)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8'
-      - uses: actions/checkout@v7.0.1
       # flutter-action's setup.sh shells out to `unzip`, which the
       # current windows-latest image does not provide (CI runs 19-20:
       # "unzip: command not found", exit 127; Git usr/bin has no unzip
