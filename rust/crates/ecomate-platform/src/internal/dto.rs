@@ -33,7 +33,7 @@ pub const RESERVED_SLUGS: [&str; 13] = [
 /// guard required admin_hr, so an all-add-ons tenant was gated.
 pub fn normalize_grants(grants: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut push = |out: &mut Vec<String>, k: &str| {
+    let push = |out: &mut Vec<String>, k: &str| {
         if !out.iter().any(|x| x == k) {
             out.push(k.to_string());
         }
