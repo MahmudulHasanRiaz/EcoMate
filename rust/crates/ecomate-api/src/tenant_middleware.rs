@@ -297,32 +297,41 @@ pub struct TenantContext {
     pub is_default_website: bool,
 }
 
+/// Resolved website identity fields copied into TenantContext.
+struct WebsiteFields {
+    website_id: Option<String>,
+    website_slug: Option<String>,
+    website_status: Option<String>,
+    website_role: Option<String>,
+    website_canonical_host: Option<String>,
+    template_id: Option<String>,
+    template_version: Option<String>,
+    is_default_website: bool,
+}
+
 impl TenantContext {
-    fn website_fields(
-        website: Option<&WebsiteRecord>,
-        role: Option<String>,
-    ) -> (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        bool,
-    ) {
+    fn website_fields(website: Option<&WebsiteRecord>, role: Option<String>) -> WebsiteFields {
         match website {
-            Some(w) => (
-                Some(w.id.clone()),
-                Some(w.slug.clone()),
-                Some(w.status.clone()),
-                role,
-                w.main_host.clone(),
-                Some(w.template_id.clone()),
-                w.template_version.clone(),
-                w.is_default,
-            ),
-            None => (None, None, None, role, None, None, None, true),
+            Some(w) => WebsiteFields {
+                website_id: Some(w.id.clone()),
+                website_slug: Some(w.slug.clone()),
+                website_status: Some(w.status.clone()),
+                website_role: role,
+                website_canonical_host: w.main_host.clone(),
+                template_id: Some(w.template_id.clone()),
+                template_version: w.template_version.clone(),
+                is_default_website: w.is_default,
+            },
+            None => WebsiteFields {
+                website_id: None,
+                website_slug: None,
+                website_status: None,
+                website_role: role,
+                website_canonical_host: None,
+                template_id: None,
+                template_version: None,
+                is_default_website: true,
+            },
         }
     }
 }
@@ -456,7 +465,7 @@ pub async fn tenant_middleware(
                 normalised.clone()
             };
             noindex = is_alias;
-            let (
+            let WebsiteFields {
                 website_id,
                 website_slug,
                 website_status,
@@ -465,7 +474,7 @@ pub async fn tenant_middleware(
                 template_id,
                 template_version,
                 is_default_website,
-            ) = TenantContext::website_fields(website, binding.website_role.clone());
+            } = TenantContext::website_fields(website, binding.website_role.clone());
             request.extensions_mut().insert(TenantContext {
                 tenant_id: record.id.clone(),
                 slug: record.slug.clone(),
@@ -499,7 +508,7 @@ pub async fn tenant_middleware(
             if let Some(record) = snapshot.by_slug.get(&slug) {
                 noindex = is_alias;
                 let website = record.default_website();
-                let (
+                let WebsiteFields {
                     website_id,
                     website_slug,
                     website_status,
@@ -508,7 +517,7 @@ pub async fn tenant_middleware(
                     template_id,
                     template_version,
                     is_default_website,
-                ) = TenantContext::website_fields(website, None);
+                } = TenantContext::website_fields(website, None);
                 request.extensions_mut().insert(TenantContext {
                     tenant_id: record.id.clone(),
                     slug: record.slug.clone(),
