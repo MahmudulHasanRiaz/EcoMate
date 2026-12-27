@@ -92,6 +92,8 @@ android {
                 keyPassword = keystoreProperties["keyPassword"] as String
                 storeFile = file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
+                // PKCS12 upload keystore (CI secret); absent = JKS default.
+                storeType = (keystoreProperties["storeType"] as String?) ?: "JKS"
             }
         }
     }

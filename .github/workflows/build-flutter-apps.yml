@@ -11,13 +11,9 @@ name: Build Flutter Apps
 # Android). Superseded runs are cancelled. Flutter/pub/Gradle caches
 # are reused. All jobs run on GitHub-hosted runners.
 #
-# ENVIRONMENT: push builds are STAGING builds
-# (--dart-define=APP_ENV=staging, explicit on each build command) and
-# point at the staging API — NOT production/client builds. The
-# production path is a deliberate manual dispatch with
-# app_env=prod (APP_ENV=prod, production hosts); prod artefacts are
-# uploaded to the workflow run only and NEVER published to the
-# rolling staging release/downloads.
+# ENVIRONMENT: PRODUCTION ONLY (Boss, 2026-12-28). No staging
+# builds, no staging option: every build is APP_ENV=prod against
+# production hosts, manual dispatch only.
 #
 # UNIMPLEMENTED MODULES: Orders/POS feature UI does not exist yet,
 # so push builds ship only EcoMate + EcoMate Packing. Orders/POS
@@ -57,17 +53,6 @@ on:
         default: 'all'
         type: choice
         options: [all, android, ios, windows, macos, web]
-      app_env:
-        description: 'Environment (prod = production hosts, artefacts only, never published to staging downloads)'
-        required: true
-        default: 'staging'
-        type: choice
-        options: [staging, prod]
-  push:
-    branches: [staging]
-    paths:
-      - 'apps/packing/**'
-      - '.github/workflows/build-flutter-apps.yml'
 
 concurrency:
   group: build-flutter-apps-${{ github.ref }}
@@ -225,8 +210,8 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ARTIFACT: ${{ matrix.artifact }}
       DISPLAY: ${{ matrix.display }}
-      # Push = staging always; dispatch may deliberately choose prod.
-      APP_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.app_env || 'staging' }}
+      # Production only (Boss, 2026-12-28): no staging environment.
+      APP_ENV: prod
       # Boss rule: every build installs as UPDATE over the previous,
       # never uninstall-first. Android refuses same/lower versionCode,
       # and pubspec version (1.0.9+15) is static, so versionCode comes
@@ -289,7 +274,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not configured — APK will be DEBUG-signed (dev/staging only)."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not configured — APK will be DEBUG-signed (update installs will fail)."
             exit 0
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
@@ -298,6 +283,7 @@ jobs:
           keyPassword=$KEY_PASSWORD
           keyAlias=$KEY_ALIAS
           storeFile=upload-keystore.jks
+          storeType=PKCS12
           EOF
           echo "Android release signing configured from secrets."
 
@@ -394,17 +380,15 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: ${{ matrix.artifact }}-${{ matrix.platform }}-${{ github.event_name == 'workflow_dispatch' && inputs.app_env || 'staging' }}
+          name: ${{ matrix.artifact }}-${{ matrix.platform }}-prod
           path: mobile-builds/*
           if-no-files-found: error
 
   publish-release:
     name: Publish rolling release (app-latest)
     needs: build
-    # Rolling release/downloads are STAGING only. A prod dispatch
-    # stops at workflow artefacts — publishing production builds is
-    # a separate deliberate release decision.
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || (inputs.app_env == 'staging' && inputs.app != 'orders' && inputs.app != 'pos')) }}
+    # Rolling release/downloads publish production builds.
+    if: ${{ always() && needs.build.result == 'success' && inputs.app != 'orders' && inputs.app != 'pos' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -422,8 +406,8 @@ jobs:
           ls -la release-assets
           if ! gh release view app-latest >/dev/null 2>&1; then
             gh release create app-latest --target "${{ github.sha }}" \
-              --title "EcoMate Apps — Latest (staging)" \
-              --notes "Rolling STAGING builds of the EcoMate Flutter apps (APP_ENV=staging, staging API — not production/client builds). Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
+              --title "EcoMate Apps — Latest (production)" \
+              --notes "Rolling PRODUCTION builds of the EcoMate Flutter apps (APP_ENV=prod, production hosts). Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
           fi
           gh release upload app-latest release-assets/* --clobber
           gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
@@ -474,12 +458,12 @@ jobs:
                   continue
               app, display = APPS[artifact]
               builds[(app, platform)] = {'app': app, 'display': display, 'platform': platform, 'file': name, 'url': f'https://github.com/MahmudulHasanRiaz/EcoMate-Downloads/releases/download/app-latest/{name}', 'size': os.path.getsize(path), 'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(), 'builtAt': now}
-          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'environment': 'staging', 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
+          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'environment': 'prod', 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
           json.dump(manifest, open('downloads.json', 'w'), indent=2)
           print(f"manifest: {len(manifest['builds'])} builds, version {version}")
           PY
           export GH_TOKEN="$DOWNLOADS_TOKEN"
-          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest, staging)" --notes "Latest EcoMate STAGING app builds (staging API, not production). Updated automatically by CI."
+          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest, production)" --notes "Latest EcoMate PRODUCTION app builds (production hosts). Updated automatically by CI."
           gh release upload app-latest release-assets/* --repo MahmudulHasanRiaz/EcoMate-Downloads --clobber
           export SHA=$(gh api repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --jq .sha 2>/dev/null || true)
           python3 -c "import base64,json,os; d={'message':'ci: update downloads manifest','content':base64.b64encode(open('downloads.json','rb').read()).decode()}; s=os.environ.get('SHA',''); d.update({'sha':s} if s else {}); json.dump(d, open('manifest-put.json','w'))"
