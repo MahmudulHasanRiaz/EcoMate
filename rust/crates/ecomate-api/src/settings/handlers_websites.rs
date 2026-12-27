@@ -101,7 +101,8 @@ pub async fn get_website_settings(
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
     let website_id = parse_website_id(&id)?;
-    let (website_rows, general_rows): (Vec<(String, String)>, Vec<(String, String)>) =
+    type SettingRows = Vec<(String, String)>;
+    let (website_rows, general_rows): (SettingRows, SettingRows) =
         with_tenant(&s.db, t, ro(), |conn| {
             Box::pin(async move {
                 let website: Vec<(String, String)> = sqlx::query_as(
