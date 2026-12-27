@@ -82,7 +82,27 @@ export const SERVICE_TAG_VARS = {
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
 };
 
-const SHA_TAG = /^[0-9a-f]{7,40}(@sha256:[0-9a-f]{64})?$/;
+// Rust backend images are published as `rust-<sha>` (rust-ci), while
+// Deploy SaaS takes one plain short-SHA image_tag for every service.
+// Map the plain tag to the rust- form for these services only, so
+// `--tag 8a39284 --services tenant-api,saas-api` sets
+// BACKEND_IMAGE_TAG/PLATFORM_API_IMAGE_TAG=rust-8a39284 (the tag that
+// exists in GHCR), never the nonexistent plain :8a39284. tenant-worker
+// shares BACKEND_IMAGE_TAG; auth is the same Rust image family.
+export const RUST_TAG_SERVICES = new Set([
+  'tenant-api',
+  'tenant-worker',
+  'saas-api',
+  'auth',
+]);
+
+export function normalizeServiceTag(service, tag) {
+  if (!RUST_TAG_SERVICES.has(service)) return tag;
+  if (tag === 'latest' || tag.startsWith('rust-')) return tag;
+  return `rust-${tag}`;
+}
+
+const SHA_TAG = /^(rust-)?[0-9a-f]{7,40}(@sha256:[0-9a-f]{64})?$/;
 export const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 export function validateTag(tag, { allowLatest = false } = {}) {
@@ -187,7 +207,9 @@ export function parseArgs(argv) {
         `Unknown service "${service}". Known: ${Object.keys(SERVICE_TAG_VARS).join(', ')}`,
       );
     }
-    validateTag(value, { allowLatest });
+    const normalized = normalizeServiceTag(service, value);
+    validateTag(normalized, { allowLatest });
+    updates.set(service, normalized);
   }
   return { updates, envUpdates, dryRun, allowLatest };
 }
@@ -217,16 +239,25 @@ export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
   const legacyTag = byName.get('IMAGE_TAG')?.value?.split('@')[0];
   const seeded = [];
   if (legacyTag) {
+    const rustVars = new Set(
+      [...RUST_TAG_SERVICES].map((service) => SERVICE_TAG_VARS[service]),
+    );
     for (const varName of Object.values(SERVICE_TAG_VARS)) {
       if (!byName.has(varName)) {
-        setVar(varName, legacyTag);
+        setVar(
+          varName,
+          rustVars.has(varName) && legacyTag !== 'latest' && !legacyTag.startsWith('rust-')
+            ? `rust-${legacyTag}`
+            : legacyTag,
+        );
         seeded.push(varName);
       }
     }
   }
 
   const changes = [];
-  for (const [service, tag] of updates) {
+  for (const [service, rawTag] of updates) {
+    const tag = normalizeServiceTag(service, rawTag);
     const varName = SERVICE_TAG_VARS[service];
     const previous = byName.get(varName)?.value ?? null;
     setVar(varName, tag);

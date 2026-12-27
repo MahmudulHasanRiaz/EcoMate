@@ -46,7 +46,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     [...updates.entries()],
     [
       ['caddy', '957e35c'],
-      ['tenant-api', '2774e17'],
+      ['tenant-api', 'rust-2774e17'],
       ['tenant-storefront', '2774e17'],
     ],
   );
@@ -60,8 +60,8 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
   assert.deepEqual(
     [...worker.updates.entries()],
     [
-      ['tenant-api', '2774e17'],
-      ['tenant-worker', '2774e17'],
+      ['tenant-api', 'rust-2774e17'],
+      ['tenant-worker', 'rust-2774e17'],
     ],
   );
   // go-api (Round 2 Go front door) has its own image/tag var.
@@ -80,6 +80,26 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     /Unknown service/,
   );
   assert.throws(() => parseArgs([]), /Nothing to deploy/);
+});
+
+test('rust services map plain image_tag to rust-<sha>, others unchanged', () => {
+  const { updates } = parseArgs([
+    '--tag', '8a39284',
+    '--services', 'tenant-api,saas-api,tenant-admin,auth',
+  ]);
+  assert.equal(updates.get('tenant-api'), 'rust-8a39284');
+  assert.equal(updates.get('saas-api'), 'rust-8a39284');
+  assert.equal(updates.get('auth'), 'rust-8a39284');
+  assert.equal(updates.get('tenant-admin'), '8a39284');
+  // Idempotent: already-prefixed and --set forms stay single-prefixed.
+  const again = parseArgs(['--set', 'tenant-api=rust-8a39284', '--set', 'saas-api=8a39284']);
+  assert.equal(again.updates.get('tenant-api'), 'rust-8a39284');
+  assert.equal(again.updates.get('saas-api'), 'rust-8a39284');
+  assert.equal(validateTag('rust-8a39284'), 'rust-8a39284');
+  const { env } = mergeStackEnv([], updates);
+  assert.equal(env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value, 'rust-8a39284');
+  assert.equal(env.find((i) => i.name === 'PLATFORM_API_IMAGE_TAG').value, 'rust-8a39284');
+  assert.equal(env.find((i) => i.name === 'ADMIN_IMAGE_TAG').value, '8a39284');
 });
 
 test('merge preserves unrelated env and records previous tags', () => {
@@ -116,7 +136,7 @@ test('legacy IMAGE_TAG seeds missing per-service vars (no silent :latest)', () =
     env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value,
     'abc1234',
   );
-  assert.equal(env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value, '2774e17');
+  assert.equal(env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value, 'rust-2774e17');
 });
 
 test('describeFetchError flattens the Node fetch cause chain', () => {
@@ -164,7 +184,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     }
     if (calls <= 2) return okStack;
     if (calls === 3) return okPut;
-    return rolloutMock(url, 'tenant-api', '2774e17');
+    return rolloutMock(url, 'tenant-api', 'rust-2774e17');
   };
   await deploy({
     baseUrl: 'https://portainer.invalid.test',
@@ -313,7 +333,7 @@ test('digest pinning: --pin and --set tag@digest, strict validation', () => {
     '--tag', '2774e17', '--services', 'tenant-api,caddy',
     '--pin', `tenant-api=${digest}`,
   ]);
-  assert.equal(updates.get('tenant-api'), `2774e17@${digest}`);
+  assert.equal(updates.get('tenant-api'), `rust-2774e17@${digest}`);
   assert.equal(updates.get('caddy'), '2774e17'); // unpinned stays tag-only
   assert.equal(validateTag(`2774e17@${digest}`), `2774e17@${digest}`);
   const viaSet = parseArgs(['--set', `caddy=2774e17@${digest}`]);
@@ -349,4 +369,5 @@ test('legacy IMAGE_TAG digest is never seeded across services', () => {
     new Map([['tenant-api', '2774e17']]),
   );
   assert.equal(env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value, 'abc1234');
+  assert.equal(env.find((i) => i.name === 'PLATFORM_API_IMAGE_TAG').value, 'rust-abc1234');
 });
