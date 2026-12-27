@@ -5,6 +5,8 @@ import { useAdminLanguage } from '@/lib/language'
 import { useTheme } from '@/context/theme-provider'
 import { usePanel } from '@/context/panel-provider'
 import { useAuthStore } from '@/stores/auth-store'
+import { useAttendanceClockApplicability } from '@/features/hr-attendance/hooks'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Button } from '@/components/ui/button'
 import {
   Tooltip,
@@ -28,10 +30,18 @@ export function HeaderActions() {
   const { language, setLanguage } = useAdminLanguage()
   const { resolvedTheme, setTheme } = useTheme()
   const { activePanel } = usePanel()
-  const permissions = useAuthStore((s) => s.auth.user?.permissions) ?? []
+  const user = useAuthStore((s) => s.auth.user)
+  const permissions = user?.permissions ?? []
+  const { employee, hasHr } = useAttendanceClockApplicability()
+  // Boss rule: Owner/Super Admin + Admin always; anyone else only
+  // with HR entitlement + linked employee profile + billing access
+  // granted through that profile. Hidden for everyone else.
   const canOpenBilling =
-    permissions.includes('view_billing') ||
-    permissions.includes('manage_billing')
+    user?.role === 'superadmin' ||
+    user?.role === 'admin' ||
+    (hasHr && !!employee &&
+      (permissions.includes('view_billing') ||
+        permissions.includes('manage_billing')))
   const helpTo =
     activePanel === 'monitoring' ? '/mon/help-center' : '/op/help-center'
   const dark = resolvedTheme === 'dark'

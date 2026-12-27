@@ -30,6 +30,7 @@ vi.mock('@/context/theme-provider', () => ({
     setTheme: state.setTheme,
   }),
 }))
+vi.mock('@/features/hr-attendance/hooks', () => ({ useAttendanceClockApplicability: () => ({ employee: null, hasHr: false }) }))
 vi.mock('@/context/panel-provider', () => ({
   usePanel: () => ({ activePanel: state.activePanel }),
 }))
@@ -75,7 +76,8 @@ describe('HeaderActions', () => {
       .toHaveAttribute('href', '/mon/help-center')
   })
 
-  it('billing entry is hidden without a billing permission, shown with one', async () => {
+  it('billing entry: admin shown, non-admin without employee profile hidden', async () => {
+    useAuthStore.getState().auth.setUser({ id: 'u-2', email: 'staff@ecomate.com', role: 'employee', permissions: ['view_billing'] } as any)
     const screen = await render(<HeaderActions />)
     expect(
       screen.container.querySelector('a[href="/mon/subscription"]')

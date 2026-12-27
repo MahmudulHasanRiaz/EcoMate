@@ -155,8 +155,8 @@ async fn load_base(conn: &mut PgConnection, tenant_id: &str) -> Result<Option<Ba
     let Some((tenant,)) = row else {
         return Ok(None);
     };
-    let addon_rows: Vec<(Value,)> = sqlx::query_as(
-        r#"SELECT to_jsonb(a.features)
+    let addon_rows: Vec<(Value, String)> = sqlx::query_as(
+        r#"SELECT to_jsonb(a.features), a.slug::text
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id::text = sa."subscriptionId"::text
            JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
@@ -183,7 +183,10 @@ async fn load_base(conn: &mut PgConnection, tenant_id: &str) -> Result<Option<Ba
         tenant["status"] == "PAYMENT_PENDING" || tenant["subscriptionStatus"] == "PAYMENT_PENDING";
     Ok(Some(Base {
         plan: strings(&tenant["planFeatures"]),
-        addons: addon_rows.iter().flat_map(|(f,)| strings(f)).collect(),
+        addons: addon_rows
+            .iter()
+            .flat_map(|(f, slug)| strings(f).into_iter().chain([slug.clone()]))
+            .collect(),
         unlocks: unlock_rows
             .iter()
             .flat_map(|(effect,)| strings(&effect["features"]))

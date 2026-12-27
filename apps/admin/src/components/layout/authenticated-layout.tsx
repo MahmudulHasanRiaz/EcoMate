@@ -48,6 +48,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   // Tenant brand_primary as the one admin accent (primary / ring / sidebar).
   useBrandAccent()
   const defaultOpen = getCookie('sidebar_state') !== 'false'
+  const [sidebarOpen, setSidebarOpen] = useState(defaultOpen)
+  const [sidebarHover, setSidebarHover] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const user = useAuthStore((s) => s.auth.user)
@@ -596,9 +598,21 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     <SearchProvider>
       <PanelProvider>
       <LayoutProvider>
-        <SidebarProvider defaultOpen={defaultOpen}>
+        {/* Settings: main sidebar auto-collapses, hover expands,
+            unhover collapses; leaving restores prior state. */}
+        <SidebarProvider
+          open={location.pathname.includes('/settings') ? sidebarHover : sidebarOpen}
+          onOpenChange={(v) =>
+            location.pathname.includes('/settings') ? setSidebarHover(v) : setSidebarOpen(v)
+          }
+        >
           <div className="no-print"><SkipToMain /></div>
-          <AppSidebar />
+          <div
+            onMouseEnter={() => location.pathname.includes('/settings') && setSidebarHover(true)}
+            onMouseLeave={() => location.pathname.includes('/settings') && setSidebarHover(false)}
+          >
+            <AppSidebar />
+          </div>
           {/* Portals the attendance clock into whatever <Header> the current
               page renders. Keeping it mounted here (not per-page) is what makes
               the clock available across the whole app. */}

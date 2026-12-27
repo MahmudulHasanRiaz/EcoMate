@@ -46,9 +46,9 @@ describe('360px shell primitives', () => {
     expect(indexCss).toContain('select:not([multiple]):not([size])')
   })
 
-  it('radius scale stays capped at 4px / 6px dialogs', () => {
-    expect(theme).toContain('--radius-lg: 4px')
-    expect(theme).toContain('--radius-xl: 6px')
-    expect(theme).not.toMatch(/--radius-(lg|xl|2xl): (8|10|12)px/)
+  it('radius scale generous tenant cards 16px', () => {
+    expect(theme).toContain('--radius-lg: 16px')
+    expect(theme).toContain('--radius-xl: 16px')
+    expect(theme).toContain('--radius-md: 12px')
   })
 })

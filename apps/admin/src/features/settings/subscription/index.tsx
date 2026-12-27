@@ -57,10 +57,10 @@ export function SubscriptionSettings({
   }
 
   return (
-    <div className='space-y-6 w-full max-w-5xl'>
+    <div className='mx-auto w-full max-w-5xl space-y-6 px-4 py-5 sm:px-6'>
       <div className='flex flex-wrap items-start justify-between gap-3'>
         <div>
-          <h2 className='flex items-center gap-2 text-2xl font-bold tracking-tight'>Subscription<PageInfo text='Your plan, renewal, available plans and invoices — all in one place.' /></h2>
+          <h2 className='flex items-center gap-2 text-2xl font-bold leading-snug pb-1'>Subscription<PageInfo text='Your plan, renewal, available plans and invoices — all in one place.' /></h2>
         </div>
         <Button variant='outline' size='sm' onClick={refresh}>
           <RefreshCw className='me-2 h-4 w-4' />

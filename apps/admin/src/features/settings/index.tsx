@@ -184,7 +184,7 @@ export function Settings() {
         </div>
         <Separator className='my-4 lg:my-6' />
         <div className='flex flex-1 flex-col gap-2 overflow-hidden lg:flex-row lg:gap-6 lg:overflow-hidden'>
-          <aside className='top-0 shrink-0 lg:sticky lg:w-56 lg:flex lg:flex-col lg:overflow-hidden lg:self-start lg:max-h-[calc(100vh-10rem)]'>
+          <aside className='top-0 shrink-0 lg:sticky lg:w-60 lg:flex lg:flex-col lg:self-start lg:h-[calc(100dvh-11rem)] lg:overflow-y-auto lg:overscroll-contain lg:pe-1'>
             <SidebarNav groups={navGroups} />
           </aside>
           <div className='flex min-w-0 flex-1 overflow-y-auto p-1 pr-4'>

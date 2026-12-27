@@ -292,7 +292,8 @@ body {
    room than Latin tight leading; truncate/line-clamp otherwise cut
    the top stroke. */
 html.admin-lang-bn body {
-  line-height: 1.55;
+  font-size: 16px;
+  line-height: 1.65;
 }
 html.admin-lang-bn .leading-none,
 html.admin-lang-bn .leading-tight {

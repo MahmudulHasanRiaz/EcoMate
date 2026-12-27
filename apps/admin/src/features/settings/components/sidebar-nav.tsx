@@ -195,7 +195,7 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
         {noMatches ? (
           emptyState
         ) : (
-          <ScrollArea orientation='vertical' className='min-h-0 flex-1'>
+          <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain pe-1'>
             <nav
               className={cn('flex flex-col space-y-1', className)}
               aria-label='Settings'
@@ -220,7 +220,7 @@ export function SidebarNav({ className, items, groups, ...props }: SidebarNavPro
                 </div>
               ))}
             </nav>
-          </ScrollArea>
+          </div>
         )}
       </div>
     </>

@@ -49,6 +49,21 @@ pub const COURIER_PROVIDERS: &[&str] = &[
 ];
 
 fn held_via_alias(held: &HashSet<String>, feature: &str) -> bool {
+    // Add-on/module slug grants (admin-hr) satisfy the micro key.
+    if held.contains(&feature.replace('_', "-")) {
+        return true;
+    }
+    if feature == "admin_stores"
+        && held.contains("storefront")
+        && held.iter().any(|h| h.contains('-'))
+    {
+        return true;
+    }
+    if feature.starts_with("inbox_")
+        && (held.contains("admin-unified-inbox") || held.contains("unified-inbox"))
+    {
+        return true;
+    }
     if held.contains("courier_integration")
         && (feature == "admin_courier" || COURIER_PROVIDERS.contains(&feature))
     {
@@ -65,6 +80,34 @@ pub fn expand_aliases(features: &[String]) -> Vec<String> {
     for f in features {
         if !out.contains(f) {
             out.push(f.clone());
+        }
+    }
+    for f in features {
+        let key = f.replace('-', "_");
+        if f.contains('-') && is_catalogue_feature(&key) && !out.contains(&key) {
+            out.push(key.clone());
+            let mut stack = vec![key];
+            while let Some(cur) = stack.pop() {
+                for dep in dependencies_of(&cur) {
+                    if !out.iter().any(|x| x == dep) {
+                        out.push(dep.to_string());
+                        stack.push(dep.to_string());
+                    }
+                }
+            }
+        }
+        if f == "admin-unified-inbox" || f == "unified-inbox" {
+            for extra in [
+                "inbox_facebook",
+                "inbox_instagram",
+                "inbox_whatsapp",
+                "inbox_tiktok",
+                "inbox_website_chat",
+            ] {
+                if !out.iter().any(|x| x == extra) {
+                    out.push(extra.to_string());
+                }
+            }
         }
     }
     if features.iter().any(|f| f == "courier_integration") {

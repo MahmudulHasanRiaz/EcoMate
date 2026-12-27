@@ -100,11 +100,11 @@ export function GeneralSettings() {
 
   const GENERAL_FIELDS: Record<string, { label: string; type: 'text' | 'email' | 'textarea' | 'switch'; hint?: string; placeholder?: string }> = {
     app_name: { label: 'App Name', type: 'text', placeholder: 'EcoMate' },
-    app_url: { label: 'App URL', type: 'text', placeholder: 'https://example.com' },
+    app_url: { label: 'App URL', type: 'text', placeholder: 'https://your-shop.com' },
     default_timezone: { label: 'Default Timezone', type: 'text', placeholder: 'Asia/Dhaka' },
     default_locale: { label: 'Default Locale', type: 'text', placeholder: 'en' },
     maintenance_mode: { label: 'Maintenance Mode', type: 'switch', hint: 'Enable maintenance mode for the storefront' },
-    admin_email: { label: 'Admin Email', type: 'email', placeholder: 'admin@example.com' },
+    admin_email: { label: 'Admin Email', type: 'email', placeholder: 'admin@your-shop.com' },
     pagination_default: { label: 'Default Pagination', type: 'text', placeholder: '20' },
     size_chart_enabled: { label: 'Size Chart', type: 'switch', hint: 'Enable size chart feature on the storefront' },
     accounting_enabled: { label: 'Accounting Module', type: 'switch', hint: 'Enable double-entry accounting. When on, expenses auto-create journal entries.' },

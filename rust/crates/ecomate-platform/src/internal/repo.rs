@@ -128,8 +128,8 @@ pub async fn registry_payload(
 
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.
-    let addons: Vec<(String, i64, Value, Value)> = sqlx::query_as(
-        r#"SELECT s."tenantId"::text, sa.quantity::bigint, to_jsonb(a.features), to_jsonb(a.limits)
+    let addons: Vec<(String, i64, Value, Value, String)> = sqlx::query_as(
+        r#"SELECT s."tenantId"::text, sa.quantity::bigint, to_jsonb(a.features), to_jsonb(a.limits), a.slug::text
            FROM "SubscriptionAddOn" sa
            JOIN "Subscription" s ON s.id::text = sa."subscriptionId"::text
            JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
@@ -236,11 +236,11 @@ pub async fn registry_payload(
     }
     let mut addon_features: HashMap<String, Vec<String>> = HashMap::new();
     let mut addon_limits: HashMap<String, Vec<(Value, Option<f64>)>> = HashMap::new();
-    for (tid, quantity, features, limits) in addons {
+    for (tid, quantity, features, limits, slug) in addons {
         addon_features
             .entry(tid.clone())
             .or_default()
-            .extend(strings(&features));
+            .extend(strings(&features).into_iter().chain([slug]));
         addon_limits
             .entry(tid)
             .or_default()

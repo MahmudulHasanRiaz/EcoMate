@@ -26,6 +26,65 @@ pub const RESERVED_SLUGS: [&str; 13] = [
 /// payment-pending tenant). System tenant adds synthetic
 /// inbox set before overrides, so an operator can still
 /// disable a synthetic feature for the system tenant.
+/// Normalize stored feature grants: add-on/module slugs
+/// (admin-hr, pos-system, admin-unified-inbox…) and legacy
+/// umbrellas expand to catalogue micros + prerequisites.
+/// Root of ZAMMAM HR gate: registry carried the add-on slug,
+/// guard required admin_hr, so an all-add-ons tenant was gated.
+pub fn normalize_grants(grants: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |out: &mut Vec<String>, k: &str| {
+        if !out.iter().any(|x| x == k) {
+            out.push(k.to_string());
+        }
+    };
+    for g in grants {
+        push(&mut out, g);
+        let slug = g.to_lowercase();
+        let key = slug.replace('-', "_");
+        let expanded: &[&str] = match slug.as_str() {
+            "storefront" => &["storefront", "admin_stores"],
+            "admin-unified-inbox" | "unified-inbox" => &[
+                "admin_unified_inbox",
+                "inbox_facebook",
+                "inbox_instagram",
+                "inbox_whatsapp",
+                "inbox_tiktok",
+                "inbox_website_chat",
+            ],
+            "courier-integration" | "courier_integration" => &[
+                "admin_courier",
+                "courier_steadfast",
+                "courier_pathao",
+                "courier_redx",
+                "courier_carrybee",
+            ],
+            _ => &[],
+        };
+        for k in expanded {
+            push(&mut out, k);
+        }
+        if crate::plans::catalogue::FEATURE_KEYS.contains(&key.as_str()) {
+            push(&mut out, &key);
+            // Module slug grant implies prerequisites (admin-hr-careers -> admin_hr).
+            if slug.contains('-') {
+                let mut stack = vec![key.clone()];
+                while let Some(cur) = stack.pop() {
+                    for (k, deps) in crate::plans::catalogue::DEPENDENCY_MAP {
+                        if *k == cur {
+                            for d in *deps {
+                                push(&mut out, d);
+                                stack.push(d.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn effective_features(
     plan: &[String],
     addons: &[String],
@@ -38,7 +97,8 @@ pub fn effective_features(
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
-    for f in plan.iter().chain(addons).chain(unlocks) {
+    let normalized = normalize_grants(&[plan, addons, unlocks].concat());
+    for f in normalized.iter() {
         if !out.contains(f) {
             out.push(f.clone());
         }
@@ -189,6 +249,32 @@ mod tests {
         assert_eq!(f, v(&["admin_products", "admin_orders", "admin_hr"]));
         // Payment-pending stays empty even with enabled overrides.
         assert!(effective_features(&[], &[], &[], true, false, &overrides).is_empty());
+    }
+
+    #[test]
+    fn addon_slug_grants_expand_to_micros() {
+        let f = effective_features(
+            &[],
+            &v(&[
+                "admin-hr",
+                "admin-hr-careers",
+                "admin-unified-inbox",
+                "pos-system",
+            ]),
+            &[],
+            false,
+            false,
+            &no_overrides(),
+        );
+        for k in [
+            "admin_hr",
+            "admin_hr_careers",
+            "admin_unified_inbox",
+            "inbox_whatsapp",
+            "pos_system",
+        ] {
+            assert!(f.iter().any(|x| x == k), "missing {k}: {f:?}");
+        }
     }
 
     #[test]

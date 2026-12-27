@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell } from 'lucide-react'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useAuthStore } from '@/stores/auth-store'
 import { inboxApi } from '@/features/inbox/api'
 import { unreadBadgeText } from '@/lib/unread-badge'
 import { Button } from '@/components/ui/button'
@@ -28,6 +29,10 @@ import {
  */
 export function HeaderNotifications() {
   const features = useEntitlementsStore((s) => s.features)
+  const user = useAuthStore((s) => s.auth.user)
+  // Role-targeted strategy: inbox/order notifications only to
+  // operational inbox holders; never broadcast to every user.
+  const canSeeInbox = user?.role === 'superadmin' || user?.role === 'admin' || (user?.permissions ?? []).includes('view_inbox')
   const canView =
     features.includes('*') || features.includes('admin_notifications')
   const inboxEnabled =
@@ -43,7 +48,7 @@ export function HeaderNotifications() {
     hasQueryClient = false
   }
   if (!canView) return null
-  if (!hasQueryClient || !inboxEnabled) return <BellLink badge={null} />
+  if (!hasQueryClient || !inboxEnabled || !canSeeInbox) return <BellLink badge={null} />
   return <HeaderNotificationsWithUnread />
 }
 
@@ -73,7 +78,7 @@ function BellLink({ badge }: { badge: string | null }) {
             className='relative size-10 sm:size-8 shrink-0 rounded-md'
           >
             <Link
-              to='/mon/notifications'
+              to={badge ? '/inbox' : '/mon/notifications'}
               aria-label={
                 badge ? `Notifications ${badge} unread` : 'Notifications'
               }

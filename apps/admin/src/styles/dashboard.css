@@ -49,8 +49,10 @@
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
     border-top: 2px solid var(--kpi-accent);
-    background-color: var(--card);
-    box-shadow: var(--shadow-card);
+    background:
+      linear-gradient(135deg, color-mix(in srgb, var(--kpi-accent) 14%, var(--card)), var(--card) 58%),
+      radial-gradient(120% 100% at 100% 0%, color-mix(in srgb, var(--kpi-accent) 18%, transparent), transparent 55%);
+    box-shadow: 0 10px 28px -18px color-mix(in srgb, var(--kpi-accent) 55%, transparent), var(--shadow-card);
   }
   .kpi-accent-success   { --kpi-accent: var(--success); --kpi-accent-soft: var(--success-soft); --kpi-accent-border: var(--success-border); --kpi-accent-ink: var(--success-ink); }
   .kpi-accent-danger    { --kpi-accent: var(--danger);  --kpi-accent-soft: var(--danger-soft);  --kpi-accent-border: var(--danger-border);  --kpi-accent-ink: var(--danger-ink); }
@@ -63,7 +65,7 @@
 
   /* KPI number: 26-28px, 650, tabular. Zero values calm via .is-zero. */
   .kpi-value {
-    font-size: clamp(1.5rem, 1.2rem + 1.2vw, 1.75rem);
+    font-size: clamp(1.75rem, 1.4rem + 1.2vw, 2.25rem);
     line-height: 1.15;
     font-weight: 650;
     letter-spacing: -0.01em;
@@ -88,8 +90,8 @@
   .chart-card {
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
-    background: var(--card);
-    box-shadow: var(--shadow-card);
+    background: linear-gradient(160deg, color-mix(in srgb, var(--primary) 6%, var(--card)), var(--card) 55%);
+    box-shadow: 0 12px 32px -24px rgb(15 23 42 / 0.35), var(--shadow-card);
   }
   .chart-card-header-icon {
     display: inline-flex;
