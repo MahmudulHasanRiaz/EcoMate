@@ -39,6 +39,17 @@ const FORBIDDEN: Record<string, string[]> = {
   'pages/tenant-email-balance.tsx': ['onClick={() => void createTopUp()}'],
   'pages/tenant-trusted-postpaid.tsx': ['onClick={() => void enable()}'],
   'pages/add-ons.tsx': ['onClick={() => void convertApply()}'],
+  'pages/landing.tsx': ['onClick={() => void purgeCache()}'],
+  'pages/domains.tsx': [
+    'onClick={() => setMain(domain)}',
+    'setRedirect(domain, domain.role !== \'REDIRECT\')\n                            }',
+  ],
+  'pages/publish-approvals.tsx': [
+    'onClick={() => approveCard(card)}',
+    'onClick={() => approveConfig(config)}',
+  ],
+  'pages/rate-cards.tsx': ['onClick={() => publishCard(card)}'],
+  'pages/plans.tsx': ['onClick={() => void restorePlan(plan)}'],
   'pages/billing.tsx': [
     'onClick={() => rejectProof(selectedProof)}',
     'onClick={() => void createInvoice()}',
@@ -84,6 +95,18 @@ const REQUIRED: Record<string, string[]> = {
     'setConfirmPriceEdit(true)',
     'setArchiving(addOn)',
   ],
+  'pages/landing.tsx': ['setConfirmPurge(true)'],
+  'pages/domains.tsx': [
+    'setConfirmMain(domain)',
+    'setConfirmRedirect(domain)',
+    'setConfirmAddMain(true)',
+  ],
+  'pages/publish-approvals.tsx': [
+    'setConfirmCard(card)',
+    'setConfirmConfig(config)',
+  ],
+  'pages/rate-cards.tsx': ['setConfirmPublish(card)'],
+  'pages/plans.tsx': ['setRestoring(plan)'],
 };
 
 describe('billing/destructive confirm gates', () => {
@@ -123,5 +146,34 @@ describe('billing/destructive confirm gates', () => {
         'setActionError(errorMessage(err))',
       );
     }
+  });
+});
+
+describe('safe defaults (§34)', () => {
+  it('never preselects Main domain, immediate billing, or public add-on', () => {
+    expect(read('pages/domains.tsx')).toContain(
+      "const selectedNewPurpose = newPurpose ?? 'STANDARD';",
+    );
+    expect(read('pages/domains.tsx')).not.toContain(
+      'setNewTenantId(tenantPage.data[0].id)',
+    );
+    expect(read('pages/add-ons.tsx')).toContain(">('next_period');");
+    expect(read('pages/add-ons.tsx')).toContain('isPublic: false,');
+    expect(read('pages/billing.tsx')).toContain(
+      "useState<PlanChangeEffectiveAt>('next_period')",
+    );
+    expect(read('pages/tenant-detail.tsx')).toContain(
+      "useState<'immediate' | 'next_period'>('next_period')",
+    );
+  });
+
+  it('gates enabled-empty and unchanged submits', () => {
+    expect(read('pages/domains.tsx')).toContain('!newHostValid');
+    expect(read('pages/plans.tsx')).toContain('!createPlanValid');
+    expect(read('pages/plans.tsx')).toContain('!editPlanDirty');
+    expect(read('pages/plans.tsx')).toContain('!versionChanged');
+    expect(read('pages/tenant-create.tsx')).toContain(
+      'Object.keys(validateTenantCreate(values)).length > 0',
+    );
   });
 });

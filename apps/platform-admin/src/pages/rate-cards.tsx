@@ -43,6 +43,7 @@ export function RateCardsPage() {
   // No example figure prefilled as if real (cycle-13/16).
   const [costs, setCosts] = useState<Record<string, string>>({});
   const [confirmReminders, setConfirmReminders] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState<RateCard | null>(null);
   const [recipientCount, setRecipientCount] = useState<number | null>(null);
 
   useEffect(() => {
@@ -295,7 +296,7 @@ export function RateCardsPage() {
                               className="button button--sm"
                               disabled={busy || !isSuperAdmin || isMaker}
                               title={isMaker ? 'The maker cannot publish their own card — a different superadmin must approve it.' : 'Approve & publish'}
-                              onClick={() => publishCard(card)}
+                              onClick={() => setConfirmPublish(card)}
                             >
                               Approve &amp; publish
                             </button>
@@ -359,6 +360,21 @@ export function RateCardsPage() {
           ) : (
             <p className="muted-note">No provider is due a price review.</p>
           )}
+          {confirmPublish ? (
+            <ConfirmDialog
+              open
+              title={`Approve & publish rate card v${confirmPublish.version}?`}
+              body={`Effective ${formatDate(confirmPublish.effectiveFrom)}. Publishing prices every meter from this card; it cannot be unpublished, only superseded by a new version.`}
+              confirmLabel="Approve & publish"
+              busy={busy}
+              onConfirm={async () => {
+                const card = confirmPublish;
+                setConfirmPublish(null);
+                await publishCard(card);
+              }}
+              onClose={() => setConfirmPublish(null)}
+            />
+          ) : null}
           {confirmReminders && basket ? (
             <ConfirmDialog
               open

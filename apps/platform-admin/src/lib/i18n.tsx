@@ -17,6 +17,7 @@ const SHELL_BN: Record<string, string> = {
   'Search the console': 'কনসোলে খুঁজুন', 'SaaS console': 'SaaS কনসোল',
   'Expand menu': 'মেনু বড় করুন', 'Collapse menu': 'মেনু ছোট করুন',
   'Open navigation': 'নেভিগেশন খুলুন', 'Close navigation': 'নেভিগেশন বন্ধ করুন',
+  Staging: 'স্টেজিং', Production: 'প্রোডাকশন', Local: 'লোকাল',
 };
 
 const MONTHS: Record<string, string> = {
@@ -33,15 +34,28 @@ const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
  *  Latin identifier — invoice numbers, ids, emails, hosts and version
  *  tags keep Latin digits. Common acronyms don't block conversion. */
 export function bnNumerals(text: string): string {
+  const isBangla = /[\u0980-\u09FF]/.test(text);
+  const isNumeric = /^[\d\s,.\/%\u09F3+\-\u2013\u2014:()\u00D7]+$/.test(text.trim());
+  if (!isBangla && !isNumeric) return text;
+  const toBn = (run: string) => run.replace(/\d/g, (d) => BN_DIGITS[Number(d)]!);
   const withoutAcronyms = text.replace(
     /\b(TLS|SSL|SMS|OTP|API|MB|GB|KB|SMTP|OAuth|URL|ID)\b/g,
     '',
   );
-  if (/[A-Za-z]/.test(withoutAcronyms)) return text;
-  const isBangla = /[\u0980-\u09FF]/.test(text);
-  const isNumeric = /^[\d\s,.\/%\u09F3+\-\u2013\u2014:()\u00D7]+$/.test(text.trim());
-  if (!isBangla && !isNumeric) return text;
-  return text.replace(/\d/g, (d) => BN_DIGITS[Number(d)]!);
+  if (!/[A-Za-z]/.test(withoutAcronyms)) return toBn(text);
+  // Bangla sentence carrying a Latin name/code (§15 digit policy):
+  // quantities still take BN digits — "ZAMMAM-এর জন্য ৳ 500" must not
+  // mix scripts — while identifiers stay Latin: digit runs glued to a
+  // Latin word/hyphen code (INV-1042, v2, tenant1.faah.net, emails)
+  // and numbers naming an invoice/order/id are left untouched.
+  return text.replace(
+    /(?<![A-Za-z0-9_@.\/-])\d[\d,]*(?:\.\d+)?%?(?![A-Za-z0-9])/g,
+    (run, offset: number) => {
+      const before = text.slice(Math.max(0, offset - 16), offset);
+      if (/(invoice|order|id|no\.?|#)\s*$/i.test(before)) return run;
+      return toBn(run);
+    },
+  );
 }
 
 /** Translate one UI string: exact dictionary hit first, then safe patterns
@@ -388,7 +402,16 @@ export function translateString(s: string, dict: Record<string, string>): string
     const segments = trimmed.split(' · ');
     const translated = segments.map((segment) => {
       const words = segment.split(' ');
-      const mapped = words.map((word) => dict[word] ?? SHELL_BN[word]);
+      const mapped = words.map(
+        (word) =>
+          dict[word] ??
+          SHELL_BN[word] ??
+          // Identifier segment (build SHA, slug, version): passes
+          // through Latin so "Staging · 2fc5456" still translates.
+          (/^[A-Za-z0-9][A-Za-z0-9._-]*\d[A-Za-z0-9._-]*$/.test(word)
+            ? word
+            : undefined),
+      );
       return mapped.every((word) => word !== undefined)
         ? mapped.join(' ')
         : null;

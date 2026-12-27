@@ -2215,15 +2215,19 @@ input[type='file']::file-selector-button:hover {
 }
 
 .table-wrap {
-  overflow-x: auto;
+  overflow: auto;
   margin: 0 -16px;
-  /* The wrap is the sticky scrollport for table headers (Neon). */
+  /* The wrap is the sticky scrollport for table headers: it needs a
+     bounded height or overflow-x alone makes overflow-y compute to
+     auto with full content height and the sticky th never sticks. */
+  max-height: min(70dvh, calc(100dvh - var(--em-topbar-height) - 120px));
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 th,
@@ -2307,8 +2311,12 @@ td time,
   padding-top: 12px;
   padding-bottom: 12px;
   white-space: nowrap;
-  background: transparent;
-  position: static;
+  /* Same sticky header as card tables — static/transparent here left
+     Users/Audit headers scrolling away with rows showing through. */
+  background: var(--em-surface);
+  position: sticky;
+  top: 0;
+  z-index: var(--em-z-sticky);
 }
 
 .data-table tbody tr:last-child td {
@@ -4872,6 +4880,7 @@ th{background:var(--em-surface-raised)}
 .card>.table-wrap{margin-inline:-16px}
 .sx-panel .table-wrap{margin:0}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th.num,td.num{text-align:right}
 .date{white-space:nowrap}
 .row-actions{flex-wrap:wrap}
 /* Widths / responsive */

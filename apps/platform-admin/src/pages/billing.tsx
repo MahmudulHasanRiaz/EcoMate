@@ -321,7 +321,7 @@ export function BillingPage() {
   const [confirmRejectRequest, setConfirmRejectRequest] =
     useState<PlanChangeRequest | null>(null);
   const [applyEffectiveAt, setApplyEffectiveAt] =
-    useState<PlanChangeEffectiveAt>('immediate');
+    useState<PlanChangeEffectiveAt>('next_period');
   const [requestRejectReason, setRequestRejectReason] = useState('');
   const [confirmCoupon, setConfirmCoupon] = useState<Coupon | null>(null);
   // Cycle-11: job runs are typed-confirm + SUPERADMIN only;
@@ -1108,7 +1108,7 @@ export function BillingPage() {
                       <th>Tenant</th>
                       <th>Invoice</th>
                       <th>Method</th>
-                      <th>Amount</th>
+                      <th className="num">Amount</th>
                       <th>Transaction</th>
                       <th>Status</th>
                       <th aria-label="Actions" />
@@ -1406,12 +1406,12 @@ export function BillingPage() {
                       <th>Tenant</th>
                       <th>Kind</th>
                       <th>Status</th>
-                      <th>Total</th>
-                      <th>Paid</th>
+                      <th className="num">Total</th>
+                      <th className="num">Paid</th>
                       {invoices.data.some((i) => (i.creditAmount ?? 0) > 0) ? (
-                        <th>Credit</th>
+                        <th className="num">Credit</th>
                       ) : null}
-                      <th>Balance</th>
+                      <th className="num">Balance</th>
                       <th>Due</th>
                       <th aria-label="Actions" />
                     </tr>
@@ -1446,8 +1446,8 @@ export function BillingPage() {
                             <StatusBadge status={invoice.status} />
                           )}
                         </td>
-                        <td>{formatMoney(invoice.total, invoice.currency)}</td>
-                        <td>{formatMoney(Math.max(0, invoice.paidAmount ?? 0), invoice.currency)}</td>
+                        <td className="num">{formatMoney(invoice.total, invoice.currency)}</td>
+                        <td className="num">{formatMoney(Math.max(0, invoice.paidAmount ?? 0), invoice.currency)}</td>
                         {invoices.data.some((i) => (i.creditAmount ?? 0) > 0) ? (
                           <td>
                             {(invoice.creditAmount ?? 0) > 0
@@ -1455,7 +1455,7 @@ export function BillingPage() {
                               : '—'}
                           </td>
                         ) : null}
-                        <td>{formatMoney(invoiceBalance(invoice), invoice.currency)}</td>
+                        <td className="num">{formatMoney(invoiceBalance(invoice), invoice.currency)}</td>
                         <td>{formatDate(invoice.dueAt)}</td>
                         <td>
                           <button
@@ -1583,7 +1583,7 @@ export function BillingPage() {
                     <th>Description</th>
                     <th>Qty</th>
                     <th>Unit</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1591,8 +1591,8 @@ export function BillingPage() {
                     <tr key={line.id}>
                       <td>{line.description}</td>
                       <td>{line.quantity}</td>
-                      <td>{formatMoney(line.unitPrice, selectedInvoice.currency)}</td>
-                      <td>{formatMoney(line.amount, selectedInvoice.currency)}</td>
+                      <td className="num">{formatMoney(line.unitPrice, selectedInvoice.currency)}</td>
+                      <td className="num">{formatMoney(line.amount, selectedInvoice.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1613,7 +1613,7 @@ export function BillingPage() {
                     <th>Received</th>
                     <th>Method</th>
                     <th>Reference</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1622,7 +1622,7 @@ export function BillingPage() {
                       <td>{formatDate(payment.receivedAt)}</td>
                       <td>{payment.method?.name ?? '—'}</td>
                       <td className="mono">{payment.reference || '—'}</td>
-                      <td>{formatMoney(payment.amount, selectedInvoice.currency)}</td>
+                      <td className="num">{formatMoney(payment.amount, selectedInvoice.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1641,7 +1641,7 @@ export function BillingPage() {
                     <th>Transaction</th>
                     <th>Method</th>
                     <th>Status</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1652,7 +1652,7 @@ export function BillingPage() {
                       <td>
                         <StatusBadge status={proof.status} />
                       </td>
-                      <td>{formatMoney(proof.amount, selectedInvoice.currency)}</td>
+                      <td className="num">{formatMoney(proof.amount, selectedInvoice.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1669,7 +1669,7 @@ export function BillingPage() {
                   <tr>
                     <th>Created</th>
                     <th>Reason</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1677,7 +1677,7 @@ export function BillingPage() {
                     <tr key={note.id}>
                       <td>{formatDate(note.createdAt)}</td>
                       <td>{note.reason}</td>
-                      <td>{formatMoney(note.amount, note.currency)}</td>
+                      <td className="num">{formatMoney(note.amount, note.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1756,7 +1756,7 @@ export function BillingPage() {
                     <th>Invoice</th>
                     <th>Method</th>
                     <th>Reference</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                     <th>Recorded by</th>
                   </tr>
                 </thead>
@@ -1781,7 +1781,7 @@ export function BillingPage() {
                       <td className="mono">{payment.invoice?.number ?? '—'}</td>
                       <td>{payment.method?.name ?? '—'}</td>
                       <td className="mono">{payment.reference || '—'}</td>
-                      <td>{formatMoney(payment.amount, payment.currency)}</td>
+                      <td className="num">{formatMoney(payment.amount, payment.currency)}</td>
                       <td>{recordedByLabel(payment.recordedBy)}</td>
                     </tr>
                   ))}
@@ -2072,7 +2072,7 @@ export function BillingPage() {
                     <th>Tenant</th>
                     <th>Invoice</th>
                     <th>Reason</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2097,7 +2097,7 @@ export function BillingPage() {
                         {note.appliedInvoice?.number ?? '—'}
                       </td>
                       <td>{note.reason}</td>
-                      <td>{formatMoney(note.amount, note.currency)}</td>
+                      <td className="num">{formatMoney(note.amount, note.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -2224,7 +2224,7 @@ export function BillingPage() {
                   <thead>
                     <tr>
                       <th>Code</th>
-                      <th>Discount</th>
+                      <th className="num">Discount</th>
                       <th>Duration</th>
                       <th>Redeemed</th>
                       <th>Expires</th>

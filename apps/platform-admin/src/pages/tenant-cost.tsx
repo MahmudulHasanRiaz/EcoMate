@@ -76,19 +76,19 @@ export function TenantCostPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Base fee</th>
-                  <th>Metered bill</th>
-                  <th>Total paid</th>
-                  <th>Total cost</th>
-                  <th>Margin</th>
+                  <th className="num">Base fee</th>
+                  <th className="num">Metered bill</th>
+                  <th className="num">Total paid</th>
+                  <th className="num">Total cost</th>
+                  <th className="num">Margin</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>{money(view.pricePaid.baseFeeBdt)}</td>
-                  <td>{money(view.pricePaid.meteredBillBdt)}</td>
-                  <td>{money(view.pricePaid.totalRevenueBdt)}</td>
-                  <td>{money(view.pricePaid.totalCostBdt)}</td>
+                  <td className="num">{money(view.pricePaid.baseFeeBdt)}</td>
+                  <td className="num">{money(view.pricePaid.meteredBillBdt)}</td>
+                  <td className="num">{money(view.pricePaid.totalRevenueBdt)}</td>
+                  <td className="num">{money(view.pricePaid.totalCostBdt)}</td>
                   <td>
                     {view.pricePaid.marginPct === null ? '—' : `${view.pricePaid.marginPct.toFixed(1)}%`}
                   </td>
@@ -103,9 +103,9 @@ export function TenantCostPage() {
               <thead>
                 <tr>
                   <th>Meter</th>
-                  <th>Used</th>
-                  <th>Unit cost</th>
-                  <th>Cost</th>
+                  <th className="num">Used</th>
+                  <th className="num">Unit cost</th>
+                  <th className="num">Cost</th>
                   <th>Priced</th>
                 </tr>
               </thead>
@@ -115,7 +115,7 @@ export function TenantCostPage() {
                     <td>{METER_LABELS[meter.meterKey] ?? meter.meterKey}</td>
                     <td>{meter.used === null ? '—' : meter.used.toLocaleString('en-BD')}</td>
                     <td>{meter.unitCostBdt === null ? '—' : formatMoney2dp(meter.unitCostBdt)}</td>
-                    <td>{money(meter.costBdt)}</td>
+                    <td className="num">{money(meter.costBdt)}</td>
                     <td>{meter.priced ? 'Yes' : 'No rate-card entry'}</td>
                   </tr>
                 ))}
@@ -133,7 +133,7 @@ export function TenantCostPage() {
                   <tr>
                     <th>Date</th>
                     <th>Orders</th>
-                    <th>Cost</th>
+                    <th className="num">Cost</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -141,7 +141,7 @@ export function TenantCostPage() {
                     <tr key={day.date}>
                       <td>{day.date}</td>
                       <td>{day.orders === null ? '—' : day.orders.toLocaleString('en-BD')}</td>
-                      <td>{money(day.costBdt)}</td>
+                      <td className="num">{money(day.costBdt)}</td>
                     </tr>
                   ))}
                 </tbody>

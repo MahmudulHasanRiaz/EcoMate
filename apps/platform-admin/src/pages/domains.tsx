@@ -126,6 +126,10 @@ export function DomainsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [confirmRemove, setConfirmRemove] = useState<TenantDomain | null>(null);
+  const [confirmMain, setConfirmMain] = useState<TenantDomain | null>(null);
+  const [confirmRedirect, setConfirmRedirect] =
+    useState<TenantDomain | null>(null);
+  const [confirmAddMain, setConfirmAddMain] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -165,9 +169,6 @@ export function DomainsPage() {
       setEdgeIpv6((nextConfig.customDomainEdgeIpv6 ?? []).join(', '));
       setAllowExternalFallback(nextConfig.allowExternalFallback);
       setPrimaryHealthy(nextConfig.primaryHealthy);
-      if (!newTenantId && tenantPage.data[0]) {
-        setNewTenantId(tenantPage.data[0].id);
-      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -203,20 +204,16 @@ export function DomainsPage() {
     };
   }, [api, newTenantId, refresh]);
 
-  // Safe default: first custom host becomes main; once a verified
-  // custom main exists (or its state is not loaded yet), a new host
-  // does not steal main unless the operator explicitly chooses Main.
-  const selectedNewPurpose =
-    newPurpose ??
-    (newTenantDomains &&
-    !newTenantDomains.some(
-      (domain) =>
-        domain.type === 'CUSTOM' &&
-        domain.isPrimary &&
-        (domain.status === 'VERIFIED' || domain.status === 'ACTIVE'),
-    )
-      ? 'MAIN'
-      : 'STANDARD');
+  // Safe default (§34): a new host is an Additional domain unless the
+  // operator explicitly chooses Main — main is never preselected, so
+  // one untouched click can never replace a tenant's main domain.
+  const selectedNewPurpose = newPurpose ?? 'STANDARD';
+  const currentMainHost =
+    newTenantDomains?.find((domain) => domain.isPrimary)?.host ?? null;
+  const newHostValid =
+    /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(
+      newHost.trim(),
+    );
 
   // Save stays disabled until a field actually differs from the saved
   // config (cycle-12: enabled pristine). Comparison mirrors load()'s
@@ -665,8 +662,24 @@ export function DomainsPage() {
           <button
             type="button"
             className="button button--accent"
-            onClick={addDomain}
-            disabled={!!busy || !(isSuperadmin || session?.user.role === 'BILLING' || session?.user.role === 'SUPPORT')}
+            onClick={() =>
+              selectedNewPurpose === 'MAIN'
+                ? setConfirmAddMain(true)
+                : void addDomain()
+            }
+            disabled={
+              !!busy ||
+              !newTenantId ||
+              !newHostValid ||
+              !(isSuperadmin || session?.user.role === 'BILLING' || session?.user.role === 'SUPPORT')
+            }
+            title={
+              !newTenantId
+                ? 'Pick a tenant first'
+                : !newHostValid
+                  ? 'Enter a valid hostname'
+                  : undefined
+            }
           >
             {busy === 'add' ? 'Adding…' : 'Add domain'}
           </button>
@@ -857,7 +870,7 @@ export function DomainsPage() {
                           <button
                             type="button"
                             className="button button--ghost"
-                            onClick={() => setMain(domain)}
+                            onClick={() => setConfirmMain(domain)}
                             disabled={!!busy}
                           >
                             Make main
@@ -870,9 +883,7 @@ export function DomainsPage() {
                           <button
                             type="button"
                             className="button button--ghost"
-                            onClick={() =>
-                              setRedirect(domain, domain.role !== 'REDIRECT')
-                            }
+                            onClick={() => setConfirmRedirect(domain)}
                             disabled={!!busy}
                           >
                             {domain.role === 'REDIRECT'
@@ -904,6 +915,69 @@ export function DomainsPage() {
           <Pager page={domainPage} totalPages={domains.meta.totalPages} total={domains.meta.total} limit={domainLimit} onPage={setDomainPage} onLimit={(limit) => { setDomainLimit(limit); setDomainPage(1); }} />
         ) : null}
       </section>
+
+      {confirmAddMain ? (
+        <ConfirmDialog
+          open
+          title={`Make ${newHost.trim()} the main domain?`}
+          body={
+            currentMainHost
+              ? `${currentMainHost} stops being the main domain once ${newHost.trim()} is verified. Canonical URLs and redirects follow the new main.`
+              : `${newHost.trim()} becomes the tenant's main domain once verified. Canonical URLs and redirects follow it.`
+          }
+          confirmLabel="Add as main domain"
+          busy={busy === 'add'}
+          onConfirm={async () => {
+            setConfirmAddMain(false);
+            await addDomain();
+          }}
+          onClose={() => setConfirmAddMain(false)}
+        />
+      ) : null}
+
+      {confirmMain ? (
+        <ConfirmDialog
+          open
+          title={`Make ${confirmMain.host} the main domain?`}
+          body="Canonical URLs and redirects follow the new main domain immediately."
+          confirmLabel="Make main"
+          busy={busy === `main:${confirmMain.id}`}
+          onConfirm={async () => {
+            const domain = confirmMain;
+            setConfirmMain(null);
+            await setMain(domain);
+          }}
+          onClose={() => setConfirmMain(null)}
+        />
+      ) : null}
+
+      {confirmRedirect ? (
+        <ConfirmDialog
+          open
+          title={
+            confirmRedirect.role === 'REDIRECT'
+              ? `Stop redirecting ${confirmRedirect.host}?`
+              : `Redirect ${confirmRedirect.host} to the main domain?`
+          }
+          body={
+            confirmRedirect.role === 'REDIRECT'
+              ? 'The host serves the store directly again.'
+              : 'Visitors to this host are sent to the main domain.'
+          }
+          confirmLabel={
+            confirmRedirect.role === 'REDIRECT'
+              ? 'Stop redirect'
+              : 'Redirect to main'
+          }
+          busy={busy === `redirect:${confirmRedirect.id}`}
+          onConfirm={async () => {
+            const domain = confirmRedirect;
+            setConfirmRedirect(null);
+            await setRedirect(domain, domain.role !== 'REDIRECT');
+          }}
+          onClose={() => setConfirmRedirect(null)}
+        />
+      ) : null}
 
       {confirmRemove ? (
         <ConfirmDialog

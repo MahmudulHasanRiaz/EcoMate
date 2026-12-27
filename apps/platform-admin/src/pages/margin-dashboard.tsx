@@ -178,13 +178,13 @@ export function MarginDashboardPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Tenants</th>
-                    <th>Loss-making</th>
-                    <th>Margin breaches</th>
-                    <th>Revenue</th>
-                    <th>Cost</th>
-                    <th>Fleet margin</th>
-                    <th>Min margin (P1)</th>
+                    <th className="num">Tenants</th>
+                    <th className="num">Loss-making</th>
+                    <th className="num">Margin breaches</th>
+                    <th className="num">Revenue</th>
+                    <th className="num">Cost</th>
+                    <th className="num">Fleet margin</th>
+                    <th className="num">Min margin (P1)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -192,8 +192,8 @@ export function MarginDashboardPage() {
                     <td>{derived.tenantCount}</td>
                     <td>{derived.lossMakingCount}</td>
                     <td>{summary.marginBreachCount}</td>
-                    <td>{money(derived.totalRevenueBdt)}</td>
-                    <td>{money(derived.totalCostBdt)}</td>
+                    <td className="num">{money(derived.totalRevenueBdt)}</td>
+                    <td className="num">{money(derived.totalCostBdt)}</td>
                     <td>{margin(derivedMarginPct)}</td>
                     <td>{summary.minimumMarginPct === null ? '—' : `${summary.minimumMarginPct}%`}</td>
                   </tr>
@@ -215,9 +215,9 @@ export function MarginDashboardPage() {
                   <tr>
                     <th>Tenant</th>
                     <th>Plan</th>
-                    <th>Revenue</th>
-                    <th>Cost</th>
-                    <th>Margin</th>
+                    <th className="num">Revenue</th>
+                    <th className="num">Cost</th>
+                    <th className="num">Margin</th>
                     <th>Alerts</th>
                   </tr>
                 </thead>
@@ -230,8 +230,8 @@ export function MarginDashboardPage() {
                         </Link>
                       </td>
                       <td>{row.planName ?? '—'}</td>
-                      <td>{money(row.revenueBdt)}</td>
-                      <td>{money(row.costBdt)}</td>
+                      <td className="num">{money(row.revenueBdt)}</td>
+                      <td className="num">{money(row.costBdt)}</td>
                       <td>{margin(row.marginPct)}</td>
                       <td>{row.alerts.length === 0 ? '—' : row.alerts.map((a) => humanizeKey(a.kind, 'Alert')).join(', ')}</td>
                     </tr>

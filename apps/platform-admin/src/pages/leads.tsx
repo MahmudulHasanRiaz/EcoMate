@@ -769,7 +769,7 @@ export function LeadsPage() {
                     <th>Date</th>
                     <th>Name</th>
                     <th>Contact</th>
-                    <th>Monthly orders</th>
+                    <th className="num">Monthly orders</th>
                     <th>Assigned to</th>
                     <th>Follow-up</th>
                     <th>Status</th>

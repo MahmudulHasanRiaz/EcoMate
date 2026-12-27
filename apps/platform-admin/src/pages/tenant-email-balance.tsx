@@ -308,7 +308,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                 <thead>
                   <tr>
                     <th>Source</th>
-                    <th>Total</th>
+                    <th className="num">Total</th>
                     <th>Remaining</th>
                     <th>Expires</th>
                     <th>Granted</th>
@@ -467,7 +467,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                     <tr>
                       <th>Invoice</th>
                       <th>Emails</th>
-                      <th>Paid</th>
+                      <th className="num">Paid</th>
                       <th>Status</th>
                       <th>Created</th>
                     </tr>
@@ -487,7 +487,7 @@ function TenantEmailBalanceCardInner({ tenantId }: { tenantId: string }) {
                         <td>
                           {(topUp.emailsGranted ?? 0).toLocaleString('en-BD')}
                         </td>
-                        <td>{formatMoney(topUp.amountBDT, 'BDT')}</td>
+                        <td className="num">{formatMoney(topUp.amountBDT, 'BDT')}</td>
                         <td><StatusBadge status={topUp.status} /></td>
                         <td>{formatDate(topUp.createdAt)}</td>
                       </tr>

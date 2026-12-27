@@ -38,6 +38,7 @@ import { useLanguage } from '../lib/i18n';
 import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
 import { saveRecentPage } from '../lib/search';
+import { buildIdentity } from '../lib/build-info';
 
 /* Nav icons (lucide-react 1.x: Building / ChartColumn are the current
  * names — Building2 / BarChart3 were removed as deprecated aliases).
@@ -110,14 +111,14 @@ const NAV_GROUPS: {
 
 let savedNavScrollTop = 0;
 
-/** Deploy stamp (cycle-12: no version anywhere made verify-after-
- *  deploy ambiguous). Baked at image build from the commit SHA
- *  (Dockerfile ARG VITE_BUILD_SHA ← CI github.sha); local dev shows
- *  'dev'. Short form matches the GHCR image tag. */
-const BUILD_STAMP = (() => {
-  const sha = (import.meta.env.VITE_BUILD_SHA as string | undefined)?.trim();
-  return sha ? sha.slice(0, 7) : 'dev';
-})();
+/** Build identity (§39): environment + deploy stamp, so the running
+ *  build is verifiable from the surface itself. SHA baked at image
+ *  build (Dockerfile ARG VITE_BUILD_SHA ← CI github.sha); local dev
+ *  shows 'Local · dev'. Short form matches the GHCR image tag. */
+const BUILD_STAMP = buildIdentity(
+  import.meta.env.VITE_BUILD_SHA as string | undefined,
+  typeof window !== 'undefined' ? window.location.hostname : undefined,
+);
 
 function BrandMark() {
   const { platformName, logoUrl } = useBranding();

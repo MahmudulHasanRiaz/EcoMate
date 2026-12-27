@@ -248,7 +248,7 @@ export function MetricsPage() {
                         <th>of which billed add-ons</th>
                       ) : null}
                       <th>Paying subs</th>
-                      <th>Past due (at risk)</th>
+                      <th className="num">Past due (at risk)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -260,8 +260,8 @@ export function MetricsPage() {
                             <span className="sub">headline</span>
                           ) : null}
                         </td>
-                        <td>{formatMoney(row.mrr, row.currency)}</td>
-                        <td>{formatMoney(row.arr, row.currency)}</td>
+                        <td className="num">{formatMoney(row.mrr, row.currency)}</td>
+                        <td className="num">{formatMoney(row.arr, row.currency)}</td>
                         {overview.revenue.byCurrency.some(
                           (r) => r.addOnMrr > 0,
                         ) ? (
@@ -371,7 +371,7 @@ export function MetricsPage() {
                           <td>
                             <strong>{row.currency}</strong>
                           </td>
-                          <td>{formatMoney(row.amount, row.currency)}</td>
+                          <td className="num">{formatMoney(row.amount, row.currency)}</td>
                           <td>{row.payments}</td>
                         </tr>
                       ))}
@@ -386,7 +386,7 @@ export function MetricsPage() {
                       <tr>
                         <th>Outstanding · currency</th>
                         <th>Open</th>
-                        <th>Overdue</th>
+                        <th className="num">Overdue</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -486,7 +486,7 @@ export function MetricsPage() {
                       <tr>
                         <th>Plan</th>
                         <th>Version</th>
-                        <th>Tenants</th>
+                        <th className="num">Tenants</th>
                         <th>MRR</th>
                       </tr>
                     </thead>
@@ -501,7 +501,7 @@ export function MetricsPage() {
                           </td>
                           <td>v{row.version}</td>
                           <td>{row.tenants}</td>
-                          <td>{formatMoney(row.mrr, row.currency)}</td>
+                          <td className="num">{formatMoney(row.mrr, row.currency)}</td>
                         </tr>
                       ))}
                     </tbody>

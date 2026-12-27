@@ -749,7 +749,7 @@ export function TenantPricingCard({
                 <thead>
                   <tr>
                     <th>Fee</th>
-                    <th>Amount</th>
+                    <th className="num">Amount</th>
                     <th>Effect</th>
                     <th>Status</th>
                     <th>Invoice</th>

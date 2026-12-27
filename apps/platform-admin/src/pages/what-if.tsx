@@ -242,24 +242,24 @@ export function WhatIfPage() {
                   <thead>
                     <tr>
                       <th />
-                      <th>Revenue</th>
-                      <th>Cost</th>
-                      <th>Fleet margin</th>
-                      <th>Loss-making</th>
+                      <th className="num">Revenue</th>
+                      <th className="num">Cost</th>
+                      <th className="num">Fleet margin</th>
+                      <th className="num">Loss-making</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
                       <td>Before</td>
-                      <td>{money(result.before.totalRevenueBdt)}</td>
-                      <td>{money(result.before.totalCostBdt)}</td>
+                      <td className="num">{money(result.before.totalRevenueBdt)}</td>
+                      <td className="num">{money(result.before.totalCostBdt)}</td>
                       <td>{result.before.fleetMarginPct === null ? '—' : `${result.before.fleetMarginPct.toFixed(1)}%`}</td>
                       <td>{result.before.lossMakingCount}</td>
                     </tr>
                     <tr>
                       <td>After</td>
-                      <td>{money(result.after.totalRevenueBdt)}</td>
-                      <td>{money(result.after.totalCostBdt)}</td>
+                      <td className="num">{money(result.after.totalRevenueBdt)}</td>
+                      <td className="num">{money(result.after.totalCostBdt)}</td>
                       <td>{result.after.fleetMarginPct === null ? '—' : `${result.after.fleetMarginPct.toFixed(1)}%`}</td>
                       <td>{result.after.lossMakingCount}</td>
                     </tr>
@@ -302,7 +302,7 @@ export function WhatIfPage() {
                       <tr key={row.tenantId}>
                         <td>{row.tenantName}</td>
                         <td>{row.planName ?? '—'}</td>
-                        <td>{money(row.beforeRevenueBdt)} → {money(row.afterRevenueBdt)}</td>
+                        <td className="num">{money(row.beforeRevenueBdt)} → {money(row.afterRevenueBdt)}</td>
                         <td>
                           {row.beforeMarginPct === null ? '—' : `${row.beforeMarginPct.toFixed(1)}%`} →{' '}
                           {row.afterMarginPct === null ? '—' : `${row.afterMarginPct.toFixed(1)}%`}

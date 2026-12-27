@@ -146,7 +146,7 @@ export function TenantDetailPage() {
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [plans, setPlans] = useState<PlanOption[]>([]);
   const [planVersionId, setPlanVersionId] = useState('');
-  const [planEffectiveAt, setPlanEffectiveAt] = useState<'immediate' | 'next_period'>('immediate');
+  const [planEffectiveAt, setPlanEffectiveAt] = useState<'immediate' | 'next_period'>('next_period');
   const [cancelAtPeriodEnd, setCancelAtPeriodEnd] = useState(true);
   const [days, setDays] = useState('14');
   const [busy, setBusy] = useState<string | null>(null);
@@ -1728,10 +1728,7 @@ export function TenantDetailPage() {
         <div className="action-grid">
           {suspended ? (
             <div className="action-block">
-              <h3>Reactivate tenant</h3>
-              <p className="muted-note">
-                {'The store is offline while suspended. Reactivating resumes the store and its subscription.'}
-              </p>
+              <h3>Reactivate tenant <InfoTip text="The store is offline while suspended. Reactivating resumes the store and its subscription." /></h3>
               <button
                 type="button"
                 className="button button--primary"
@@ -1743,11 +1740,7 @@ export function TenantDetailPage() {
             </div>
           ) : null}
           <div className="action-block">
-            <h3>Change plan</h3>
-            <p className="muted-note">
-              Immediate changes prorate the unused days as credit and start a
-              new billing period. Next-period changes apply at renewal.
-            </p>
+            <h3>Change plan <InfoTip text="Immediate changes prorate the unused days as credit and start a new billing period. Next-period changes apply at renewal." /></h3>
             <SearchableSelect value={planVersionId} onChange={setPlanVersionId} disabled={!!busy} ariaLabel="Plan version" placeholder="Select a plan version" options={plans.map((option) => ({ value: option.version.id, label: `${option.planName} · v${option.version.version} · ${formatMoney(option.version.price, option.version.currency)}` }))} />
             <select
               value={planEffectiveAt}
@@ -1780,7 +1773,6 @@ export function TenantDetailPage() {
           {tenant.status === 'TRIAL' || tenant.trialEndsAt ? (
           <div className="action-block">
             <h3>Extend trial</h3>
-            <p className="muted-note">Add days to the current trial window.</p>
             <label className="inline-field">
               <span>Days</span>
               <input
@@ -1811,11 +1803,7 @@ export function TenantDetailPage() {
           ) : null}
 
           <div className="action-block">
-            <h3>Owner access</h3>
-            <p className="muted-note">
-              Sends the tenant&apos;s 6-digit reset code to the owner email. No
-              password is set from the platform.
-            </p>
+            <h3>Owner access <InfoTip text="Sends the tenant's 6-digit reset code to the owner email. No password is set from the platform." /></h3>
             <button
               type="button"
               className="button"
@@ -1825,9 +1813,7 @@ export function TenantDetailPage() {
               {busy === 'reset' ? 'Sending…' : 'Send password reset'}
             </button>
             <p className="muted-note">
-              Owner cannot sign in at all (no account / staff 0)? Repair
-              creates the owner account + organization and relinks it.
-              Optionally set the owner password here.
+              Owner cannot sign in at all? <InfoTip text="Repair creates the owner account + organization and relinks it. Optionally set the owner password here." />
             </p>
             <input
               type="password"
@@ -1852,11 +1838,7 @@ export function TenantDetailPage() {
           <h3>Danger zone</h3>
           <div className="action-grid">
           <div className="action-block action-block--danger">
-            <h3>Cancel subscription</h3>
-            <p className="muted-note">
-              At period end the tenant keeps access until the period closes.
-              Immediate cancellation stops access now.
-            </p>
+            <h3>Cancel subscription <InfoTip text="At period end the tenant keeps access until the period closes. Immediate cancellation stops access now." /></h3>
             <select
               value={cancelAtPeriodEnd ? 'period' : 'immediate'}
               onChange={(event) =>
@@ -1891,11 +1873,7 @@ export function TenantDetailPage() {
           </div>
 
           <div className="action-block action-block--danger">
-            <h3>Delete tenant</h3>
-            <p className="muted-note">
-              Soft-deletes the workspace and stops routing immediately. The
-              export/purge window is 30 days.
-            </p>
+            <h3>Delete tenant <InfoTip text="Soft-deletes the workspace and stops routing immediately. The export/purge window is 30 days." /></h3>
             <button
               type="button"
               className={suspended ? 'button button--ghost' : 'button button--danger'}
@@ -2332,7 +2310,7 @@ export function TenantDetailPage() {
                       <th>Plan</th>
                       <th>Override</th>
                       <th>Effective</th>
-                      <th>Used</th>
+                      <th className="num">Used</th>
                       <th>Consumption</th>
                     </tr>
                   </thead>
@@ -2362,7 +2340,7 @@ export function TenantDetailPage() {
                         <th>Plan</th>
                         <th>Override</th>
                         <th>Effective</th>
-                        <th>Used</th>
+                        <th className="num">Used</th>
                         <th>Consumption</th>
                       </tr>
                     </thead>

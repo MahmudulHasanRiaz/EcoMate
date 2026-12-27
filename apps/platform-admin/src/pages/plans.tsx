@@ -268,6 +268,7 @@ export function PlansPage() {
   const [editing, setEditing] = useState<Plan | null>(null);
   const [newVersionFor, setNewVersionFor] = useState<Plan | null>(null);
   const [archiving, setArchiving] = useState<Plan | null>(null);
+  const [restoring, setRestoring] = useState<Plan | null>(null);
   const [defaultWarning, setDefaultWarning] = useState<{
     plan: Plan;
     version: PlanVersion;
@@ -298,6 +299,9 @@ export function PlansPage() {
   const [versionForm, setVersionForm] = useState<VersionForm>(EMPTY_VERSION);
   const [versionPricing, setVersionPricing] =
     useState<PricingForm>(EMPTY_PRICING_FORM);
+  // §34 unchanged = disabled: snapshot of the prefilled version form;
+  // Create version stays disabled until something actually differs.
+  const [versionSnapshot, setVersionSnapshot] = useState('');
 
   // Feature-picker load/stale state per form: Create stays
   // disabled while the catalogue loads and while stale keys
@@ -310,6 +314,26 @@ export function PlansPage() {
     loading: true,
     unknown: [],
   });
+
+  // §34 enabled-empty / unchanged gating (one untouched click must
+  // never create a near-empty plan or a silent duplicate version).
+  const createPlanValid =
+    createName.trim().length >= 2 &&
+    /^[a-z0-9]+(-[a-z0-9]+)*$/.test(createSlug.trim()) &&
+    (createFree || Number(createVersion.price) > 0);
+  const editPlanDirty =
+    editing !== null &&
+    (editName.trim() !== editing.name ||
+      editDescription.trim() !== (editing.description ?? '') ||
+      editActive !== editing.isActive ||
+      editPublic !== editing.isPublic ||
+      editFree !== editing.isFree ||
+      editBadge.trim() !== (editing.badge ?? '') ||
+      editSortOrder.trim() !== String(editing.sortOrder ?? 0));
+  const versionChanged =
+    versionSnapshot !== '' &&
+    JSON.stringify({ form: versionForm, pricing: versionPricing }) !==
+      versionSnapshot;
 
   const load = () => {
     setLoading(true);
@@ -512,16 +536,17 @@ export function PlansPage() {
 
   function openNewVersion(plan: Plan) {
     const current = plan.currentVersion ?? plan.versions[0] ?? null;
-    setVersionForm(current ? versionFormFrom(current) : EMPTY_VERSION);
-    setVersionPricing(
-      current
-        ? pricingFormFrom(
-            parsePricingDocument(current.pricing),
-            current.interval,
-            current.intervalDays,
-          )
-        : EMPTY_PRICING_FORM,
-    );
+    const form = current ? versionFormFrom(current) : EMPTY_VERSION;
+    const pricing = current
+      ? pricingFormFrom(
+          parsePricingDocument(current.pricing),
+          current.interval,
+          current.intervalDays,
+        )
+      : EMPTY_PRICING_FORM;
+    setVersionForm(form);
+    setVersionPricing(pricing);
+    setVersionSnapshot(JSON.stringify({ form, pricing }));
     setError(null);
     setVersionPicker({ loading: true, unknown: [] });
     setNewVersionFor(plan);
@@ -824,7 +849,7 @@ export function PlansPage() {
                   <button
                     type="button"
                     className="button button--accent"
-                    onClick={() => void restorePlan(plan)}
+                    onClick={() => setRestoring(plan)}
                     disabled={!canWrite || !!busy}
                   >
                     {busy === `restore:${plan.id}` ? 'Restoring…' : 'Restore'}
@@ -977,7 +1002,13 @@ export function PlansPage() {
               disabled={
                 busy === 'create' ||
                 createPicker.loading ||
-                createPicker.unknown.length > 0
+                createPicker.unknown.length > 0 ||
+                !createPlanValid
+              }
+              title={
+                createPlanValid
+                  ? undefined
+                  : 'Name, slug and a price (or Free) are required'
               }
             >
               {busy === 'create'
@@ -1073,7 +1104,8 @@ export function PlansPage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy === 'edit'}
+                disabled={busy === 'edit' || !editPlanDirty}
+                title={editPlanDirty ? undefined : 'Nothing changed yet'}
               >
                 {busy === 'edit' ? 'Saving…' : 'Save changes'}
               </button>
@@ -1099,10 +1131,6 @@ export function PlansPage() {
       >
         {newVersionFor ? (
           <form onSubmit={submitNewVersion}>
-            <p className="muted-note muted-note--gap-bottom">
-              Prefilled from the current version. Existing subscriptions stay
-              on their version until you apply the new one.
-            </p>
             <VersionFields
               form={versionForm}
               onChange={setVersionForm}
@@ -1123,7 +1151,13 @@ export function PlansPage() {
                 disabled={
                   busy === 'version' ||
                   versionPicker.loading ||
-                  versionPicker.unknown.length > 0
+                  versionPicker.unknown.length > 0 ||
+                  !versionChanged
+                }
+                title={
+                  versionChanged
+                    ? undefined
+                    : 'Change something first — an identical copy is never created silently'
                 }
               >
                 {busy === 'version'
@@ -1143,6 +1177,26 @@ export function PlansPage() {
           </form>
         ) : null}
       </Modal>
+
+      {restoring ? (
+        <ConfirmDialog
+          open
+          title={`Restore ${restoring.name}?`}
+          body={
+            restoring.isPublic
+              ? 'The plan becomes active and visible on signup again.'
+              : 'The plan becomes active again and stays private until published.'
+          }
+          confirmLabel="Restore plan"
+          busy={busy === `restore:${restoring.id}`}
+          onConfirm={async () => {
+            const plan = restoring;
+            setRestoring(null);
+            await restorePlan(plan);
+          }}
+          onClose={() => setRestoring(null)}
+        />
+      ) : null}
 
       {archiving ? (
         <ConfirmDialog

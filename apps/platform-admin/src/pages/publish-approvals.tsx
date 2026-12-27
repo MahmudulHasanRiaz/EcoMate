@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import type { CommercialConfigView, RateCard } from '../types';
-import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
 
 /**
  * Publish approvals (B5/E1, two-person rule).
@@ -27,6 +27,9 @@ export function PublishApprovalsPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
+  const [confirmCard, setConfirmCard] = useState<RateCard | null>(null);
+  const [confirmConfig, setConfirmConfig] =
+    useState<CommercialConfigView | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,7 +144,7 @@ export function PublishApprovalsPage() {
                             className="button button--primary button--sm"
                             disabled={busy || !isSuperAdmin || isMaker}
                             title={isMaker ? 'You made this card — a different superadmin must approve it.' : 'Approve & publish'}
-                            onClick={() => approveCard(card)}
+                            onClick={() => setConfirmCard(card)}
                           >
                             Approve &amp; publish
                           </button>
@@ -164,7 +167,7 @@ export function PublishApprovalsPage() {
                   <tr>
                     <th>Version</th>
                     <th>Effective from</th>
-                    <th>Min margin (P1)</th>
+                    <th className="num">Min margin (P1)</th>
                     <th>Buffer (P2)</th>
                     <th>Maker</th>
                     <th>Approve</th>
@@ -186,7 +189,7 @@ export function PublishApprovalsPage() {
                             className="button button--primary button--sm"
                             disabled={busy || !isSuperAdmin || isMaker}
                             title={isMaker ? 'You proposed this config — a different superadmin must approve it.' : 'Approve'}
-                            onClick={() => approveConfig(config)}
+                            onClick={() => setConfirmConfig(config)}
                           >
                             Approve
                           </button>
@@ -198,9 +201,36 @@ export function PublishApprovalsPage() {
               </table>
             </div>
           )}
-          <p className="muted-note">
-            Flow: draft in the plan builder → <Link className="table-link" to="/pricing/what-if">what-if simulation</Link> → approval here → publish. Prices stay held until the first measured rate card + Boss approval.
-          </p>
+          {confirmCard ? (
+            <ConfirmDialog
+              open
+              title={`Approve & publish rate card v${confirmCard.version}?`}
+              body={`Effective ${formatDate(confirmCard.effectiveFrom)}. Publishing prices every meter from this card; it cannot be unpublished, only superseded by a new version.`}
+              confirmLabel="Approve & publish"
+              busy={busy}
+              onConfirm={async () => {
+                const card = confirmCard;
+                setConfirmCard(null);
+                await approveCard(card);
+              }}
+              onClose={() => setConfirmCard(null)}
+            />
+          ) : null}
+          {confirmConfig ? (
+            <ConfirmDialog
+              open
+              title={`Approve commercial config v${confirmConfig.version}?`}
+              body={`Min margin ${confirmConfig.minimumMarginPct}% · buffer ${confirmConfig.safetyBufferPct}%. Approval alone changes no prices — activation runs the cascade.`}
+              confirmLabel="Approve"
+              busy={busy}
+              onConfirm={async () => {
+                const config = confirmConfig;
+                setConfirmConfig(null);
+                await approveConfig(config);
+              }}
+              onClose={() => setConfirmConfig(null)}
+            />
+          ) : null}
         </>
       )}
     </>

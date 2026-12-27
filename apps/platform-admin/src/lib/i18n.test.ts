@@ -245,3 +245,20 @@ describe('Lane C BN sweep (console)', () => {
     expect(t('INV-2026-001')).toBe('INV-2026-001');
   });
 });
+
+describe('BN digit policy in mixed strings (§15)', () => {
+  const t = (s: string) => translateString(s, BN_DICT);
+  it('converts quantities beside a Latin tenant name', () => {
+    expect(t('ZAMMAM-এর জন্য ৳ 1,500 বাকি')).toBe('ZAMMAM-এর জন্য ৳ ১,৫০০ বাকি');
+    expect(t('ব্যবহার 33%')).toBe('ব্যবহার ৩৩%');
+  });
+  it('keeps identifiers Latin', () => {
+    expect(t('ইনভয়েস INV-1042')).toBe('ইনভয়েস INV-1042');
+    expect(t('v2 · মাসিক')).toBe('v2 · মাসিক');
+    expect(t('হোস্ট tenant1.faah.net')).toBe('হোস্ট tenant1.faah.net');
+  });
+  it('translates the build stamp environment, SHA stays Latin', () => {
+    expect(t('Staging · 2fc5456')).toBe('স্টেজিং · 2fc5456');
+    expect(t('Production · 2fc5456')).toBe('প্রোডাকশন · 2fc5456');
+  });
+});

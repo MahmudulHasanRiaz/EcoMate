@@ -66,7 +66,7 @@ const EMPTY_FORM: AddOnForm = {
   features: [],
   limits: emptyLimitValues(),
   limitsExtra: {},
-  isPublic: true,
+  isPublic: false,
   sortOrder: '',
   meteringEnabled: false,
   meteringIncluded: '0',
@@ -233,7 +233,7 @@ export function AddOnsPage() {
   const [attachTenantId, setAttachTenantId] = useState('');
   const [attachEffectiveAt, setAttachEffectiveAt] = useState<
     'immediate' | 'next_period'
-  >('immediate');
+  >('next_period');
   const [attachTenants, setAttachTenants] = useState<Tenant[]>([]);
   const [attachTenantsLoading, setAttachTenantsLoading] = useState(false);
   const [attachSearch, setAttachSearch] = useState('');

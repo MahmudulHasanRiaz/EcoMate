@@ -466,7 +466,18 @@ export function TenantCreatePage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy || planOptions.length === 0 || !canCreate}
+                disabled={
+                  busy ||
+                  planOptions.length === 0 ||
+                  !canCreate ||
+                  Object.keys(validateTenantCreate(values)).length > 0 ||
+                  slugCheck === 'taken'
+                }
+                title={
+                  Object.keys(validateTenantCreate(values)).length > 0
+                    ? 'Fill the required fields first'
+                    : undefined
+                }
               >
                 {busy ? 'Creating and provisioning…' : 'Create tenant'}
               </button>

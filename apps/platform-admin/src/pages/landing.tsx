@@ -1152,6 +1152,7 @@ export function LandingPage() {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [tabSearch, setTabSearch] = useState('');
   const [purging, setPurging] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
 
   // Cache purge is a SUPERADMIN-only API; hide the button for everyone
   // else instead of showing an action that would 403.
@@ -1277,15 +1278,25 @@ export function LandingPage() {
             type="button"
             className="button"
             disabled={purging}
-            onClick={() => void purgeCache()}
+            onClick={() => setConfirmPurge(true)}
           >
             {purging ? 'Purging…' : 'Purge landing cache'}
           </button>
-          <span className="muted-note">
-            The landing caches content for 5 minutes — purge to make edits
-            live immediately.
-          </span>
         </div>
+      ) : null}
+      {confirmPurge ? (
+        <ConfirmDialog
+          open
+          title="Purge landing cache?"
+          body="The public landing rebuilds from the saved content immediately, instead of within 5 minutes."
+          confirmLabel="Purge cache"
+          busy={purging}
+          onConfirm={async () => {
+            setConfirmPurge(false);
+            await purgeCache();
+          }}
+          onClose={() => setConfirmPurge(false)}
+        />
       ) : null}
       {error ? (
         <ErrorNote

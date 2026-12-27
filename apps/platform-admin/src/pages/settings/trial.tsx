@@ -315,7 +315,7 @@ export function TrialSection({
                         />
                       </th>
                       <th>Add-on</th>
-                      <th>Monthly price</th>
+                      <th className="num">Monthly price</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -330,7 +330,7 @@ export function TrialSection({
                           />
                         </td>
                         <td>{addOn.name}</td>
-                        <td>{formatMoney(addOn.price, addOn.currency)}</td>
+                        <td className="num">{formatMoney(addOn.price, addOn.currency)}</td>
                       </tr>
                     ))}
                   </tbody>
