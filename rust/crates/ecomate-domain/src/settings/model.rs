@@ -123,3 +123,50 @@ pub enum PageStatus {
     /// Published (public slug route).
     Published,
 }
+
+/// Setting-key class for Multiple EcoMate Website
+/// (registry.rs): where a key may live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingClass {
+    /// Class A: tenant-wide General scope only.
+    GeneralOnly,
+    /// Class B: per-website scope only.
+    WebsiteOnly,
+    /// Class C: General row is the default, website row
+    /// overrides it whole-blob.
+    GeneralDefaultWebsiteOverride,
+}
+
+impl SettingClass {
+    /// Inventory class letter (A/B/C).
+    #[must_use]
+    pub fn code(self) -> char {
+        match self {
+            Self::GeneralOnly => 'A',
+            Self::WebsiteOnly => 'B',
+            Self::GeneralDefaultWebsiteOverride => 'C',
+        }
+    }
+}
+
+/// Scope a setting write targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingScope {
+    /// Tenant-wide General settings.
+    General,
+    /// One EcoMate Website's settings.
+    Website,
+}
+
+impl SettingScope {
+    /// Stable label for error messages.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Website => "website",
+        }
+    }
+}

@@ -5,6 +5,7 @@
 
 pub mod errors;
 pub mod model;
+pub mod registry;
 pub mod rules;
 #[cfg(test)]
 mod tests;
@@ -12,7 +13,13 @@ mod tests;
 pub use errors::SettingsError;
 pub use model::{
     AuthProviderView, BrandDisplay, LoginMethod, LoginMethods, MASKED_CLIENT_SECRET, PageStatus,
-    SMTP_PASS_MASK, SettingFamilyEntitlements, SettingMap, SmtpPublicView,
+    SMTP_PASS_MASK, SettingClass, SettingFamilyEntitlements, SettingMap, SettingScope,
+    SmtpPublicView,
+};
+pub use registry::{
+    GENERAL_ONLY_KEYS, MODULE_KEYS, OVERRIDE_KEYS, WEBSITE_ONLY_KEYS, is_allowlisted_setting_key,
+    resolve_setting, resolve_settings, setting_class, validate_setting_write,
+    validate_setting_writes,
 };
 pub use rules::{
     auth_provider_view, auth_secret_should_persist, brand_color, brand_display,

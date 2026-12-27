@@ -45,6 +45,19 @@ pub enum SettingsError {
         /// Comma-joined allowlist.
         allowed: &'static str,
     },
+    /// Setting key not in the allowlist registry
+    /// (registry.rs; dark until census/soak closes).
+    #[error("Unknown setting key \"{0}\"")]
+    UnknownSettingKey(String),
+    /// Allowlisted key written at the wrong scope: class B
+    /// at General scope or class A at website scope.
+    #[error("Setting key \"{key}\" cannot be written at {scope} scope")]
+    SettingKeyWrongScope {
+        /// Offending key.
+        key: String,
+        /// Scope label (general/website).
+        scope: &'static str,
+    },
     /// Block-settings string too long.
     #[error("{field} must be shorter than or equal to {max} characters")]
     TooLong {

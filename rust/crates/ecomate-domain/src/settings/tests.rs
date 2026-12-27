@@ -2,7 +2,11 @@
 //! auth/smtp/block/landing services).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::model::{BrandDisplay, LoginMethod, SettingFamilyEntitlements, SettingMap};
+use super::errors::SettingsError;
+use super::model::{
+    BrandDisplay, LoginMethod, SettingClass, SettingFamilyEntitlements, SettingMap, SettingScope,
+};
+use super::registry::*;
 use super::rules::*;
 use std::collections::BTreeMap;
 
@@ -184,4 +188,217 @@ fn landing_slug_rules() {
     assert!(validate_landing_create(Some("  "), Some("x")).is_err());
     assert!(validate_landing_create(Some("T"), Some("x")).is_ok());
     let _ = BTreeMap::<String, String>::new();
+}
+
+#[test]
+fn registry_classification_counts_and_sorted_unique() {
+    // 137 classified (A29/B82/C26) + 15 Phase 0 orphans
+    // (A+8, B+7) = 152; module keys code-evidenced on top.
+    assert_eq!(GENERAL_ONLY_KEYS.len(), 37);
+    assert_eq!(WEBSITE_ONLY_KEYS.len(), 89);
+    assert_eq!(OVERRIDE_KEYS.len(), 26);
+    assert_eq!(MODULE_KEYS.len(), 25);
+    for keys in [GENERAL_ONLY_KEYS, WEBSITE_ONLY_KEYS, OVERRIDE_KEYS] {
+        let mut sorted = keys.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(keys, sorted.as_slice(), "sorted + unique");
+    }
+    let module_keys: Vec<&str> = MODULE_KEYS.iter().map(|(k, _)| *k).collect();
+    let mut sorted = module_keys.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(module_keys, sorted, "module sorted + unique");
+    // No key in two classes (binary search would lie).
+    for k in GENERAL_ONLY_KEYS {
+        assert!(!WEBSITE_ONLY_KEYS.contains(k) && !OVERRIDE_KEYS.contains(k));
+        assert_eq!(setting_class(k), Some(SettingClass::GeneralOnly));
+        assert_eq!(setting_class(k).map(SettingClass::code), Some('A'));
+    }
+    for k in WEBSITE_ONLY_KEYS {
+        assert!(!OVERRIDE_KEYS.contains(k));
+        assert_eq!(setting_class(k), Some(SettingClass::WebsiteOnly));
+    }
+    for k in OVERRIDE_KEYS {
+        assert_eq!(
+            setting_class(k),
+            Some(SettingClass::GeneralDefaultWebsiteOverride)
+        );
+    }
+    for (k, class) in MODULE_KEYS {
+        assert_eq!(setting_class(k), Some(*class), "{k}");
+        assert!(!GENERAL_ONLY_KEYS.contains(k));
+        assert!(!WEBSITE_ONLY_KEYS.contains(k));
+        assert!(!OVERRIDE_KEYS.contains(k));
+    }
+    assert_eq!(setting_class("no_such_key_xyz"), None);
+    assert!(!is_allowlisted_setting_key("no_such_key_xyz"));
+}
+
+#[test]
+fn registry_orphan_keys_classified() {
+    for k in [
+        "tracking_google_analytics_measurement_id",
+        "tracking_google_tag_manager_id",
+        "tracking_meta_capi_token",
+        "tracking_meta_test_event_code",
+        "tracking_snapchat_pixel_id",
+        "tracking_tiktok_pixel_id",
+        "tracking_updated_at",
+        "tracking_meta_destinations",
+        "tracking_meta_pixel_id",
+    ] {
+        assert_eq!(setting_class(k), Some(SettingClass::WebsiteOnly), "{k}");
+    }
+    for k in [
+        "cache_version",
+        "inventory_enabled",
+        "webhook_telegram_bot_token",
+        "webhook_telegram_chat_id",
+        "webhook_telegram_enabled",
+        "webhook_telegram_events",
+        "webhook_updated_at",
+        "webhook_url",
+    ] {
+        assert_eq!(setting_class(k), Some(SettingClass::GeneralOnly), "{k}");
+    }
+    // Module keys keep their evidenced scope.
+    assert_eq!(
+        setting_class("storage_r2_bucket"),
+        Some(SettingClass::GeneralOnly)
+    );
+    assert_eq!(
+        setting_class("payments.editAllowed"),
+        Some(SettingClass::GeneralOnly)
+    );
+    assert_eq!(
+        setting_class("tracking_meta_access_token"),
+        Some(SettingClass::WebsiteOnly)
+    );
+}
+
+#[test]
+fn validate_write_matrix() {
+    use SettingScope::{General, Website};
+    // A: General ok, website rejected. B: inverse. C: either.
+    assert!(validate_setting_write("currency", General).is_ok());
+    assert_eq!(
+        validate_setting_write("currency", Website),
+        Err(SettingsError::SettingKeyWrongScope {
+            key: "currency".into(),
+            scope: "website"
+        })
+    );
+    assert!(validate_setting_write("store_name", Website).is_ok());
+    assert_eq!(
+        validate_setting_write("store_name", General),
+        Err(SettingsError::SettingKeyWrongScope {
+            key: "store_name".into(),
+            scope: "general"
+        })
+    );
+    assert!(validate_setting_write("delivery_charge", General).is_ok());
+    assert!(validate_setting_write("delivery_charge", Website).is_ok());
+    // Module keys follow their class; unknown always rejected.
+    assert!(validate_setting_write("mfa_policy", General).is_ok());
+    assert!(validate_setting_write("mfa_policy", Website).is_err());
+    assert!(validate_setting_write("tracking_success_policy", Website).is_ok());
+    assert!(validate_setting_write("tracking_success_policy", General).is_err());
+    for scope in [General, Website] {
+        assert_eq!(
+            validate_setting_write("db_only_mystery", scope),
+            Err(SettingsError::UnknownSettingKey("db_only_mystery".into()))
+        );
+    }
+    // Batch: first failure wins, in input order.
+    assert!(validate_setting_writes(["currency", "delivery_charge"], General).is_ok());
+    assert_eq!(
+        validate_setting_writes(["currency", "store_name"], General),
+        Err(SettingsError::SettingKeyWrongScope {
+            key: "store_name".into(),
+            scope: "general"
+        })
+    );
+}
+
+#[test]
+fn resolve_precedence_per_class() {
+    let website = map(&[
+        ("currency", "USD"),       // A: ignored
+        ("store_name", "Site"),    // B: wins
+        ("delivery_charge", "80"), // C: override wins
+        ("mystery", "site"),       // unknown: ignored
+    ]);
+    let general = map(&[
+        ("currency", "BDT"),
+        ("store_name", "General"),
+        ("delivery_charge", "60"),
+        ("store_phone", "01"),  // C: inherited
+        ("mystery", "general"), // unknown: pass-through
+        ("storage_r2_bucket", "b"),
+    ]);
+    let defaults = map(&[
+        ("currency", "EUR"),
+        ("store_name", "Default"),
+        ("delivery_charge", "50"),
+        ("free_delivery_min", "1000"), // C default only
+        ("seo_title", "T"),            // B default only
+        ("mystery_default", "x"),      // unknown default: ignored
+    ]);
+    let out = resolve_settings(&website, &general, &defaults, false);
+    assert_eq!(out["currency"], "BDT");
+    assert_eq!(out["store_name"], "Site");
+    assert_eq!(out["delivery_charge"], "80");
+    assert_eq!(out["store_phone"], "01");
+    assert_eq!(out["free_delivery_min"], "1000");
+    assert_eq!(out["seo_title"], "T");
+    assert_eq!(out["mystery"], "general");
+    assert_eq!(out["storage_r2_bucket"], "b");
+    assert!(!out.contains_key("mystery_default"));
+    // Single-key form agrees; absent everywhere stays absent.
+    assert_eq!(
+        resolve_setting("store_name", &website, &general, &defaults, false).as_deref(),
+        Some("Site")
+    );
+    assert_eq!(
+        resolve_setting("hero_slides", &website, &general, &defaults, false),
+        None
+    );
+}
+
+#[test]
+fn resolve_dual_read_soak_fallback() {
+    let website = map(&[]);
+    let general = map(&[("store_name", "Legacy"), ("currency", "BDT")]);
+    let defaults = map(&[("store_name", "Default")]);
+    // Soak on: B key missing on website falls back to the
+    // still-live General row (old path keeps working).
+    let out = resolve_settings(&website, &general, &defaults, true);
+    assert_eq!(out["store_name"], "Legacy");
+    // Soak off: stale General B row ignored, code default used.
+    let out = resolve_settings(&website, &general, &defaults, false);
+    assert_eq!(out["store_name"], "Default");
+    // Website value beats General in both modes.
+    let website = map(&[("store_name", "Site")]);
+    for dual in [true, false] {
+        let out = resolve_settings(&website, &general, &defaults, dual);
+        assert_eq!(out["store_name"], "Site");
+    }
+}
+
+#[test]
+fn resolve_whole_blob_and_empty_presence() {
+    // JSON blob override replaces whole, never deep-merged.
+    let website = map(&[("menu_config", r#"{"a":1}"#)]);
+    let general = map(&[("menu_config", r#"{"a":0,"b":2}"#)]);
+    let out = resolve_settings(&website, &general, &map(&[]), false);
+    assert_eq!(out["menu_config"], r#"{"a":1}"#);
+    // Present-empty override wins over General default
+    // (explicitly cleared); deleting the row re-inherits.
+    let website = map(&[("store_phone", "")]);
+    let general = map(&[("store_phone", "01")]);
+    let out = resolve_settings(&website, &general, &map(&[]), false);
+    assert_eq!(out["store_phone"], "");
+    let out = resolve_settings(&map(&[]), &general, &map(&[]), false);
+    assert_eq!(out["store_phone"], "01");
 }
