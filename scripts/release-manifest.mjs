@@ -27,6 +27,7 @@ import { join } from 'node:path';
 // the dispatch toggles there.
 export const IMAGE_SERVICES = [
   'backend',
+  'worker',
   'storefront',
   'admin',
   'pos',
@@ -46,7 +47,7 @@ export const IMAGE_SERVICES = [
 // is intentionally absent (it is never digest-pinned via Deploy SaaS).
 export const COMPOSE_TO_IMAGE_SUFFIX = {
   'tenant-api': 'backend',
-  'tenant-worker': 'backend',
+  'tenant-worker': 'worker',
   'tenant-storefront': 'storefront',
   'tenant-admin': 'admin',
   'tenant-pos': 'pos',
@@ -63,8 +64,22 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 export function expectedServices(inputs, event) {
   if (event === 'push' || inputs?.all === true) return [...IMAGE_SERVICES];
-  return IMAGE_SERVICES.filter((service) => inputs?.[service] === true);
+  const expected = IMAGE_SERVICES.filter((service) => inputs?.[service] === true);
+  // The backend toggle builds both Rust binaries: tenant-api (recorded
+  // as `backend`) and worker.
+  if (inputs?.backend === true && !expected.includes('worker')) expected.push('worker');
+  return expected;
 }
+
+// Rust images (feat/rust-backend) publish under their binary names with
+// rust-<sha> tags; every other service keeps ecomate-saas-<service>:<sha>.
+// Legacy Node image names stay accepted so old fragments still aggregate.
+const RUST_IMAGES = {
+  backend: 'ecomate-tenant-api',
+  worker: 'ecomate-worker',
+  'platform-api': 'ecomate-saas-api',
+  'auth-service': 'ecomate-auth',
+};
 
 export function aggregateManifest({
   fragments,
@@ -86,7 +101,9 @@ export function aggregateManifest({
     if (!IMAGE_SERVICES.includes(service)) {
       throw new Error(`fragment: unknown service "${service}"`);
     }
-    if (tag !== shortSha) {
+    const expectedTags =
+      service in RUST_IMAGES ? [shortSha, `rust-${shortSha}`] : [shortSha];
+    if (!expectedTags.includes(tag)) {
       throw new Error(
         `fragment ${service}: tag "${tag}" != short SHA "${shortSha}" of this run`,
       );
@@ -94,7 +111,11 @@ export function aggregateManifest({
     if (!DIGEST.test(digest ?? '')) {
       throw new Error(`fragment ${service}: invalid digest "${digest}"`);
     }
-    if (!String(image ?? '').endsWith(`/ecomate-saas-${service}`)) {
+    const expectedImages = [
+      `ecomate-saas-${service}`,
+      ...(RUST_IMAGES[service] ? [RUST_IMAGES[service]] : []),
+    ];
+    if (!expectedImages.some((name) => String(image ?? '').endsWith(`/${name}`))) {
       throw new Error(`fragment ${service}: unexpected image "${image}"`);
     }
     const previous = services[service];

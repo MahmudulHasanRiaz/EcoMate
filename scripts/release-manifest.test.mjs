@@ -22,11 +22,11 @@ function fragment(service, digest = DIGEST) {
 }
 
 test('expectedServices: all/push expect everything, toggles expect ticked', () => {
-  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 12);
-  assert.equal(expectedServices({}, 'push').length, 12);
+  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 13);
+  assert.equal(expectedServices({}, 'push').length, 13);
   assert.deepEqual(
     expectedServices({ all: false, backend: true, caddy: true }, 'workflow_dispatch'),
-    ['backend', 'caddy'],
+    ['backend', 'caddy', 'worker'],
   );
 });
 
@@ -67,15 +67,15 @@ test('aggregate rejects wrong-SHA, bad-digest and conflicting fragments', () => 
 
 test('pins map compose services to image suffixes and fail closed', () => {
   const manifest = aggregateManifest({
-    fragments: [fragment('backend'), fragment('platform-admin', DIGEST2)],
+    fragments: [fragment('backend'), fragment('worker', DIGEST2), fragment('platform-admin', DIGEST2)],
     sha: SHA,
-    expected: ['backend', 'platform-admin'],
+    expected: ['backend', 'worker', 'platform-admin'],
   });
   assert.deepEqual(
     pinsForServices(manifest, ['tenant-api', 'tenant-worker', 'saas-console-admin'], SHA.slice(0, 7)),
     [
       { service: 'tenant-api', suffix: 'backend', digest: DIGEST },
-      { service: 'tenant-worker', suffix: 'backend', digest: DIGEST },
+      { service: 'tenant-worker', suffix: 'worker', digest: DIGEST2 },
       { service: 'saas-console-admin', suffix: 'platform-admin', digest: DIGEST2 },
     ],
   );
@@ -92,5 +92,29 @@ test('pins map compose services to image suffixes and fail closed', () => {
   assert.throws(
     () => pinsForServices(manifest, ['nope'], SHA.slice(0, 7)),
     /unknown compose service/,
+  );
+});
+
+test('aggregate accepts Rust backend/platform image names and rust- tags', () => {
+  const rust = (service, image) => ({
+    service,
+    image: `ghcr.io/mahmudulhasanriaz/${image}`,
+    tag: `rust-${SHA.slice(0, 7)}`,
+    digest: DIGEST,
+  });
+  const manifest = aggregateManifest({
+    fragments: [
+      rust('backend', 'ecomate-tenant-api'),
+      rust('worker', 'ecomate-worker'),
+      rust('platform-api', 'ecomate-saas-api'),
+      rust('auth-service', 'ecomate-auth'),
+    ],
+    sha: SHA,
+    expected: ['backend', 'worker', 'platform-api', 'auth-service'],
+  });
+  assert.equal(manifest.complete, true);
+  assert.equal(
+    manifest.services.backend.ref,
+    `ghcr.io/mahmudulhasanriaz/ecomate-tenant-api:rust-${SHA.slice(0, 7)}@${DIGEST}`,
   );
 });

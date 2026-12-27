@@ -38,6 +38,26 @@ on:
         required: false
         type: string
         default: ''
+      image:
+        description: Full GHCR image repository override (default ecomate-saas-<service>)
+        required: false
+        type: string
+        default: ''
+      context:
+        description: Docker build context
+        required: false
+        type: string
+        default: '.'
+      tag-prefix:
+        description: Tag prefix (rust- publishes rust-<full-sha> + rust-<short-sha>, no latest)
+        required: false
+        type: string
+        default: ''
+      fragment:
+        description: Record a release-manifest fragment for this build?
+        required: false
+        type: boolean
+        default: true
     outputs:
       digest:
         description: Pushed image digest (sha256:<64 hex>)
@@ -82,16 +102,17 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/ecomate-saas-${{ inputs.service }}
+          images: ${{ inputs.image != '' && inputs.image || format('ghcr.io/{0}/ecomate-saas-{1}', github.repository_owner, inputs.service) }}
           tags: |
-            type=raw,value=latest
-            type=sha,prefix=
+            type=raw,value=latest,enable=${{ inputs.tag-prefix == '' }}
+            type=sha,prefix=${{ inputs.tag-prefix }},format=short
+            type=raw,value=${{ inputs.tag-prefix }}${{ github.sha }},enable=${{ inputs.tag-prefix != '' }}
 
       - name: Build and push
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile != '' && inputs.dockerfile || format('apps/{0}/Dockerfile', inputs.service) }}
           push: true
           # Production runs on an amd64 VPS. This runner is arm64, so buildx
@@ -109,14 +130,16 @@ jobs:
       # aggregate step (scripts/release-manifest.mjs) re-validates every
       # field before recording it.
       - name: Record release-manifest fragment
+        if: inputs.fragment
         id: fragment
         env:
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
           SERVICE: ${{ inputs.service }}
           DIGEST: ${{ steps.build.outputs.digest }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -eu
-          tag="${GITHUB_SHA::7}"
+          tag="${TAG_PREFIX}${GITHUB_SHA::7}"
           image="$(printf '%s\n' "$TAGS" | head -n 1)"
           image="${image%:*}"
           case "$SERVICE" in *[!a-z0-9-]*) echo "::error::bad service slug: $SERVICE"; exit 1;; esac
@@ -133,6 +156,7 @@ jobs:
           echo "\`${image}:${tag}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release-manifest fragment
+        if: inputs.fragment
         uses: actions/upload-artifact@v4
         with:
           name: release-fragment-${{ inputs.service }}-${{ github.sha }}
