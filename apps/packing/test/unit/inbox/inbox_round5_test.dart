@@ -10,7 +10,7 @@ InboxMessage _msg(String status, {String? external}) =>
       'direction': 'OUTBOUND',
       'body': 'hi',
       'status': status,
-      if (external != null) 'externalMessageId': external!,
+      'externalMessageId': ?external,
     });
 
 void main() {
