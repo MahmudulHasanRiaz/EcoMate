@@ -943,7 +943,7 @@ mod tests {
             &[json!({"key": "products", "value": 100})],
             &latest,
         );
-        assert_eq!(metrics.len(), 14);
+        assert_eq!(metrics.len(), 18);
         assert_eq!(metrics[0]["key"], json!("products"));
         assert_eq!(metrics[0]["planLimit"], json!(100));
         assert_eq!(metrics[0]["percent"], json!(85));
