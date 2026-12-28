@@ -33,14 +33,21 @@ pub(super) fn multiple_denied() -> ApiError {
     ))
 }
 
-/// Console limit `courier_accounts_per_courier` from the registry
-/// record; absent = unlimited. Enforced per target courier in the
-/// create handlers (guard MAX-per-courier usage would block a
-/// different courier once any courier is at cap, so the route
-/// metadata intentionally carries no requires_limit).
-pub(super) fn courier_account_limit(ctx: &Option<Extension<TenantContext>>) -> Option<i64> {
-    ctx.as_ref()
-        .and_then(|Extension(c)| c.record.limit("courier_accounts_per_courier"))
+/// Console account-count limit for one courier platform: the
+/// per-platform key `courier_accounts_<courier>` when the console
+/// set it, else the shared `courier_accounts_per_courier`;
+/// absent = unlimited. Enforced per target courier in the create
+/// handlers (guard MAX-per-courier usage would block a different
+/// courier once any courier is at cap, so the route metadata
+/// intentionally carries no requires_limit).
+pub(super) fn courier_account_limit(
+    ctx: &Option<Extension<TenantContext>>,
+    courier: &str,
+) -> Option<i64> {
+    let record = ctx.as_ref().map(|Extension(c)| &c.record)?;
+    record
+        .limit(&format!("courier_accounts_{courier}"))
+        .or_else(|| record.limit("courier_accounts_per_courier"))
 }
 
 pub(super) fn limit_reached(used: i64, limit: i64) -> ApiError {
@@ -282,7 +289,7 @@ pub async fn create_account(
     let encs = field_encs(&s, &credentials)?;
     let t = tenant(&ctx)?;
     let entitled = multiple_entitled(&ctx);
-    let limit = courier_account_limit(&ctx);
+    let limit = courier_account_limit(&ctx, &courier);
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
@@ -658,12 +665,24 @@ fn tenant_websites(ctx: &Option<Extension<TenantContext>>) -> Vec<(String, Strin
 }
 
 fn valid_kind(kind: &str) -> bool {
-    ["website", "showroom", "call_center", "messaging"].contains(&kind)
+    [
+        "website",
+        "landing",
+        "woocommerce",
+        "shopify",
+        "custom",
+        "showroom",
+        "call_center",
+        "messaging",
+    ]
+    .contains(&kind)
 }
 
 /// Canonical channel name if the channel exists, else None.
-/// website = EcoMate Website (registry), showroom = Warehouse
-/// type showroom, messaging/call_center = SalesChannelEntity.
+/// website = EcoMate Website (registry), landing = LandingPage,
+/// woocommerce/shopify/custom = connected Store of that kind,
+/// showroom = Warehouse type showroom, messaging/call_center =
+/// SalesChannelEntity.
 async fn channel_name_if_exists(
     conn: &mut sqlx::PgConnection,
     t: Uuid,
@@ -684,6 +703,32 @@ async fn channel_name_if_exists(
             )
             .bind(t)
             .bind(channel_ref)
+            .fetch_optional(conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok(row.map(|r| r.0))
+        }
+        "landing" => {
+            let row: Option<(String,)> = sqlx::query_as(
+                r#"SELECT title FROM "LandingPage"
+                   WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(channel_ref)
+            .fetch_optional(conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok(row.map(|r| r.0))
+        }
+        "woocommerce" | "shopify" | "custom" => {
+            let row: Option<(String,)> = sqlx::query_as(
+                r#"SELECT name FROM "Store"
+                   WHERE tenant_id=$1::uuid AND id::text=$2
+                     AND lower(kind::text)=$3 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(channel_ref)
+            .bind(kind)
             .fetch_optional(conn)
             .await
             .map_err(repo::db_err)?;
@@ -1052,8 +1097,9 @@ pub async fn delete_assignment(
 }
 
 /// GET channel-options?courier= — every assignable channel in
-/// courier kind vocabulary: EcoMate Websites (registry), showrooms
-/// (Warehouse), messaging pages + call centers
+/// courier kind vocabulary: EcoMate Websites (registry), landing
+/// pages, connected stores (WooCommerce/Shopify/Custom),
+/// showrooms (Warehouse), messaging pages + call centers
 /// (SalesChannelEntity), each with its current assignment for
 /// the requested courier.
 pub async fn channel_options(
@@ -1074,6 +1120,27 @@ pub async fn channel_options(
                    FROM "Warehouse" w
                    WHERE w.tenant_id=$1::uuid AND w.type::text='showroom'
                    ORDER BY w.name ASC"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let landing: Vec<(Value,)> = sqlx::query_as(
+                r#"SELECT jsonb_build_object('id', id, 'name', title)
+                   FROM "LandingPage" WHERE tenant_id=$1::uuid
+                   ORDER BY "createdAt" DESC LIMIT 200"#,
+            )
+            .bind(t)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let stores: Vec<(Value,)> = sqlx::query_as(
+                r#"SELECT jsonb_build_object(
+                     'id', id::text, 'name', name,
+                     'kind', lower(kind::text))
+                   FROM "Store" WHERE tenant_id=$1::uuid
+                     AND kind::text <> 'NATIVE'
+                   ORDER BY "createdAt" DESC LIMIT 200"#,
             )
             .bind(t)
             .fetch_all(&mut *conn)
@@ -1115,11 +1182,13 @@ pub async fn channel_options(
                 showrooms.into_iter().map(|r| r.0).collect::<Vec<_>>(),
                 entities.into_iter().map(|r| r.0).collect::<Vec<_>>(),
                 assigned.into_iter().map(|r| r.0).collect::<Vec<_>>(),
+                landing.into_iter().map(|r| r.0).collect::<Vec<_>>(),
+                stores.into_iter().map(|r| r.0).collect::<Vec<_>>(),
             ))
         })
     })
     .await?;
-    let (showrooms, entities, assigned) = rows;
+    let (showrooms, entities, assigned, landing, stores) = rows;
     let lookup = |kind: &str, id: &str| {
         assigned.iter().find(|a| {
             a.get("channelKind").and_then(Value::as_str) == Some(kind)
@@ -1140,6 +1209,20 @@ pub async fn channel_options(
     };
     for (id, name) in &websites {
         push("website", id, name);
+    }
+    for l in &landing {
+        push(
+            "landing",
+            l.get("id").and_then(Value::as_str).unwrap_or_default(),
+            l.get("name").and_then(Value::as_str).unwrap_or_default(),
+        );
+    }
+    for st in &stores {
+        push(
+            st.get("kind").and_then(Value::as_str).unwrap_or("custom"),
+            st.get("id").and_then(Value::as_str).unwrap_or_default(),
+            st.get("name").and_then(Value::as_str).unwrap_or_default(),
+        );
     }
     for w in &showrooms {
         push(

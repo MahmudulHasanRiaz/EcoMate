@@ -38,7 +38,8 @@ import {
  *          -> [{ id, kind, name, assignedAccountId, assignedAccountName,
  *                assignmentId }]  (assignment fields are per-courier)
  *
- * channelKind values: 'website' | 'showroom' | 'messaging' | 'call_center'.
+ * channelKind values: 'website' | 'landing' | 'woocommerce' | 'shopify' |
+ * 'custom' | 'showroom' | 'messaging' | 'call_center'.
  * Upper-case / legacy spellings (WEBSITE, POS, MESSAGING, PHONE_CALL) are
  * normalised here so the UI never has to care.
  */
@@ -49,10 +50,22 @@ import {
 export const MULTIPLE_COURIER_ACCOUNTS_FEATURE = 'multiple_courier_accounts'
 
 export type CourierMode = 'sandbox' | 'live'
-export type ChannelKind = 'website' | 'showroom' | 'messaging' | 'call_center'
+export type ChannelKind =
+  | 'website'
+  | 'landing'
+  | 'woocommerce'
+  | 'shopify'
+  | 'custom'
+  | 'showroom'
+  | 'messaging'
+  | 'call_center'
 
 export const CHANNEL_KIND_ORDER: readonly ChannelKind[] = [
   'website',
+  'landing',
+  'woocommerce',
+  'shopify',
+  'custom',
   'showroom',
   'messaging',
   'call_center',
@@ -60,6 +73,10 @@ export const CHANNEL_KIND_ORDER: readonly ChannelKind[] = [
 
 export const CHANNEL_KIND_LABELS: Record<ChannelKind, string> = {
   website: 'EcoMate Websites',
+  landing: 'Landing Pages',
+  woocommerce: 'WooCommerce Stores',
+  shopify: 'Shopify Stores',
+  custom: 'Custom Stores',
   showroom: 'Showrooms',
   messaging: 'Messaging / Pages',
   call_center: 'Call centers',
@@ -67,6 +84,10 @@ export const CHANNEL_KIND_LABELS: Record<ChannelKind, string> = {
 
 export const CHANNEL_KIND_LABELS_BN: Record<ChannelKind, string> = {
   website: 'EcoMate ওয়েবসাইট',
+  landing: 'ল্যান্ডিং পেজ',
+  woocommerce: 'WooCommerce স্টোর',
+  shopify: 'Shopify স্টোর',
+  custom: 'কাস্টম স্টোর',
   showroom: 'শোরুম',
   messaging: 'মেসেজিং / পেজ',
   call_center: 'কল সেন্টার',
@@ -133,6 +154,17 @@ export function storeShopIdLabel(courier: string): string {
 
 export function normalizeChannelKind(raw: unknown): ChannelKind {
   switch (String(raw ?? '').toLowerCase()) {
+    case 'landing':
+    case 'landing_page':
+      return 'landing'
+    case 'woocommerce':
+    case 'woo':
+      return 'woocommerce'
+    case 'shopify':
+      return 'shopify'
+    case 'custom':
+    case 'custom_store':
+      return 'custom'
     case 'showroom':
     case 'pos':
     case 'store':
@@ -266,11 +298,16 @@ export function validateAccountForm(
 /** Console count limit for accounts per courier; null = unlimited.
  *  Backend enforces the same cap on create — this only drives the
  *  Add button / usage chip so staff never hit a surprise 403. */
-export async function courierAccountsLimit(): Promise<number | null> {
+export async function courierAccountsLimit(
+  courier?: string,
+): Promise<number | null> {
   try {
     const r = await apiClient.get('/entitlements/me')
     const limits = (r.data as { limits?: Record<string, unknown> })?.limits
-    const v = limits?.['courier_accounts_per_courier']
+    // Per-courier-platform cap wins over the shared cap.
+    const v =
+      (courier ? limits?.[`courier_accounts_${courier}`] : undefined) ??
+      limits?.['courier_accounts_per_courier']
     return typeof v === 'number' && Number.isFinite(v) ? v : null
   } catch {
     return null

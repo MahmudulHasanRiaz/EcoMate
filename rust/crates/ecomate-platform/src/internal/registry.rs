@@ -19,7 +19,7 @@ pub const BLOCKING_AREAS: [&str; 5] = [
 ];
 
 /// Limit keys (shared-types LIMIT_KEYS).
-pub const LIMIT_KEYS: [&str; 10] = [
+pub const LIMIT_KEYS: [&str; 18] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -29,7 +29,15 @@ pub const LIMIT_KEYS: [&str; 10] = [
     "custom_stores",
     "warehouses",
     "courier_accounts_per_courier",
+    "courier_accounts_steadfast",
+    "courier_accounts_pathao",
+    "courier_accounts_redx",
+    "courier_accounts_carrybee",
     "landing_pages",
+    "tracking_groups_meta",
+    "tracking_groups_tiktok",
+    "tracking_groups_ga4",
+    "tracking_groups_clarity",
 ];
 
 /// Default POS grace orders (settings DEFAULT_POS_GRACE_ORDERS).

@@ -20,7 +20,7 @@ use crate::error::ApiError;
 use crate::rowjson::{db_err, fetch_json, fetch_json_one};
 use crate::state::PlatformState;
 
-pub(crate) const LIMIT_KEYS: [&str; 14] = [
+pub(crate) const LIMIT_KEYS: [&str; 18] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -30,6 +30,10 @@ pub(crate) const LIMIT_KEYS: [&str; 14] = [
     "custom_stores",
     "warehouses",
     "courier_accounts_per_courier",
+    "courier_accounts_steadfast",
+    "courier_accounts_pathao",
+    "courier_accounts_redx",
+    "courier_accounts_carrybee",
     "landing_pages",
     "tracking_groups_meta",
     "tracking_groups_tiktok",
@@ -37,7 +41,7 @@ pub(crate) const LIMIT_KEYS: [&str; 14] = [
     "tracking_groups_clarity",
 ];
 
-pub(crate) const LIMIT_LABELS: [(&str, &str); 14] = [
+pub(crate) const LIMIT_LABELS: [(&str, &str); 18] = [
     ("products", "Products"),
     ("staff_users", "Staff users"),
     ("orders_per_month", "Orders per month"),
@@ -50,6 +54,10 @@ pub(crate) const LIMIT_LABELS: [(&str, &str); 14] = [
         "courier_accounts_per_courier",
         "Courier accounts per courier",
     ),
+    ("courier_accounts_steadfast", "Steadfast accounts"),
+    ("courier_accounts_pathao", "Pathao accounts"),
+    ("courier_accounts_redx", "RedX accounts"),
+    ("courier_accounts_carrybee", "CarryBee accounts"),
     ("landing_pages", "Landing pages"),
     ("tracking_groups_meta", "Meta tracking groups"),
     ("tracking_groups_tiktok", "TikTok tracking groups"),

@@ -529,11 +529,20 @@ pub(super) async fn config_snapshot_for(
                 && valid_ga4_id(Some(&tgroups::browser_id("ga4", g)))
         })
         .collect();
+    // Server leg only when a resolved group can actually send
+    // (browser-only pixel groups never enter the outbox).
+    let server_ready = |platform: &str| {
+        resolved[platform].iter().any(|g| {
+            !tgroups::browser_id(platform, g).is_empty()
+                && (g["hasAccessToken"].as_bool() == Some(true)
+                    || g["hasApiSecret"].as_bool() == Some(true))
+        })
+    };
     let mut providers: Vec<&str> = Vec::new();
-    if platform_on("meta") && !resolved["meta"].is_empty() {
+    if platform_on("meta") && server_ready("meta") {
         providers.push("meta");
     }
-    if platform_on("tiktok") && !resolved["tiktok"].is_empty() {
+    if platform_on("tiktok") && server_ready("tiktok") {
         providers.push("tiktok");
     }
     if platform_on("ga4") && !ga4_server_groups.is_empty() {

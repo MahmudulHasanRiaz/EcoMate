@@ -18,7 +18,15 @@ describe('limit catalogue', () => {
       'custom_stores',
       'warehouses',
       'courier_accounts_per_courier',
+      'courier_accounts_steadfast',
+      'courier_accounts_pathao',
+      'courier_accounts_redx',
+      'courier_accounts_carrybee',
       'landing_pages',
+      'tracking_groups_meta',
+      'tracking_groups_tiktok',
+      'tracking_groups_ga4',
+      'tracking_groups_clarity',
     ]);
   });
 

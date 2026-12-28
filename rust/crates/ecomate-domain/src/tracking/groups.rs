@@ -121,6 +121,23 @@ pub fn is_live(g: &Value) -> bool {
     !is_removed(g) && b(g, "enabled", true)
 }
 
+/// Whether a group takes the server leg (CAPI / Events API / GA4
+/// Measurement Protocol): live, browser id present, and a server
+/// secret configured. A browser-only group (pixel with no token)
+/// is valid config — it must never fail server dispatch or count
+/// as a dispatched/metered server event. GA4 additionally needs
+/// its server-events opt-in. Clarity is browser-only, always.
+pub fn server_dispatchable(platform: &str, g: &Value) -> bool {
+    if !is_live(g) || browser_id(platform, g).is_empty() {
+        return false;
+    }
+    match platform {
+        "meta" | "tiktok" => !secret(platform, g).is_empty(),
+        "ga4" => b(g, "serverEventsEnabled", false) && !secret(platform, g).is_empty(),
+        _ => false,
+    }
+}
+
 /// Browser (public) id field per platform.
 pub fn browser_id(platform: &str, g: &Value) -> String {
     match platform {
@@ -656,6 +673,22 @@ mod tests {
         assert_eq!(r.len(), 1); // y disabled
         assert_eq!(r[0]["id"], json!("x"));
         assert!(resolve(&g, "ga4", Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn browser_only_group_is_not_server_dispatchable() {
+        let pixel_only = json!({"id": "a", "pixelId": "111",
+            "enabled": true, "isDefault": true});
+        assert!(!server_dispatchable("meta", &pixel_only));
+        let with_token = json!({"id": "b", "pixelId": "222",
+            "accessToken": "tok", "enabled": true});
+        assert!(server_dispatchable("meta", &with_token));
+        let ga4_off = json!({"id": "c", "measurementId": "G-AAAA1111",
+            "apiSecret": "s", "enabled": true});
+        assert!(!server_dispatchable("ga4", &ga4_off));
+        let clarity = json!({"id": "d", "projectId": "abc",
+            "enabled": true});
+        assert!(!server_dispatchable("clarity", &clarity));
     }
 
     #[test]

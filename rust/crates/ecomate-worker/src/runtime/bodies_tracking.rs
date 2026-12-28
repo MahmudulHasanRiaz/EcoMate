@@ -406,14 +406,16 @@ impl TrackingDispatcher for DbTrackingDispatcher {
                 // (assignment-aware) intersected with live groups;
                 // pre-groups snapshots fall back to default groups.
                 let ids = snapshot_group_ids(provider);
+                // Browser-only groups (no server secret) skip the
+                // server leg entirely: not a failure, not metered.
                 let groups: Vec<Value> = tgroups::resolve(&all_groups, provider, ids.as_deref())
                     .into_iter()
-                    .filter(|g| {
-                        provider != "ga4" || g["serverEventsEnabled"].as_bool() == Some(true)
-                    })
+                    .filter(|g| tgroups::server_dispatchable(provider, g))
                     .collect();
                 if groups.is_empty() {
-                    let e = format!("{provider} group missing");
+                    // No server-dispatchable group (browser-only
+                    // config, or groups removed since capture):
+                    // audited SKIPPED, never a dispatch failure.
                     self.audit(
                         tenant,
                         &job.snapshot_id,
@@ -423,12 +425,13 @@ impl TrackingDispatcher for DbTrackingDispatcher {
                         (&target.0, &target.1),
                         job_id,
                         "CLAIMED",
-                        "FAILED",
+                        "SKIPPED",
                         attempt,
-                        &e,
+                        "no server-dispatchable group",
                     )
                     .await;
-                    failures.push(e);
+                    results.push(json!({"provider": provider,
+                        "skipped": "no_server_dispatchable_group"}));
                     continue;
                 }
                 // Fan out per group: one failure never blocks the

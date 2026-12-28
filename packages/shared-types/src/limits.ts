@@ -35,6 +35,12 @@ export const LIMIT_KEYS = [
   // current count grandfathers existing accounts (creation of NEW
   // accounts blocks, existing ones keep working — nothing is disabled).
   'courier_accounts_per_courier',
+  // Per-courier-platform account caps (Boss 2026-12-28): when set,
+  // each overrides courier_accounts_per_courier for that courier.
+  'courier_accounts_steadfast',
+  'courier_accounts_pathao',
+  'courier_accounts_redx',
+  'courier_accounts_carrybee',
   // Landing page count cap (Boss 2026-12-06: Landing Pages carries a
   // configurable maximum landing-page limit). Every landing page row
   // counts, published or draft — deleting frees the slot. Absent =
@@ -63,6 +69,10 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
   courier_accounts_per_courier: 'Courier accounts per courier',
+  courier_accounts_steadfast: 'Steadfast accounts',
+  courier_accounts_pathao: 'Pathao accounts',
+  courier_accounts_redx: 'RedX accounts',
+  courier_accounts_carrybee: 'CarryBee accounts',
   landing_pages: 'Landing pages',
   tracking_groups_meta: 'Meta tracking groups',
   tracking_groups_tiktok: 'TikTok tracking groups',

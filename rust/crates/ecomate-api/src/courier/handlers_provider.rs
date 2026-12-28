@@ -208,9 +208,10 @@ fn legacy_resolved(
 }
 
 /// Channel candidates of an order, most specific first:
-/// EcoMate Website (website_id) -> showroom -> messaging /
-/// call-center entity. channelEntity stores the entity NAME
-/// snapshot, so assignments match by ref id or stored name.
+/// EcoMate Website (website_id) -> landing page -> connected
+/// store -> showroom -> messaging / call-center entity.
+/// channelEntity/sourceEntity store the entity NAME snapshot, so
+/// assignments match by ref id or stored name.
 fn order_channel_keys(order: &Value) -> Vec<(&'static str, String)> {
     let mut keys = Vec::new();
     let text = |k: &str| {
@@ -224,6 +225,34 @@ fn order_channel_keys(order: &Value) -> Vec<(&'static str, String)> {
     if let Some(id) = text("website_id") {
         keys.push(("website", id));
     }
+    // Landing / connected-store orders: explicit ids when the
+    // ingest stamped them, else the entity-name snapshot (the
+    // assignment lookup matches stored channelName too).
+    for field in ["landingPageId", "landing_page_id", "landingId"] {
+        if let Some(id) = text(field) {
+            keys.push(("landing", id));
+            break;
+        }
+    }
+    let store_kind = match text("sourceStoreKind")
+        .or_else(|| text("storeKind"))
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "woocommerce" => Some("woocommerce"),
+        "shopify" => Some("shopify"),
+        "custom" => Some("custom"),
+        _ => None,
+    };
+    if let Some(kind) = store_kind {
+        for field in ["sourceStoreId", "connectedStoreId", "store_id"] {
+            if let Some(id) = text(field) {
+                keys.push((kind, id));
+                break;
+            }
+        }
+    }
     if let Some(id) = text("showroomId") {
         keys.push(("showroom", id));
     }
@@ -235,7 +264,23 @@ fn order_channel_keys(order: &Value) -> Vec<(&'static str, String)> {
             // Legacy website orders without website_id: match the
             // assignment's stored website name.
             "WEBSITE" if keys.is_empty() => keys.push(("website", entity)),
+            "LANDING" | "LANDING_PAGE" => keys.push(("landing", entity)),
+            "WOOCOMMERCE" => keys.push(("woocommerce", entity)),
+            "SHOPIFY" => keys.push(("shopify", entity)),
+            "CUSTOM" | "CUSTOM_STORE" => keys.push(("custom", entity)),
             _ => {}
+        }
+    }
+    // Generic-channel orders whose entity snapshot names a landing
+    // page / connected store: try those kinds by name after every
+    // specific kind above. Assignment rows store the canonical
+    // name, so a name that matches nothing simply falls through
+    // to the default account.
+    if let Some(entity) = text("channelEntity").or_else(|| text("sourceEntity")) {
+        for kind in ["landing", "woocommerce", "shopify", "custom"] {
+            if !keys.iter().any(|(k, v)| *k == kind && *v == entity) {
+                keys.push((kind, entity.clone()));
+            }
         }
     }
     keys
@@ -1105,14 +1150,34 @@ mod tests {
             vec![
                 ("website", "w1".to_string()),
                 ("showroom", "s1".to_string()),
-                ("messaging", "Page A".to_string())
+                ("messaging", "Page A".to_string()),
+                ("landing", "Page A".to_string()),
+                ("woocommerce", "Page A".to_string()),
+                ("shopify", "Page A".to_string()),
+                ("custom", "Page A".to_string())
             ]
         );
         let call = json!({"channel": "PHONE_CALL", "channelEntity": "Hotline"});
         assert_eq!(
             order_channel_keys(&call),
-            vec![("call_center", "Hotline".to_string())]
+            vec![
+                ("call_center", "Hotline".to_string()),
+                ("landing", "Hotline".to_string()),
+                ("woocommerce", "Hotline".to_string()),
+                ("shopify", "Hotline".to_string()),
+                ("custom", "Hotline".to_string())
+            ]
         );
+        let landing = json!({"channel": "LANDING_PAGE",
+            "channelEntity": "Eid Offer", "landingPageId": "lp1"});
+        assert_eq!(
+            order_channel_keys(&landing)[0],
+            ("landing", "lp1".to_string())
+        );
+        let woo = json!({"channel": "WOOCOMMERCE",
+            "channelEntity": "My Woo Store"});
+        assert!(order_channel_keys(&woo)
+            .contains(&("woocommerce", "My Woo Store".to_string())));
         assert!(order_channel_keys(&json!({})).is_empty());
     }
 

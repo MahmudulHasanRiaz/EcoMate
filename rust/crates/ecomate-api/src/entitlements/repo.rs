@@ -23,7 +23,7 @@ pub(super) const MEDIA_JSON: &str = r#"jsonb_build_object(
  'processingError',m."processingError",'derivativeManifest',m."derivativeManifest",
  'blurUrl',m."blurUrl",'folder',m.folder,'createdAt',m."createdAt",'updatedAt',m."updatedAt")"#;
 
-pub(super) const LIMIT_KEYS: [&str; 14] = [
+pub(super) const LIMIT_KEYS: [&str; 18] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -33,6 +33,10 @@ pub(super) const LIMIT_KEYS: [&str; 14] = [
     "custom_stores",
     "warehouses",
     "courier_accounts_per_courier",
+    "courier_accounts_steadfast",
+    "courier_accounts_pathao",
+    "courier_accounts_redx",
+    "courier_accounts_carrybee",
     "landing_pages",
     "tracking_groups_meta",
     "tracking_groups_tiktok",
@@ -50,6 +54,10 @@ pub(super) fn limit_label(key: &str) -> &str {
         "custom_stores" => "Custom stores",
         "warehouses" => "Warehouses",
         "courier_accounts_per_courier" => "Courier accounts per courier",
+        "courier_accounts_steadfast" => "Steadfast accounts",
+        "courier_accounts_pathao" => "Pathao accounts",
+        "courier_accounts_redx" => "RedX accounts",
+        "courier_accounts_carrybee" => "CarryBee accounts",
         "landing_pages" => "Landing pages",
         "tracking_groups_meta" => "Meta tracking groups",
         "tracking_groups_tiktok" => "TikTok tracking groups",
@@ -251,6 +259,10 @@ pub(super) async fn usage_snapshot(
             "custom_stores" => store_counts[2],
             "warehouses" => warehouses,
             "courier_accounts_per_courier" => courier_total,
+            "courier_accounts_steadfast" => courier_groups.iter().find(|g| g.0 == "steadfast").map(|g| g.1).unwrap_or(0),
+            "courier_accounts_pathao" => courier_groups.iter().find(|g| g.0 == "pathao").map(|g| g.1).unwrap_or(0),
+            "courier_accounts_redx" => courier_groups.iter().find(|g| g.0 == "redx").map(|g| g.1).unwrap_or(0),
+            "courier_accounts_carrybee" => courier_groups.iter().find(|g| g.0 == "carrybee").map(|g| g.1).unwrap_or(0),
             "landing_pages" => landing,
             "tracking_groups_meta" => group_counts.get("meta").copied().unwrap_or(0),
             "tracking_groups_tiktok" => group_counts.get("tiktok").copied().unwrap_or(0),

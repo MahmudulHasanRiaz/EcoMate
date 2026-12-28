@@ -19,6 +19,10 @@ export const LIMIT_KEYS = [
   // Named courier accounts (multiple_courier_accounts add-on).
   // Blank = unlimited; existing accounts are grandfathered.
   'courier_accounts_per_courier',
+  'courier_accounts_steadfast',
+  'courier_accounts_pathao',
+  'courier_accounts_redx',
+  'courier_accounts_carrybee',
   // Centralized tracking groups per platform (Boss 2026-12-28).
   // Blank = unlimited; existing groups are grandfathered.
   'tracking_groups_meta',
@@ -39,6 +43,10 @@ export const LIMIT_LABELS: Record<string, string> = {
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
   courier_accounts_per_courier: 'Courier accounts per courier',
+  courier_accounts_steadfast: 'Steadfast accounts',
+  courier_accounts_pathao: 'Pathao accounts',
+  courier_accounts_redx: 'RedX accounts',
+  courier_accounts_carrybee: 'CarryBee accounts',
   tracking_groups_meta: 'Meta tracking groups',
   tracking_groups_tiktok: 'TikTok tracking groups',
   tracking_groups_ga4: 'GA4 tracking groups',

@@ -159,6 +159,10 @@ fn limit_label(key: &str) -> &str {
         "custom_stores" => "Custom stores",
         "warehouses" => "Warehouses",
         "courier_accounts_per_courier" => "Courier accounts per courier",
+        "courier_accounts_steadfast" => "Steadfast accounts",
+        "courier_accounts_pathao" => "Pathao accounts",
+        "courier_accounts_redx" => "RedX accounts",
+        "courier_accounts_carrybee" => "CarryBee accounts",
         "landing_pages" => "Landing pages",
         "tracking_groups_meta" => "Meta tracking groups",
         "tracking_groups_tiktok" => "TikTok tracking groups",
@@ -277,6 +281,17 @@ async fn limit_usage(
                WHERE tenant_id = $1::uuid GROUP BY courier) groups",
             vec![],
         ),
+        "courier_accounts_steadfast"
+        | "courier_accounts_pathao"
+        | "courier_accounts_redx"
+        | "courier_accounts_carrybee" => {
+            let courier = key.trim_start_matches("courier_accounts_");
+            (
+                "SELECT count(*)::bigint AS count FROM \"CourierCredentialSet\" \
+                 WHERE tenant_id = $1::uuid AND courier = $2",
+                vec![CountParam::Text(Some(courier.to_string()))],
+            )
+        }
         "landing_pages" => (
             "SELECT count(*)::bigint AS count FROM \"LandingPage\" \
              WHERE tenant_id = $1::uuid",

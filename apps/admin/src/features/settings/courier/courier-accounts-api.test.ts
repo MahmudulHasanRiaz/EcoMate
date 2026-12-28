@@ -36,6 +36,10 @@ describe('courier accounts api helpers', () => {
     expect(normalizeChannelKind('POS')).toBe('showroom')
     expect(normalizeChannelKind('MESSAGING')).toBe('messaging')
     expect(normalizeChannelKind('PHONE_CALL')).toBe('call_center')
+    expect(normalizeChannelKind('landing')).toBe('landing')
+    expect(normalizeChannelKind('WOOCOMMERCE')).toBe('woocommerce')
+    expect(normalizeChannelKind('shopify')).toBe('shopify')
+    expect(normalizeChannelKind('custom')).toBe('custom')
     expect(normalizeChannelKind(undefined)).toBe('website')
   })
 

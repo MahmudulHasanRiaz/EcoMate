@@ -62,8 +62,8 @@ export function CourierAccountsManager({
     queryFn: () => courierAccountsApi.list(courier),
   })
   const { data: limit = null } = useQuery({
-    queryKey: ['courier-accounts-limit'],
-    queryFn: courierAccountsLimit,
+    queryKey: ['courier-accounts-limit', courier],
+    queryFn: () => courierAccountsLimit(courier),
     staleTime: 60_000,
   })
   const atLimit = limit !== null && accounts.length >= limit
