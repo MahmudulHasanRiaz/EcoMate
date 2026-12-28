@@ -18,8 +18,8 @@ use super::dto::{
     UpdateConversationDto,
 };
 use super::handlers::{
-    ApiErr, InboxState, conversation_view, enrich_messages, err_response, realtime_message,
-    tenant_uuid,
+    ApiErr, InboxState, conversation_view, enrich_messages, entitled_channel_values, err_response,
+    realtime_message, tenant_uuid,
 };
 use super::repo;
 use super::repo_list;
@@ -172,6 +172,130 @@ pub async fn bulk_conversations(
     Json(json!({"updated": updated, "requested": requested})).into_response()
 }
 
+/// Provider reaction request for one channel: (Graph path, body).
+/// `None` = no provider reaction API wired for the channel
+/// (website/internal-note are local by definition; TikTok's
+/// reaction shape is not in evidence, never fake it).
+///
+/// Messenger/Instagram (Meta Send API, sender actions): a
+/// reaction is its OWN request — `sender_action: react|unreact`
+/// with `payload: {message_id, reaction}` (emoji nested inside
+/// `payload`, no `message`/`messaging_type` sibling) to
+/// `POST /{page-or-ig-id}/messages` with the connection's
+/// Page/IG token, `recipient.id` = PSID/IGSID and
+/// `payload.message_id` = the provider `mid`. Empty emoji =
+/// `unreact` with `message_id` only. Same endpoint + token the
+/// worker message send already proves for both channels.
+/// WhatsApp Cloud: `type: reaction` with
+/// `reaction: {message_id, emoji}` (empty emoji removes).
+fn provider_reaction_request(
+    channel: &str,
+    account_id: &str,
+    recipient_id: &str,
+    external_message_id: &str,
+    emoji: &str,
+) -> Option<(String, Value)> {
+    match channel {
+        "MESSENGER" | "INSTAGRAM" => {
+            let mut payload = json!({"message_id": external_message_id});
+            if !emoji.is_empty() {
+                payload["reaction"] = json!(emoji);
+            }
+            Some((
+                format!("{account_id}/messages"),
+                json!({
+                    "recipient": {"id": recipient_id},
+                    "sender_action": if emoji.is_empty() { "unreact" } else { "react" },
+                    "payload": payload,
+                }),
+            ))
+        }
+        "WHATSAPP" => Some((
+            format!("{account_id}/messages"),
+            json!({
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": recipient_id,
+                "type": "reaction",
+                "reaction": {"message_id": external_message_id, "emoji": emoji},
+            }),
+        )),
+        _ => None,
+    }
+}
+
+/// Deliver one staff reaction to the provider. Errors are
+/// staff-facing and carry Meta's own message (never the token):
+/// the caller records NOTHING locally on failure, so the app
+/// never shows a reaction the recipient cannot see.
+async fn deliver_provider_reaction(
+    channel: &str,
+    conversation: &Value,
+    connection: &Value,
+    message: &Value,
+    emoji: &str,
+) -> Result<(), HttpError> {
+    let field = |row: &Value, key: &str| {
+        row[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let external_message_id = field(message, "externalMessageId").ok_or_else(|| {
+        HttpError::conflict(
+            "This message has no provider id yet, so the customer cannot see a reaction on it",
+        )
+    })?;
+    let recipient_id = field(conversation, "externalThreadId")
+        .ok_or_else(|| HttpError::conflict("Conversation has no provider thread id"))?;
+    if connection.is_null() || connection["status"].as_str() != Some("CONNECTED") {
+        return Err(HttpError::conflict(
+            "Channel is not connected, so the reaction cannot be delivered",
+        ));
+    }
+    let account_id = field(connection, "externalAccountId")
+        .ok_or_else(|| HttpError::conflict("Channel connection has no provider account id"))?;
+    let token = super::customer_profile::decrypt_connection_token(connection)
+        .ok_or_else(|| HttpError::conflict("Channel token unavailable; reconnect the channel"))?;
+    let Some((path, body)) = provider_reaction_request(
+        channel,
+        &account_id,
+        &recipient_id,
+        &external_message_id,
+        emoji,
+    ) else {
+        return Err(HttpError::conflict(
+            "Reactions cannot be delivered on this channel",
+        ));
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| HttpError::internal())?;
+    let response = client
+        .post(format!("https://graph.facebook.com/v21.0/{path}"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| HttpError::new(502, "Reaction was not delivered: provider unreachable"))?;
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let detail = body
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("provider refused the reaction");
+    tracing::warn!(channel, status, "provider reaction refused");
+    Err(HttpError::new(
+        502,
+        format!("Reaction was not delivered: {detail}"),
+    ))
+}
+
 /// POST .../messages/:messageId/reactions
 pub async fn react_to_message(
     State(state): State<Arc<InboxState>>,
@@ -187,6 +311,12 @@ pub async fn react_to_message(
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    let entitled = entitled_channel_values(&ctx);
+    // Leg 1 (read): validate + load the provider target rows.
+    // Nothing is recorded yet — a provider reaction that Meta
+    // refuses must not appear in the staff UI as delivered
+    // (the old local-only seam did exactly that: recipient never
+    // saw the reaction, staff did).
     let (id_in, message_in, user_in) = (id.clone(), message_id.clone(), user_id.clone());
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -204,8 +334,64 @@ pub async fn react_to_message(
                 !message["deletedAt"].is_null(),
             )
             .map_err(ApiErr::from)?;
+            let target = repo_write::reaction_target(conn, &tenant_id, id, message_id).await?;
+            Ok::<_, ApiErr>((guard.1, message, emoji, target))
+        })
+    })
+    .await;
+    let (channel, message, emoji, target) = match result {
+        Ok(v) => v,
+        Err(ApiErr(e)) => return err_response(&e, path),
+    };
+    // Leg 2: provider delivery for real channels. Website chat
+    // and internal notes are local by definition (the visitor /
+    // staff see the recorded row); TikTok has no evidenced
+    // reaction API, so it stays local with providerDelivered
+    // false instead of a fake send.
+    let local_only =
+        channel == "WEBSITE" || message["direction"] == "INTERNAL_NOTE" || channel == "TIKTOK";
+    let provider_delivered = if local_only {
+        channel != "TIKTOK" || message["direction"] == "INTERNAL_NOTE"
+    } else {
+        if !entitled.iter().any(|c| c == &channel) {
+            return err_response(
+                &HttpError::forbidden("Feature is not included in your plan"),
+                path,
+            );
+        }
+        let Some((target_message, conversation, connection)) = &target else {
+            return err_response(&HttpError::not_found("Message not found"), path);
+        };
+        match deliver_provider_reaction(&channel, conversation, connection, target_message, &emoji)
+            .await
+        {
+            Ok(()) => true,
+            Err(e) => return err_response(&e, path),
+        }
+    };
+    // Leg 3 (write): record locally only after the provider
+    // accepted (re-reacting the same emoji is idempotent at
+    // Meta, so a retry after a DB failure here still heals).
+    let (id_in, message_in, user_in, emoji_in) = (
+        id.clone(),
+        message_id.clone(),
+        user_id.clone(),
+        emoji.clone(),
+    );
+    let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            let (id, message_id, user_id, emoji) = (&id_in, &message_in, &user_in, &emoji_in);
+            let Some(message) = repo_list::message_by_id(conn, &tenant_id, id, message_id).await?
+            else {
+                return Err(ApiErr(HttpError::not_found("Message not found")));
+            };
+            if !message["deletedAt"].is_null() {
+                return Err(ApiErr(HttpError::bad_request(
+                    "Cannot react to a deleted message",
+                )));
+            }
             let uid = user_id.clone().unwrap_or_default();
-            repo_write::record_reaction(conn, &tenant_id, message_id, &uid, &emoji).await?;
+            repo_write::record_reaction(conn, &tenant_id, message_id, &uid, emoji).await?;
             let reactions =
                 repo::reactions_for(conn, &tenant_id, std::slice::from_ref(message_id)).await?;
             let reactions: Vec<Value> = reactions
@@ -217,16 +403,14 @@ pub async fn react_to_message(
                     r
                 })
                 .collect();
-            Ok::<_, ApiErr>((guard.1, message, emoji, reactions))
+            Ok::<_, ApiErr>(reactions)
         })
     })
     .await;
-    let (channel, message, emoji, reactions) = match result {
+    let reactions = match result {
         Ok(v) => v,
         Err(ApiErr(e)) => return err_response(&e, path),
     };
-    // Provider reaction seam absent: local-only, honest flag.
-    let provider_delivered = channel == "WEBSITE" || message["direction"] == "INTERNAL_NOTE";
     state.publish(json!({
         "type": "inbox.reaction", "tenantId": ctx.tenant_id,
         "conversationId": id, "channel": channel, "actor": "admin",
@@ -543,4 +727,58 @@ pub async fn handover(
         "providerDelivered": wants_provider && state.provider_available,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod provider_reaction_tests {
+    use super::*;
+
+    #[test]
+    fn messenger_reaction_is_sender_action_with_nested_payload() {
+        // Regression root: staff reactions were recorded locally
+        // only — no Graph call at all, so the recipient never
+        // saw them while the staff UI did.
+        let (path, body) =
+            provider_reaction_request("MESSENGER", "page-1", "psid-1", "mid.1", "❤️")
+                .expect("messenger reaction");
+        assert_eq!(path, "page-1/messages");
+        assert_eq!(
+            body,
+            json!({
+                "recipient": {"id": "psid-1"},
+                "sender_action": "react",
+                "payload": {"message_id": "mid.1", "reaction": "❤️"},
+            })
+        );
+        // Sender actions travel alone: no message/messaging_type.
+        assert!(body.get("message").is_none());
+        assert!(body.get("messaging_type").is_none());
+    }
+
+    #[test]
+    fn instagram_unreact_sends_message_id_only() {
+        let (path, body) = provider_reaction_request("INSTAGRAM", "ig-1", "igsid-1", "mid.2", "")
+            .expect("instagram unreact");
+        assert_eq!(path, "ig-1/messages");
+        assert_eq!(body["sender_action"], "unreact");
+        assert_eq!(body["payload"], json!({"message_id": "mid.2"}));
+        assert_eq!(body["recipient"], json!({"id": "igsid-1"}));
+    }
+
+    #[test]
+    fn whatsapp_reaction_shape_and_local_only_channels() {
+        let (path, body) =
+            provider_reaction_request("WHATSAPP", "phone-1", "8801000000000", "wamid.1", "👍")
+                .expect("whatsapp reaction");
+        assert_eq!(path, "phone-1/messages");
+        assert_eq!(body["type"], "reaction");
+        assert_eq!(
+            body["reaction"],
+            json!({"message_id": "wamid.1", "emoji": "👍"})
+        );
+        // No evidenced provider reaction API: never fake a send.
+        assert!(provider_reaction_request("TIKTOK", "a", "b", "c", "👍").is_none());
+        assert!(provider_reaction_request("WEBSITE", "a", "b", "c", "👍").is_none());
+    }
 }

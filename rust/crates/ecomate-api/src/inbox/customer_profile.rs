@@ -273,7 +273,13 @@ pub(crate) async fn store_customer_profile(
     Ok(done.rows_affected() > 0)
 }
 
-fn decrypt_connection_token(connection: &Value) -> Option<String> {
+/// Decrypt a channel connection's stored token (`accessTokenEnc`
+/// or legacy `accessToken`; `enc:`-prefixed, bare Node
+/// `iv:tag:cipher`, `xchacha:` and plaintext shapes, plus the
+/// JSON `{"accessToken":...}` wrapper). Shared by profile
+/// enrichment and the provider reaction send so both use the
+/// exact token the worker message send uses. Never logged.
+pub(crate) fn decrypt_connection_token(connection: &Value) -> Option<String> {
     let stored = connection
         .get("accessTokenEnc")
         .or_else(|| connection.get("accessToken"))

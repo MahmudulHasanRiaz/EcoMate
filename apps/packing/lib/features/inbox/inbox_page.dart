@@ -25,12 +25,16 @@ import '../../core/utils/logger.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
 import 'inbox_cache.dart';
+import 'inbox_media.dart';
+import 'inbox_media_widgets.dart';
 import 'inbox_models.dart';
+import 'inbox_motion.dart';
 import 'inbox_permissions.dart';
 import 'platform_icon.dart';
 import 'staff_avatar.dart';
 import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
+import 'inbox_searchable_dropdown.dart';
 import 'inbox_seed.dart';
 
 /// EcoMate Inbox — Phase 1 UI shell (Boss approved 2026-12-27).
@@ -228,6 +232,11 @@ class _InboxPageState extends State<InboxPage> {
   /// placeholder while upload/send settles.
   final Map<String, List<int>> _localImageBytes = <String, List<int>>{};
   int _imageRetryNonce = 0;
+  // Message-enter priming (Lane C): the newest bubble animates
+  // only when it appears AFTER the thread first rendered, never
+  // on open/load-older/scroll.
+  String? _primedThreadId;
+  String? _primedAnchorId;
 
   // Telegram-grade voice state machine: hold -> (slide left cancel /
   // slide up lock) -> locked pause/resume -> preview -> send.
@@ -443,7 +452,9 @@ class _InboxPageState extends State<InboxPage> {
       ),
       repo.staffOptions().catchError(
         (_) =>
-            const <({String id, String name, String? email, String? imageUrl})>[],
+            const <
+              ({String id, String name, String? email, String? imageUrl})
+            >[],
       ),
       repo
           .tags()
@@ -1152,32 +1163,32 @@ class _InboxPageState extends State<InboxPage> {
         });
       },
       child: LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final wide = width >= 900;
-        final medium = width >= 700;
-        final open = _open;
-        if (!medium) {
-          return (_mobileThread && open != null)
-              ? _thread(open, mobile: true)
-              : _list(mobile: true);
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SizedBox(width: 360, child: _list(mobile: false)),
-            const VerticalDivider(width: 1, thickness: 1),
-            Expanded(
-              child: open == null
-                  ? _emptyThread()
-                  : _thread(open, mobile: false),
-            ),
-            if (wide && _customerOpen && open != null) ...<Widget>[
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final wide = width >= 900;
+          final medium = width >= 700;
+          final open = _open;
+          if (!medium) {
+            return (_mobileThread && open != null)
+                ? _thread(open, mobile: true)
+                : _list(mobile: true);
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SizedBox(width: 360, child: _list(mobile: false)),
               const VerticalDivider(width: 1, thickness: 1),
-              SizedBox(width: 320, child: _customerPanel(open)),
+              Expanded(
+                child: open == null
+                    ? _emptyThread()
+                    : _thread(open, mobile: false),
+              ),
+              if (wide && _customerOpen && open != null) ...<Widget>[
+                const VerticalDivider(width: 1, thickness: 1),
+                SizedBox(width: 320, child: _customerPanel(open)),
+              ],
             ],
-          ],
-        );
+          );
         },
       ),
     );
@@ -1455,9 +1466,9 @@ class _InboxPageState extends State<InboxPage> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 13,
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                               ),
                           ],
@@ -1532,9 +1543,7 @@ class _InboxPageState extends State<InboxPage> {
                       label: Text(strings.languageBangla),
                     ),
                   ],
-                  selected: <AppLanguage>{
-                    LocaleController.instance.language,
-                  },
+                  selected: <AppLanguage>{LocaleController.instance.language},
                   onSelectionChanged: (selection) => unawaited(
                     LocaleController.instance.setLanguage(selection.first),
                   ),
@@ -1559,9 +1568,8 @@ class _InboxPageState extends State<InboxPage> {
                     await GetIt.instance<AuthRepository>().signOut();
                   }
                   if (mounted) {
-                    Navigator.of(
-                      context,
-                    ).pushNamedAndRemoveUntil('/login', (_) => false);
+                    Navigator.of(context)
+                        .pushNamedAndRemoveUntil('/login', (_) => false);
                   }
                 },
               ),
@@ -1654,18 +1662,15 @@ class _InboxPageState extends State<InboxPage> {
                     ? null
                     : () async {
                         try {
-                          final host = GetIt.instance
-                                  .isRegistered<TenantApi>()
+                          final host = GetIt.instance.isRegistered<TenantApi>()
                               ? (await GetIt.instance<TenantApi>()
-                                      .resolveTenantHost(org.id))
-                                  .host
+                                        .resolveTenantHost(org.id))
+                                    .host
                               : null;
                           await auth.setActiveOrganization(org, host: host);
                           if (!context.mounted) return;
-                          Navigator.of(context).pushNamedAndRemoveUntil(
-                            '/app',
-                            (_) => false,
-                          );
+                          Navigator.of(context)
+                              .pushNamedAndRemoveUntil('/app', (_) => false);
                         } on ApiException catch (e) {
                           if (mounted) _snack(e.localizedMessage);
                         }
@@ -1727,8 +1732,22 @@ class _InboxPageState extends State<InboxPage> {
   /// Desktop emoji grid: inserts at cursor (never '/').
   void _emojiPicker() {
     const emojis = <String>[
-      '😀', '😂', '😍', '🙏', '👍', '❤️', '🔥', '🎉',
-      '😮', '😢', '👏', '💯', '✅', '⭐', '🙂', '🤝',
+      '😀',
+      '😂',
+      '😍',
+      '🙏',
+      '👍',
+      '❤️',
+      '🔥',
+      '🎉',
+      '😮',
+      '😢',
+      '👏',
+      '💯',
+      '✅',
+      '⭐',
+      '🙂',
+      '🤝',
     ];
     showModalBottomSheet<void>(
       context: context,
@@ -1777,7 +1796,10 @@ class _InboxPageState extends State<InboxPage> {
             : _conversations.where((c) => !c.resolved).length,
         on: _toggles.isAll,
         tap: () {
-          setState(() => _toggles = const InboxQueueToggles());
+          setState(() {
+            _toggles = const InboxQueueToggles();
+            _fAssigned = '';
+          });
           _reloadForFilter();
         },
       ),
@@ -1870,7 +1892,14 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   void _toggleQueue(InboxQueueToggles next) {
-    setState(() => _toggles = next);
+    setState(() {
+      _toggles = next;
+      // Mine/Unassigned are separate from the staff dropdown
+      // (Boss round-7): one assignee dimension at a time, else
+      // the explicit `assigned` param silently overrides the
+      // Mine queue seed while the Mine pill still looks on.
+      if (next.mine || next.unassigned) _fAssigned = '';
+    });
     _reloadForFilter();
   }
 
@@ -1994,6 +2023,16 @@ class _InboxPageState extends State<InboxPage> {
             _fAccountLabel = '';
           }),
         ),
+      if (_fAssigned.isNotEmpty)
+        (
+          label:
+              _staffOptions
+                  ?.where((m) => m.id == _fAssigned)
+                  .map((m) => m.name)
+                  .firstOrNull ??
+              strings.inboxAssignee,
+          clear: () => setState(() => _fAssigned = ''),
+        ),
       if (_fStatus.isNotEmpty)
         (label: _fStatus, clear: () => setState(() => _fStatus = '')),
       if (_fSort != 'newest')
@@ -2054,6 +2093,7 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   void _clearFilters() {
+    _channel = null;
     _fStatus = '';
     _fSort = 'newest';
     _fAssigned = '';
@@ -2274,22 +2314,57 @@ class _InboxPageState extends State<InboxPage> {
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 16,
                                   ),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: <Widget>[
-                                      chip(
+                                  // Channel + Page/account in ONE
+                                  // searchable dropdown (Boss
+                                  // round-7): type to filter,
+                                  // tap to select. Channel entry
+                                  // filters the channel; account
+                                  // entry filters that Page/account
+                                  // (and aligns the channel pill).
+                                  child: InboxSearchableDropdown(
+                                    key: const ValueKey<String>(
+                                      'filter-account-dropdown',
+                                    ),
+                                    searchHint: strings.inboxSearchOptions,
+                                    selectedValue: _fAccountId.isNotEmpty
+                                        ? 'account:${_fAccountIsEntity ? 'entity' : 'connection'}:$_fAccountId'
+                                        : _channel == null
+                                        ? 'all'
+                                        : 'channel:${_channel!.name}',
+                                    options: <InboxDropdownOption>[
+                                      InboxDropdownOption(
+                                        value: 'all',
                                         label: strings.inboxAllChannels,
-                                        selected: _fAccountId.isEmpty,
-                                        onTap: () => apply(() {
-                                          _fAccountId = '';
-                                          _fAccountLabel = '';
-                                        }),
                                       ),
+                                      for (final channel in _presentPlatforms())
+                                        InboxDropdownOption(
+                                          value: 'channel:${channel.name}',
+                                          label: _channelLabel(channel),
+                                          searchText: _channelLabel(channel),
+                                          leading: PlatformIcon(
+                                            channel,
+                                            size: 16,
+                                          ),
+                                        ),
                                       for (final account in accounts)
-                                        chip(
+                                        InboxDropdownOption(
+                                          value:
+                                              'account:${account.isEntity ? 'entity' : 'connection'}:${account.id}',
                                           label: account.label,
-                                          icon:
+                                          subtitle:
+                                              PlatformBrand.fromWire(
+                                                    account.channel,
+                                                  ) ==
+                                                  null
+                                              ? null
+                                              : _channelLabel(
+                                                  PlatformBrand.fromWire(
+                                                    account.channel,
+                                                  )!,
+                                                ),
+                                          searchText:
+                                              '${account.label} ${account.channel}',
+                                          leading:
                                               PlatformBrand.fromWire(
                                                     account.channel,
                                                   ) ==
@@ -2299,20 +2374,45 @@ class _InboxPageState extends State<InboxPage> {
                                                   PlatformBrand.fromWire(
                                                     account.channel,
                                                   )!,
-                                                  size: 14,
+                                                  size: 16,
                                                 ),
-                                          selected:
-                                              _fAccountId == account.id &&
-                                              _fAccountIsEntity ==
-                                                  account.isEntity,
-                                          onTap: () => apply(() {
-                                            _fAccountId = account.id;
-                                            _fAccountIsEntity =
-                                                account.isEntity;
-                                            _fAccountLabel = account.label;
-                                          }),
                                         ),
                                     ],
+                                    onSelected: (value) => apply(() {
+                                      if (value == 'all') {
+                                        _channel = null;
+                                        _fAccountId = '';
+                                        _fAccountLabel = '';
+                                      } else if (value.startsWith('channel:')) {
+                                        _channel = InboxChannel.values
+                                            .where(
+                                              (c) =>
+                                                  c.name == value.substring(8),
+                                            )
+                                            .firstOrNull;
+                                        _fAccountId = '';
+                                        _fAccountLabel = '';
+                                      } else {
+                                        final parts = value.split(':');
+                                        final id = parts.sublist(2).join(':');
+                                        final account = accounts
+                                            .where(
+                                              (a) =>
+                                                  a.id == id &&
+                                                  a.isEntity ==
+                                                      (parts[1] == 'entity'),
+                                            )
+                                            .firstOrNull;
+                                        if (account != null) {
+                                          _fAccountId = account.id;
+                                          _fAccountIsEntity = account.isEntity;
+                                          _fAccountLabel = account.label;
+                                          _channel = PlatformBrand.fromWire(
+                                            account.channel,
+                                          );
+                                        }
+                                      }
+                                    }),
                                   ),
                                 ),
                               section(
@@ -2390,32 +2490,49 @@ class _InboxPageState extends State<InboxPage> {
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 16,
                                   ),
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: <Widget>[
-                                      chip(
+                                  // Staff searchable dropdown
+                                  // (Boss round-7). Mine is NOT
+                                  // an entry here — it stays the
+                                  // separate queue pill; picking
+                                  // a staff member turns Mine /
+                                  // Unassigned off (one assignee
+                                  // dimension).
+                                  child: InboxSearchableDropdown(
+                                    key: const ValueKey<String>(
+                                      'filter-staff-dropdown',
+                                    ),
+                                    searchHint: strings.inboxSearchOptions,
+                                    selectedValue: _fAssigned,
+                                    options: <InboxDropdownOption>[
+                                      InboxDropdownOption(
+                                        value: '',
                                         label: strings.inboxAnyone,
-                                        selected: _fAssigned.isEmpty,
-                                        onTap: () =>
-                                            apply(() => _fAssigned = ''),
                                       ),
                                       for (final member in staff)
-                                        chip(
-                                          icon: StaffAvatar(
+                                        InboxDropdownOption(
+                                          value: member.id,
+                                          label: member.name,
+                                          subtitle: member.email,
+                                          searchText:
+                                              '${member.name} ${member.email ?? ''}',
+                                          leading: StaffAvatar(
                                             name: member.name,
                                             email: member.email,
                                             imageUrl: member.imageUrl,
                                             origin: _mediaOrigin,
-                                            radius: 10,
-                                          ),
-                                          label: member.name,
-                                          selected: _fAssigned == member.id,
-                                          onTap: () => apply(
-                                            () => _fAssigned = member.id,
+                                            radius: 11,
                                           ),
                                         ),
                                     ],
+                                    onSelected: (value) => apply(() {
+                                      _fAssigned = value;
+                                      if (value.isNotEmpty) {
+                                        _toggles = _toggles.copyWith(
+                                          mine: false,
+                                          unassigned: false,
+                                        );
+                                      }
+                                    }),
                                   ),
                                 ),
                               if (tags != null && tags.isNotEmpty)
@@ -2829,224 +2946,235 @@ class _InboxPageState extends State<InboxPage> {
           color: const Color(0xFF15803D),
           onTap: () => unawaited(_confirmResolve(c)),
         ),
-        child: Material(
+        child: AnimatedContainer(
+          duration: InboxMotion.of(context, InboxMotion.rowState),
+          curve: InboxMotion.enter,
           color: selected
               ? theme.colorScheme.primaryContainer.withValues(alpha: 0.5)
               : _openId == c.id
               ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6)
               : theme.scaffoldBackgroundColor,
-          child: InkWell(
-            onTap: () {
-              if (_selected.isNotEmpty) {
-                setState(() {
-                  selected ? _selected.remove(c.id) : _selected.add(c.id);
-                });
-              } else {
-                _openConversation(c, mobile: mobile);
-              }
-            },
-            onLongPress: () => setState(() {
-              selected ? _selected.remove(c.id) : _selected.add(c.id);
-            }),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: <Widget>[
-                  _avatar(c, radius: 28),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            if (c.priority != InboxPriority.normal)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: Tooltip(
-                                  message: c.priority == InboxPriority.urgent
-                                      ? strings.inboxPriorityUrgent
-                                      : strings.inboxPriorityHigh,
-                                  child: Icon(
-                                    Icons.circle,
-                                    size: 8,
-                                    color: c.priority == InboxPriority.urgent
-                                        ? theme.colorScheme.error
-                                        : const Color(0xFFB45309),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                if (_selected.isNotEmpty) {
+                  setState(() {
+                    selected ? _selected.remove(c.id) : _selected.add(c.id);
+                  });
+                } else {
+                  _openConversation(c, mobile: mobile);
+                }
+              },
+              onLongPress: () => setState(() {
+                selected ? _selected.remove(c.id) : _selected.add(c.id);
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    _avatar(c, radius: 28),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              if (c.priority != InboxPriority.normal)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: Tooltip(
+                                    message: c.priority == InboxPriority.urgent
+                                        ? strings.inboxPriorityUrgent
+                                        : strings.inboxPriorityHigh,
+                                    child: Icon(
+                                      Icons.circle,
+                                      size: 8,
+                                      color: c.priority == InboxPriority.urgent
+                                          ? theme.colorScheme.error
+                                          : const Color(0xFFB45309),
+                                    ),
+                                  ),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    height: 1.15,
+                                    fontWeight: c.unread > 0
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    color: theme.colorScheme.onSurface,
                                   ),
                                 ),
                               ),
-                            Expanded(
-                              child: Text(
-                                name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  height: 1.15,
-                                  fontWeight: c.unread > 0
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  color: theme.colorScheme.onSurface,
-                                ),
-                              ),
-                            ),
-                            if (time.isNotEmpty) ...<Widget>[
-                              const SizedBox(width: 8),
-                              Text(
-                                time,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: c.unread > 0
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: c.unread > 0
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text.rich(
-                                TextSpan(
-                                  children: <InlineSpan>[
-                                    TextSpan(text: preview),
-                                    if (c.waitingMinutes > 0)
-                                      TextSpan(
-                                        text:
-                                            '  ·  ${_waitingLabel(strings, c.waitingMinutes)}',
-                                        style: TextStyle(
-                                          color: c.waitingMinutes >= 30
-                                              ? theme.colorScheme.error
-                                              : theme
-                                                    .colorScheme
-                                                    .onSurfaceVariant,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  height: 1.15,
-                                  color: c.typing
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.onSurfaceVariant,
-                                  fontWeight: c.unread > 0
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                            if (c.assigneeName != null || c.assigneeId != null)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 8),
-                                child: Tooltip(
-                                  message:
-                                      c.assigneeName ??
-                                      (_isMine(c)
-                                          ? (_myName ?? strings.inboxFolderMine)
-                                          : strings.inboxAssignee),
-                                  child: StaffAvatar(
-                                    name:
-                                        c.assigneeName ??
-                                        (_isMine(c) ? _myName : null),
-                                    email:
-                                        c.assigneeEmail ??
-                                        (_isMine(c) ? _myEmail : null),
-                                    imageUrl:
-                                        c.assigneeImageUrl ??
-                                        (_isMine(c) ? _myImageUrl : null),
-                                    origin: _mediaOrigin,
-                                    radius: 10,
-                                    backgroundColor: _isMine(c)
-                                        ? theme.colorScheme.primaryContainer
-                                        : theme
-                                              .colorScheme
-                                              .surfaceContainerHighest,
-                                    foregroundColor: _isMine(c)
-                                        ? theme.colorScheme.onPrimaryContainer
+                              if (time.isNotEmpty) ...<Widget>[
+                                const SizedBox(width: 8),
+                                Text(
+                                  time,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: c.unread > 0
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: c.unread > 0
+                                        ? theme.colorScheme.primary
                                         : theme.colorScheme.onSurfaceVariant,
                                   ),
-                              ),
-                              ),
-                            if (c.unread > 0) ...<Widget>[
-                              const SizedBox(width: 6),
-                              Container(
-                                constraints: const BoxConstraints(minWidth: 20),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.primary,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  strings.numText(c.unread),
-                                  textAlign: TextAlign.center,
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: <InlineSpan>[
+                                      TextSpan(text: preview),
+                                      if (c.waitingMinutes > 0)
+                                        TextSpan(
+                                          text:
+                                              '  ·  ${_waitingLabel(strings, c.waitingMinutes)}',
+                                          style: TextStyle(
+                                            color: c.waitingMinutes >= 30
+                                                ? theme.colorScheme.error
+                                                : theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: theme.colorScheme.onPrimary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14.5,
+                                    height: 1.15,
+                                    color: c.typing
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurfaceVariant,
+                                    fontWeight: c.unread > 0
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                              if (c.assigneeName != null ||
+                                  c.assigneeId != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 8),
+                                  child: Tooltip(
+                                    message:
+                                        c.assigneeName ??
+                                        (_isMine(c)
+                                            ? (_myName ??
+                                                  strings.inboxFolderMine)
+                                            : strings.inboxAssignee),
+                                    child: StaffAvatar(
+                                      name:
+                                          c.assigneeName ??
+                                          (_isMine(c) ? _myName : null),
+                                      email:
+                                          c.assigneeEmail ??
+                                          (_isMine(c) ? _myEmail : null),
+                                      imageUrl:
+                                          c.assigneeImageUrl ??
+                                          (_isMine(c) ? _myImageUrl : null),
+                                      origin: _mediaOrigin,
+                                      radius: 10,
+                                      backgroundColor: _isMine(c)
+                                          ? theme.colorScheme.primaryContainer
+                                          : theme
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                      foregroundColor: _isMine(c)
+                                          ? theme.colorScheme.onPrimaryContainer
+                                          : theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              if (c.unread > 0) ...<Widget>[
+                                const SizedBox(width: 6),
+                                Container(
+                                  constraints: const BoxConstraints(
+                                    minWidth: 20,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primary,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    strings.numText(c.unread),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: <Widget>[
+                              if (c.resolved) ...<Widget>[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF16A34A)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    strings.inboxResolved,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: const Color(0xFF166534),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  _sourceLabel(c),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ),
                             ],
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Row(
-                          children: <Widget>[
-                            if (c.resolved) ...<Widget>[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 1,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF16A34A).withValues(
-                                    alpha: 0.14,
-                                  ),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  strings.inboxResolved,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    color: const Color(0xFF166534),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            Expanded(
-                              child: Text(
-                                _sourceLabel(c),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -3069,8 +3197,7 @@ class _InboxPageState extends State<InboxPage> {
     // the source line is the account name only (ZAMMAM,
     // panjabiclub.bd) — no platform name/icon duplicate.
     if (source.isEmpty) return detail;
-    if (detail.isEmpty ||
-        detail.toLowerCase() == source.toLowerCase()) {
+    if (detail.isEmpty || detail.toLowerCase() == source.toLowerCase()) {
       return source;
     }
     return '$source · $detail';
@@ -3117,9 +3244,23 @@ class _InboxPageState extends State<InboxPage> {
     final strings = context.strings;
     final theme = Theme.of(context);
     final messages = _messages[c.id] ?? const <InboxMessage>[];
-    // No reversed copy per build (5,000-message thread rebuilt on
-    // every keystroke/typing tick): the reverse list indexes into
-    // [messages] from the end instead.
+    // Album grouping (Lane C): one O(n) pass; consecutive visual
+    // messages collapse into one collage entry. No reversed copy
+    // per build (5,000-message thread): the reverse list indexes
+    // into [entries] from the end instead.
+    final entries = groupThreadEntries(messages);
+    // Prime message-enter after first render of this thread so
+    // history never animates; only a later-arriving newest
+    // bubble does (220 ms, transform/opacity only).
+    if (_primedThreadId != c.id && messages.isNotEmpty) {
+      final anchorId = messages.last.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_primedThreadId != c.id) {
+          _primedThreadId = c.id;
+          _primedAnchorId = anchorId;
+        }
+      });
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
@@ -3170,6 +3311,31 @@ class _InboxPageState extends State<InboxPage> {
           ],
         ),
         actions: <Widget>[
+          // Chat media gallery (Lane C): hidden until the chat
+          // actually has photos/videos — never a dead button.
+          if (messages.any((m) => m.visualAttachments.isNotEmpty && !m.deleted))
+            IconButton(
+              tooltip: strings.inboxChatMedia,
+              icon: const Icon(Icons.photo_library_outlined),
+              onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                sheetAnimationStyle: InboxMotion.sheetStyle(context),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                builder: (_) => SizedBox(
+                  height: MediaQuery.sizeOf(context).height * 0.82,
+                  child: InboxMediaGallery(
+                    items: collectChatMedia(
+                      _messages[c.id] ?? const <InboxMessage>[],
+                    ),
+                    origin: _mediaOrigin,
+                  ),
+                ),
+              ),
+            ),
           IconButton(
             tooltip: strings.inboxCustomer,
             icon: const Icon(Icons.person_outline),
@@ -3181,6 +3347,7 @@ class _InboxPageState extends State<InboxPage> {
                   context: context,
                   isScrollControlled: true,
                   showDragHandle: true,
+                  sheetAnimationStyle: InboxMotion.sheetStyle(context),
                   builder: (_) => SizedBox(
                     height: MediaQuery.sizeOf(context).height * 0.75,
                     child: _customerPanel(c),
@@ -3273,7 +3440,7 @@ class _InboxPageState extends State<InboxPage> {
                           ),
                           padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
                           itemCount:
-                              messages.length +
+                              entries.length +
                               1 +
                               (_real &&
                                       _olderCursor != null &&
@@ -3285,7 +3452,7 @@ class _InboxPageState extends State<InboxPage> {
                                 _real &&
                                 _olderCursor != null &&
                                 _threadTotal > messages.length;
-                            if (hasOlder && index == messages.length + 1) {
+                            if (hasOlder && index == entries.length + 1) {
                               return Center(
                                 child: Padding(
                                   padding: const EdgeInsets.only(bottom: 12),
@@ -3298,7 +3465,7 @@ class _InboxPageState extends State<InboxPage> {
                                 ),
                               );
                             }
-                            if (index == messages.length) {
+                            if (index == entries.length) {
                               return Center(
                                 child: Container(
                                   margin: const EdgeInsets.only(bottom: 12),
@@ -3316,20 +3483,35 @@ class _InboxPageState extends State<InboxPage> {
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
-                                      color:
-                                          theme.colorScheme.onInverseSurface,
+                                      color: theme.colorScheme.onInverseSurface,
                                     ),
                                   ),
                                 ),
                               );
                             }
-                            final originalIndex = messages.length - 1 - index;
-                            final message = messages[originalIndex];
+                            final originalIndex = entries.length - 1 - index;
+                            final entry = entries[originalIndex];
+                            final message = entry.anchor;
                             final grouped =
                                 originalIndex > 0 &&
-                                messages[originalIndex - 1].fromCustomer ==
+                                entries[originalIndex - 1]
+                                        .anchor
+                                        .fromCustomer ==
                                     message.fromCustomer;
-                            return _bubble(message, grouped: grouped);
+                            return MessageEnter(
+                              // Only the newest entry, only after
+                              // priming, only when it is new.
+                              animate:
+                                  index == 0 &&
+                                  _primedThreadId == c.id &&
+                                  _primedAnchorId != message.id,
+                              fromCustomer: message.fromCustomer,
+                              child: _bubble(
+                                message,
+                                grouped: grouped,
+                                entry: entry,
+                              ),
+                            );
                           },
                         ),
                 ),
@@ -3353,20 +3535,31 @@ class _InboxPageState extends State<InboxPage> {
                 ),
               ],
             ),
-            if (_showJump)
-              Positioned(
-                right: 16,
-                bottom: 92,
-                child: FloatingActionButton.small(
-                  tooltip: strings.inboxJumpToLatest,
-                  onPressed: () => _threadScroll.animateTo(
-                    0,
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOut,
+            Positioned(
+              right: 16,
+              bottom: 92,
+              child: AnimatedScale(
+                scale: _showJump ? 1 : 0,
+                duration: InboxMotion.of(context, InboxMotion.composerMorph),
+                curve: InboxMotion.enter,
+                child: AnimatedOpacity(
+                  opacity: _showJump ? 1 : 0,
+                  duration: InboxMotion.of(context, InboxMotion.composerMorph),
+                  child: IgnorePointer(
+                    ignoring: !_showJump,
+                    child: FloatingActionButton.small(
+                      tooltip: strings.inboxJumpToLatest,
+                      onPressed: () => _threadScroll.animateTo(
+                        0,
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeOut,
+                      ),
+                      child: const Icon(Icons.keyboard_arrow_down),
+                    ),
                   ),
-                  child: const Icon(Icons.keyboard_arrow_down),
                 ),
               ),
+            ),
           ],
         ),
       ),
@@ -3412,8 +3605,7 @@ class _InboxPageState extends State<InboxPage> {
                 fit: BoxFit.cover,
                 cacheWidth: 440,
                 gaplessPlayback: true,
-                loadingBuilder: (context, child, progress) =>
-                    progress == null
+                loadingBuilder: (context, child, progress) => progress == null
                     ? child
                     : SizedBox(
                         width: 220,
@@ -3425,17 +3617,324 @@ class _InboxPageState extends State<InboxPage> {
                           ),
                         ),
                       ),
-                errorBuilder: (context, error, stackTrace) =>
-                    GestureDetector(
-                      onTap: () => setState(() => _imageRetryNonce++),
-                      child: placeholder(retry: true),
-                    ),
+                errorBuilder: (context, error, stackTrace) => GestureDetector(
+                  onTap: () => setState(() => _imageRetryNonce++),
+                  child: placeholder(retry: true),
+                ),
               ),
       ),
     );
   }
 
-  Widget _bubble(InboxMessage m, {required bool grouped}) {
+  /// ALL attachments + caption (Lane C): visual collage, voice
+  /// row(s), catalog cards, file/unknown rows, then the caption.
+  /// Replaces the old else-if chain that rendered exactly one
+  /// kind and dropped the rest (and the caption).
+  Widget _messageContent(
+    InboxMessage m,
+    Color textColor, {
+    InboxThreadEntry? entry,
+  }) {
+    final strings = context.strings;
+    final media =
+        entry?.media ??
+        <InboxMediaItem>[
+          for (final a in m.visualAttachments)
+            InboxMediaItem(
+              messageId: m.id,
+              attachment: a,
+              fromCustomer: m.fromCustomer,
+              createdAt: m.createdAt,
+              caption: m.caption,
+              timeLabel: m.timeLabel,
+            ),
+        ];
+    final attachments = m.effectiveAttachments;
+    final voices = <InboxAttachment>[
+      for (final a in attachments)
+        if (a.isVoice) a,
+    ];
+    final files = <InboxAttachment>[
+      for (final a in attachments)
+        if (!a.isVisual && !a.isVoice) a,
+    ];
+    final caption = entry?.caption ?? m.caption;
+    final singleImage =
+        media.length == 1 && !media.single.isVideo && entry?.isAlbum != true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (media.isNotEmpty)
+          if (singleImage)
+            _imageBubble(m, textColor)
+          else
+            InboxMediaCollage(
+              items: media,
+              origin: _mediaOrigin,
+              localBytesFor: (item) {
+                final bytes = _localImageBytes[m.clientMessageId];
+                return bytes == null ? null : Uint8List.fromList(bytes);
+              },
+              onTap: (i) => _openChatMedia(m, media[i]),
+            )
+        else if (m.isImage)
+          // Seed/placeholder photo with no URL yet.
+          Container(
+            width: 220,
+            height: 150,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: <Color>[
+                  Theme.of(context).colorScheme.primary.withValues(alpha: 0.55),
+                  Theme.of(context).colorScheme.tertiary
+                      .withValues(alpha: 0.55),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                const Icon(Icons.image_outlined, color: Colors.white),
+                Text(
+                  strings.inboxPhoto,
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ],
+            ),
+          ),
+        for (final voice in voices)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: _voiceRow(m, voice, textColor),
+          ),
+        if (m.catalogProducts.isNotEmpty) _catalogBlock(m, textColor),
+        for (final file in files)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: _attachmentRow(m, file, textColor),
+          ),
+        if (caption != null)
+          Padding(
+            padding: EdgeInsets.only(
+              top: media.isNotEmpty || voices.isNotEmpty || files.isNotEmpty
+                  ? 6
+                  : 0,
+            ),
+            child: Text(
+              caption,
+              style: TextStyle(fontSize: 15.5, color: textColor),
+            ),
+          )
+        else if (media.isEmpty &&
+            voices.isEmpty &&
+            files.isEmpty &&
+            m.catalogProducts.isEmpty)
+          Text(m.body, style: TextStyle(fontSize: 15.5, color: textColor)),
+      ],
+    );
+  }
+
+  /// Open the swipe viewer over every photo/video in this chat,
+  /// starting at [item] — swipe walks the whole chat media.
+  void _openChatMedia(InboxMessage m, InboxMediaItem item) {
+    final all = collectChatMedia(
+      _messages[m.conversationId] ?? const <InboxMessage>[],
+    );
+    final index = all.indexWhere(
+      (e) => e.messageId == item.messageId && e.url == item.url,
+    );
+    unawaited(
+      openInboxMediaViewer(
+        context,
+        items: all.isEmpty ? <InboxMediaItem>[item] : all,
+        initialIndex: index < 0 ? 0 : index,
+        origin: _mediaOrigin,
+      ),
+    );
+  }
+
+  /// File / unknown-kind attachment row: icon, name, size.
+  /// No file-open dependency in the app yet, so tap copies the
+  /// link (honest action, never a dead row).
+  Widget _attachmentRow(InboxMessage m, InboxAttachment a, Color textColor) {
+    final strings = context.strings;
+    final size = formatAttachmentSize(a.sizeBytes);
+    return PressScale(
+      onTap: () {
+        final url = resolveMediaUrl(a.url, _mediaOrigin);
+        if (url == null) return;
+        unawaited(Clipboard.setData(ClipboardData(text: url)));
+        _snack(strings.inboxLinkCopied);
+      },
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(switch (a.normalizedKind) {
+            'file' => Icons.description_outlined,
+            'location' => Icons.place_outlined,
+            _ => Icons.attach_file_outlined,
+          }, color: textColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  a.name ?? (a.isFile ? strings.inboxFile : a.normalizedKind),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: textColor),
+                ),
+                if (size.isNotEmpty)
+                  Text(
+                    strings.digits(size),
+                    style: TextStyle(
+                      color: textColor.withValues(alpha: 0.75),
+                      fontSize: 11,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceRow(InboxMessage m, InboxAttachment a, Color textColor) {
+    final strings = context.strings;
+    final seconds = a.durationSeconds ?? m.voiceSeconds;
+    return GestureDetector(
+      onTap: a.url.isEmpty ? null : () => unawaited(_toggleVoice(m)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            _playingMessageId == m.id ? Icons.pause : Icons.play_arrow,
+            color: textColor,
+          ),
+          const SizedBox(width: 6),
+          _waveform(
+            textColor,
+            progress: _playingMessageId == m.id
+                ? _playProgress
+                : _listened.contains(m.id)
+                ? 1
+                : 0,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _playingMessageId == m.id || _pausedMessageId == m.id
+                ? '${strings.numText(_playElapsedSeconds)}/${strings.numText(_playDurationSeconds > 0 ? _playDurationSeconds : seconds)}s'
+                : '${strings.numText(seconds)}s',
+            style: TextStyle(color: textColor),
+          ),
+          if (!m.fromCustomer || _listened.contains(m.id))
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Icon(
+                Icons.circle,
+                size: 7,
+                color: _listened.contains(m.id)
+                    ? Colors.lightBlueAccent
+                    : textColor.withValues(alpha: 0.5),
+              ),
+            ),
+          if (_playingMessageId == m.id || _pausedMessageId == m.id)
+            GestureDetector(
+              onTap: () {
+                setState(() {
+                  _playRate = _playRate == 1
+                      ? 1.5
+                      : _playRate == 1.5
+                      ? 2
+                      : 1;
+                });
+                unawaited(_player.setPlaybackRate(_playRate));
+              },
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: Text(
+                  '${_playRate}x',
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _catalogBlock(InboxMessage m, Color textColor) {
+    final strings = context.strings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final product in m.catalogProducts)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (product.imageUrl != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.network(
+                      resolveMediaUrl(product.imageUrl, _mediaOrigin) ?? '',
+                      width: 44,
+                      height: 44,
+                      fit: BoxFit.cover,
+                      cacheWidth: 88,
+                      errorBuilder: (c, e, t) => const SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Icon(Icons.shopping_bag_outlined),
+                      ),
+                    ),
+                  )
+                else
+                  const Icon(Icons.shopping_bag_outlined),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        product.variantName == null
+                            ? product.name
+                            : '${product.name} (${product.variantName})',
+                        style: TextStyle(color: textColor),
+                      ),
+                      Text(
+                        '৳${strings.numText(product.price.toInt())}',
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _bubble(
+    InboxMessage m, {
+    required bool grouped,
+    InboxThreadEntry? entry,
+  }) {
     final strings = context.strings;
     final theme = Theme.of(context);
     final mine = !m.fromCustomer;
@@ -3498,237 +3997,50 @@ class _InboxPageState extends State<InboxPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       if (m.quote != null)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 6),
-                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-                      decoration: BoxDecoration(
-                        color: textColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        switch (m.quote!.trim().toLowerCase()) {
-                          '[image]' || '[photo]' => strings.inboxPhoto,
-                          '[voice]' || '[audio]' =>
-                            strings.inboxVoiceMessage,
-                          '[video]' => strings.inboxVideo,
-                          '[file]' || '[document]' => strings.inboxFile,
-                          _ => m.quote!,
-                        },
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: textColor,
-                        ),
-                      ),
-                    ),
-                  if (m.isNote)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(
-                        strings.inboxInternalNote,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: textColor.withValues(alpha: 0.8),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  if (m.deleted)
-                    Text(
-                      strings.inboxDeletedMessage,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: textColor.withValues(alpha: 0.7),
-                        fontStyle: FontStyle.italic,
-                      ),
-                    )
-                  else if (m.isImage && m.attachmentUrl != null)
-                    _imageBubble(m, textColor)
-                  else if (m.isImage)
-                    Container(
-                      width: 220,
-                      height: 150,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: <Color>[
-                            theme.colorScheme.primary.withValues(alpha: 0.55),
-                            theme.colorScheme.tertiary.withValues(alpha: 0.55),
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          const Icon(Icons.image_outlined, color: Colors.white),
-                          Text(
-                            strings.inboxPhoto,
-                            style: const TextStyle(color: Colors.white),
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                          decoration: BoxDecoration(
+                            color: textColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                        ],
-                      ),
-                    )
-                  else if (m.isVoice)
-                    GestureDetector(
-                      onTap: m.attachmentUrl == null
-                          ? null
-                          : () => unawaited(_toggleVoice(m)),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            _playingMessageId == m.id
-                                ? Icons.pause
-                                : Icons.play_arrow,
-                            color: textColor,
-                          ),
-                          const SizedBox(width: 6),
-                          _waveform(
-                            textColor,
-                            progress: _playingMessageId == m.id
-                                ? _playProgress
-                                : _listened.contains(m.id)
-                                ? 1
-                                : 0,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            _playingMessageId == m.id ||
-                                    _pausedMessageId == m.id
-                                ? '${strings.numText(_playElapsedSeconds)}/${strings.numText(_playDurationSeconds > 0 ? _playDurationSeconds : m.voiceSeconds)}s'
-                                : '${strings.numText(m.voiceSeconds)}s',
-                            style: TextStyle(color: textColor),
-                          ),
-                          if (!m.fromCustomer || _listened.contains(m.id))
-                            Padding(
-                              padding: const EdgeInsets.only(left: 6),
-                              child: Icon(
-                                Icons.circle,
-                                size: 7,
-                                color: _listened.contains(m.id)
-                                    ? Colors.lightBlueAccent
-                                    : textColor.withValues(alpha: 0.5),
-                              ),
-                            ),
-                          if (_playingMessageId == m.id ||
-                              _pausedMessageId == m.id)
-                            GestureDetector(
-                              onTap: () {
-                                setState(() {
-                                  _playRate = _playRate == 1
-                                      ? 1.5
-                                      : _playRate == 1.5
-                                      ? 2
-                                      : 1;
-                                });
-                                unawaited(_player.setPlaybackRate(_playRate));
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: 6),
-                                child: Text(
-                                  '${_playRate}x',
-                                  style: TextStyle(
-                                    color: textColor,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    )
-                  else if (m.catalogProducts.isNotEmpty)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        for (final product in m.catalogProducts)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                if (product.imageUrl != null)
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Image.network(
-                                      resolveMediaUrl(
-                                            product.imageUrl,
-                                            _mediaOrigin,
-                                          ) ??
-                                          '',
-                                      width: 44,
-                                      height: 44,
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 88,
-                                      errorBuilder: (c, e, t) => const SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(
-                                          Icons.shopping_bag_outlined,
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                else
-                                  const Icon(Icons.shopping_bag_outlined),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      Text(
-                                        product.variantName == null
-                                            ? product.name
-                                            : '${product.name} (${product.variantName})',
-                                        style: TextStyle(color: textColor),
-                                      ),
-                                      Text(
-                                        '৳${strings.numText(product.price.toInt())}',
-                                        style: TextStyle(
-                                          color: textColor.withValues(
-                                            alpha: 0.8,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (m.body.isNotEmpty)
-                          Text(m.body, style: TextStyle(color: textColor)),
-                      ],
-                    )
-                  else if (m.isFile || m.isVideo)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(
-                          m.isVideo
-                              ? Icons.videocam_outlined
-                              : Icons.description_outlined,
-                          color: textColor,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
                           child: Text(
-                            m.attachmentName ??
-                                (m.isVideo
-                                    ? strings.inboxVideo
-                                    : strings.inboxFile),
-                            style: TextStyle(color: textColor),
+                            switch (m.quote!.trim().toLowerCase()) {
+                              '[image]' || '[photo]' => strings.inboxPhoto,
+                              '[voice]' ||
+                              '[audio]' => strings.inboxVoiceMessage,
+                              '[video]' => strings.inboxVideo,
+                              '[file]' || '[document]' => strings.inboxFile,
+                              _ => m.quote!,
+                            },
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: textColor,
+                            ),
                           ),
                         ),
-                      ],
-                    )
-                  else
-                    Text(
-                      m.body,
-                      style: TextStyle(fontSize: 15.5, color: textColor),
-                    ),
+                      if (m.isNote)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            strings.inboxInternalNote,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: textColor.withValues(alpha: 0.8),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      if (m.deleted)
+                        Text(
+                          strings.inboxDeletedMessage,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: textColor.withValues(alpha: 0.7),
+                            fontStyle: FontStyle.italic,
+                          ),
+                        )
+                      else
+                        _messageContent(m, textColor, entry: entry),
                       // Footer in flow (round-5: the overlay row
                       // overlapped text/reactions on short bubbles,
                       // e.g. an emoji bubble showed only "PM").
@@ -3757,14 +4069,12 @@ class _InboxPageState extends State<InboxPage> {
                                 // single = provider accepted,
                                 // double = delivered/seen.
                                 switch (m.status) {
-                                  InboxMessageStatus.sending =>
-                                    Icons.schedule,
+                                  InboxMessageStatus.sending => Icons.schedule,
                                   InboxMessageStatus.failed =>
                                     Icons.error_outline,
                                   InboxMessageStatus.sent => Icons.done,
                                   InboxMessageStatus.delivered ||
-                                  InboxMessageStatus.seen =>
-                                    Icons.done_all,
+                                  InboxMessageStatus.seen => Icons.done_all,
                                 },
                                 size: 14,
                                 color: m.status == InboxMessageStatus.seen
@@ -3789,8 +4099,8 @@ class _InboxPageState extends State<InboxPage> {
                             ),
                           ),
                         ),
-                ],
-              ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -3829,8 +4139,10 @@ class _InboxPageState extends State<InboxPage> {
       pageBuilder: (dialogContext, animation, secondary) {
         final theme = Theme.of(dialogContext);
         const pillWidth = 288.0;
-        final left = ((anchor?.dx ?? size.width / 2) - pillWidth / 2)
-            .clamp(12.0, size.width - pillWidth - 12);
+        final left = ((anchor?.dx ?? size.width / 2) - pillWidth / 2).clamp(
+          12.0,
+          size.width - pillWidth - 12,
+        );
         final top = ((anchor?.dy ?? size.height / 2) - 128).clamp(
           48.0,
           size.height - 190,
@@ -3926,9 +4238,7 @@ class _InboxPageState extends State<InboxPage> {
                             onTap: () {
                               Navigator.of(dialogContext).pop();
                               unawaited(
-                                Clipboard.setData(
-                                  ClipboardData(text: m.body),
-                                ),
+                                Clipboard.setData(ClipboardData(text: m.body)),
                               );
                             },
                           ),
@@ -4122,55 +4432,82 @@ class _InboxPageState extends State<InboxPage> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
-                  IconButton(
-                    tooltip: strings.inboxSavedReplies,
-                    iconSize: 22,
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size(40, 40),
-                      minimumSize: const Size(40, 40),
-                      padding: EdgeInsets.zero,
+                  // Composer options (Boss round-7): the 3
+                  // options (saved replies, emoji on desktop,
+                  // attach) small + minimal, grouped in one
+                  // pill on ONE side; the other side stays
+                  // clean — text + mic/send only.
+                  Container(
+                    key: const ValueKey<String>('composer-options'),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                    icon: const Icon(Icons.bolt_outlined),
-                    onPressed: () => unawaited(_savedReplySheet(c, strings)),
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        IconButton(
+                          tooltip: strings.inboxSavedReplies,
+                          iconSize: 19,
+                          visualDensity: VisualDensity.compact,
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size(34, 34),
+                            minimumSize: const Size(34, 34),
+                            padding: EdgeInsets.zero,
+                            foregroundColor: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          icon: const Icon(Icons.bolt_outlined),
+                          onPressed: () =>
+                              unawaited(_savedReplySheet(c, strings)),
+                        ),
+                        // No emoji button on mobile (keyboard has
+                        // emoji, space is precious — Boss
+                        // 2026-12-28). Desktop keeps one.
+                        if (MediaQuery.sizeOf(context).width >= 700)
+                          IconButton(
+                            iconSize: 19,
+                            visualDensity: VisualDensity.compact,
+                            style: IconButton.styleFrom(
+                              fixedSize: const Size(34, 34),
+                              minimumSize: const Size(34, 34),
+                              padding: EdgeInsets.zero,
+                              foregroundColor:
+                                  theme.colorScheme.onSurfaceVariant,
+                            ),
+                            icon: const Icon(Icons.emoji_emotions_outlined),
+                            onPressed: () => _emojiPicker(),
+                          ),
+                        // Attach: image/file upload + create order
+                        // are real. Catalog send stays hidden in
+                        // real mode (backend drops the snapshot).
+                        IconButton(
+                          tooltip: strings.inboxAttach,
+                          iconSize: 20,
+                          visualDensity: VisualDensity.compact,
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size(34, 34),
+                            minimumSize: const Size(34, 34),
+                            padding: EdgeInsets.zero,
+                            foregroundColor: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          icon: _uploading
+                              ? const SizedBox(
+                                  width: 17,
+                                  height: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.add_circle_outline),
+                          onPressed: _uploading
+                              ? null
+                              : () => _attachSheet(c, strings),
+                        ),
+                      ],
+                    ),
                   ),
-                  // No emoji button on mobile (keyboard has emoji,
-                  // space is precious — Boss 2026-12-28). Desktop
-                  // keeps one, with a real emoji grid.
-                  if (MediaQuery.sizeOf(context).width >= 700)
-                    IconButton(
-                      iconSize: 24,
-                      style: IconButton.styleFrom(
-                        fixedSize: const Size(40, 40),
-                        minimumSize: const Size(40, 40),
-                        padding: EdgeInsets.zero,
-                      ),
-                      icon: const Icon(Icons.emoji_emotions_outlined),
-                      onPressed: () => _emojiPicker(),
-                    ),
-                  // Attach: image/file upload + create order are real
-                  // (Phase 3). Catalog send stays hidden in real mode:
-                  // Rust accepts catalogProductIds but does not store
-                  // the snapshot yet (handlers_send.rs), so sending
-                  // would drop the products — never a fake button.
-                  IconButton(
-                    tooltip: strings.inboxAttach,
-                    iconSize: 24,
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size(40, 40),
-                      minimumSize: const Size(40, 40),
-                      padding: EdgeInsets.zero,
-                    ),
-                    icon: _uploading
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.add_circle_outline),
-                    onPressed: _uploading
-                        ? null
-                        : () => _attachSheet(c, strings),
-                  ),
+                  const SizedBox(width: 4),
                   Expanded(
                     child: Focus(
                       onKeyEvent: (node, event) {
@@ -4184,22 +4521,22 @@ class _InboxPageState extends State<InboxPage> {
                       },
                       child: TextField(
                         controller: _composer,
-                      minLines: 1,
-                      maxLines: 5,
-                      onChanged: _onComposerChanged,
-                      style: const TextStyle(fontSize: 15.5),
-                      decoration: InputDecoration(
-                        hintText: strings.inboxComposerHint,
-                        hintStyle: TextStyle(
-                          fontSize: 15.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        isDense: true,
-                        filled: false,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 10,
-                        ),
+                        minLines: 1,
+                        maxLines: 5,
+                        onChanged: _onComposerChanged,
+                        style: const TextStyle(fontSize: 15.5),
+                        decoration: InputDecoration(
+                          hintText: strings.inboxComposerHint,
+                          hintStyle: TextStyle(
+                            fontSize: 15.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          isDense: true,
+                          filled: false,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 10,
+                          ),
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -4850,42 +5187,89 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  /// Mic permission flow, never a dead-end toast (Boss round-4:
-  /// permission granted in Android settings, app still said
-  /// denied and showed no Allow button). Two independent checks:
-  /// permission_handler AND the recorder plugin's own
-  /// hasPermission — either saying granted records. A plugin
-  /// exception lands in the rationale sheet, never a toast.
-  /// Granted -> record; not asked/denied -> rationale sheet with
-  /// Allow (system dialog); permanently denied -> one-tap Open
-  /// settings + recheck on return.
+  /// Mic permission flow (Boss round-7 root fix).
+  ///
+  /// Proven root of "manually granted in Settings, still denied
+  /// toast": native check said granted, then a SECOND gate —
+  /// `AudioRecorder.hasPermission(request: true)` — ran anyway
+  /// and its false/exception (coerced to false) showed the
+  /// denied toast. A second masking path: after Open settings,
+  /// recheck ran immediately (startActivity returns at once,
+  /// before the user grants anything) and `ensure()` could fire
+  /// a request while backgrounded.
+  ///
+  /// Now the native Android state is the only authority
+  /// (micDecision): granted -> record straight; denied / fresh
+  /// install -> Android system dialog directly on tap, allow ->
+  /// record; permanently denied -> settings sheet + recheck
+  /// only after the app resumes; channel unknown -> recorder
+  /// prompt fallback. No path shows a denied toast.
   static const InboxPermissions _permissions = InboxPermissions();
 
-  Future<bool> _micGranted() async {
-    if (await _permissions.ensure(InboxPermission.microphone)) return true;
-    // Recorder's own check as a second opinion (non-Android).
+  Future<bool> _recorderFallbackGrant() async {
     try {
-      return await _recorder.hasPermission(request: false);
-    } catch (_) {
+      return await _recorder.hasPermission(request: true);
+    } catch (error) {
+      Logger.error('InboxVoice', 'recorder hasPermission failed', error);
       return false;
     }
   }
 
-  Future<bool> _ensureMicPermission(AppStrings strings) async {
-    // Native Android state (round-5): granted proceeds at once,
-    // denied shows the system dialog once, permanently denied
-    // offers settings and rechecks on return. No plugin loop.
-    var state = await _permissions.check(InboxPermission.microphone);
-    if (permissionAction(state) == InboxPermissionAction.proceed) {
-      return true;
+  /// Wait until the app is resumed again (returning from Android
+  /// Settings). Completes false if settings never took us away
+  /// (open failed) so the caller never hangs.
+  Future<bool> _waitForResume() async {
+    final completer = Completer<bool>();
+    var sawPause = false;
+    final listener = AppLifecycleListener(
+      onStateChange: (state) {
+        if (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.hidden) {
+          sawPause = true;
+        }
+        if (state == AppLifecycleState.resumed &&
+            sawPause &&
+            !completer.isCompleted) {
+          completer.complete(true);
+        }
+      },
+    );
+    // If nothing paused us within a beat, settings did not open.
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (!sawPause && !completer.isCompleted) completer.complete(false);
+      }),
+    );
+    try {
+      return await completer.future.timeout(
+        const Duration(minutes: 5),
+        onTimeout: () => false,
+      );
+    } finally {
+      listener.dispose();
     }
-    if (permissionAction(state) == InboxPermissionAction.request) {
-      state = await _permissions.request(InboxPermission.microphone);
-      if (permissionAction(state) == InboxPermissionAction.proceed) {
+  }
+
+  Future<bool> _ensureMicPermission(AppStrings strings) async {
+    var state = await _permissions.check(InboxPermission.microphone);
+    switch (micDecision(state)) {
+      case MicDecision.record:
         return true;
-      }
+      case MicDecision.recorderFallback:
+        return _recorderFallbackGrant();
+      case MicDecision.requestSystemDialog:
+        // Fresh install / denied-once: direct system dialog.
+        state = await _permissions.request(InboxPermission.microphone);
+        if (micDecision(state) == MicDecision.record) return true;
+        if (micDecision(state) == MicDecision.recorderFallback) {
+          return _recorderFallbackGrant();
+        }
+      case MicDecision.openSettings:
+        break;
     }
     if (!mounted) return false;
+    final permanent = micDecision(state) == MicDecision.openSettings;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -4909,8 +5293,13 @@ class _InboxPageState extends State<InboxPage> {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: () =>
-                    Navigator.of(sheetContext).pop('settings'),
-                child: Text(strings.inboxMicOpenSettings),
+                    Navigator.of(sheetContext)
+                        .pop(permanent ? 'settings' : 'allow'),
+                child: Text(
+                  permanent
+                      ? strings.inboxMicOpenSettings
+                      : strings.inboxMicAllow,
+                ),
               ),
               TextButton(
                 onPressed: () => Navigator.of(sheetContext).pop('cancel'),
@@ -4921,11 +5310,17 @@ class _InboxPageState extends State<InboxPage> {
         ),
       ),
     );
+    if (action == 'allow') {
+      state = await _permissions.request(InboxPermission.microphone);
+      return micDecision(state) == MicDecision.record;
+    }
     if (action == 'settings') {
       await _permissions.openSettings();
-      // Recheck after returning from settings (the sheet closing
-      // does not guarantee the user granted anything).
-      return _micGranted();
+      // Recheck ONLY after returning — never immediately, and
+      // check-only (no request fired from the background).
+      if (!await _waitForResume()) return false;
+      state = await _permissions.check(InboxPermission.microphone);
+      return micDecision(state) == MicDecision.record;
     }
     return false;
   }
@@ -4958,27 +5353,22 @@ class _InboxPageState extends State<InboxPage> {
       return;
     }
     try {
+      // Native grant is final (round-7): no recorder
+      // hasPermission veto after this — that veto was the
+      // false "denied" toast on manually-granted devices.
       if (!await _ensureMicPermission(strings)) return;
-      // Recorder's own gate as final authority: if the native
-      // check and the plugin disagree, the plugin decides and
-      // its system dialog is the one Android honours.
-      var recorderOk = false;
-      try {
-        recorderOk = await _recorder.hasPermission(request: true);
-      } catch (error) {
-        Logger.error('InboxVoice', 'recorder hasPermission failed', error);
-      }
-      if (!recorderOk) {
-        if (mounted) _snack(strings.inboxMicDenied);
-        return;
-      }
       final dir = await getTemporaryDirectory();
       final path =
           '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
+      // AAC-LC in .m4a in the temp dir: supported on Android
+      // and playable by the web/Flutter voice bubble.
       await _recorder.start(
         const RecordConfig(encoder: AudioEncoder.aacLc),
         path: path,
       );
+      if (!await _recorder.isRecording()) {
+        throw StateError('recorder did not start');
+      }
       if (!mounted) return;
       setState(() {
         _recording = true;
@@ -5005,10 +5395,11 @@ class _InboxPageState extends State<InboxPage> {
         if (_recordSeconds >= 120) unawaited(_stopAndSendVoice(c));
       });
     } catch (error) {
-      // Never mislabel a recorder failure as permission denied
-      // (Boss round-6: granted in settings, toast said denied).
+      // Recorder/path/encoder failure is NEVER labelled
+      // permission denied (Boss round-7: no false toast).
       Logger.error('InboxVoice', 'recorder start failed', error);
-      if (mounted) _snack(strings.inboxSendFailed);
+      unawaited(_recorder.stop().catchError((_) => null));
+      if (mounted) _snack(strings.inboxVoiceFailed);
     }
   }
 
@@ -5178,53 +5569,20 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  /// Full-screen pinch-zoom media viewer; image decodes lazily at
-  /// display size first (cacheWidth), never a blocking load.
+  /// Full-screen swipe media viewer (Lane C): pinch zoom per
+  /// page, swipe walks every photo/video in the chat.
   void _openMediaViewer(InboxMessage m) {
-    final url = resolveMediaUrl(m.attachmentUrl, _mediaOrigin);
-    if (url == null) return;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => Dialog.fullscreen(
-        backgroundColor: Colors.black,
-        child: Stack(
-          children: <Widget>[
-            Center(
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 5,
-                child: Image.network(
-                  url,
-                  fit: BoxFit.contain,
-                  // Cap decode at ~2x screen width (pinch headroom)
-                  // instead of full camera resolution in memory.
-                  cacheWidth:
-                      (MediaQuery.sizeOf(context).width *
-                              MediaQuery.devicePixelRatioOf(context) *
-                              2)
-                          .round()
-                          .clamp(720, 2048),
-                  loadingBuilder: (context, child, progress) => progress == null
-                      ? child
-                      : const CircularProgressIndicator(color: Colors.white),
-                  errorBuilder: (context, error, stackTrace) => const Icon(
-                    Icons.broken_image_outlined,
-                    color: Colors.white,
-                    size: 48,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton(
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.of(dialogContext).pop(),
-              ),
-            ),
-          ],
-        ),
+    final items = m.visualAttachments;
+    if (items.isEmpty) return;
+    _openChatMedia(
+      m,
+      InboxMediaItem(
+        messageId: m.id,
+        attachment: items.first,
+        fromCustomer: m.fromCustomer,
+        createdAt: m.createdAt,
+        caption: m.caption,
+        timeLabel: m.timeLabel,
       ),
     );
   }
@@ -6191,8 +6549,7 @@ class _AttachSheetState extends State<_AttachSheet>
     if (permissionAction(state) != InboxPermissionAction.proceed) {
       setState(() {
         _denied = true;
-        _permanent =
-            state == InboxPermissionState.permanentlyDenied;
+        _permanent = state == InboxPermissionState.permanentlyDenied;
         _assets = const <AssetEntity>[];
       });
       return;
@@ -6299,10 +6656,7 @@ class _AttachSheetState extends State<_AttachSheet>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            const Icon(
-                              Icons.photo_library_outlined,
-                              size: 36,
-                            ),
+                            const Icon(Icons.photo_library_outlined, size: 36),
                             const SizedBox(height: 10),
                             Text(
                               strings.inboxPhotosRationale,
@@ -6342,8 +6696,7 @@ class _AttachSheetState extends State<_AttachSheet>
                               onTap: widget.onCamera,
                               child: Container(
                                 decoration: BoxDecoration(
-                                  color:
-                                      theme.colorScheme.surfaceContainerHigh,
+                                  color: theme.colorScheme.surfaceContainerHigh,
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: Column(
@@ -6422,8 +6775,7 @@ class _AttachSheetState extends State<_AttachSheet>
                                         ? Icon(
                                             Icons.check,
                                             size: 14,
-                                            color:
-                                                theme.colorScheme.onPrimary,
+                                            color: theme.colorScheme.onPrimary,
                                           )
                                         : null,
                                   ),

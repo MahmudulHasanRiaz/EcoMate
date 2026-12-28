@@ -1119,6 +1119,7 @@ fn realtime_wire(row: &Value, reactions: Vec<Value>) -> Value {
         } else { Value::Null },
         "attachment": if deleted { Value::Null }
             else { metadata.get("attachment").cloned().unwrap_or(Value::Null) },
+        "attachments": bridge::wire_attachments(&metadata, deleted),
         "catalog": if deleted { Value::Null }
             else { metadata.get("catalog").cloned().unwrap_or(Value::Null) },
         "catalogOrder": metadata.get("catalogOrder").cloned().unwrap_or(Value::Null),

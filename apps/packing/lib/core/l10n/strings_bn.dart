@@ -873,6 +873,10 @@ class BnStrings extends AppStrings {
   @override
   String get inboxMicAllow => 'অনুমতি দিন';
   @override
+  String get inboxVoiceFailed => 'ভয়েস রেকর্ড হয়নি — আবার চেষ্টা করুন';
+  @override
+  String get inboxSearchOptions => 'খুঁজুন…';
+  @override
   String get inboxReply => 'রিপ্লাই';
   @override
   String get inboxCopy => 'কপি';
@@ -916,6 +920,12 @@ class BnStrings extends AppStrings {
   String get inboxFile => 'ফাইল';
   @override
   String get inboxVideo => 'ভিডিও';
+  @override
+  String get inboxChatMedia => 'মিডিয়া';
+  @override
+  String get inboxNoMedia => 'এখনো কোনো ছবি বা ভিডিও নেই';
+  @override
+  String get inboxLinkCopied => 'লিংক কপি হয়েছে';
   @override
   String inboxOrderCreatedId(String id) => 'অর্ডার $id তৈরি হয়েছে।';
   @override

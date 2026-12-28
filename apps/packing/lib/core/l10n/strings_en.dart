@@ -854,6 +854,10 @@ class EnStrings extends AppStrings {
   @override
   String get inboxMicAllow => 'Allow';
   @override
+  String get inboxVoiceFailed => 'Voice recording failed — try again';
+  @override
+  String get inboxSearchOptions => 'Search…';
+  @override
   String get inboxReply => 'Reply';
   @override
   String get inboxCopy => 'Copy';
@@ -897,6 +901,12 @@ class EnStrings extends AppStrings {
   String get inboxFile => 'File';
   @override
   String get inboxVideo => 'Video';
+  @override
+  String get inboxChatMedia => 'Media';
+  @override
+  String get inboxNoMedia => 'No photos or videos yet';
+  @override
+  String get inboxLinkCopied => 'Link copied';
   @override
   String inboxOrderCreatedId(String id) => 'Order $id created.';
   @override

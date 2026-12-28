@@ -37,7 +37,7 @@ pub mod bridge {
         ListConversationsQuery, PostMessageDto, SavedReplyDto, StartConversationDto,
         UpdateConversationDto,
     };
-    pub use super::handlers::{list_channels, overview, set_website};
+    pub use super::handlers::{list_channels, overview, set_website, wire_attachments};
     pub use super::handlers_channels::{connect_intent, start_conversation};
     pub use super::handlers_config::{
         create_saved_reply, delete_saved_reply, list_saved_replies, list_tags, update_saved_reply,

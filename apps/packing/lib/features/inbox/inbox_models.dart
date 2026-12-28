@@ -265,6 +265,7 @@ class InboxMessage {
     this.attachmentSizeBytes,
     this.catalogProducts = const <InboxCatalogProduct>[],
     this.lastError,
+    this.attachments = const <InboxAttachment>[],
   });
 
   final String id;
@@ -310,8 +311,69 @@ class InboxMessage {
   /// Server failure reason when status is FAILED (e.g. 24h window).
   final String? lastError;
 
+  /// ALL attachments on this message (Lane C, Boss 2026-12-28).
+  /// Server contract today is a singular `attachment`, but some
+  /// channels deliver `attachments[]`; both are merged here so the
+  /// bubble renders every one (collage + file rows + voice rows)
+  /// instead of the old else-if chain that showed exactly one kind
+  /// and dropped the caption. Empty = fall back to the legacy
+  /// singular fields below (seed/optimistic rows).
+  final List<InboxAttachment> attachments;
+
   bool get isFile => attachmentKind == 'file' || attachmentKind == 'document';
   bool get isVideo => attachmentKind == 'video';
+
+  /// The attachments to render: [attachments] when present, else
+  /// one synthesised from the legacy singular fields.
+  List<InboxAttachment> get effectiveAttachments {
+    if (attachments.isNotEmpty) return attachments;
+    final url = attachmentUrl;
+    if (url == null || url.isEmpty) return const <InboxAttachment>[];
+    return <InboxAttachment>[
+      InboxAttachment(
+        kind: attachmentKind ?? (isImage ? 'image' : 'file'),
+        url: url,
+        name: attachmentName,
+        mimeType: attachmentMimeType,
+        sizeBytes: attachmentSizeBytes,
+        durationSeconds: isVoice ? voiceSeconds : null,
+      ),
+    ];
+  }
+
+  List<InboxAttachment> get visualAttachments => <InboxAttachment>[
+    for (final a in effectiveAttachments)
+      if (a.isVisual) a,
+  ];
+
+  /// Caption text, or null when [body] is only a server placeholder
+  /// label for the media itself ("[image]", "Photo", ...).
+  String? get caption {
+    final text = body.trim();
+    if (text.isEmpty) return null;
+    const placeholders = <String>{
+      '[image]',
+      '[photo]',
+      '[voice]',
+      '[audio]',
+      '[video]',
+      '[file]',
+      '[document]',
+      '[sticker]',
+      'photo',
+      'image',
+      'voice message',
+      'video',
+      'file',
+      'document',
+      'sticker',
+    };
+    if (effectiveAttachments.isNotEmpty &&
+        placeholders.contains(text.toLowerCase())) {
+      return null;
+    }
+    return body;
+  }
 
   InboxMessage copyWith({
     String? id,
@@ -347,6 +409,7 @@ class InboxMessage {
       attachmentSizeBytes: attachmentSizeBytes,
       catalogProducts: catalogProducts,
       lastError: lastError ?? this.lastError,
+      attachments: attachments,
     );
   }
 }
@@ -455,6 +518,9 @@ class InboxAttachment {
   });
 
   /// image | voice | video | file (server kinds; document -> file).
+  /// Inbound channels also send photo/sticker/audio/document and
+  /// unknown kinds (location, template, ...): every kind must
+  /// render something, never vanish (Lane C).
   final String kind;
   final String url;
   final String? mimeType;
@@ -462,6 +528,21 @@ class InboxAttachment {
   final int? durationSeconds;
   final String? name;
   final String? mediaId;
+
+  String get normalizedKind => switch (kind.toLowerCase()) {
+    'photo' || 'sticker' => 'image',
+    'audio' => 'voice',
+    'document' => 'file',
+    final other => other,
+  };
+
+  bool get isImage => normalizedKind == 'image';
+  bool get isVideo => normalizedKind == 'video';
+  bool get isVoice => normalizedKind == 'voice';
+  bool get isFile => normalizedKind == 'file';
+
+  /// Shows in the collage / viewer / chat media gallery.
+  bool get isVisual => isImage || isVideo;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'kind': kind,

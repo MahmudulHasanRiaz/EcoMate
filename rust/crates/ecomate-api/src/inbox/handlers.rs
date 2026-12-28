@@ -186,6 +186,29 @@ pub(super) fn conversation_view(mut row: Value) -> Value {
     row
 }
 
+/// ALL attachments on a message for the wire. Messenger/Instagram
+/// deliver several photos on ONE webhook message
+/// (`message.attachments[]`); ingest stores them as
+/// `metadata.attachments` (singular `metadata.attachment` = first,
+/// kept for older clients). Exposing only the singular here made
+/// a 3-photo message render as 1 photo in every client, even
+/// though all 3 were stored. Legacy rows with only the singular
+/// still surface as a one-element array.
+pub(crate) fn wire_attachments(metadata: &Value, deleted: bool) -> Value {
+    if deleted {
+        return json!([]);
+    }
+    if let Some(all) = metadata.get("attachments").and_then(Value::as_array)
+        && !all.is_empty()
+    {
+        return Value::Array(all.clone());
+    }
+    match metadata.get("attachment") {
+        Some(first) if !first.is_null() => json!([first]),
+        _ => json!([]),
+    }
+}
+
 /// Node `realtimeMessage` wire shape from a message row JSON.
 pub(super) fn realtime_message(row: &Value) -> Value {
     let metadata = if row["metadata"].is_object() {
@@ -217,6 +240,7 @@ pub(super) fn realtime_message(row: &Value) -> Value {
         } else { Value::Null },
         "attachment": if deleted { Value::Null }
             else { metadata.get("attachment").cloned().unwrap_or(Value::Null) },
+        "attachments": wire_attachments(&metadata, deleted),
         "catalog": if deleted { Value::Null }
             else { metadata.get("catalog").cloned().unwrap_or(Value::Null) },
         "catalogOrder": metadata.get("catalogOrder").cloned().unwrap_or(Value::Null),
@@ -455,4 +479,46 @@ pub(super) fn sign_token(payload: &Value) -> Option<String> {
     mac.update(body.as_bytes());
     let sig = base64url_encode(&mac.finalize().into_bytes());
     Some(format!("{body}.{sig}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod wire_attachment_tests {
+    use super::*;
+
+    #[test]
+    fn multi_photo_message_exposes_every_attachment() {
+        // 3 photos on one Messenger message: ingest stored all 3 in
+        // metadata.attachments, singular = first. The wire must
+        // carry all 3 (regression: only `attachment` was exposed,
+        // so clients rendered exactly 1).
+        let metadata = json!({
+            "attachment": {"kind": "image", "url": "https://cdn/1.jpg"},
+            "attachments": [
+                {"kind": "image", "url": "https://cdn/1.jpg"},
+                {"kind": "image", "url": "https://cdn/2.jpg"},
+                {"kind": "image", "url": "https://cdn/3.jpg"},
+            ],
+        });
+        let wire = realtime_message(&json!({
+            "id": "m1", "conversationId": "c1", "direction": "INBOUND",
+            "body": "[image]", "metadata": metadata,
+        }));
+        let all = wire["attachments"].as_array().expect("attachments array");
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2]["url"], "https://cdn/3.jpg");
+        // Singular stays for older clients.
+        assert_eq!(wire["attachment"]["url"], "https://cdn/1.jpg");
+    }
+
+    #[test]
+    fn legacy_singular_only_row_surfaces_as_one_element_array() {
+        let metadata = json!({"attachment": {"kind": "image", "url": "https://cdn/1.jpg"}});
+        assert_eq!(
+            wire_attachments(&metadata, false).as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(wire_attachments(&json!({}), false), json!([]));
+        assert_eq!(wire_attachments(&metadata, true), json!([]));
+    }
 }

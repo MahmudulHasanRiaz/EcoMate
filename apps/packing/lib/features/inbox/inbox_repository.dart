@@ -370,7 +370,7 @@ class InboxRepository {
 
   /// Staff assignee options (Rust stub [] today — honest empty).
   Future<List<({String id, String name, String? email, String? imageUrl})>>
-      staffOptions() async {
+  staffOptions() async {
     try {
       return <({String id, String name, String? email, String? imageUrl})>[
         for (final row in await api.staffCandidates())
@@ -385,13 +385,16 @@ class InboxRepository {
                   _string(_stringMap(row)['userId'])!,
               name: _string(_stringMap(row)['name']) ?? 'Unknown',
               email: _string(_stringMap(row)['email']),
-              imageUrl: _string(_stringMap(row)['image']) ??
+              imageUrl:
+                  _string(_stringMap(row)['image']) ??
                   _string(_stringMap(row)['avatarUrl']) ??
                   _string(_stringMap(row)['imageUrl']),
             ),
       ];
     } catch (_) {
-      return const <({String id, String name, String? email, String? imageUrl})>[];
+      return const <
+        ({String id, String name, String? email, String? imageUrl})
+      >[];
     }
   }
 
@@ -421,11 +424,14 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     assigneeId: _string(json['assignedToUserId']),
     // Rust rows carry no assignee name; only surface one if a
     // future payload provides it.
-    assigneeName: _string(json['assigneeName']) ??
+    assigneeName:
+        _string(json['assigneeName']) ??
         _string(_map(json['assignedTo'])['name']),
-    assigneeEmail: _string(json['assigneeEmail']) ??
+    assigneeEmail:
+        _string(json['assigneeEmail']) ??
         _string(_map(json['assignedTo'])['email']),
-    assigneeImageUrl: _string(json['assigneeImageUrl']) ??
+    assigneeImageUrl:
+        _string(json['assigneeImageUrl']) ??
         _string(json['assigneeAvatarUrl']) ??
         _string(_map(json['assignedTo'])['image']) ??
         _string(_map(json['assignedTo'])['avatarUrl']),
@@ -447,9 +453,7 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     // Real profile picture, first present key wins. Backend lane
     // is landing profile_pic storage (Messenger/Instagram/TikTok/
     // Live Chat); UI shows it the moment the field arrives.
-    customerProfilePictureUrl: _string(
-      json['customerProfilePictureUrl'],
-    ),
+    customerProfilePictureUrl: _string(json['customerProfilePictureUrl']),
     customerAvatarSeed: _string(json['customerAvatarSeed']),
     avatarUrl:
         _string(json['customerProfilePictureUrl']) ??
@@ -491,6 +495,11 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
   final metadata = _map(json['metadata']);
   final attachment = _map(json['attachment'] ?? metadata['attachment']);
   final attachmentKind = _string(attachment['kind']);
+  // ALL attachments (Lane C): singular `attachment` merged with
+  // plural `attachments[]` when a channel sends several on one
+  // message; deduped by kind+url so the singular copy of the
+  // first plural entry never renders twice.
+  final attachments = messageAttachments(json, metadata);
   final quoted = _map(json['quoted']);
   final reactionsRaw = json['reactions'];
   final createdAt = DateTime.tryParse(_string(json['createdAt']) ?? '');
@@ -538,10 +547,51 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
     attachmentSizeBytes: _int(attachment['sizeBytes']),
     catalogProducts: _catalogProducts(json),
     clientMessageId:
-        _string(json['clientMessageId']) ?? _string(metadata['clientMessageId']),
+        _string(json['clientMessageId']) ??
+        _string(metadata['clientMessageId']),
     deleted: deleted,
     lastError: _string(json['lastError']) ?? _string(metadata['lastError']),
+    attachments: attachments,
   );
+}
+
+/// Every attachment on a wire message: `attachments[]` (top-level
+/// or metadata) plus the singular `attachment`, deduped by
+/// kind+url, order preserved. Entries without a URL are dropped
+/// (nothing renderable); unknown kinds are KEPT so the bubble can
+/// show a labelled row instead of silently losing the content.
+List<InboxAttachment> messageAttachments(
+  Map<String, dynamic> json,
+  Map<String, dynamic> metadata,
+) {
+  final seen = <String>{};
+  final out = <InboxAttachment>[];
+  void add(Map<String, dynamic> raw) {
+    final url = _string(raw['url']) ?? _string(raw['mediaUrl']);
+    if (url == null || url.isEmpty) return;
+    final kind = _string(raw['kind']) ?? _string(raw['type']) ?? 'file';
+    if (!seen.add('$kind|$url')) return;
+    out.add(
+      InboxAttachment(
+        kind: kind,
+        url: url,
+        name: _string(raw['name']) ?? _string(raw['filename']),
+        mimeType: _string(raw['mimeType']) ?? _string(raw['mime']),
+        sizeBytes: _int(raw['sizeBytes']) ?? _int(raw['size']),
+        durationSeconds: _int(raw['durationSeconds']) ?? _int(raw['duration']),
+        mediaId: _string(raw['mediaId']),
+      ),
+    );
+  }
+
+  final plural = json['attachments'] ?? metadata['attachments'];
+  if (plural is List) {
+    for (final entry in plural) {
+      if (entry is Map) add(_map(entry));
+    }
+  }
+  add(_map(json['attachment'] ?? metadata['attachment']));
+  return out;
 }
 
 String formatMessageTime(DateTime time) {

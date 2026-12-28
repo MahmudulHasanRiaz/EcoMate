@@ -193,6 +193,40 @@ pub async fn insert_message(
         .ok_or_else(ecomate_core::error::HttpError::internal)
 }
 
+/// Provider-reaction target rows: (message, conversation,
+/// connection) as raw row JSON. The handler needs the message's
+/// `externalMessageId` (Meta `mid` / WhatsApp wamid), the
+/// conversation's `externalThreadId` (PSID/IGSID/phone) and the
+/// connection's `externalAccountId` + encrypted token to call the
+/// provider — none of which the staff wire shapes expose. Read
+/// inside the tenant transaction so one tenant's token can never
+/// react in another tenant's thread. Connection is `Null` when
+/// the conversation has none (website/internal).
+pub async fn reaction_target(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> RepoResult<Option<(Value, Value, Value)>> {
+    let row: Option<(Value, Value, Value)> = sqlx::query_as(
+        r#"SELECT to_jsonb(m), to_jsonb(c), to_jsonb(conn)
+           FROM "InboxMessage" m
+           JOIN "InboxConversation" c
+             ON c.tenant_id = $1::uuid AND c.id = m."conversationId"
+           LEFT JOIN "InboxChannelConnection" conn
+             ON conn.tenant_id = $1::uuid AND conn.id = c."connectionId"
+           WHERE m.tenant_id = $1::uuid AND m."conversationId" = $2
+             AND m.id = $3 LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(message_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row)
+}
+
 /// Record/remove staff reaction (unique tenant+message+actorKey).
 pub async fn record_reaction(
     conn: &mut PgConnection,

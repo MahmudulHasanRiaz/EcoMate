@@ -439,6 +439,8 @@ abstract class AppStrings {
   String get inboxMicRationale;
   String get inboxMicOpenSettings;
   String get inboxMicAllow;
+  String get inboxVoiceFailed;
+  String get inboxSearchOptions;
   String get inboxReply;
   String get inboxCopy;
   String get inboxCancelReply;
@@ -460,6 +462,9 @@ abstract class AppStrings {
   String get inboxQuantity;
   String get inboxFile;
   String get inboxVideo;
+  String get inboxChatMedia;
+  String get inboxNoMedia;
+  String get inboxLinkCopied;
   String inboxOrderCreatedId(String id);
   String inboxWaitingMinutes(int minutes);
   String inboxWaitingHours(int hours);

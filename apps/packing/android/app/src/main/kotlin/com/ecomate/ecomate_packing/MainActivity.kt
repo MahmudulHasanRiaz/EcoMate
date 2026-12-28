@@ -26,8 +26,14 @@ import io.flutter.plugin.common.MethodChannel
  * a never-asked permission is "denied", not permanent).
  */
 class MainActivity : FlutterActivity() {
+    // One system dialog at a time; further requests QUEUE.
+    // The old code answered a concurrent request instantly with
+    // the current (denied) state — a false denial while the
+    // real dialog was still on screen (Boss round-7).
     private var pendingResult: MethodChannel.Result? = null
     private var pendingPermission: String? = null
+    private val queued =
+        ArrayDeque<Pair<String?, MethodChannel.Result>>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -96,7 +102,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (pendingResult != null) {
-            result.success(current)
+            queued.addLast(name to result)
             return
         }
         pendingResult = result
@@ -116,7 +122,24 @@ class MainActivity : FlutterActivity() {
         val name = pendingPermission
         pendingResult = null
         pendingPermission = null
+        // stateFor re-reads checkSelfPermission, so a grant made
+        // in the dialog (or manually in Settings) is honoured.
         result?.success(stateFor(name))
+        // Drain the queue: recheck first (the dialog may have
+        // granted it too), else show its system dialog now.
+        while (queued.isNotEmpty()) {
+            val (nextName, nextResult) = queued.removeFirst()
+            val nextState = stateFor(nextName)
+            if (nextState == "granted" || nextState == "limited") {
+                nextResult.success(nextState)
+                continue
+            }
+            pendingResult = nextResult
+            pendingPermission = nextName
+            prefs().edit().putBoolean("asked_$nextName", true).apply()
+            requestPermissions(androidPermissions(nextName), REQUEST_CODE)
+            break
+        }
     }
 
     companion object {

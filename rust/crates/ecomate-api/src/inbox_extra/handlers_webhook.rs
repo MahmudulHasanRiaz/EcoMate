@@ -380,6 +380,23 @@ fn meta_attachment(a: &Value) -> Value {
     out
 }
 
+/// Metadata for a Meta message's attachments: EVERY attachment
+/// from the webhook `message.attachments[]` array is stored, in
+/// order — several photos arrive on ONE message, so keeping only
+/// the first loses the rest. `attachments` is always the full
+/// array (even for one); singular `attachment` = first, kept for
+/// older clients/worker send. The read wire re-exposes the array
+/// (`wire_attachments`); both legs are required or clients render
+/// exactly one photo.
+fn meta_attachments_metadata(attachments: &[Value]) -> Value {
+    let mut metadata = json!({});
+    if let Some(first) = attachments.first() {
+        metadata["attachment"] = first.clone();
+        metadata["attachments"] = json!(attachments);
+    }
+    metadata
+}
+
 struct Ingest {
     tenant_id: Uuid,
     tid: String,
@@ -646,13 +663,7 @@ async fn handle_meta_event(
                 "[message]".to_string()
             }
         };
-        let mut metadata = json!({});
-        if let Some(first) = attachments.first() {
-            metadata["attachment"] = first.clone();
-        }
-        if attachments.len() > 1 {
-            metadata["attachments"] = json!(attachments);
-        }
+        let mut metadata = meta_attachments_metadata(&attachments);
         if let Some(qp) = str_field(&message["quick_reply"]["payload"]) {
             metadata["quickReplyPayload"] = json!(qp);
         }
@@ -1367,6 +1378,35 @@ mod tests {
         }));
         assert_eq!(a["kind"], "voice");
         assert_eq!(a["mimeType"], "audio/ogg");
+    }
+
+    #[test]
+    fn meta_multi_photo_ingest_stores_every_attachment() {
+        // One Messenger webhook message, 3 photos in
+        // message.attachments[]: all 3 stored in order, singular
+        // = first for older clients.
+        let message = json!({
+            "mid": "mid.1",
+            "attachments": [
+                {"type": "image", "payload": {"url": "https://cdn/1.jpg"}},
+                {"type": "image", "payload": {"url": "https://cdn/2.jpg"}},
+                {"type": "image", "payload": {"url": "https://cdn/3.jpg"}},
+            ],
+        });
+        let attachments: Vec<Value> = arr(&message["attachments"])
+            .iter()
+            .map(meta_attachment)
+            .collect();
+        let metadata = meta_attachments_metadata(&attachments);
+        let stored = metadata["attachments"].as_array().expect("array");
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored[0]["url"], "https://cdn/1.jpg");
+        assert_eq!(stored[2]["url"], "https://cdn/3.jpg");
+        assert_eq!(metadata["attachment"]["url"], "https://cdn/1.jpg");
+        // Single photo: array still stored (uniform contract).
+        let one = meta_attachments_metadata(&attachments[..1]);
+        assert_eq!(one["attachments"].as_array().map(Vec::len), Some(1));
+        assert_eq!(meta_attachments_metadata(&[]), json!({}));
     }
 
     #[test]
