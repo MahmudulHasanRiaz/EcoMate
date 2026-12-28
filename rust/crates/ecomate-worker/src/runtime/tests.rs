@@ -259,7 +259,7 @@ async fn marketing_sweep_vs_tenant_and_metering_name_gate() {
 #[test]
 fn repeatables_match_node_registration() {
     let specs = node_repeatables();
-    assert_eq!(specs.len(), 3);
+    assert_eq!(specs.len(), 4);
     let gauge = &specs[0];
     assert_eq!(gauge.queue, "metering");
     assert_eq!(gauge.pattern, Some("5 0 * * *"));
@@ -267,8 +267,11 @@ fn repeatables_match_node_registration() {
     assert_eq!(gauge.data, json!({"fanOut": true}));
     assert_eq!(specs[1].every_ms, Some(300_000));
     assert_eq!(specs[1].attempts, Some(1));
-    assert_eq!(specs[2].scheduler_id, "backup-lifecycle-recovery");
+    assert_eq!(specs[2].queue, "inbox-send");
+    assert_eq!(specs[2].scheduler_id, "inbox-stuck-sweep");
     assert_eq!(specs[2].every_ms, Some(60_000));
+    assert_eq!(specs[3].scheduler_id, "backup-lifecycle-recovery");
+    assert_eq!(specs[3].every_ms, Some(60_000));
 }
 
 struct NoopStoreSyncer;
