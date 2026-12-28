@@ -143,10 +143,7 @@ impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
     ) -> Result<String, String> {
         match payload.as_object_mut() {
             Some(obj) => {
-                obj.insert(
-                    "tenantId".to_string(),
-                    Value::String(tenant.to_string()),
-                );
+                obj.insert("tenantId".to_string(), Value::String(tenant.to_string()));
             }
             None => {
                 return Err(format!(

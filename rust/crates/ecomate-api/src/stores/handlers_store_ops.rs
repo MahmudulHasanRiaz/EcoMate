@@ -59,10 +59,7 @@ pub(crate) async fn release_identity(
                 .zip(expected.bytes())
                 .fold(0u8, |a, (x, y)| a | (x ^ y))
                 == 0;
-        if forwarded
-            || !matches
-            || !ecomate_domain::tenancy::is_private_ip(&peer.ip().to_string())
-        {
+        if forwarded || !matches || !ecomate_domain::tenancy::is_private_ip(&peer.ip().to_string()) {
             return Err(ApiError::unauthorized("Invalid platform service token"));
         }
     }

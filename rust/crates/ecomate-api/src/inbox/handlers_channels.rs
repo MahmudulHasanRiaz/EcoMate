@@ -468,9 +468,7 @@ pub async fn staff_candidates(
     })
     .await;
     match result {
-        Ok(staff) => {
-            Json(json!(repo::merge_staff_candidates(staff, &roles))).into_response()
-        }
+        Ok(staff) => Json(json!(repo::merge_staff_candidates(staff, &roles))).into_response(),
         Err(ApiErr(e)) => err_response(&e, path),
     }
 }
