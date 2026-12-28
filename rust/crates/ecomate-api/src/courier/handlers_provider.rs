@@ -1176,8 +1176,7 @@ mod tests {
         );
         let woo = json!({"channel": "WOOCOMMERCE",
             "channelEntity": "My Woo Store"});
-        assert!(order_channel_keys(&woo)
-            .contains(&("woocommerce", "My Woo Store".to_string())));
+        assert!(order_channel_keys(&woo).contains(&("woocommerce", "My Woo Store".to_string())));
         assert!(order_channel_keys(&json!({})).is_empty());
     }
 

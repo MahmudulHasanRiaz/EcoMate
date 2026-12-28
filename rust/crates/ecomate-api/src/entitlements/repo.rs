@@ -259,10 +259,26 @@ pub(super) async fn usage_snapshot(
             "custom_stores" => store_counts[2],
             "warehouses" => warehouses,
             "courier_accounts_per_courier" => courier_total,
-            "courier_accounts_steadfast" => courier_groups.iter().find(|g| g.0 == "steadfast").map(|g| g.1).unwrap_or(0),
-            "courier_accounts_pathao" => courier_groups.iter().find(|g| g.0 == "pathao").map(|g| g.1).unwrap_or(0),
-            "courier_accounts_redx" => courier_groups.iter().find(|g| g.0 == "redx").map(|g| g.1).unwrap_or(0),
-            "courier_accounts_carrybee" => courier_groups.iter().find(|g| g.0 == "carrybee").map(|g| g.1).unwrap_or(0),
+            "courier_accounts_steadfast" => courier_groups
+                .iter()
+                .find(|g| g.0 == "steadfast")
+                .map(|g| g.1)
+                .unwrap_or(0),
+            "courier_accounts_pathao" => courier_groups
+                .iter()
+                .find(|g| g.0 == "pathao")
+                .map(|g| g.1)
+                .unwrap_or(0),
+            "courier_accounts_redx" => courier_groups
+                .iter()
+                .find(|g| g.0 == "redx")
+                .map(|g| g.1)
+                .unwrap_or(0),
+            "courier_accounts_carrybee" => courier_groups
+                .iter()
+                .find(|g| g.0 == "carrybee")
+                .map(|g| g.1)
+                .unwrap_or(0),
             "landing_pages" => landing,
             "tracking_groups_meta" => group_counts.get("meta").copied().unwrap_or(0),
             "tracking_groups_tiktok" => group_counts.get("tiktok").copied().unwrap_or(0),
