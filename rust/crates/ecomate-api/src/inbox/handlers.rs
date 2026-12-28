@@ -194,7 +194,7 @@ pub(super) fn conversation_view(mut row: Value) -> Value {
 /// a 3-photo message render as 1 photo in every client, even
 /// though all 3 were stored. Legacy rows with only the singular
 /// still surface as a one-element array.
-pub(crate) fn wire_attachments(metadata: &Value, deleted: bool) -> Value {
+pub fn wire_attachments(metadata: &Value, deleted: bool) -> Value {
     if deleted {
         return json!([]);
     }

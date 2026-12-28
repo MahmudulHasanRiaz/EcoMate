@@ -317,14 +317,19 @@ pub async fn react_to_message(
     // refuses must not appear in the staff UI as delivered
     // (the old local-only seam did exactly that: recipient never
     // saw the reaction, staff did).
-    let (id_in, message_in, user_in) = (id.clone(), message_id.clone(), user_id.clone());
+    let (id_in, message_in, user_in, tenant_in) = (
+        id.clone(),
+        message_id.clone(),
+        user_id.clone(),
+        tenant_id.clone(),
+    );
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let (id, message_id, user_id) = (&id_in, &message_in, &user_in);
-            let Some(guard) = repo::conversation_guard(conn, &tenant_id, id).await? else {
+            let (id, message_id, user_id, tenant_id) = (&id_in, &message_in, &user_in, &tenant_in);
+            let Some(guard) = repo::conversation_guard(conn, tenant_id, id).await? else {
                 return Err(ApiErr(HttpError::not_found("Conversation not found")));
             };
-            let Some(message) = repo_list::message_by_id(conn, &tenant_id, id, message_id).await?
+            let Some(message) = repo_list::message_by_id(conn, tenant_id, id, message_id).await?
             else {
                 return Err(ApiErr(HttpError::not_found("Message not found")));
             };
@@ -334,7 +339,7 @@ pub async fn react_to_message(
                 !message["deletedAt"].is_null(),
             )
             .map_err(ApiErr::from)?;
-            let target = repo_write::reaction_target(conn, &tenant_id, id, message_id).await?;
+            let target = repo_write::reaction_target(conn, tenant_id, id, message_id).await?;
             Ok::<_, ApiErr>((guard.1, message, emoji, target))
         })
     })

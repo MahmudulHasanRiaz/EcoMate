@@ -11,7 +11,8 @@
 //! new applies while websites already on it keep running.
 
 use axum::Json;
-use axum::extract::{Extension, HeaderMap, Path, State};
+use axum::extract::{Extension, Path, State};
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
