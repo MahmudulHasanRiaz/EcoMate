@@ -775,7 +775,7 @@ impl DbClient for PgClient {
 async fn table_exists<C: DbClient>(client: &mut C, table: &str) -> Result<bool> {
     let rows = client
         .query(
-            "SELECT to_regclass($1) AS reg",
+            "SELECT to_regclass($1)::text AS reg",
             &[Param::Text(format!("public.{table}"))],
         )
         .await?;
