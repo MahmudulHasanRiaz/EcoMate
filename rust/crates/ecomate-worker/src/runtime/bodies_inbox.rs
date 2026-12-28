@@ -148,46 +148,50 @@ impl DbInboxSender {
     /// 15 minutes settles FAILED instead of clock-forever.
     pub async fn sweep_stuck(&self) -> Result<Value, ProcessError> {
         let tenants = self.sweep.tenants("inbox-stuck-sweep", None).await?;
-        let healed = std::sync::atomic::AtomicUsize::new(0);
-        let failed = std::sync::atomic::AtomicUsize::new(0);
-        let (ok, bad) = sweep_each(&tenants, "inbox-send", |tenant| async move {
-            let rows: Vec<(String, i64)> = tenant_tx(&self.db, tenant, |conn| {
-                Box::pin(async move {
-                    sqlx::query_as(
-                        r#"SELECT id, EXTRACT(EPOCH FROM (now() - "createdAt"))::bigint
-                           FROM "InboxMessage"
-                           WHERE tenant_id = $1::uuid AND direction = 'OUTBOUND'
-                             AND status = 'QUEUED'
-                             AND "createdAt" < now() - interval '90 seconds'
-                           ORDER BY "createdAt" ASC LIMIT 50"#,
-                    )
-                    .bind(tenant)
-                    .fetch_all(&mut *conn)
-                    .await
-                    .map_err(db_retry)
+        let healed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (ok, bad) = sweep_each(&tenants, "inbox-send", |tenant| {
+            let healed = Arc::clone(&healed);
+            let failed = Arc::clone(&failed);
+            async move {
+                let rows: Vec<(String, i64)> = tenant_tx(&self.db, tenant, |conn| {
+                    Box::pin(async move {
+                        sqlx::query_as(
+                            r#"SELECT id, EXTRACT(EPOCH FROM (now() - "createdAt"))::bigint
+                               FROM "InboxMessage"
+                               WHERE tenant_id = $1::uuid AND direction = 'OUTBOUND'
+                                 AND status = 'QUEUED'
+                                 AND "createdAt" < now() - interval '90 seconds'
+                               ORDER BY "createdAt" ASC LIMIT 50"#,
+                        )
+                        .bind(tenant)
+                        .fetch_all(&mut *conn)
+                        .await
+                        .map_err(db_retry)
+                    })
                 })
-            })
-            .await?;
-            for (mid, age_secs) in rows {
-                match self.attempt_send(&tenant.to_string(), &mid).await {
-                    Ok(_) => {
-                        healed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    Err(e) => {
-                        let settle = matches!(e, ProcessError::Unrecoverable(_)) || age_secs > 900;
-                        if settle {
-                            let reason = if age_secs > 900 {
-                                format!("inbox_send_timeout: queued {age_secs}s; {}", e.message())
-                            } else {
-                                e.message().to_string()
-                            };
-                            self.mark_failed(&tenant.to_string(), &mid, &reason).await?;
-                            failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                .await?;
+                for (mid, age_secs) in rows {
+                    match self.attempt_send(&tenant.to_string(), &mid).await {
+                        Ok(_) => {
+                            healed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        Err(e) => {
+                            let settle = matches!(e, ProcessError::Unrecoverable(_)) || age_secs > 900;
+                            if settle {
+                                let reason = if age_secs > 900 {
+                                    format!("inbox_send_timeout: queued {age_secs}s; {}", e.message())
+                                } else {
+                                    e.message().to_string()
+                                };
+                                self.mark_failed(&tenant.to_string(), &mid, &reason).await?;
+                                failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
                         }
                     }
                 }
+                Ok(())
             }
-            Ok(())
         })
         .await?;
         Ok(json!({"ok": true, "tenants": ok, "tenantErrors": bad,
