@@ -78,8 +78,10 @@ const grepTree = (dir, pattern) => {
     }
   }
 };
-grepTree(join(root, "components"), /theme-editor|ThemeEditor|template-gallery|TemplateGallery|template-releases/);
-grepTree(join(root, "app"), /theme-editor|ThemeEditor|template-gallery|TemplateGallery|template-releases/);
+const EDITOR_LEAK = /theme-editor|ThemeEditor|template-gallery|TemplateGallery|template-releases|puck-editor|editor-adapter|@puckeditor/;
+grepTree(join(root, "components"), EDITOR_LEAK);
+grepTree(join(root, "app"), EDITOR_LEAK);
+grepTree(join(root, "lib"), EDITOR_LEAK);
 
 // ── Build checks (route JS/CSS caps) ──────────────────────────
 const nextDir = argValue("--next-dir");

@@ -17,6 +17,9 @@ on:
     paths:
       - 'apps/storefront/**'
       - 'apps/storefront/scripts/check-perf-budget.mjs'
+      - 'apps/admin/src/features/channels/websites/**'
+      - 'apps/admin/scripts/check-puck-bundle.mjs'
+      - 'apps/admin/package.json'
       - '.github/workflows/perf-budgets.yml'
   workflow_dispatch:
     inputs:
@@ -122,3 +125,23 @@ jobs:
           fi
           lhci collect --config=$CONFIG
           lhci assert --config=$CONFIG
+
+  # Plan §12: Puck shell is admin-only + lazy. Build the admin,
+  # measure the Puck chunk, fail if it leaks into the entry.
+  puck-bundle:
+    name: admin puck bundle (PR build)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build admin
+        working-directory: apps/admin
+        run: npm run build
+      - name: Check puck bundle
+        run: node apps/admin/scripts/check-puck-bundle.mjs --dist apps/admin/dist
