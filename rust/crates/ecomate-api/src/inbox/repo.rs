@@ -760,6 +760,7 @@ mod seam_tests {
 
     #[tokio::test]
     #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
     async fn pg_inbox_customer_summary_recent_orders() {
         use sqlx::Connection;
         let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
