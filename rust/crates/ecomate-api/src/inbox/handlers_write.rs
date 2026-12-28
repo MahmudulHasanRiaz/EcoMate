@@ -377,16 +377,18 @@ pub async fn react_to_message(
     // Leg 3 (write): record locally only after the provider
     // accepted (re-reacting the same emoji is idempotent at
     // Meta, so a retry after a DB failure here still heals).
-    let (id_in, message_in, user_in, emoji_in) = (
+    let (id_in, message_in, user_in, emoji_in, tenant_in) = (
         id.clone(),
         message_id.clone(),
         user_id.clone(),
         emoji.clone(),
+        tenant_id.clone(),
     );
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let (id, message_id, user_id, emoji) = (&id_in, &message_in, &user_in, &emoji_in);
-            let Some(message) = repo_list::message_by_id(conn, &tenant_id, id, message_id).await?
+            let (id, message_id, user_id, emoji, tenant_id) =
+                (&id_in, &message_in, &user_in, &emoji_in, &tenant_in);
+            let Some(message) = repo_list::message_by_id(conn, tenant_id, id, message_id).await?
             else {
                 return Err(ApiErr(HttpError::not_found("Message not found")));
             };
@@ -396,7 +398,7 @@ pub async fn react_to_message(
                 )));
             }
             let uid = user_id.clone().unwrap_or_default();
-            repo_write::record_reaction(conn, &tenant_id, message_id, &uid, emoji).await?;
+            repo_write::record_reaction(conn, tenant_id, message_id, &uid, emoji).await?;
             let reactions =
                 repo::reactions_for(conn, &tenant_id, std::slice::from_ref(message_id)).await?;
             let reactions: Vec<Value> = reactions
