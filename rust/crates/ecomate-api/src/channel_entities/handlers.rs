@@ -573,45 +573,33 @@ pub async fn staff_candidates(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
-    // Tenant isolation, fail-closed: only central org members
-    // of THIS tenant are staff. Profile rows alone include
-    // customers, console-operator support profiles and people
-    // whose membership is in another tenant.
+    // Staff = central org membership in THIS tenant, fail closed.
+    // Profile rows alone include customers / console / other
+    // tenants' people (inbox staff-candidates leak, same root).
     let roles = crate::users::member_roles(&t.to_string())
         .await
-        .map_err(|e| {
-            if e.0.status == 501 {
-                ApiError::bad("Central auth client is not configured")
-            } else {
-                ApiError(e.0)
-            }
-        })?;
+        .map_err(|e| ApiError(e.0))?;
     let out = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let sql = format!(
-                r#"SELECT {} AS j FROM "User" u
-                   WHERE u.tenant_id=$1 AND u.status::text='active'
-                     AND COALESCE(u.username,'') NOT LIKE 'console-operator-%'
-                     AND COALESCE(u.email,'') NOT LIKE '%@ecomate-support.invalid'
-                   ORDER BY u."firstName" ASC, u.id ASC"#,
+                r#"SELECT {} AS j, u."betterAuthUserId" AS ba FROM "User" u
+                   WHERE u.tenant_id=$1 AND u.status::text='active' ORDER BY u."firstName" ASC, u.id ASC"#,
                 repo::USER_JSON
             );
-            let rows: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(t)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
+            let rows: Vec<(Value, Option<String>)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(t)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
             let staff: Vec<Value> = rows
                 .into_iter()
-                .filter_map(|r| {
-                    let role = r.0["betterAuthUserId"]
-                        .as_str()
-                        .and_then(|id| roles.get(id))?;
-                    let mut v = r.0;
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("role".into(), json!(role));
+                .filter_map(|(mut j, ba)| {
+                    let role = crate::guard::map_org_role(roles.get(ba.as_deref()?)?)?;
+                    if let Some(o) = j.as_object_mut() {
+                        o.insert("role".into(), json!(role.as_str()));
                     }
-                    Some(v)
+                    Some(j)
                 })
                 .collect();
             Ok::<_, ApiError>(Value::Array(staff))

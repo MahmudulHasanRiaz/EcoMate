@@ -44,6 +44,13 @@ pub fn role_list(role: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Staff membership: any static staff role (Boss rule — org
+/// switch only where the user is staff; customers never members,
+/// unknown/dynamic-only roles fail closed like guard map_org_role).
+pub fn is_staff_role(role: &str) -> bool {
+    role_list(role).iter().any(|r| is_static_role(r))
+}
+
 /// Whether any role in the list is `owner`.
 pub fn is_owner(role: &str) -> bool {
     role_list(role).contains(&"owner")

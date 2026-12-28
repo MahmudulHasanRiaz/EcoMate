@@ -442,28 +442,6 @@ pub async fn staff_names(
     .map_err(db_err)
 }
 
-/// Active staff user existence (assignee validation).
-pub async fn active_user_exists(
-    conn: &mut PgConnection,
-    tenant_id: &str,
-    user_id: &str,
-) -> RepoResult<bool> {
-    // Node activeUserId exact predicate unverified (coverage doc);
-    // tenant-scoped user row is the conservative read.
-    let row: Option<i32> = sqlx::query_scalar(
-        r#"SELECT 1 FROM "User" WHERE tenant_id = $1::uuid AND id = $2
-             AND COALESCE(username, '') NOT LIKE 'console-operator-%'
-             AND COALESCE(email, '') NOT LIKE '%@ecomate-support.invalid'
-           LIMIT 1"#,
-    )
-    .bind(tenant_id)
-    .bind(user_id)
-    .fetch_optional(conn)
-    .await
-    .map_err(db_err)?;
-    Ok(row.is_some())
-}
-
 /// Clean catalog ids (Node/Go CleanCatalogIDs): trim, drop empties,
 /// dedupe keeping first occurrence, cap 20.
 pub fn clean_catalog_ids(ids: &[String]) -> Vec<String> {
@@ -638,8 +616,12 @@ pub async fn customer_summary(
     Ok(row.0)
 }
 
-/// Assignable staff for the assign picker: tenant users who are
-/// not suspended (User.status), name + email, name order.
+/// Active tenant profiles for the assign picker. A profile row
+/// alone is NOT staff: storefront customers and auto-created
+/// profiles of other orgs' people also live in "User". Callers
+/// MUST pass rows through `merge_staff_candidates` with the
+/// central org membership map (orders staff/list precedent) so
+/// only this tenant's staff ever surface.
 pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Vec<Value>> {
     let rows: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT jsonb_build_object(
@@ -649,9 +631,7 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
              'betterAuthUserId', u."betterAuthUserId")
            FROM "User" u
            WHERE u.tenant_id = $1::uuid
-             AND COALESCE(u.status::text, '') <> 'suspended'
-             AND COALESCE(u.username, '') NOT LIKE 'console-operator-%'
-             AND COALESCE(u.email, '') NOT LIKE '%@ecomate-support.invalid'
+             AND u.status = 'active'::"UserStatus"
            ORDER BY u."firstName" ASC, u."lastName" ASC
            LIMIT 200"#,
     )
@@ -662,33 +642,96 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
-/// Tenant isolation: a User profile row in this tenant is NOT
-/// staff by itself (customers, console-operator support
-/// profiles, and profiles of people whose org membership is in
-/// another tenant all live here). Only central org members of
-/// THIS tenant are assignable staff. Strips the central id.
-pub fn only_org_members(
-    rows: Vec<Value>,
-    member_ids: &std::collections::HashSet<String>,
+/// Keep only profiles holding a staff membership in THIS tenant
+/// (central org role map keyed by betterAuthUserId). Customers,
+/// console operators and other tenants' staff have no membership
+/// here and never surface. Strips the internal central id.
+pub fn merge_staff_candidates(
+    profiles: Vec<Value>,
+    role_by_central_id: &std::collections::HashMap<String, String>,
 ) -> Vec<Value> {
-    rows.into_iter()
-        .filter(|r| {
-            r["betterAuthUserId"]
-                .as_str()
-                .is_some_and(|id| member_ids.contains(id))
-        })
-        .map(|mut r| {
-            if let Some(o) = r.as_object_mut() {
+    profiles
+        .into_iter()
+        .filter_map(|mut p| {
+            let ba = p.get("betterAuthUserId").and_then(Value::as_str)?;
+            let org_role = role_by_central_id.get(ba)?;
+            crate::guard::map_org_role(org_role)?;
+            if let Some(o) = p.as_object_mut() {
                 o.remove("betterAuthUserId");
             }
-            r
+            Some(p)
         })
         .collect()
 }
 
+/// Assignee must be staff of THIS tenant: active profile here
+/// AND central org membership here. Customers / console /
+/// other-tenant profiles are not assignable.
+pub async fn assignee_is_staff(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    user_id: &str,
+    role_by_central_id: &std::collections::HashMap<String, String>,
+) -> RepoResult<bool> {
+    let Some(ba) = user_central_id(conn, tenant_id, user_id).await? else {
+        return Ok(false);
+    };
+    Ok(role_by_central_id
+        .get(&ba)
+        .and_then(|r| crate::guard::map_org_role(r))
+        .is_some())
+}
+
+/// Central id of a tenant profile (assignee membership check).
+pub async fn user_central_id(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    user_id: &str,
+) -> RepoResult<Option<String>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        r#"SELECT "betterAuthUserId" FROM "User"
+           WHERE tenant_id = $1::uuid AND id = $2
+             AND status = 'active'::"UserStatus" LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.and_then(|(v,)| v))
+}
+
 #[cfg(test)]
 mod seam_tests {
-    use super::{clean_catalog_ids, only_org_members};
+    use super::{clean_catalog_ids, merge_staff_candidates};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn staff_candidates_only_this_tenant_members() {
+        // Regression: picker listed every User profile in the
+        // tenant — storefront customers, the console Super Admin
+        // and other tenants' staff (auto-created profiles).
+        let profiles = vec![
+            json!({"id":"own","name":"Owner","email":"o@x","betterAuthUserId":"ba-own"}),
+            json!({"id":"staff","name":"Staff","email":"s@x","betterAuthUserId":"ba-staff"}),
+            json!({"id":"cust","name":"Customer","email":"c@x","betterAuthUserId":"ba-cust"}),
+            json!({"id":"console","name":"Super Admin","email":"a@x","betterAuthUserId":"ba-console"}),
+            json!({"id":"other","name":"Other Tenant","email":"t@x","betterAuthUserId":"ba-other"}),
+            json!({"id":"noba","name":"No Central","email":"n@x","betterAuthUserId":null}),
+        ];
+        let roles: HashMap<String, String> = [
+            ("ba-own".into(), "owner".into()),
+            ("ba-staff".into(), "employee".into()),
+            ("ba-cust".into(), "customer".into()),
+        ]
+        .into_iter()
+        .collect();
+        let out = merge_staff_candidates(profiles, &roles);
+        let ids: Vec<&str> = out.iter().filter_map(|p| p["id"].as_str()).collect();
+        assert_eq!(ids, ["own", "staff"]);
+        assert!(out.iter().all(|p| p.get("betterAuthUserId").is_none()));
+    }
 
     #[test]
     fn catalog_ids_trim_dedupe_cap() {
@@ -700,24 +743,5 @@ mod seam_tests {
         assert_eq!(cleaned.len(), 20);
         assert_eq!(cleaned[0], "p0");
         assert_eq!(cleaned[19], "p19");
-    }
-
-    #[test]
-    fn staff_candidates_only_this_tenant_org_members() {
-        // Two tenants share the profile table shape: tenant A
-        // member, tenant B member profile, console operator,
-        // customer (no central id) — only A survives.
-        let rows = vec![
-            serde_json::json!({"id":"a","betterAuthUserId":"ba-a"}),
-            serde_json::json!({"id":"b","betterAuthUserId":"ba-b"}),
-            serde_json::json!({"id":"op","betterAuthUserId":"ba-op"}),
-            serde_json::json!({"id":"cust","betterAuthUserId":null}),
-        ];
-        let members: std::collections::HashSet<String> =
-            ["ba-a".to_string()].into_iter().collect();
-        let out = only_org_members(rows, &members);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0]["id"], "a");
-        assert!(out[0].get("betterAuthUserId").is_none());
     }
 }

@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::HeaderMap;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ecomate_db::with_tenant;
@@ -28,14 +29,43 @@ use super::repo;
 
 /// POST /api/internal/stores/{storeId}/release-identity
 /// {tenantId, slug} — clear identity columns + DISCONNECTED,
-/// NATIVE untouched, idempotent {released, storeId}. Service-token
-/// guard is guard-lane; tenant must match host context when present.
+/// NATIVE untouched, idempotent {released, storeId}. Platform
+/// service-token gated; tenant must match host context when present.
 pub(crate) async fn release_identity(
     State(s): State<StoresState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     ctx: Ctx,
     Path(store_id): Path<String>,
     Json(body): Json<Value>,
 ) -> HandlerResult {
+    // Platform service-token gate (caller sends it; route is
+    // public/skip-tenant in meta, body tenant is untrusted
+    // without this). Direct private peer, no forwarded headers.
+    {
+        let expected = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+        let forwarded = headers.keys().any(|k| {
+            let k = k.as_str();
+            k.starts_with("x-forwarded-") || k == "forwarded"
+        });
+        let provided = headers
+            .get("x-platform-service-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let matches = !expected.is_empty()
+            && provided.len() == expected.len()
+            && provided
+                .bytes()
+                .zip(expected.bytes())
+                .fold(0u8, |a, (x, y)| a | (x ^ y))
+                == 0;
+        if forwarded
+            || !matches
+            || !ecomate_domain::tenancy::is_private_ip(&peer.ip().to_string())
+        {
+            return Err(ApiError::unauthorized("Invalid platform service token"));
+        }
+    }
     let body_tenant = body
         .get("tenantId")
         .and_then(Value::as_str)

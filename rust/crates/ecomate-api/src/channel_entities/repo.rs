@@ -31,8 +31,7 @@ pub(super) const TERMINAL_JSON: &str = r#"jsonb_build_object(
  'lastSeenAt',(t."lastSeenAt" AT TIME ZONE 'UTC'),'offlineQueueCount',t."offlineQueueCount",
  'createdAt',(t."createdAt" AT TIME ZONE 'UTC'),'updatedAt',(t."updatedAt" AT TIME ZONE 'UTC'))"#;
 pub(super) const USER_JSON: &str = r#"jsonb_build_object(
- 'id',u.id,'firstName',u."firstName",'lastName',u."lastName",'email',u.email,
- 'betterAuthUserId',u."betterAuthUserId")"#;
+ 'id',u.id,'firstName',u."firstName",'lastName',u."lastName",'email',u.email)"#;
 pub(super) const STAFF_JSON: &str = r#"jsonb_build_object(
  'tenantId',s.tenant_id,'id',s.id,'showroomId',s."showroomId",'userId',s."userId",
  'roles',s.roles,'createdAt',(s."createdAt" AT TIME ZONE 'UTC'),

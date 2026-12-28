@@ -1,5 +1,6 @@
 //! Conversation/message write handlers (split from handlers_ops.rs).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -34,6 +35,21 @@ fn not_found(message: &str, path: &str) -> Response {
     err_response(&HttpError::not_found(message), path)
 }
 
+/// Membership map when assigning to a user (fail closed);
+/// unassign / status / read paths never need central auth.
+async fn assignee_roles(
+    tenant_id: &str,
+    assigned: Option<&Option<String>>,
+) -> Result<Option<HashMap<String, String>>, HttpError> {
+    match assigned {
+        Some(Some(_)) => crate::users::member_roles(tenant_id)
+            .await
+            .map(Some)
+            .map_err(|e| e.0),
+        _ => Ok(None),
+    }
+}
+
 /// PATCH /api/inbox/conversations/:id
 pub async fn update_conversation(
     State(state): State<Arc<InboxState>>,
@@ -62,6 +78,10 @@ pub async fn update_conversation(
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    let roles = match assignee_roles(&tenant_id, dto.assigned_to_user_id.as_ref()).await {
+        Ok(r) => r,
+        Err(e) => return err_response(&e, path),
+    };
     let assigned_owned = dto.assigned_to_user_id.clone();
     let status_owned = dto.status.clone();
     let mark_read = dto.mark_read;
@@ -73,6 +93,11 @@ pub async fn update_conversation(
             let Some(guard) = repo::conversation_guard(conn, &tenant_id, id).await? else {
                 return Err(ApiErr(HttpError::not_found("Conversation not found")));
             };
+            if let (Some(Some(uid)), Some(roles)) = (assigned, &roles)
+                && !repo::assignee_is_staff(conn, &tenant_id, uid, roles).await?
+            {
+                return Err(ApiErr(HttpError::not_found("Assignee not found")));
+            }
             repo_write::update_conversation(
                 conn,
                 &tenant_id,
@@ -137,6 +162,14 @@ pub async fn bulk_conversations(
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    let roles = if action == "assign" {
+        match assignee_roles(&tenant_id, dto.assigned_to_user_id.as_ref()).await {
+            Ok(r) => r,
+            Err(e) => return err_response(&e, path),
+        }
+    } else {
+        None
+    };
     let requested = ids.len();
     let assigned_owned = dto.assigned_to_user_id.clone();
     let status_owned = dto.status.clone();
@@ -146,8 +179,8 @@ pub async fn bulk_conversations(
             let assigned = assigned_owned.as_ref().map(|a| a.as_deref());
             let action = action.as_str();
             if action == "assign"
-                && let Some(Some(uid)) = assigned
-                && !repo::active_user_exists(conn, &tenant_id, uid).await?
+                && let (Some(Some(uid)), Some(roles)) = (assigned, &roles)
+                && !repo::assignee_is_staff(conn, &tenant_id, uid, roles).await?
             {
                 return Err(ApiErr(HttpError::not_found("Assignee not found")));
             }
@@ -677,6 +710,10 @@ pub async fn handover(
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    let roles = match assignee_roles(&tenant_id, dto.assigned_to_user_id.as_ref()).await {
+        Ok(r) => r,
+        Err(e) => return err_response(&e, path),
+    };
     let provider_available = state.provider_available;
     let assigned_owned = dto.assigned_to_user_id.clone();
     let action_owned = dto.action.clone();
@@ -699,8 +736,8 @@ pub async fn handover(
             )
             .map_err(ApiErr::from)?;
             if wants_assign {
-                if let Some(Some(uid)) = assigned
-                    && !repo::active_user_exists(conn, &tenant_id, uid).await?
+                if let (Some(Some(uid)), Some(roles)) = (assigned, &roles)
+                    && !repo::assignee_is_staff(conn, &tenant_id, uid, roles).await?
                 {
                     return Err(ApiErr(HttpError::not_found("Assignee not found")));
                 }

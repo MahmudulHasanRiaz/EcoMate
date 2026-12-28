@@ -163,7 +163,15 @@ pub async fn list(
                 .and_then(|org| map_org_role(org))
                 .map(|r| r.as_str())
                 .unwrap_or("customer");
-            if role == want {
+            // Admin default filter: staff only, customers excluded
+            // (profile rows alone are not staff — membership role
+            // decides, non-members read as customer).
+            let keep = if want == "all_except_customer" {
+                role != "customer"
+            } else {
+                role == want
+            };
+            if keep {
                 filtered.push((with_role(profile, role), ba));
             }
         }

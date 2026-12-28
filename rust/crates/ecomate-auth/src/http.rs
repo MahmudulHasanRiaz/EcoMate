@@ -310,9 +310,9 @@ async fn org_set_active(
 ) -> AuthResult<Response> {
     let (session, user) = service::require_session(&state, &cookie_header(&headers)).await?;
     if let Some(org_id) = &body.organization_id
-        && repo::membership_role(&state.pool, org_id, &user.id)
+        && !repo::membership_role(&state.pool, org_id, &user.id)
             .await?
-            .is_none()
+            .is_some_and(|r| crate::org_access::is_staff_role(&r))
     {
         return Err(AuthError::forbidden(
             "YOU_ARE_NOT_A_MEMBER_OF_THIS_ORGANIZATION",

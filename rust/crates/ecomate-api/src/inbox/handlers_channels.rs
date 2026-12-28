@@ -448,6 +448,13 @@ pub async fn staff_candidates(
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    // Staff = central org membership in THIS tenant, fail closed
+    // (orders staff/list precedent). Profile rows alone include
+    // customers / console / other-tenant people.
+    let roles = match crate::users::member_roles(&tenant_id).await {
+        Ok(r) => r,
+        Err(e) => return err_response(&e.0, path),
+    };
     let opts = TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
@@ -460,25 +467,10 @@ pub async fn staff_candidates(
         })
     })
     .await;
-    let staff = match result {
-        Ok(staff) => staff,
-        Err(ApiErr(e)) => return err_response(&e, path),
-    };
-    // Fail-closed membership leg (orders staff/list precedent):
-    // profile rows alone leaked console operators + other
-    // tenants' people into the assign filter.
-    let roles = match crate::users::member_roles(&tenant_id).await {
-        Ok(r) => r,
-        Err(e) => {
-            let http = if e.0.status == 501 {
-                HttpError::new(503, "Central auth client is not configured")
-            } else {
-                e.0
-            };
-            return err_response(&http, path);
+    match result {
+        Ok(staff) => {
+            Json(json!(repo::merge_staff_candidates(staff, &roles))).into_response()
         }
-    };
-    let member_ids: std::collections::HashSet<String> =
-        roles.into_keys().collect();
-    Json(json!(repo::only_org_members(staff, &member_ids))).into_response()
+        Err(ApiErr(e)) => err_response(&e, path),
+    }
 }

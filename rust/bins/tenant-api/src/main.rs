@@ -128,8 +128,9 @@ impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
         true
     }
 
-    /// Generic Node job enqueue (wave 25): payload gets tenantId
-    /// injected when absent (Node tenantJobPayload); queue/job/
+    /// Generic Node job enqueue (wave 25): payload tenantId is
+    /// OVERWRITTEN with the resolved tenant (never trust caller
+    /// payload — worker trusts envelope tenantId); queue/job/
     /// jobId verbatim from caller, producer applies Node options
     /// (marketing attempts/backoff override in JobProducer).
     async fn enqueue_job(
@@ -142,8 +143,10 @@ impl ecomate_api::stores::SyncEnqueuer for StoreSyncEnqueuer {
     ) -> Result<String, String> {
         match payload.as_object_mut() {
             Some(obj) => {
-                obj.entry("tenantId".to_string())
-                    .or_insert_with(|| Value::String(tenant.to_string()));
+                obj.insert(
+                    "tenantId".to_string(),
+                    Value::String(tenant.to_string()),
+                );
             }
             None => {
                 return Err(format!(

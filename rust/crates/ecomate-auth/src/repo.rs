@@ -383,7 +383,9 @@ pub async fn list_user_orgs(pool: &PgPool, user_id: &str) -> sqlx::Result<Vec<Or
     sqlx::query_as(
         "SELECT o.id, o.name, o.slug, o.logo, o.\"createdAt\"::timestamptz AS \"createdAt\", o.metadata \
          FROM organization o JOIN member m ON m.\"organizationId\" = o.id \
-         WHERE m.\"userId\" = $1 ORDER BY o.\"createdAt\" ASC",
+         WHERE m.\"userId\" = $1 \
+           AND m.role ~ '(^|,)[[:space:]]*(owner|admin|cashier|packing_assistant|employee)[[:space:]]*(,|$)' \
+         ORDER BY o.\"createdAt\" ASC",
     )
     .bind(user_id)
     .fetch_all(pool)

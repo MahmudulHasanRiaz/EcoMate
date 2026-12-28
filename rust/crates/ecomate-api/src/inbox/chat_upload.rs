@@ -518,7 +518,14 @@ pub async fn store_chat_media(
         }));
     }
     let ext = mime_ext(&mime);
-    let leaf = format!("{}{ext}", sanitise_leaf(&file.filename, ext));
+    // Unguessable leaf: inbox media is served by key, so the
+    // original filename alone (IMG_1234.jpg) was enumerable
+    // cross-tenant. Random prefix = capability; name kept after.
+    let leaf = format!(
+        "{}-{}{ext}",
+        Uuid::new_v4().simple(),
+        sanitise_leaf(&file.filename, ext)
+    );
     let folder = if mime.starts_with("audio/") {
         "inbox/voice"
     } else {
