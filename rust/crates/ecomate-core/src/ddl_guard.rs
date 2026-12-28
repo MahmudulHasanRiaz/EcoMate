@@ -426,9 +426,9 @@ mod tests {
                             "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "k" | "customer"
                             // "STDIN" = COPY ... FROM STDIN, not a table.
                             | "STDIN"
-                            // Deliberately nonexistent table in the
-                            // ecomate-migrate rollback proof fixture.
-                            | "missing_table"
+                            // Deliberately nonexistent tables in
+                            // ecomate-migrate proof fixtures.
+                            | "missing_table" | "role_permissions"
                         )
                         || name.starts_with("pg_")
                         || name == "information_schema"
