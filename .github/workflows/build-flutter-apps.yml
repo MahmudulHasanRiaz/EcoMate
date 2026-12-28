@@ -447,14 +447,14 @@ jobs:
       # release per app (ecomate-latest, inbox-latest, packing-latest,
       # orders-latest, pos-latest), assets grouped by platform/variant
       # on the Pages landing page, which reads the releases API.
-      # Needs repo secret RELEASES_REPO_TOKEN: fine-grained PAT scoped
+      # Needs repo secret DOWNLOADS_REPO_TOKEN (fallback RELEASES_REPO_TOKEN): fine-grained PAT scoped
       # ONLY to MahmudulHasanRiaz/EcoMate-Releases, Contents RW.
       - name: Publish to EcoMate-Releases (skips if not configured)
         env:
-          RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.DOWNLOADS_REPO_TOKEN || secrets.RELEASES_REPO_TOKEN }}
         run: |
           if [ -z "$RELEASES_TOKEN" ]; then
-            echo "RELEASES_REPO_TOKEN not configured; skipping."
+            echo "DOWNLOADS_REPO_TOKEN/RELEASES_REPO_TOKEN not configured; skipping."
             exit 0
           fi
           export GH_TOKEN="$RELEASES_TOKEN"
