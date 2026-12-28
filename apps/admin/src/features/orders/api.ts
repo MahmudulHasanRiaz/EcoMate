@@ -87,6 +87,10 @@ export interface OrderResponse {
   /** 'manual' (actual) | 'courier_default' (estimated). */
   shippingCostSource?: string | null;
   salesChannel?: string | null;
+  /** Phase 7 source EcoMate Website (flag-on only). */
+  websiteId?: string | null;
+  websiteNameSnapshot?: string | null;
+  websiteLogoSnapshot?: string | null;
   sourcePlatform?: string | null;
   sourceType?: string | null;
   sourceEntity?: string | null;

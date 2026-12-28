@@ -292,26 +292,35 @@ pub async fn create_visitor_conversation(
     customer_name: Option<&str>,
     customer_phone: &str,
     customer_profile_picture_url: Option<&str>,
+    // Phase 7 source website (resolved host, flag-gated by
+    // caller; None = legacy insert, pre-DDL safe).
+    website: Option<(uuid::Uuid, Option<String>)>,
 ) -> RepoResult<String> {
     let id = uuid::Uuid::new_v4().to_string();
+    let (cols, vals) = if website.is_some() {
+        (", website_id, website_name_snapshot", ",$8::uuid,$9")
+    } else {
+        ("", "")
+    };
     let sql = format!(
         r#"INSERT INTO "InboxConversation"
              (tenant_id, id, "connectionId", channel, "externalThreadId",
               "customerId", "customerName", "customerPhone", status,
-              "unreadCount", "createdAt", "updatedAt")
-           VALUES ($1::uuid,$2,$3,'WEBSITE',$4,$5,$6,$7,'OPEN',0,{NOW},{NOW})"#
+              "unreadCount", "createdAt", "updatedAt"{cols})
+           VALUES ($1::uuid,$2,$3,'WEBSITE',$4,$5,$6,$7,'OPEN',0,{NOW},{NOW}{vals})"#
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(&id)
         .bind(connection_id)
         .bind(visitor_id)
         .bind(customer_id)
         .bind(customer_name)
-        .bind(customer_phone)
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+        .bind(customer_phone);
+    if let Some((website_id, website_name)) = &website {
+        q = q.bind(website_id).bind(website_name);
+    }
+    q.execute(&mut *conn).await.map_err(db_err)?;
     // Live Chat photo when the visitor surface supplied one;
     // schema-guarded inside (generated avatar until DDL lands).
     crate::inbox::store_customer_profile(
@@ -331,11 +340,23 @@ pub async fn visitor_conversation(
     conn: &mut PgConnection,
     tenant_id: &str,
     id: &str,
-) -> RepoResult<Option<(String, Option<String>)>> {
-    sqlx::query_as(
-        r#"SELECT id, "customerName" FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND id = $2 AND channel = 'WEBSITE' LIMIT 1"#,
-    )
+) -> RepoResult<Option<(String, Option<String>, Option<uuid::Uuid>)>> {
+    // Phase 7: website tag read only when the flag is on
+    // (dark SQL never names the column).
+    let website_col = if crate::website_commerce::enabled() {
+        "website_id"
+    } else {
+        "NULL::uuid"
+    };
+    sqlx::query_as(sqlx::AssertSqlSafe(
+        format!(
+            r#"SELECT id, "customerName", {website_col}
+               FROM "InboxConversation"
+               WHERE tenant_id = $1::uuid AND id = $2
+                 AND channel = 'WEBSITE' LIMIT 1"#
+        )
+        .as_str(),
+    ))
     .bind(tenant_id)
     .bind(id)
     .fetch_optional(conn)
@@ -361,7 +382,7 @@ pub async fn update_customer_profile(
     )
     .await?;
     let row = visitor_conversation(conn, tenant_id, id).await?;
-    Ok(row.and_then(|(_, customer_name)| customer_name))
+    Ok(row.and_then(|(_, customer_name, _)| customer_name))
 }
 
 /// Message by clientMessageId (idempotent resend).

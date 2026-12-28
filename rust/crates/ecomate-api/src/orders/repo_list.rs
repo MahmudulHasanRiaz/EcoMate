@@ -143,6 +143,12 @@ pub(super) fn list_where(plan: &OrdersListPlan, include_status: bool) -> (String
         let p = bind(&mut params, s);
         w.push(format!("o.\"createdAt\" >= {p}::timestamptz"));
     }
+    // Phase 7 source-website filter (plan carries it only
+    // when the flag is on; dark SQL never names the column).
+    if let Some(id) = &plan.website_id {
+        let p = bind(&mut params, &id.to_string());
+        w.push(format!("o.website_id = {p}::uuid"));
+    }
     if let Some(s) = &plan.date_to {
         let p = bind(&mut params, s);
         w.push(format!("o.\"createdAt\" <= {p}::timestamptz"));
@@ -158,7 +164,19 @@ const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 /// and 64 key/value pairs in one call is 128 arguments — the
 /// query fails at plan time ("cannot pass more than 100
 /// arguments to a function") for every tenant.
-pub(super) fn list_row_json() -> String {
+pub(super) fn list_row_json(website_fields: bool) -> String {
+    // Phase 7: source-website identity for list badge +
+    // invoice/packing snapshot. Flag off = byte-identical
+    // legacy row (pre-DDL safe); flag on adds a third merged
+    // chunk (arg-cap safe).
+    let website_chunk = if website_fields {
+        " || jsonb_build_object(\
+          'websiteId', o.website_id, \
+          'websiteNameSnapshot', o.website_name_snapshot, \
+          'websiteLogoSnapshot', o.website_logo_snapshot)"
+    } else {
+        ""
+    };
     format!(
         r#"(jsonb_build_object(
           'id', o.id, 'displayId', o."displayId",
@@ -295,7 +313,7 @@ pub(super) fn list_row_json() -> String {
             FROM "Dispatch" d
             WHERE d.tenant_id = o.tenant_id AND d."orderId" = o.id),
             '[]'::jsonb)
-        ))"#
+        ){website_chunk})"#
     )
 }
 
@@ -425,7 +443,7 @@ pub async fn list_orders_page(
          WHERE {where_sql} \
          ORDER BY o.\"{}\" {dir} {nulls}, o.id ASC \
          LIMIT {limit_ph} OFFSET {offset_ph}",
-        list_row_json(),
+        list_row_json(plan.website_fields),
         plan.sort_field,
     );
     let mut q = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant_id);
@@ -574,7 +592,7 @@ mod tests {
         // editLock/items/product/variant/attributeValues/
         // attributeValue/payments/dispatches nested objects,
         // each well under 50 pairs (100 arguments).
-        let sql = list_row_json();
+        let sql = list_row_json(false);
         assert_eq!(sql.matches("jsonb_build_object(").count(), 12, "{sql}");
         assert!(sql.contains(") || jsonb_build_object("), "{sql}");
         for key in [
@@ -587,6 +605,33 @@ mod tests {
         ] {
             assert_eq!(sql.matches(key).count(), 1, "{key}: {sql}");
         }
+    }
+    #[test]
+    fn website_row_fields_and_filter_are_flag_gated() {
+        // Dark row: no Phase 1/7 column named.
+        let dark = list_row_json(false);
+        assert!(!dark.contains("website_id"), "{dark}");
+        assert!(!dark.contains("websiteLogoSnapshot"), "{dark}");
+        // Flag on: identity + snapshots present exactly once.
+        let live = list_row_json(true);
+        for key in [
+            "'websiteId'",
+            "'websiteNameSnapshot'",
+            "'websiteLogoSnapshot'",
+        ] {
+            assert_eq!(live.matches(key).count(), 1, "{key}");
+        }
+        // Filter predicate binds the uuid (plan built manually:
+        // env flag is process-global, plan() gating is unit-
+        // tested in website_commerce::parse_website_filter).
+        let mut p = plan(OrdersListQuery::default());
+        let id = uuid::Uuid::new_v4();
+        p.website_id = Some(id);
+        let (sql, params) = list_where(&p, true);
+        assert!(sql.contains("o.website_id = $"), "{sql}");
+        assert!(params.iter().any(|v| v == &id.to_string()), "{params:?}");
+        let (sql, _) = list_where(&plan(OrdersListQuery::default()), true);
+        assert!(!sql.contains("website_id"), "{sql}");
     }
     #[test]
     fn transform_snapshot_customer_and_expired_lock() {

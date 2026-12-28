@@ -13,9 +13,9 @@ use axum::extract::{Extension, Query, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::analytics::{
-    PENDING_ORDER_STATUS_NAMES, activity_status_counts, clamp_top_limit, cohort_status_counts,
-    count_of, dhaka_day_range, end_of_dhaka_day, marketing_kpi_derived, sales_kpi_derived,
-    share_percentage, start_of_dhaka_day,
+    PENDING_ORDER_STATUS_NAMES, RangePreset, activity_status_counts, clamp_top_limit,
+    cohort_status_counts, count_of, dhaka_day_range, end_of_dhaka_day, marketing_kpi_derived,
+    resolve_analytics_range, sales_kpi_derived, share_percentage, start_of_dhaka_day,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -69,6 +69,16 @@ fn date_range(q: &RangeQuery) -> Result<(Option<i64>, Option<i64>), ApiError> {
     Ok((start, end))
 }
 
+/// Phase 7 website filter: dark = None (param ignored);
+/// flag on + malformed = 400, never silently all-websites.
+fn website_filter(q: &RangeQuery) -> Result<Option<Uuid>, ApiError> {
+    crate::website_commerce::parse_website_filter(
+        q.website_id.as_deref(),
+        crate::website_commerce::enabled(),
+    )
+    .map_err(|m| ApiError(HttpError::bad_request(&m)))
+}
+
 fn now_ms() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp() * 1000
 }
@@ -81,8 +91,9 @@ pub async fn sales_kpi(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     let (start, end) = date_range(&q)?;
+    let website = website_filter(&q)?;
     let agg = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::sales_aggregates(conn, tenant_id, start, end).await })
+        Box::pin(async move { repo::sales_aggregates(conn, tenant_id, start, end, website).await })
     })
     .await?;
     let derived = sales_kpi_derived(agg.total_revenue, agg.total_orders, agg.total_refunds);
@@ -105,14 +116,66 @@ pub async fn revenue_trend(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     let (start, end) = date_range(&q)?;
+    let website = website_filter(&q)?;
     let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::revenue_trend(conn, tenant_id, start, end).await })
+        Box::pin(async move { repo::revenue_trend(conn, tenant_id, start, end, website).await })
     })
     .await?;
     Ok(Json(json!({
         "data": rows.into_iter()
             .map(|(date, revenue)| json!({ "date": date, "revenue": number(revenue) }))
             .collect::<Vec<_>>(),
+    })))
+}
+
+/// GET /api/analytics/by-website — Phase 7 per-EcoMate-Website
+/// sales report. Dark: `{enabled:false, data:[], total…0}` and
+/// no website column is referenced. Live rows include the
+/// unattributed (NULL) bucket; total = sum of all rows.
+pub async fn by_website(
+    State(state): State<AnalyticsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Query(q): Query<RangeQuery>,
+) -> HandlerResult {
+    let tenant_id = tenant_uuid(&ctx)?;
+    // Same preset range as business analytics when sent;
+    // explicit dates / unbounded otherwise.
+    let (start, end) = match q.preset.as_deref() {
+        Some(p) => {
+            let preset = RangePreset::parse(p)
+                .ok_or_else(|| ApiError(HttpError::bad_request("Invalid preset")))?;
+            let range = resolve_analytics_range(
+                preset,
+                q.start_date.as_deref(),
+                q.end_date.as_deref(),
+                now_ms(),
+            )
+            .map_err(|e| ApiError(HttpError::bad_request(&e.to_string())))?;
+            (Some(range.start_ms), Some(range.end_ms))
+        }
+        None => date_range(&q)?,
+    };
+    if !crate::website_commerce::enabled() {
+        return Ok(Json(json!({
+            "enabled": false, "data": [],
+            "totalOrders": 0, "totalRevenue": 0,
+        })));
+    }
+    let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
+        Box::pin(async move { repo::sales_by_website(conn, tenant_id, start, end).await })
+    })
+    .await?;
+    let (total_orders, total_revenue) = repo::website_sales_total(&rows);
+    Ok(Json(json!({
+        "enabled": true,
+        "data": rows.into_iter().map(|r| json!({
+            "websiteId": r.website_id,
+            "websiteName": r.website_name,
+            "orders": r.orders,
+            "revenue": number(r.revenue),
+        })).collect::<Vec<_>>(),
+        "totalOrders": total_orders,
+        "totalRevenue": number(total_revenue),
     })))
 }
 

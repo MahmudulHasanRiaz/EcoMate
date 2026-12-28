@@ -38,6 +38,7 @@ import { ExternalLink, Printer, X, Check, ChevronLeft, ChevronRight, ArrowUpDown
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { OrderSourceBadges } from '@/features/orders/order-source-badge'
+import { WebsiteFilterSelect, websiteFilterParam } from '@/features/channels/websites/website-filter'
 import { CanonicalAttributionBadges } from '@/features/orders/canonical-attribution-badge'
 import { formatCourierDispatchToast } from '@/features/dispatch/courier-errors'
 import { useSteadfastSets } from '@/features/dispatch/steadfast-set-picker'
@@ -710,6 +711,8 @@ export function Orders() {
   // Trash is a view mode (local state): the trash query ignores kind/status/
   // courier/assignee filters, so those chips are hidden while it is on.
   const [showTrashed, setShowTrashed] = useState(false)
+  // Phase 7 source EcoMate Website (hidden unless >1 website).
+  const [websiteFilter, setWebsiteFilter] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set())
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -763,10 +766,10 @@ export function Orders() {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: showTrashed
       ? ['orders', 'trashed', page, perPage, debouncedSearch]
-      : ['orders', page, perPage, debouncedSearch, statusFilter, effectiveCourierFilter, assigneeFilter, sort, order, kindFilter],
+      : ['orders', page, perPage, debouncedSearch, statusFilter, effectiveCourierFilter, assigneeFilter, sort, order, kindFilter, websiteFilter],
     queryFn: () => showTrashed
       ? ordersApi.list({ page, perPage, search: debouncedSearch || undefined, includeTrashed: true, trashedOnly: true }).then(r => r.data)
-      : ordersApi.list({ page, perPage, search: debouncedSearch || undefined, statusId: statusFilter !== 'all' ? statusFilter : undefined, courier: effectiveCourierFilter !== 'all' ? effectiveCourierFilter : undefined, assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined, sort, order, kind: kindFilter !== 'all' ? kindFilter : undefined }).then(r => r.data),
+      : ordersApi.list({ page, perPage, search: debouncedSearch || undefined, statusId: statusFilter !== 'all' ? statusFilter : undefined, courier: effectiveCourierFilter !== 'all' ? effectiveCourierFilter : undefined, assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined, sort, order, kind: kindFilter !== 'all' ? kindFilter : undefined, websiteId: websiteFilterParam(websiteFilter) }).then(r => r.data),
     enabled: hasOrdersFeature,
   })
 
@@ -965,14 +968,14 @@ export function Orders() {
   }
   const toggleExpand = useCallback((id: string) => setExpandedRows(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])
 
-  const clearAllFilters = () => { resetFilters(); setPage(1) }
+  const clearAllFilters = () => { resetFilters(); setWebsiteFilter(''); setPage(1) }
   // One source of truth for "is anything filtering the list": the kind
   // chips were local useState until 2026-11-13, so Reset cleared the search
   // but left kind=EXCHANGE — 0 rows with the "no orders placed yet" copy
   // and no Reset button. In trash mode only search filters the list.
   const hasActiveFilters = showTrashed
     ? !!search
-    : !!(search || statusFilter !== 'all' || effectiveCourierFilter !== 'all' || assigneeFilter !== 'all' || kindFilter !== 'all')
+    : !!(search || statusFilter !== 'all' || effectiveCourierFilter !== 'all' || assigneeFilter !== 'all' || kindFilter !== 'all' || websiteFilter)
 
   const statusCountMap = useMemo(() => {
     return data?.meta?.statusCounts || {} as Record<string, number>
@@ -1083,6 +1086,13 @@ export function Orders() {
                 </kbd>
               )}
             </div>
+
+            {!showTrashed && (
+              <WebsiteFilterSelect
+                value={websiteFilter}
+                onChange={(v) => { setWebsiteFilter(v); setPage(1) }}
+              />
+            )}
 
             {!showTrashed && hasCourierFeature && (
               <div className='w-[135px]'>
@@ -1351,6 +1361,14 @@ export function Orders() {
                                   sourceEntity: o.sourceEntity,
                                 }}
                               />
+                            ) : null}
+                            {(o as any).websiteNameSnapshot ? (
+                              <span
+                                title='EcoMate Website'
+                                className='inline-flex items-center gap-1 rounded-[4px] bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-400'
+                              >
+                                {(o as any).websiteNameSnapshot}
+                              </span>
                             ) : null}
                           </div>
                         </TableCell>

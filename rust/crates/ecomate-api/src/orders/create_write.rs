@@ -363,11 +363,34 @@ pub(super) async fn write_order(
         .as_ref()
         .map(|n| dec_str(&n.to_string()))
         .transpose()?;
-    // Phase 4 order source-website tag: columns + binds exist
+    // Phase 4/7 order source-website tag: columns + binds exist
     // only with a resolved website (dark = legacy insert,
-    // pre-DDL safe). Name snapshot survives rename/delete.
+    // pre-DDL safe). Name/logo snapshots survive rename/delete
+    // (invoice/packing source identity). Logo = the website's
+    // store_logo, else General store_logo; empty = NULL.
+    // POS/manual orders have no website context, so their
+    // invoice keeps the General identity and stays distinct.
+    let website_logo: Option<String> = match &prep.website {
+        Some(site) => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT COALESCE( \
+               (SELECT NULLIF(value, '') FROM \"WebsiteSetting\" \
+                 WHERE tenant_id = $1::uuid AND website_id = $2::uuid \
+                   AND key = 'store_logo'), \
+               (SELECT NULLIF(value, '') FROM \"SystemSetting\" \
+                 WHERE tenant_id = $1::uuid AND key = 'store_logo'))",
+        )
+        .bind(tid)
+        .bind(site.website_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(repo::map_pg)?,
+        None => None,
+    };
     let (website_cols, website_vals) = if prep.website.is_some() {
-        (", website_id, website_name_snapshot", ",$49::uuid,$50")
+        (
+            ", website_id, website_name_snapshot, website_logo_snapshot",
+            ",$49::uuid,$50,$51",
+        )
     } else {
         ("", "")
     };
@@ -470,7 +493,8 @@ pub(super) async fn write_order(
     let order_query = match &prep.website {
         Some(site) => order_query
             .bind(site.website_id)
-            .bind(site.website_name.clone()),
+            .bind(site.website_name.clone())
+            .bind(website_logo.clone()),
         None => order_query,
     };
     order_query

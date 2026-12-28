@@ -59,6 +59,19 @@ pub struct LandingPageDto {
     pub product_ids: Option<Value>,
     pub combo_ids: Option<Value>,
     pub tracking_json: Option<Value>,
+    /// Phase 7 EcoMate Website assignment: absent = unchanged
+    /// (update) / unassigned (create); null = works without a
+    /// website; uuid = that website. Flag-gated in handlers.
+    #[serde(default, deserialize_with = "present_option")]
+    pub website_id: Option<Option<String>>,
+}
+
+/// Deserialize distinguishing absent from explicit null.
+fn present_option<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(d).map(Some)
 }
 #[derive(Debug, Default, Deserialize)]
 pub struct SmtpTestDto {

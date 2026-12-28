@@ -10,11 +10,16 @@ import type { InboxChannel } from './api'
 interface InboxChannelFilterStore {
   channel: InboxChannel | ''
   setChannel: (channel: InboxChannel | '') => void
+  /** Phase 7 source EcoMate Website ('' = all). */
+  websiteId: string
+  setWebsiteId: (websiteId: string) => void
 }
 
 export const useInboxChannelFilter = create<InboxChannelFilterStore>(
   (set) => ({
     channel: '',
     setChannel: (channel) => set({ channel }),
+    websiteId: '',
+    setWebsiteId: (websiteId) => set({ websiteId }),
   }),
 )

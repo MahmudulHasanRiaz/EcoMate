@@ -22,6 +22,7 @@ import { SettlementTable } from './components/SettlementTable'
 import { FulfillmentEconomicsPanel } from './components/FulfillmentEconomicsPanel'
 import { BreakdownTable } from './components/BreakdownTable'
 import { DrilldownPanel, type DrilldownItem } from './components/DrilldownPanel'
+import { ByWebsiteSalesCard } from '../analytics/components/ByWebsiteSalesCard'
 
 export const SALES_DRILLDOWN: DrilldownItem[] = [
   { label: 'Gross Sales → Net Sales → breakdown → orders', description: 'Delivered orders down to the orders behind them', to: '/op/orders', params: { deliveryOutcome: 'delivered' } },
@@ -169,6 +170,12 @@ export default function SalesAnalytics() {
         </div>
         <AnalyticsExportButton page="sales" filters={filters} sections={{ Summary: data, Settlement: settlement.data }} />
       </div>
+
+      <ByWebsiteSalesCard
+        preset={filters.preset}
+        startDate={filters.startDate}
+        endDate={filters.endDate}
+      />
 
       <WidgetShell
         title="Sales & Orders"

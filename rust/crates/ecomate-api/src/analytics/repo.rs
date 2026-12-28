@@ -56,6 +56,35 @@ pub(super) fn range(alias: &str, column: &str, lo: usize) -> String {
     )
 }
 
+/// Phase 7 per-EcoMate-Website predicate. Included ONLY when a
+/// website filter is present (flag on + ?websiteId=), so dark
+/// SQL is byte-identical and never names `website_id`
+/// (pre-DDL safe). Bind index = the website uuid parameter.
+pub(super) fn website_pred(alias: &str, bind: usize, website: Option<Uuid>) -> String {
+    match website {
+        Some(_) => format!(" AND {alias}.website_id = ${bind}::uuid"),
+        None => String::new(),
+    }
+}
+
+/// One row of the by-website sales report. `website_id: None`
+/// = unattributed (POS/manual/pre-tag orders) — included so
+/// total = sum of all rows, never silently dropped.
+pub struct WebsiteSalesRow {
+    pub website_id: Option<Uuid>,
+    pub website_name: Option<String>,
+    pub orders: i64,
+    pub revenue: Decimal,
+}
+
+/// Report total = sum over every row incl. unattributed.
+#[must_use]
+pub fn website_sales_total(rows: &[WebsiteSalesRow]) -> (i64, Decimal) {
+    rows.iter().fold((0, Decimal::ZERO), |(o, r), row| {
+        (o + row.orders, r + row.revenue)
+    })
+}
+
 /// Sales KPI aggregates: orders count, PAID revenue, completed refunds.
 pub struct SalesAggregates {
     /// SALE orders in range.
@@ -72,50 +101,110 @@ pub async fn sales_aggregates(
     tenant_id: Uuid,
     start: Option<i64>,
     end: Option<i64>,
+    website: Option<Uuid>,
 ) -> Result<SalesAggregates, ApiError> {
     let (s, e) = (ts_opt(start), ts_opt(end));
-    let order = sqlx::query(AssertSqlSafe(format!(
+    let pred = website_pred("o", 4, website);
+    let mut order_q = sqlx::query(AssertSqlSafe(format!(
         "SELECT COUNT(*)::text AS count FROM \"Order\" o \
          WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
-         AND o.kind::text = 'SALE' {}",
+         AND o.kind::text = 'SALE' {}{pred}",
         range("o", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)
-    .bind(e)
-    .fetch_one(&mut *conn)
-    .await?;
+    .bind(e);
+    if let Some(w) = website {
+        order_q = order_q.bind(w);
+    }
+    let order = order_q.fetch_one(&mut *conn).await?;
     // Revenue truth (cycle-14): ONE definition everywhere —
     // booked = Σ Order.total, SALE, non-trashed, Order.createdAt
     // in range. Identical to business-analytics Overview/Sales
     // booked; PAID-payment sums made Dashboard read ৳0 beside
     // Analytics ৳4,181 for the same period (COD unpaid yet).
-    let payment = sqlx::query(AssertSqlSafe(format!(
+    let mut payment_q = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(o.total)::text AS amount FROM \"Order\" o \
          WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
-         AND o.kind::text = 'SALE' {}",
+         AND o.kind::text = 'SALE' {}{pred}",
         range("o", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)
-    .bind(e)
-    .fetch_one(&mut *conn)
-    .await?;
-    let refund = sqlx::query(AssertSqlSafe(format!(
+    .bind(e);
+    if let Some(w) = website {
+        payment_q = payment_q.bind(w);
+    }
+    let payment = payment_q.fetch_one(&mut *conn).await?;
+    // Refunds follow their order's website (join only when
+    // filtering; dark query unchanged).
+    let refund_pred = if website.is_some() {
+        " AND EXISTS (SELECT 1 FROM \"Order\" o \
+           WHERE o.tenant_id = $1::uuid AND o.id = r.\"orderId\" \
+             AND o.website_id = $4::uuid)"
+    } else {
+        ""
+    };
+    let mut refund_q = sqlx::query(AssertSqlSafe(format!(
         "SELECT SUM(r.amount)::text AS amount FROM \"Refund\" r \
-         WHERE r.tenant_id = $1::uuid AND r.status = 'completed' {}",
+         WHERE r.tenant_id = $1::uuid AND r.status = 'completed' {}{refund_pred}",
         range("r", "createdAt", 2)
     )))
     .bind(tenant_id)
     .bind(s)
-    .bind(e)
-    .fetch_one(&mut *conn)
-    .await?;
+    .bind(e);
+    if let Some(w) = website {
+        refund_q = refund_q.bind(w);
+    }
+    let refund = refund_q.fetch_one(&mut *conn).await?;
     Ok(SalesAggregates {
         total_orders: count(&order, "count"),
         total_revenue: dec(&payment, "amount"),
         total_refunds: dec(&refund, "amount"),
     })
+}
+
+/// Phase 7 by-website sales report (computed from orders; at
+/// 5k orders/day/tenant a GROUP BY on the Phase 1
+/// (tenant, website, createdAt) index needs no rollup table).
+/// Name = latest snapshot, so deleted websites still label.
+pub async fn sales_by_website(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<Vec<WebsiteSalesRow>, ApiError> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT o.website_id, \
+           (array_agg(o.website_name_snapshot \
+              ORDER BY o.\"createdAt\" DESC) \
+              FILTER (WHERE o.website_name_snapshot IS NOT NULL))[1] \
+             AS website_name, \
+           COUNT(*)::text AS orders, SUM(o.total)::text AS revenue \
+         FROM \"Order\" o \
+         WHERE o.tenant_id = $1::uuid AND o.\"trashedAt\" IS NULL \
+           AND o.kind::text = 'SALE' {} \
+         GROUP BY o.website_id \
+         ORDER BY revenue DESC NULLS LAST, o.website_id NULLS LAST",
+        range("o", "createdAt", 2)
+    )))
+    .bind(tenant_id)
+    .bind(ts_opt(start))
+    .bind(ts_opt(end))
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| WebsiteSalesRow {
+            website_id: r.try_get::<Option<Uuid>, _>("website_id").ok().flatten(),
+            website_name: r
+                .try_get::<Option<String>, _>("website_name")
+                .ok()
+                .flatten(),
+            orders: count(r, "orders"),
+            revenue: dec(r, "revenue"),
+        })
+        .collect())
 }
 
 /// Revenue trend rows: (Dhaka date, exact revenue). Sparse, as Node.
@@ -124,8 +213,11 @@ pub async fn revenue_trend(
     tenant_id: Uuid,
     start: Option<i64>,
     end: Option<i64>,
+    website: Option<Uuid>,
 ) -> Result<Vec<(String, Decimal)>, ApiError> {
-    let rows = sqlx::query(
+    // Phase 7: paid revenue follows the order's website.
+    let pred = website_pred("o", 4, website);
+    let mut q = sqlx::query(AssertSqlSafe(format!(
         "SELECT ((p.\"createdAt\" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date, \
          SUM(p.amount)::text AS revenue \
          FROM \"Payment\" p JOIN \"Order\" o \
@@ -133,15 +225,17 @@ pub async fn revenue_trend(
          WHERE p.tenant_id = $1::uuid AND p.status::text = 'PAID' \
          AND o.kind::text = 'SALE' \
          AND ($2::timestamptz IS NULL OR (p.\"createdAt\" AT TIME ZONE 'UTC') >= $2) \
-         AND ($3::timestamptz IS NULL OR (p.\"createdAt\" AT TIME ZONE 'UTC') <= $3) \
+         AND ($3::timestamptz IS NULL OR (p.\"createdAt\" AT TIME ZONE 'UTC') <= $3){pred} \
          GROUP BY ((p.\"createdAt\" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date \
          ORDER BY date ASC",
-    )
+    )))
     .bind(tenant_id)
     .bind(ts_opt(start))
-    .bind(ts_opt(end))
-    .fetch_all(&mut *conn)
-    .await?;
+    .bind(ts_opt(end));
+    if let Some(w) = website {
+        q = q.bind(w);
+    }
+    let rows = q.fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -665,4 +759,42 @@ pub async fn new_customers(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn website_pred_dark_is_empty_live_binds() {
+        assert_eq!(website_pred("o", 4, None), "");
+        let pred = website_pred("o", 4, Some(Uuid::new_v4()));
+        assert_eq!(pred, " AND o.website_id = $4::uuid");
+    }
+
+    #[test]
+    fn by_website_total_is_sum_of_rows_incl_unattributed() {
+        let rows = vec![
+            WebsiteSalesRow {
+                website_id: Some(Uuid::new_v4()),
+                website_name: Some("A".into()),
+                orders: 3,
+                revenue: Decimal::from(1500),
+            },
+            WebsiteSalesRow {
+                website_id: Some(Uuid::new_v4()),
+                website_name: Some("B".into()),
+                orders: 2,
+                revenue: Decimal::from(700),
+            },
+            WebsiteSalesRow {
+                website_id: None,
+                website_name: None,
+                orders: 1,
+                revenue: Decimal::from(300),
+            },
+        ];
+        assert_eq!(website_sales_total(&rows), (6, Decimal::from(2500)));
+        assert_eq!(website_sales_total(&[]), (0, Decimal::ZERO));
+    }
 }

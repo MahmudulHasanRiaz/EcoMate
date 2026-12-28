@@ -117,8 +117,9 @@ impl WebsiteResolveContext {
 /// resolved, its status is ACTIVE, and its id parses as a
 /// `Uuid` (platform `Website.id` is a uuid-as-text; a
 /// non-uuid id fails closed to dark, never a guessed scope).
-/// `website_name` snapshot is `None`: Lane A's TenantContext
-/// carries slug, not name (see module docs).
+/// Phase 7: `website_name` comes from the registry name on
+/// TenantContext (never the slug), so order/invoice snapshots
+/// survive rename/delete of the website.
 #[must_use]
 pub fn resolve_context(ctx: Option<&TenantContext>) -> Option<WebsiteResolveContext> {
     let ctx = ctx?;
@@ -133,7 +134,49 @@ pub fn resolve_context(ctx: Option<&TenantContext>) -> Option<WebsiteResolveCont
         .website_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())?;
-    WebsiteResolveContext::from_parts(enabled(), Some(website_id), None)
+    WebsiteResolveContext::from_parts(enabled(), Some(website_id), ctx.website_name.clone())
+}
+
+/// Phase 7 list/report filter (`?websiteId=`): dark = ignored
+/// entirely (legacy behaviour, no Phase 1/7 column referenced);
+/// flag on + present = must be a uuid, else 400 — a malformed
+/// filter must never silently widen to "all websites".
+pub fn parse_website_filter(raw: Option<&str>, flag_on: bool) -> Result<Option<Uuid>, String> {
+    if !flag_on {
+        return Ok(None);
+    }
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) => Uuid::parse_str(s)
+            .map(Some)
+            .map_err(|_| "Invalid websiteId".to_string()),
+    }
+}
+
+/// Phase 7 chat isolation: a visitor token carrying a website
+/// claim may only reach a conversation tagged with that same
+/// website. Legacy tokens (no claim, pre-Phase-7, 30d TTL) and
+/// untagged conversations keep working; a claimed token
+/// against a different/untagged conversation fails closed.
+#[must_use]
+pub fn visitor_website_allowed(claim: Option<Uuid>, conversation_website: Option<Uuid>) -> bool {
+    match claim {
+        None => true,
+        Some(c) => conversation_website == Some(c),
+    }
+}
+
+/// Phase 7 landing visibility on a resolved website host: the
+/// page assigned to this website, or an unassigned page
+/// (NULL = works without a website, Boss rule), is visible; a
+/// page assigned to another website is not. No resolved
+/// website (admin/legacy host) sees everything, as today.
+#[must_use]
+pub fn landing_visible(page_website: Option<Uuid>, host_website: Option<Uuid>) -> bool {
+    match (page_website, host_website) {
+        (None, _) | (_, None) => true,
+        (Some(p), Some(h)) => p == h,
+    }
 }
 
 /// Coupon website scope: `Coupon.website_id NULL` = all
@@ -280,6 +323,43 @@ mod tests {
         );
         // No context at all: always dark.
         assert_eq!(resolve_context(None), None);
+    }
+
+    #[test]
+    fn website_filter_dark_ignored_flag_on_validates() {
+        let id = Uuid::new_v4();
+        // Dark: even a malformed value is ignored (legacy).
+        assert_eq!(parse_website_filter(Some("junk"), false), Ok(None));
+        assert_eq!(parse_website_filter(Some(&id.to_string()), false), Ok(None));
+        // Flag on: absent/empty = all, uuid = scoped, junk = 400.
+        assert_eq!(parse_website_filter(None, true), Ok(None));
+        assert_eq!(parse_website_filter(Some("  "), true), Ok(None));
+        assert_eq!(
+            parse_website_filter(Some(&id.to_string()), true),
+            Ok(Some(id))
+        );
+        assert!(parse_website_filter(Some("junk"), true).is_err());
+    }
+
+    #[test]
+    fn visitor_claim_isolates_websites_legacy_passes() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(visitor_website_allowed(Some(a), Some(a)));
+        assert!(!visitor_website_allowed(Some(a), Some(b)));
+        assert!(!visitor_website_allowed(Some(a), None));
+        // Legacy token without a claim: unchanged behaviour.
+        assert!(visitor_website_allowed(None, Some(a)));
+        assert!(visitor_website_allowed(None, None));
+    }
+
+    #[test]
+    fn landing_null_works_everywhere_assigned_is_scoped() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(landing_visible(None, Some(a)));
+        assert!(landing_visible(None, None));
+        assert!(landing_visible(Some(a), Some(a)));
+        assert!(!landing_visible(Some(a), Some(b)));
+        assert!(landing_visible(Some(a), None));
     }
 
     #[test]

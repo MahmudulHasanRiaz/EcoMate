@@ -191,6 +191,8 @@ const PHRASES: Record<string, string> = {
   Storage: 'স্টোরেজ',
   'Store Availability Rules': 'স্টোর অ্যাভেইলেবিলিটির নিয়ম',
   'EcoMate Website': 'EcoMate Website',
+  'All EcoMate Websites': 'সব EcoMate Website',
+  'No EcoMate Website': 'EcoMate Website ছাড়া',
   'Add EcoMate Website': 'EcoMate Website যোগ করুন',
   'EcoMate Website added': 'EcoMate Website যোগ হয়েছে',
   'EcoMate Website actions': 'EcoMate Website অপশন',

@@ -16,6 +16,7 @@ import {
 } from './api'
 import { CHANNEL_BRAND, CHANNEL_ICON_COMPONENTS } from './channel-icons'
 import { useInboxChannelFilter } from './channel-filter-store'
+import { WebsiteFilterSelect } from '@/features/channels/websites/website-filter'
 
 /**
  * Platform filter in the (otherwise empty) inbox app sidebar
@@ -29,6 +30,8 @@ export function InboxPlatformFilter() {
   const bn = useAdminLanguage().language === 'bn'
   const channel = useInboxChannelFilter((s) => s.channel)
   const setChannel = useInboxChannelFilter((s) => s.setChannel)
+  const websiteId = useInboxChannelFilter((s) => s.websiteId)
+  const setWebsiteId = useInboxChannelFilter((s) => s.setWebsiteId)
   const hasFeature = useEntitlementsStore((s) => s.hasFeature)
   const entitlementsLoaded = useEntitlementsStore((s) => s.loaded)
   const { setOpenMobile } = useSidebar()
@@ -155,6 +158,14 @@ export function InboxPlatformFilter() {
             brand?.color,
           )
         })}
+      </div>
+      {/* Phase 7: hidden unless >1 EcoMate Website. */}
+      <div className='px-2 pt-2 group-data-[collapsible=icon]:hidden'>
+        <WebsiteFilterSelect
+          value={websiteId}
+          onChange={setWebsiteId}
+          className='h-8 w-full rounded-[4px] border-border/60 bg-background/80 text-xs shadow-2xs focus:bg-background'
+        />
       </div>
     </div>
   )

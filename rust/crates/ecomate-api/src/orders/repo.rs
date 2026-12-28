@@ -26,7 +26,7 @@ pub async fn get_order(
          LEFT JOIN \"User\" lu \
            ON lu.tenant_id = $1::uuid AND lu.id = el.\"userId\" \
          WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1",
-        super::repo_list::list_row_json()
+        super::repo_list::list_row_json(crate::website_commerce::enabled())
     );
     let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn detail_shape_carries_dates_items_and_shipping() {
-        let j = super::super::repo_list::list_row_json();
+        let j = super::super::repo_list::list_row_json(false);
         for key in [
             "'createdAt'",
             "'items'",

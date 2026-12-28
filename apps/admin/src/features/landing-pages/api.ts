@@ -13,6 +13,8 @@ export interface LandingPage {
   productIds: string[]
   comboIds: string[]
   trackingJson: Record<string, any>
+  /** Phase 7 EcoMate Website assignment; null = without. */
+  websiteId?: string | null
   isActive: boolean
   isDraft: boolean
   publishedAt: string | null
@@ -21,7 +23,7 @@ export interface LandingPage {
 }
 
 export const landingPagesApi = {
-  list: (params?: { page?: number; perPage?: number; search?: string; status?: string }) =>
+  list: (params?: { page?: number; perPage?: number; search?: string; status?: string; websiteId?: string }) =>
     apiClient.get<{ data: LandingPage[]; meta: any }>('/landing-pages', { params }),
   get: (id: string) =>
     apiClient.get<LandingPage>(`/landing-pages/${id}`),

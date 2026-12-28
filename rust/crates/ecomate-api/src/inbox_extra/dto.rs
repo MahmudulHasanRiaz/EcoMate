@@ -95,17 +95,22 @@ pub fn sign_visitor_token(
     tenant_id: &str,
     conversation_id: &str,
     visitor_id: &str,
+    // Phase 7: resolved EcoMate Website claim (server-side
+    // host resolution only, never client-supplied). None =
+    // legacy/internal start, token shape unchanged.
+    website_id: Option<&str>,
 ) -> Result<String, String> {
-    Ok(sign_with(
-        &require_secret()?,
-        &json!({
-            "kind": "inbox-visitor",
-            "tenantId": tenant_id,
-            "conversationId": conversation_id,
-            "visitorId": visitor_id,
-            "exp": now_ms() + VISITOR_TOKEN_TTL_MS,
-        }),
-    ))
+    let mut payload = json!({
+        "kind": "inbox-visitor",
+        "tenantId": tenant_id,
+        "conversationId": conversation_id,
+        "visitorId": visitor_id,
+        "exp": now_ms() + VISITOR_TOKEN_TTL_MS,
+    });
+    if let Some(w) = website_id {
+        payload["websiteId"] = json!(w);
+    }
+    Ok(sign_with(&require_secret()?, &payload))
 }
 
 /// Node `verifyVisitorToken` -> payload or None.

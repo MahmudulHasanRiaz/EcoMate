@@ -289,6 +289,8 @@ pub struct TenantContext {
     /// tenant is its one implicit website.
     pub website_id: Option<String>,
     pub website_slug: Option<String>,
+    /// Display name (Phase 7 snapshot source; never the slug).
+    pub website_name: Option<String>,
     pub website_status: Option<String>,
     pub website_role: Option<String>,
     pub website_canonical_host: Option<String>,
@@ -301,6 +303,7 @@ pub struct TenantContext {
 struct WebsiteFields {
     website_id: Option<String>,
     website_slug: Option<String>,
+    website_name: Option<String>,
     website_status: Option<String>,
     website_role: Option<String>,
     website_canonical_host: Option<String>,
@@ -315,6 +318,7 @@ impl TenantContext {
             Some(w) => WebsiteFields {
                 website_id: Some(w.id.clone()),
                 website_slug: Some(w.slug.clone()),
+                website_name: w.name.clone().filter(|n| !n.trim().is_empty()),
                 website_status: Some(w.status.clone()),
                 website_role: role,
                 website_canonical_host: w.main_host.clone(),
@@ -325,6 +329,7 @@ impl TenantContext {
             None => WebsiteFields {
                 website_id: None,
                 website_slug: None,
+                website_name: None,
                 website_status: None,
                 website_role: role,
                 website_canonical_host: None,
@@ -468,6 +473,7 @@ pub async fn tenant_middleware(
             let WebsiteFields {
                 website_id,
                 website_slug,
+                website_name,
                 website_status,
                 website_role,
                 website_canonical_host,
@@ -489,6 +495,7 @@ pub async fn tenant_middleware(
                 record: Arc::clone(record),
                 website_id,
                 website_slug,
+                website_name,
                 website_status,
                 website_role,
                 website_canonical_host: website_canonical_host.or(website_main),
@@ -511,6 +518,7 @@ pub async fn tenant_middleware(
                 let WebsiteFields {
                     website_id,
                     website_slug,
+                    website_name,
                     website_status,
                     website_role,
                     website_canonical_host,
@@ -529,6 +537,7 @@ pub async fn tenant_middleware(
                     record: Arc::clone(record),
                     website_id,
                     website_slug,
+                    website_name,
                     website_status,
                     website_role,
                     website_canonical_host,
@@ -560,6 +569,7 @@ pub async fn tenant_middleware(
             record,
             website_id: None,
             website_slug: None,
+            website_name: None,
             website_status: None,
             website_role: None,
             website_canonical_host: None,

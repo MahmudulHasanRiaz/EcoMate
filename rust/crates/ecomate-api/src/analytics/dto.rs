@@ -21,6 +21,12 @@ pub struct RangeQuery {
     pub end_date: Option<String>,
     /// Top-products limit (Node parseInt, default 10, clamped 1..=100).
     pub limit: Option<String>,
+    /// Phase 7 source EcoMate Website filter (flag-gated;
+    /// ignored dark, validated uuid when the flag is on).
+    #[serde(rename = "websiteId")]
+    pub website_id: Option<String>,
+    /// Business-analytics preset (by-website report range).
+    pub preset: Option<String>,
 }
 
 /// API error: Node-shaped body `{statusCode,message,error,timestamp,path}`.

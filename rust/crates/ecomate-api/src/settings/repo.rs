@@ -48,6 +48,20 @@ pub(super) const LANDING_PUBLIC_JSON: &str = r#"jsonb_build_object(
  'productIds',lp."productIds",'comboIds',lp."comboIds",'trackingJson',lp."trackingJson",
  'isActive',lp."isActive",'isDraft',lp."isDraft",
  'publishedAt',lp."publishedAt",'createdAt',lp."createdAt",'updatedAt',lp."updatedAt")"#;
+/// Landing row JSON; Phase 7 websiteId merged only when the
+/// flag is on (dark = byte-identical legacy, pre-DDL safe).
+pub(super) fn landing_json(public: bool) -> String {
+    let base = if public {
+        LANDING_PUBLIC_JSON
+    } else {
+        LANDING_JSON
+    };
+    if crate::website_commerce::enabled() {
+        format!("({base} || jsonb_build_object('websiteId', lp.website_id))")
+    } else {
+        base.to_string()
+    }
+}
 pub(super) const CMS_JSON: &str = r#"jsonb_build_object(
  'tenantId',c.tenant_id,'id',c.id,'slug',c.slug,'title',c.title,'content',c.content,
  'isActive',c."isActive",'showInFooter',c."showInFooter",'sortOrder',c."sortOrder",

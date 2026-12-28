@@ -1,4 +1,5 @@
 import Barcode from 'react-barcode'
+import { mediaUrl } from '@/lib/utils'
 import { getCustomerDisplayName, getCustomerPhone } from '@/lib/order-display'
 import { asSnapshot } from '@/lib/customization'
 
@@ -50,6 +51,24 @@ export function PackingSlipTemplate({ order }: { order: any }) {
           )}
         </div>
         <div className='text-right'>
+          {/* Phase 7 source EcoMate Website (snapshot; absent
+              on POS/manual slips). */}
+          {(order.websiteLogoSnapshot || order.websiteNameSnapshot) && (
+            <div className='mb-1 flex items-center justify-end gap-2'>
+              {order.websiteLogoSnapshot && (
+                <img
+                  src={mediaUrl(order.websiteLogoSnapshot)}
+                  alt={order.websiteNameSnapshot || 'EcoMate Website'}
+                  className='max-h-[9mm] max-w-[34mm] object-contain'
+                />
+              )}
+              {order.websiteNameSnapshot && (
+                <span className='text-sm font-bold'>
+                  {order.websiteNameSnapshot}
+                </span>
+              )}
+            </div>
+          )}
           <Barcode
             value={order.displayId || order.id}
             width={1}

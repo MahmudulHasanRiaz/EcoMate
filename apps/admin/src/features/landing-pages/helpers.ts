@@ -38,6 +38,8 @@ export interface SavePayloadInput {
   productIds: string[]
   primaryColor: string
   existingTrackingJson?: Record<string, any> | null
+  /** Phase 7: undefined = omit (single-website tenant). */
+  websiteId?: string | null
 }
 
 /**
@@ -62,6 +64,7 @@ export function buildSavePayload(input: SavePayloadInput): Record<string, any> {
     customJs: input.customJs,
     productIds: input.productIds,
     trackingJson: mergeTrackingJson(input.existingTrackingJson, input.primaryColor),
+    ...(input.websiteId !== undefined ? { websiteId: input.websiteId } : {}),
   }
 }
 
@@ -86,6 +89,7 @@ export function buildClonePayload(row: LandingPage, now = Date.now()): Record<st
     customJs: row.customJs,
     productIds: Array.isArray(row.productIds) ? row.productIds : [],
     trackingJson: row.trackingJson ?? {},
+    ...(row.websiteId !== undefined ? { websiteId: row.websiteId } : {}),
   }
 }
 

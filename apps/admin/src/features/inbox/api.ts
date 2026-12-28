@@ -180,6 +180,9 @@ export interface ConversationSummary {
   tags: string[]
   connectionId?: string
   accountName?: string
+  /** Phase 7 source EcoMate Website (website chat only). */
+  websiteId?: string | null
+  websiteNameSnapshot?: string | null
   /** CONNECTED / DISCONNECTED / ERROR of the owning account row.
    * History stays readable when disconnected; reply is blocked. */
   connectionStatus?: string | null
@@ -519,9 +522,14 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
     })(),
     tags: normalizeTags(raw.tags),
     connectionId: asString(pick(raw, ['connectionId'])),
+    // Website chat rows label by their source EcoMate
+    // Website snapshot when present (Phase 7 tag).
     accountName:
+      asString(raw.websiteNameSnapshot) ??
       asString(raw.accountName) ??
       asString(asRecord(raw.connection).displayName),
+    websiteId: asString(raw.websiteId) ?? null,
+    websiteNameSnapshot: asString(raw.websiteNameSnapshot) ?? null,
     connectionStatus:
       asString(raw.connectionStatus) ??
       asString(asRecord(raw.connection).status) ??
@@ -1672,6 +1680,7 @@ export async function setMessageMediaStatus(
 export interface ConversationFilters {
   search?: string
   channel?: string
+  websiteId?: string
   connectionId?: string
   salesChannelEntityId?: string
   status?: string
@@ -1845,6 +1854,7 @@ export const inboxApi = {
         params: {
           ...(filters.search ? { search: filters.search } : {}),
           ...(filters.channel ? { channel: filters.channel } : {}),
+          ...(filters.websiteId ? { websiteId: filters.websiteId } : {}),
           ...(filters.connectionId
             ? { connectionId: filters.connectionId }
             : {}),

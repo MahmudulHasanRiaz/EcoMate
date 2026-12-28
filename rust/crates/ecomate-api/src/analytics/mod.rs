@@ -46,6 +46,7 @@ pub fn router(state: AnalyticsState) -> Router {
     Router::new()
         .route("/api/analytics/sales-kpi", get(handlers::sales_kpi))
         .route("/api/analytics/revenue-trend", get(handlers::revenue_trend))
+        .route("/api/analytics/by-website", get(handlers::by_website))
         .route("/api/analytics/marketing-kpi", get(handlers::marketing_kpi))
         .route(
             "/api/analytics/traffic-sources",

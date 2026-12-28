@@ -194,6 +194,7 @@ mod tests {
             }),
             website_id: None,
             website_slug: None,
+            website_name: None,
             website_status: None,
             website_role: None,
             website_canonical_host: None,

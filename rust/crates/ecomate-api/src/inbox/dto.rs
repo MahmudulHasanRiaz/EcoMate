@@ -395,6 +395,8 @@ pub struct ListConversationsQuery {
     pub cursor: Option<String>,
     /// Limit (parseInt in Node).
     pub limit: Option<String>,
+    /// Phase 7 source EcoMate Website filter (flag-gated).
+    pub website_id: Option<String>,
 }
 
 impl ListConversationsQuery {

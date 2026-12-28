@@ -26,6 +26,10 @@ import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import {
+  LandingWebsiteSelect, WebsiteFilterSelect, showWebsiteFilter,
+  useWebsites, websiteFilterParam,
+} from '@/features/channels/websites/website-filter'
 
 /** Custom Landing Page micro add-on flag (template mode is main feature). */
 export const LANDING_CUSTOM_CODE_FEATURE = 'admin_landing_custom_code'
@@ -217,12 +221,16 @@ export function LandingPages() {
   const [page, setPage] = useState(1)
   const [listSearch, setListSearch] = useState('')
   const [listStatus, setListStatus] = useState('all')
+  const [listWebsite, setListWebsite] = useState('')
+  const { data: websites } = useWebsites()
+  const multiWebsite = showWebsiteFilter(websites)
   const [hasUnsaved, setHasUnsaved] = useState(false)
   const [closeConfirm, setCloseConfirm] = useState(false)
 
   // Form state
   const [title, setTitle] = useState('')
   const [slug, setSlug] = useState('')
+  const [websiteId, setWebsiteId] = useState('')
   const [pageType, setPageType] = useState<string>('template')
   const [templateId, setTemplateId] = useState('clothing')
   const [sections, setSections] = useState<any[]>([])
@@ -252,8 +260,8 @@ export function LandingPages() {
   // menu's real max-height (min(320px, 50dvh)).
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['landing-pages', page, listSearch, listStatus],
-    queryFn: () => landingPagesApi.list({ page, perPage: 20, search: listSearch || undefined, status: listStatus === 'all' ? undefined : listStatus }).then(r => r.data),
+    queryKey: ['landing-pages', page, listSearch, listStatus, listWebsite],
+    queryFn: () => landingPagesApi.list({ page, perPage: 20, search: listSearch || undefined, status: listStatus === 'all' ? undefined : listStatus, websiteId: websiteFilterParam(listWebsite) }).then(r => r.data),
   })
 
   const pages = (data as any)?.data || []
@@ -309,13 +317,13 @@ export function LandingPages() {
   const markDirty = () => { if (!hasUnsaved) setHasUnsaved(true) }
 
   const reset = () => {
-    setTitle(''); setSlug(''); setPageType('template'); setTemplateId('clothing'); setSections([])
+    setTitle(''); setSlug(''); setWebsiteId(''); setPageType('template'); setTemplateId('clothing'); setSections([])
     setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
   }
 
   const openEdit = (row: LandingPage) => {
     setEditRow(row)
-    setTitle(row.title); setSlug(row.slug); setPageType(row.pageType)
+    setTitle(row.title); setSlug(row.slug); setWebsiteId(row.websiteId || ''); setPageType(row.pageType)
     setTemplateId(row.templateId || 'clothing')
     setSections(row.sections || [])
     setCustomHtml(row.customHtml || '')
@@ -364,6 +372,9 @@ export function LandingPages() {
       title, slug, pageType, templateId, sections, customHtml, customCss, customJs,
       productIds: selectedProducts.map(p => p.id),
       primaryColor,
+      // Omit entirely for single-website tenants (assignment
+      // untouched); null = works without a website.
+      websiteId: multiWebsite ? (websiteId || null) : undefined,
       existingTrackingJson: editRow?.trackingJson,
     })
   }
@@ -823,6 +834,11 @@ export function LandingPages() {
               placeholder='Search title or slug…'
               className='h-8 w-48 text-xs'
             />
+            <WebsiteFilterSelect
+              value={listWebsite}
+              onChange={(v) => { setListWebsite(v); setPage(1) }}
+              className='h-8 w-[170px] rounded-[4px] border-border/60 bg-background/80 text-xs shadow-2xs focus:bg-background'
+            />
             <div className='flex rounded-[4px] border p-0.5' role='tablist' aria-label='Filter by status'>
               {([['all', 'All'], ['published', 'Published'], ['draft', 'Draft'], ['unpublished', 'Unpublished']] as [string, string][]).map(([value, label]) => (
                 <button
@@ -970,6 +986,15 @@ export function LandingPages() {
                   <Input name='landing-slug' autoComplete='off' autoCapitalize='none' spellCheck={false} value={slug} onChange={e => { setSlug(e.target.value); markDirty(); }} placeholder='summer-sale-2026' />
                   <p className='text-xs text-muted-foreground'>URL: /landing/{slug || 'slug'}</p>
                 </div>
+                {multiWebsite && (
+                  <div className='space-y-1.5'>
+                    <Label>EcoMate Website</Label>
+                    <LandingWebsiteSelect
+                      value={websiteId}
+                      onChange={(v) => { setWebsiteId(v); markDirty() }}
+                    />
+                  </div>
+                )}
                 <div className='space-y-1.5'>
                   <Label>Page Type</Label>
                   <div className='flex gap-3'>

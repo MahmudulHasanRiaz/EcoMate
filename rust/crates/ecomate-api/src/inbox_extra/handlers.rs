@@ -123,6 +123,7 @@ pub fn tenant_ctx(tenant_id: Uuid, slug: &str, is_system: bool) -> Arc<TenantCon
         }),
         website_id: None,
         website_slug: None,
+        website_name: None,
         website_status: None,
         website_role: None,
         website_canonical_host: None,
@@ -838,6 +839,8 @@ async fn start_visitor(
     body: &Value,
     path: &str,
     entitled: bool,
+    // Phase 7 resolved source website (public host only).
+    website: Option<(Uuid, Option<String>)>,
 ) -> Response {
     let phone_raw = body["phone"].as_str().unwrap_or("");
     let Some(phone) = normalize_phone(phone_raw).filter(|p| {
@@ -870,6 +873,7 @@ async fn start_visitor(
     let profile_picture = visitor_profile_picture(body);
     let visitor_id = Uuid::new_v4().to_string();
     let visitor_id_tx = visitor_id.clone();
+    let website_tx = website.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
             let connection_id = repo::ensure_website_connection(conn, &tid_str)
@@ -890,6 +894,7 @@ async fn start_visitor(
                 customer_name.as_deref(),
                 &phone,
                 profile_picture.as_deref(),
+                website_tx,
             )
             .await
             .map_err(ApiErr::from)?;
@@ -902,7 +907,12 @@ async fn start_visitor(
     .await;
     match result {
         Ok((conversation_id, known_name)) => {
-            match dto::sign_visitor_token(&tid.to_string(), &conversation_id, &visitor_id) {
+            match dto::sign_visitor_token(
+                &tid.to_string(),
+                &conversation_id,
+                &visitor_id,
+                website.as_ref().map(|(id, _)| id.to_string()).as_deref(),
+            ) {
                 Ok(token) => Json(json!({
                     "conversationId": conversation_id,
                     "visitorToken": token,
@@ -923,7 +933,21 @@ pub async fn public_start(
 ) -> Response {
     let path = "/api/inbox/public/website/conversations";
     match public_tenant(&ctx) {
-        Ok(tid) => start_visitor(&state, tid, &body, path, website_chat_entitled(&ctx)).await,
+        Ok(tid) => {
+            // Server-side host resolution only; a websiteId in
+            // the body is never read (forge-proof tag).
+            let website = crate::website_commerce::resolve_context(Some(&*ctx))
+                .map(|w| (w.website_id, w.website_name));
+            start_visitor(
+                &state,
+                tid,
+                &body,
+                path,
+                website_chat_entitled(&ctx),
+                website,
+            )
+            .await
+        }
         Err(e) => err_response(&e, path),
     }
 }
@@ -938,7 +962,7 @@ pub async fn internal_public_start(
         return err_response(&e, path);
     }
     match system_tenant_id(&headers) {
-        Ok(tid) => start_visitor(&state, tid, &body, path, true).await,
+        Ok(tid) => start_visitor(&state, tid, &body, path, true, None).await,
         Err(e) => err_response(&e, path),
     }
 }
@@ -958,6 +982,10 @@ pub(super) async fn visitor_conversation(
     if !ok {
         return Err(HttpError::unauthorized("Invalid visitor token"));
     }
+    let claim = payload
+        .as_ref()
+        .and_then(|p| p["websiteId"].as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
     let (tid_str, cid) = (tid.to_string(), conversation_id.to_string());
     let row = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -968,7 +996,14 @@ pub(super) async fn visitor_conversation(
     })
     .await
     .map_err(|ApiErr(e)| e)?;
-    row.ok_or_else(|| HttpError::not_found("Conversation not found"))
+    let (id, name, website_id) =
+        row.ok_or_else(|| HttpError::not_found("Conversation not found"))?;
+    // Phase 7 isolation: claimed website must own the
+    // conversation (legacy claimless tokens unchanged).
+    if !crate::website_commerce::visitor_website_allowed(claim, website_id) {
+        return Err(HttpError::unauthorized("Invalid visitor token"));
+    }
+    Ok((id, name))
 }
 
 async fn visitor_profile(

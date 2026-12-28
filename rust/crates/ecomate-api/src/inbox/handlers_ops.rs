@@ -185,6 +185,14 @@ pub async fn list_conversations(
         plan.cursor_unread = Some(cursor.unread_count);
     }
     plan.connection_id = q.connection_id.clone().filter(|s| !s.is_empty());
+    // Phase 7 source-website filter (dark = ignored).
+    match crate::website_commerce::parse_website_filter(
+        q.website_id.as_deref(),
+        crate::website_commerce::enabled(),
+    ) {
+        Ok(id) => plan.website_id = id.map(|u| u.to_string()),
+        Err(m) => return err_response(&HttpError::bad_request(&m), path),
+    }
     let entity_id = q
         .sales_channel_entity_id
         .clone()

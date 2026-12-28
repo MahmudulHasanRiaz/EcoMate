@@ -86,6 +86,7 @@ function ConversationList({
   // the same store, so mobile keeps its filter path.
   const channel = useInboxChannelFilter((s) => s.channel)
   const setChannel = useInboxChannelFilter((s) => s.setChannel)
+  const websiteId = useInboxChannelFilter((s) => s.websiteId)
   // Encoded `entity:<id>` or `connection:<id>`; entity selection also
   // works from All channels and then sets the channel.
   const [account, setAccount] = useState('')
@@ -212,6 +213,7 @@ function ConversationList({
   const filters = {
     search: deferredSearch || undefined,
     channel: channel || undefined,
+    websiteId: websiteId || undefined,
     connectionId: connectionId || undefined,
     salesChannelEntityId: entityId || undefined,
     status: status || undefined,

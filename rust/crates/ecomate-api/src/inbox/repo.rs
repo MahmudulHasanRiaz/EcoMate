@@ -21,10 +21,18 @@ pub(super) const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 /// Conversation row JSON incl. connection/entity + tags (Node
 /// `mapConversationRow` + `attachTags` shape; service view adds
 /// waiting/priority on top).
-pub(super) fn conversation_json() -> String {
+pub(super) fn conversation_json(website_fields: bool) -> String {
+    // Phase 7 source-website tag. Flag off = byte-identical
+    // legacy row (pre-DDL safe).
+    let website_chunk = if website_fields {
+        "'websiteId', c.website_id, \
+         'websiteNameSnapshot', c.website_name_snapshot, "
+    } else {
+        ""
+    };
     format!(
         r#"jsonb_build_object(
-          'tenantId', c.tenant_id, 'id', c.id,
+          'tenantId', c.tenant_id, 'id', c.id, {website_chunk}
           'connectionId', c."connectionId", 'channel', c.channel,
           'externalThreadId', c."externalThreadId",
           'customerId', c."customerId", 'customerName', c."customerName",
@@ -187,6 +195,42 @@ pub async fn overview(
     }
     let total: i64 = by_status.iter().map(|(_, n)| n).sum();
     let (unread_total, awaiting, unassigned, unread_convs, mine) = counts;
+    // Phase 7: per-EcoMate-Website chat counts (flag on only;
+    // badge totals above are unchanged either way). Same
+    // entitled/connected scope as every other overview count.
+    let by_website: Vec<Value> = if crate::website_commerce::enabled() {
+        let rows: Vec<(Option<uuid::Uuid>, Option<String>, i64, Option<i64>)> = sqlx::query_as(
+            r#"SELECT website_id,
+                     (array_agg(website_name_snapshot
+                        ORDER BY "updatedAt" DESC)
+                        FILTER (WHERE website_name_snapshot IS NOT NULL))[1],
+                     count(*)::bigint, sum("unreadCount")::bigint
+                   FROM "InboxConversation"
+                   WHERE tenant_id = $1::uuid
+                     AND channel::text = 'WEBSITE'
+                     AND channel::text = ANY($2::text[])
+                     AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
+                            WHERE cc.tenant_id = $1::uuid
+                              AND cc.channel::text =
+                                  "InboxConversation".channel::text
+                              AND cc.status::text = 'CONNECTED')
+                   GROUP BY website_id
+                   ORDER BY count(*) DESC, website_id NULLS LAST"#,
+        )
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(id, name, n, u)| {
+                json!({"websiteId": id, "websiteName": name,
+                       "total": n, "unreadTotal": u.unwrap_or(0)})
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "total": total,
         "byStatus": status_map,
@@ -194,6 +238,7 @@ pub async fn overview(
         "byConnection": by_connection.iter().map(|(id, n, u)| json!({
             "connectionId": id, "total": n, "unreadTotal": u.unwrap_or(0)
         })).collect::<Vec<_>>(),
+        "byWebsite": by_website,
         "unreadTotal": unread_total.unwrap_or(0),
         "awaitingReply": awaiting,
         "unassigned": unassigned,
@@ -295,7 +340,7 @@ pub async fn conversation_by_id(
 ) -> RepoResult<Option<Value>> {
     let sql = format!(
         "SELECT {} {} WHERE c.tenant_id = $1::uuid AND c.id = $2",
-        conversation_json(),
+        conversation_json(crate::website_commerce::enabled()),
         CONV_FROM
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))

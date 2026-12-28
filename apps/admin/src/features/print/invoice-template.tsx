@@ -13,10 +13,13 @@ export function InvoiceTemplate({ order }: { order: any }) {
     queryKey: ['storefront-config'],
     queryFn: () => apiClient.get('/system-settings/storefront').then(r => r.data)
   })
-  const storeName = settings?.store?.name || ''
+  // Phase 7: source EcoMate Website identity snapshot wins
+  // (survives rename/delete); POS/manual orders have no
+  // snapshot and keep the General identity, staying distinct.
+  const storeName = order?.websiteNameSnapshot || settings?.store?.name || ''
   const storePhone = settings?.store?.phone || ''
   const storeAddress = settings?.store?.address || ''
-  const storeLogo = settings?.branding?.storeLogo || ''
+  const storeLogo = order?.websiteLogoSnapshot || settings?.branding?.storeLogo || ''
   const currencySymbol = settings?.currency?.symbol || '৳'
   if (!order) return null
 

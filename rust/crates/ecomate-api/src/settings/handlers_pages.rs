@@ -19,6 +19,25 @@ pub struct ListQuery {
     pub per_page: Option<String>,
     pub search: Option<String>,
     pub status: Option<String>,
+    /// Phase 7 EcoMate Website filter (landing list, gated).
+    pub website_id: Option<String>,
+}
+
+/// Phase 7 landing assignment parse: dark = ignored (None);
+/// flag on: absent = unchanged, null/empty = unassigned
+/// (works without a website), uuid = that website, else 400.
+fn landing_website(d: &LandingPageDto) -> Result<Option<Option<Uuid>>, ApiError> {
+    if !crate::website_commerce::enabled() {
+        return Ok(None);
+    }
+    match &d.website_id {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(s)) if s.trim().is_empty() => Ok(Some(None)),
+        Some(Some(s)) => Uuid::parse_str(s.trim())
+            .map(|u| Some(Some(u)))
+            .map_err(|_| ApiError::bad("Invalid websiteId")),
+    }
 }
 fn paging(q: &ListQuery) -> (i64, i64) {
     let page = q
@@ -69,27 +88,41 @@ pub async fn landing_list(
         Some("unpublished") => (Some(false), Some(false)),
         _ => (None, None),
     };
+    let website = crate::website_commerce::parse_website_filter(
+        q.website_id.as_deref(),
+        crate::website_commerce::enabled(),
+    )
+    .map_err(|m| ApiError::bad(&m))?;
     let out = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
+            // Predicate text only with a filter (dark-safe).
+            let pred = if website.is_some() {
+                "AND lp.website_id = $7::uuid"
+            } else {
+                ""
+            };
             let sql = format!(
                 r#"SELECT {} AS j, count(*) OVER() AS total FROM "LandingPage" lp
             WHERE lp.tenant_id = $1::uuid
               AND ($2::text IS NULL OR lp.title ILIKE $2 ESCAPE '\' OR lp.slug ILIKE $2 ESCAPE '\')
               AND ($3::bool IS NULL OR lp."isActive" = $3)
               AND ($4::bool IS NULL OR lp."isDraft" = $4)
+              {pred}
             ORDER BY lp."createdAt" DESC, lp.id DESC LIMIT $5 OFFSET $6"#,
-                repo::LANDING_JSON
+                repo::landing_json(false)
             );
-            let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(&search)
                 .bind(active)
                 .bind(draft)
                 .bind(per)
-                .bind((page - 1) * per)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
+                .bind((page - 1) * per);
+            if let Some(w) = website {
+                query = query.bind(w);
+            }
+            let rows: Vec<(Value, i64)> =
+                query.fetch_all(&mut *conn).await.map_err(repo::db_err)?;
             let total = rows.first().map(|r| r.1).unwrap_or(0);
             Ok::<_, ApiError>(
                 json!({"data": rows.into_iter().map(|r| r.0).collect::<Vec<_>>(),
@@ -113,9 +146,9 @@ async fn landing_one(
                 r#"SELECT {} AS j FROM "LandingPage" lp
             WHERE lp.tenant_id = $1::uuid AND lp.id = $2"#,
                 if public {
-                    repo::LANDING_PUBLIC_JSON
+                    repo::landing_json(true)
                 } else {
-                    repo::LANDING_JSON
+                    repo::landing_json(false)
                 }
             );
             let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -160,26 +193,49 @@ fn assert_custom_code_write(
     Ok(())
 }
 
+fn host_website(ctx: &Option<Extension<TenantContext>>) -> Option<Uuid> {
+    crate::website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c))
+        .map(|w| w.website_id)
+}
+
 async fn landing_by_slug(
     s: &SettingsState,
     t: Uuid,
     slug: &str,
     published_only: bool,
     entitled: bool,
+    // Phase 7 resolved host website (None = admin/legacy).
+    host_website: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let slug = slug.to_string();
     let row: Option<(Value,)> = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
+            // Assigned page serves only its website; unassigned
+            // (NULL) serves everywhere; assigned beats
+            // unassigned for the same slug on its own host.
+            let (pred, order) = if host_website.is_some() {
+                (
+                    "AND (lp.website_id IS NULL OR lp.website_id = $4::uuid)",
+                    "ORDER BY (lp.website_id IS NOT NULL) DESC",
+                )
+            } else {
+                ("", "")
+            };
             let sql = format!(
                 r#"SELECT {} AS j FROM "LandingPage" lp
             WHERE lp.tenant_id = $1::uuid AND lp.slug = $2
-              AND (NOT $3 OR (lp."isActive" AND NOT lp."isDraft")) LIMIT 1"#,
-                repo::LANDING_PUBLIC_JSON
+              AND (NOT $3 OR (lp."isActive" AND NOT lp."isDraft"))
+              {pred} {order} LIMIT 1"#,
+                repo::landing_json(true)
             );
-            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(&slug)
-                .bind(published_only)
+                .bind(published_only);
+            if let Some(w) = host_website {
+                query = query.bind(w);
+            }
+            let r: Option<(Value,)> = query
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
@@ -205,7 +261,15 @@ pub async fn landing_preview(
     Path(slug): Path<String>,
 ) -> HandlerResult {
     Ok(Json(
-        landing_by_slug(&s, tenant(&ctx)?, &slug, false, custom_code_entitled(&ctx)).await?,
+        landing_by_slug(
+            &s,
+            tenant(&ctx)?,
+            &slug,
+            false,
+            custom_code_entitled(&ctx),
+            host_website(&ctx),
+        )
+        .await?,
     ))
 }
 pub async fn landing_published(
@@ -214,7 +278,15 @@ pub async fn landing_published(
     Path(slug): Path<String>,
 ) -> HandlerResult {
     Ok(Json(
-        landing_by_slug(&s, tenant(&ctx)?, &slug, true, custom_code_entitled(&ctx)).await?,
+        landing_by_slug(
+            &s,
+            tenant(&ctx)?,
+            &slug,
+            true,
+            custom_code_entitled(&ctx),
+            host_website(&ctx),
+        )
+        .await?,
     ))
 }
 pub async fn landing_create(
@@ -226,18 +298,35 @@ pub async fn landing_create(
     assert_custom_code_write(&ctx, &d)?;
     validate_landing_create(d.title.as_deref(), d.slug.as_deref())
         .map_err(|e| ApiError::bad(e.to_string()))?;
+    let website = landing_website(&d)?;
     let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
-        let exists: Option<(String,)> = sqlx::query_as(
-            r#"SELECT id FROM "LandingPage" WHERE tenant_id = $1::uuid AND slug = $2"#)
-            .bind(t).bind(d.slug.as_deref()).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
+        // Slug unique per website scope (unassigned = its own
+        // scope); dark keeps tenant-wide uniqueness.
+        let exists: Option<(String,)> = match website {
+            Some(w) => sqlx::query_as(
+                r#"SELECT id FROM "LandingPage"
+                   WHERE tenant_id = $1::uuid AND slug = $2
+                     AND website_id IS NOT DISTINCT FROM $3::uuid"#)
+                .bind(t).bind(d.slug.as_deref()).bind(w)
+                .fetch_optional(&mut *conn).await.map_err(repo::db_err)?,
+            None => sqlx::query_as(
+                r#"SELECT id FROM "LandingPage" WHERE tenant_id = $1::uuid AND slug = $2"#)
+                .bind(t).bind(d.slug.as_deref())
+                .fetch_optional(&mut *conn).await.map_err(repo::db_err)?,
+        };
         if exists.is_some() { return Err(ApiError::conflict("Slug already exists")); }
+        let (cols, vals) = if website.is_some() {
+            (", website_id", ", $14::uuid")
+        } else {
+            ("", "")
+        };
         let sql = format!(r#"INSERT INTO "LandingPage" (tenant_id, id, title, slug, "pageType",
             "templateId", sections, "customHtml", "customCss", "customJs", "productIds",
-            "comboIds", "trackingJson", "isActive", "isDraft", "publishedAt", "createdAt", "updatedAt")
+            "comboIds", "trackingJson", "isActive", "isDraft", "publishedAt", "createdAt", "updatedAt"{cols})
             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                    false, true, NULL, now(), now())
-            RETURNING {} AS j"#, repo::LANDING_JSON.replace("lp.", ""));
-        let r: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                    false, true, NULL, now(), now(){vals})
+            RETURNING {} AS j"#, repo::landing_json(false).replace("lp.", ""));
+        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(t).bind(Uuid::new_v4().to_string()).bind(&d.title).bind(&d.slug)
             .bind(d.page_type.as_deref().unwrap_or("template"))
             .bind(d.template_id.clone().flatten())
@@ -245,8 +334,11 @@ pub async fn landing_create(
             .bind(&d.custom_html).bind(&d.custom_css).bind(&d.custom_js)
             .bind(d.product_ids.clone().unwrap_or_else(|| json!([])))
             .bind(d.combo_ids.clone().unwrap_or_else(|| json!([])))
-            .bind(d.tracking_json.clone().unwrap_or_else(|| json!({})))
-            .fetch_one(&mut *conn).await.map_err(repo::db_err)?;
+            .bind(d.tracking_json.clone().unwrap_or_else(|| json!({})));
+        if let Some(w) = website {
+            query = query.bind(w);
+        }
+        let r: (Value,) = query.fetch_one(&mut *conn).await.map_err(repo::db_err)?;
         Ok::<_, ApiError>(r)
     })).await?;
     Ok(Json(row.0))
@@ -267,30 +359,102 @@ pub async fn landing_update(
     if let Some(slug) = &d.slug {
         validate_landing_slug(slug).map_err(|e| ApiError::bad(e.to_string()))?;
     }
-    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
-        if let Some(slug) = &d.slug {
-            let dup: Option<(String,)> = sqlx::query_as(
-                r#"SELECT id FROM "LandingPage" WHERE tenant_id = $1::uuid AND slug = $2 AND id <> $3"#)
-                .bind(t).bind(slug).bind(&id).fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
-            if dup.is_some() { return Err(ApiError::conflict("Slug already exists")); }
-        }
-        let sql = format!(r#"UPDATE "LandingPage" lp SET
+    let website = landing_website(&d)?;
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            if website.is_some() || d.slug.is_some() {
+                // Effective (slug, website) after this update must
+                // be unique in its scope; dark = tenant-wide slug.
+                let current: Option<(String, Option<Uuid>)> = if website.is_some() {
+                    sqlx::query_as(
+                        r#"SELECT slug, website_id FROM "LandingPage"
+                       WHERE tenant_id = $1::uuid AND id = $2"#,
+                    )
+                    .bind(t)
+                    .bind(&id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?
+                } else {
+                    None
+                };
+                let eff_slug = d
+                    .slug
+                    .clone()
+                    .or_else(|| current.as_ref().map(|(s, _)| s.clone()));
+                if let Some(slug) = &eff_slug {
+                    let dup: Option<(String,)> = match website {
+                        Some(w) => sqlx::query_as(
+                            r#"SELECT id FROM "LandingPage"
+                           WHERE tenant_id = $1::uuid AND slug = $2 AND id <> $3
+                             AND website_id IS NOT DISTINCT FROM $4::uuid"#,
+                        )
+                        .bind(t)
+                        .bind(slug)
+                        .bind(&id)
+                        .bind(w)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?,
+                        None => sqlx::query_as(
+                            r#"SELECT id FROM "LandingPage"
+                           WHERE tenant_id = $1::uuid AND slug = $2 AND id <> $3"#,
+                        )
+                        .bind(t)
+                        .bind(slug)
+                        .bind(&id)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?,
+                    };
+                    if dup.is_some() {
+                        return Err(ApiError::conflict("Slug already exists"));
+                    }
+                }
+            }
+            let website_set = if website.is_some() {
+                ", website_id = $15::uuid"
+            } else {
+                ""
+            };
+            let sql = format!(
+                r#"UPDATE "LandingPage" lp SET
             title = COALESCE($3, title), slug = COALESCE($4, slug),
             "pageType" = COALESCE($5, "pageType"),
             "templateId" = CASE WHEN $6 THEN $7 ELSE "templateId" END,
             sections = COALESCE($8, sections), "customHtml" = COALESCE($9, "customHtml"),
             "customCss" = COALESCE($10, "customCss"), "customJs" = COALESCE($11, "customJs"),
             "productIds" = COALESCE($12, "productIds"), "comboIds" = COALESCE($13, "comboIds"),
-            "trackingJson" = COALESCE($14, "trackingJson"), "updatedAt" = now()
-            WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#, repo::LANDING_JSON);
-        let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(t).bind(&id).bind(&d.title).bind(&d.slug).bind(&d.page_type)
-            .bind(d.template_id.is_some()).bind(d.template_id.clone().flatten())
-            .bind(&d.sections).bind(&d.custom_html).bind(&d.custom_css).bind(&d.custom_js)
-            .bind(&d.product_ids).bind(&d.combo_ids).bind(&d.tracking_json)
-            .fetch_optional(&mut *conn).await.map_err(repo::db_err)?;
-        Ok::<_, ApiError>(r)
-    })).await?;
+            "trackingJson" = COALESCE($14, "trackingJson"), "updatedAt" = now(){website_set}
+            WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
+                repo::landing_json(false)
+            );
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(&d.title)
+                .bind(&d.slug)
+                .bind(&d.page_type)
+                .bind(d.template_id.is_some())
+                .bind(d.template_id.clone().flatten())
+                .bind(&d.sections)
+                .bind(&d.custom_html)
+                .bind(&d.custom_css)
+                .bind(&d.custom_js)
+                .bind(&d.product_ids)
+                .bind(&d.combo_ids)
+                .bind(&d.tracking_json);
+            if let Some(w) = website {
+                query = query.bind(w);
+            }
+            let r: Option<(Value,)> = query
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
     Ok(Json(row.map(|r| r.0).ok_or_else(|| {
         ApiError::not_found("Landing page not found")
     })?))
@@ -309,13 +473,13 @@ async fn landing_flip(
                     r#"UPDATE "LandingPage" lp SET "isActive" = true, "isDraft" = false,
                 "publishedAt" = now(), "updatedAt" = now()
                 WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
-                    repo::LANDING_JSON
+                    repo::landing_json(false)
                 )
             } else {
                 format!(
                     r#"UPDATE "LandingPage" lp SET "isActive" = false, "updatedAt" = now()
                 WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
-                    repo::LANDING_JSON
+                    repo::landing_json(false)
                 )
             };
             let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -357,7 +521,7 @@ pub async fn landing_delete(
             let sql = format!(
                 r#"DELETE FROM "LandingPage" lp WHERE lp.tenant_id = $1::uuid AND lp.id = $2
             RETURNING {} AS j"#,
-                repo::LANDING_JSON
+                repo::landing_json(false)
             );
             let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)

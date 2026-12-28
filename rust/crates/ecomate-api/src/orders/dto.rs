@@ -49,6 +49,8 @@ pub struct OrdersListQuery {
     pub sales_channel_type: Option<String>,
     pub showroom_id: Option<String>,
     pub marketing_channel: Option<String>,
+    /// Phase 7 source EcoMate Website filter (flag-gated).
+    pub website_id: Option<String>,
 }
 
 /// Validated Node findAll plan (orders.service.ts findAll).
@@ -77,6 +79,10 @@ pub struct OrdersListPlan {
     pub marketing_channel: Option<String>,
     /// NEW_SALES_CHANNEL_MODEL_ENABLED=true (canonical columns).
     pub canonical_channels: bool,
+    /// Phase 7: WEBSITE_COMMERCE_ENABLED (row website fields).
+    pub website_fields: bool,
+    /// Phase 7 source-website filter; None = all/dark.
+    pub website_id: Option<uuid::Uuid>,
 }
 
 fn parse_int(s: &Option<String>) -> Option<i64> {
@@ -163,6 +169,14 @@ impl OrdersListQuery {
             canonical_channels: std::env::var("NEW_SALES_CHANNEL_MODEL_ENABLED")
                 .map(|v| v == "true")
                 .unwrap_or(false),
+            website_fields: crate::website_commerce::enabled(),
+            // Server-side only: a client-supplied websiteId on
+            // order CREATE is never read (tag is host-resolved);
+            // here it is a staff list filter, validated uuid.
+            website_id: crate::website_commerce::parse_website_filter(
+                self.website_id.as_deref(),
+                crate::website_commerce::enabled(),
+            )?,
         })
     }
 }

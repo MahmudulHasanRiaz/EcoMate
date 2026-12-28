@@ -49,6 +49,8 @@ pub struct ListPlan {
     pub cursor_id: Option<String>,
     /// Cursor unread count.
     pub cursor_unread: Option<i64>,
+    /// Phase 7 source EcoMate Website (flag-gated by handler).
+    pub website_id: Option<String>,
 }
 
 /// Escape LIKE wildcards (Node `escapeLikePattern`).
@@ -73,6 +75,15 @@ pub async fn list_conversations(
 ) -> RepoResult<(Vec<Value>, i64)> {
     let assigned_value: Option<&str> = plan.assigned.as_ref().and_then(|a| a.as_deref());
     let assigned_null = matches!(plan.assigned, Some(None));
+    // Phase 7: predicate text exists only with a filter
+    // (flag on), so dark SQL never names website_id. The
+    // $22 is bound only when referenced (Postgres rejects
+    // surplus bind parameters).
+    let website_pred = if plan.website_id.is_some() {
+        "AND c.website_id = $22::uuid"
+    } else {
+        ""
+    };
     let sql = format!(
         r#"SELECT {conv} AS j, count(*) OVER () AS total {from}
            WHERE c.tenant_id = $1::uuid
@@ -114,20 +125,21 @@ pub async fn list_conversations(
                   OR conn."displayName" ILIKE $16 ESCAPE '\'
                   OR ent.name ILIKE $16 ESCAPE '\')
              AND ($21::text[] IS NULL OR c.channel::text = ANY($21))
+             {website_pred}
              AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
                     WHERE cc.tenant_id = $1::uuid
                       AND cc.channel::text = c.channel::text
                       AND cc.status::text = 'CONNECTED')
              {cursor}
            ORDER BY {order} LIMIT $20"#,
-        conv = conversation_json(),
+        conv = conversation_json(crate::website_commerce::enabled()),
         from = CONV_FROM,
         cursor = plan.cursor_sql,
         order = plan.order_sql,
     );
     // Total must ignore the cursor (Node count query); window count
     // above includes it, so count separately with cursor params null.
-    let rows: Vec<(Value, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+    let mut q = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(plan.channel.as_deref())
         .bind(plan.entity_id.as_deref())
@@ -148,10 +160,15 @@ pub async fn list_conversations(
         .bind(plan.cursor_id.as_deref())
         .bind(plan.cursor_unread)
         .bind(limit + 1)
-        .bind(plan.channels_in.as_deref())
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db_err)?;
+        .bind(plan.channels_in.as_deref());
+    if let Some(id) = plan
+        .website_id
+        .as_deref()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    {
+        q = q.bind(id);
+    }
+    let rows: Vec<(Value, i64)> = q.fetch_all(&mut *conn).await.map_err(db_err)?;
     let total = if plan.cursor_at.is_none() {
         rows.first().map(|r| r.1).unwrap_or(0)
     } else {
@@ -190,6 +207,7 @@ async fn count_conversations(
         cursor_at: None,
         cursor_id: None,
         cursor_unread: None,
+        website_id: plan.website_id.clone(),
     };
     recount.order_sql = "c.id ASC";
     let (_, total) = Box::pin(list_conversations(conn, tenant_id, &recount, 0)).await?;
