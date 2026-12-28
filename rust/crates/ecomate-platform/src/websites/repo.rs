@@ -578,8 +578,8 @@ async fn quarantine_check(
 ) -> Result<(), ApiError> {
     let row: Option<(String, i64, i64)> = sqlx::query_as(
         r#"SELECT "tenantId",
-                  extract(epoch FROM "quarantinedUntil")::bigint,
-                  extract(epoch FROM now())::bigint
+                  EXTRACT(EPOCH FROM "quarantinedUntil")::bigint,
+                  EXTRACT(EPOCH FROM now())::bigint
            FROM "WebsiteDomainQuarantine" WHERE host = $1"#,
     )
     .bind(host)

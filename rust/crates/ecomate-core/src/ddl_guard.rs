@@ -325,6 +325,8 @@ pub const KNOWN_TABLES: &[&str] = &[
     "WebhookAttempt",
     "WeeklyOff",
     "Website",
+    "WebsiteDomainQuarantine",
+    "WebsiteEntitlementState",
     "WebsiteSetting",
     "Zone",
     "access_presets",
