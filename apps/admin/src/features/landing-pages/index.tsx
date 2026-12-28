@@ -33,7 +33,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, openPreviewWindow, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
@@ -489,7 +489,7 @@ export function LandingPages() {
     setPreviewing(true)
     // Open synchronously so popup blockers allow it; navigate
     // only after the save succeeds, close it on failure.
-    const win = window.open('', '_blank', 'noopener,noreferrer')
+    const win = openPreviewWindow()
     try {
       let slug = editRow?.slug
       if (!editRow) {

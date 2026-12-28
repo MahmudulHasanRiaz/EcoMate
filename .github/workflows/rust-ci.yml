@@ -65,6 +65,8 @@ jobs:
         run: cargo test -p ecomate-migrate --locked -- --ignored
       - name: inbox detail real-Postgres proof (customer_summary)
         run: cargo test -p ecomate-api --locked pg_inbox_customer_summary -- --ignored
+      - name: order edit-lock real-Postgres proof (acquire/race/expiry)
+        run: cargo test -p ecomate-api --locked pg_order_edit_lock -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit

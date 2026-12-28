@@ -52,22 +52,30 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
   const acquire = useCallback(async () => {
     if (!orderId || stoppedRef.current) return
     setState({ status: 'acquiring' })
-    try {
-      const res = await apiClient.post(`/orders/${orderId}/lock/acquire`)
-      const data = res.data as { acquired: boolean; lock?: LockInfo; heldBy?: LockInfo }
-      if (data.acquired) {
-        setState({ status: 'heldByMe' })
-        queryClient.invalidateQueries({ queryKey: ['order', orderId] })
-      } else if (data.heldBy) {
-        setState({ status: 'heldByOther', lock: data.heldBy })
-      } else {
-        setState({ status: 'idle' })
+    // A transient failure must not strand the page in a permanent
+    // "could not verify" conflict: retry twice with backoff, only
+    // then surface the warning (with a manual Retry button).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await apiClient.post(`/orders/${orderId}/lock/acquire`)
+        const data = res.data as { acquired: boolean; lock?: LockInfo; heldBy?: LockInfo }
+        if (stoppedRef.current) return
+        if (data.acquired) {
+          setState({ status: 'heldByMe' })
+          queryClient.invalidateQueries({ queryKey: ['order', orderId] })
+        } else if (data.heldBy) {
+          setState({ status: 'heldByOther', lock: data.heldBy })
+        } else {
+          setState({ status: 'idle' })
+        }
+        return
+      } catch (e: any) {
+        const status = e?.response?.status
+        if (status === 403 || status === 401) { setState({ status: 'idle' }); return }
+        if (attempt < 2) await new Promise(r => setTimeout(r, 800 * (attempt + 1)))
       }
-    } catch (e: any) {
-      const status = e?.response?.status
-      if (status === 403 || status === 401) setState({ status: 'idle' })
-      else setState({ status: 'conflict' })
     }
+    if (!stoppedRef.current) setState({ status: 'conflict' })
   }, [orderId, queryClient])
 
   const heartbeat = useCallback(async () => {
@@ -75,12 +83,18 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
     if (current.status !== 'heldByMe' || stoppedRef.current) return
     try {
       const res = await apiClient.post(`/orders/${orderId}/lock/heartbeat`)
-      const data = res.data as { ok: boolean; heldBy?: LockInfo }
-      if (!data.ok && data.heldBy) setState({ status: 'heldByOther', lock: data.heldBy })
+      const data = res.data as { ok?: boolean; acquired?: boolean; heldBy?: LockInfo | null }
+      if (data.heldBy) setState({ status: 'heldByOther', lock: data.heldBy })
+      else if (data.ok === false || data.acquired === false) {
+        // Lock expired/was released under us: re-acquire instead of
+        // warning — nobody else holds it.
+        void acquire()
+      }
     } catch {
-      setState({ status: 'conflict' })
+      // One missed heartbeat is not a conflict (60s TTL, 25s beat);
+      // the next beat recovers. Only acquire failure warns.
     }
-  }, [orderId])
+  }, [orderId, acquire])
 
   useEffect(() => {
     if (!orderId || !canLock || disabled) return
@@ -137,6 +151,7 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
             <>
               <AlertTriangle className='h-4 w-4 shrink-0' />
               <span className='flex-1'>Could not verify the edit lock. Saving is blocked until the lock is resolved.</span>
+              <Button size='sm' variant='outline' className='h-8' onClick={() => void acquire()}>Retry</Button>
             </>
           )}
         </div>

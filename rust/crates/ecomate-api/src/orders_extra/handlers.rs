@@ -160,7 +160,11 @@ pub async fn acquire_lock(
                     let lock = repo::upsert_lock(conn, &tid_str, &id, &user, false)
                         .await
                         .map_err(ApiErr::from)?;
-                    Ok(json!({ "acquired": true, "lock": lock }))
+                    if lock["userId"].as_str() == Some(user.as_str()) {
+                        Ok(json!({ "acquired": true, "lock": lock }))
+                    } else {
+                        Ok(json!({ "acquired": false, "heldBy": lock }))
+                    }
                 })
             })
             .await
@@ -224,12 +228,12 @@ pub async fn heartbeat_lock(
                             let lock = repo::upsert_lock(conn, &tid_str, &id, &user, false)
                                 .await
                                 .map_err(ApiErr::from)?;
-                            Ok(json!({ "acquired": true, "lock": lock }))
+                            Ok(json!({ "ok": true, "acquired": true, "lock": lock }))
                         }
                         Some(lock) if lock["live"] == json!(true) => {
-                            Ok(json!({ "acquired": false, "heldBy": lock }))
+                            Ok(json!({ "ok": false, "acquired": false, "heldBy": lock }))
                         }
-                        _ => Ok(json!({ "acquired": false, "heldBy": null })),
+                        _ => Ok(json!({ "ok": false, "acquired": false, "heldBy": null })),
                     }
                 })
             })

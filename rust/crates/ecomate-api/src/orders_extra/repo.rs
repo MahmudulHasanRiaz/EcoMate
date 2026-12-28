@@ -196,7 +196,14 @@ pub async fn find_lock(
         .map_err(db_err)
 }
 
-/// Upsert lock for user with 60s TTL; returns lock JSON.
+/// Acquire/refresh lock for user with 60s TTL; returns lock JSON.
+/// Atomic and race-safe: insert-if-absent (ON CONFLICT DO NOTHING
+/// needs no assumed unique target — the table's unique may be
+/// "orderId" alone, and naming (tenant_id, "orderId") then 500s
+/// every acquire, staging "Could not verify the edit lock"), then
+/// take over only when free/expired/mine or `reset_acquired`
+/// (override). A live lock held by someone else is returned
+/// unchanged; callers compare lock.userId to decide acquired.
 pub async fn upsert_lock(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -205,30 +212,45 @@ pub async fn upsert_lock(
     reset_acquired: bool,
 ) -> RepoResult<Value> {
     let id = uuid::Uuid::new_v4().to_string();
-    let sql = format!(
+    let insert = format!(
         r#"INSERT INTO "OrderEditLock" AS l
              (tenant_id, id, "orderId", "userId", "acquiredAt",
               "heartbeatAt", "expiresAt", "createdAt", "updatedAt")
-           VALUES ($1,$2,$3,$4,{NOW},{NOW},{NOW} + interval '60 seconds',
+           VALUES ($1::uuid,$2,$3,$4,{NOW},{NOW},{NOW} + interval '60 seconds',
                    {NOW},{NOW})
-           ON CONFLICT (tenant_id, "orderId")
-           DO UPDATE SET "userId" = $4,
-             "acquiredAt" = CASE WHEN $5 OR l."userId" <> $4
-               THEN {NOW} ELSE l."acquiredAt" END,
-             "heartbeatAt" = {NOW},
-             "expiresAt" = {NOW} + interval '60 seconds',
-             "updatedAt" = {NOW}
+           ON CONFLICT DO NOTHING
            RETURNING l."orderId""#
     );
-    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
+    let inserted: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(insert.as_str()))
         .bind(tenant_id)
         .bind(&id)
         .bind(order_id)
         .bind(user_id)
-        .bind(reset_acquired)
-        .fetch_one(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
+    if inserted.is_none() {
+        let update = format!(
+            r#"UPDATE "OrderEditLock" AS l SET "userId" = $4,
+                 "acquiredAt" = CASE WHEN $5 OR l."userId" <> $4
+                   THEN {NOW} ELSE l."acquiredAt" END,
+                 "heartbeatAt" = {NOW},
+                 "expiresAt" = {NOW} + interval '60 seconds',
+                 "updatedAt" = {NOW}
+               WHERE l.tenant_id = $1::uuid AND l."orderId" = $3
+                 AND ($5 OR l."userId" = $4 OR l."expiresAt" <= {NOW})
+               RETURNING l."orderId""#
+        );
+        let _: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(update.as_str()))
+            .bind(tenant_id)
+            .bind(&id)
+            .bind(order_id)
+            .bind(user_id)
+            .bind(reset_acquired)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
     find_lock(conn, tenant_id, order_id)
         .await?
         .ok_or_else(HttpError::internal)
@@ -866,6 +888,54 @@ pub async fn submit_payment_proof(
 #[cfg(test)]
 mod tests {
     use super::order_json;
+
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_order_edit_lock_acquire_race_and_expiry() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        // Unique on "orderId" ALONE (no (tenant_id, "orderId")
+        // unique): acquire must not assume a conflict target.
+        for stmt in [
+            "CREATE TEMP TABLE \"User\" (tenant_id uuid, id text, \"firstName\" text, \"lastName\" text)",
+            "CREATE TEMP TABLE \"OrderEditLock\" (tenant_id uuid, id text, \"orderId\" text UNIQUE, \
+             \"userId\" text, \"acquiredAt\" timestamp, \"heartbeatAt\" timestamp, \
+             \"expiresAt\" timestamp, \"createdAt\" timestamp, \"updatedAt\" timestamp)",
+            "INSERT INTO \"User\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','u1','A','One'),\
+             ('11111111-1111-1111-1111-111111111111','u2','B','Two')",
+        ] {
+            sqlx::query(stmt).execute(&mut conn).await.expect("setup");
+        }
+        let tid = "11111111-1111-1111-1111-111111111111";
+        let lock = super::upsert_lock(&mut conn, tid, "o1", "u1", false)
+            .await
+            .expect("first acquire");
+        assert_eq!(lock["userId"], "u1");
+        assert_eq!(lock["live"], true);
+        // Live lock held by u1: u2 must NOT steal it.
+        let lock = super::upsert_lock(&mut conn, tid, "o1", "u2", false)
+            .await
+            .expect("contended acquire");
+        assert_eq!(lock["userId"], "u1");
+        // Override takes it.
+        let lock = super::upsert_lock(&mut conn, tid, "o1", "u2", true)
+            .await
+            .expect("override");
+        assert_eq!(lock["userId"], "u2");
+        // Expired lock is acquirable by anyone.
+        sqlx::query("UPDATE \"OrderEditLock\" SET \"expiresAt\" = now() - interval '1 minute'")
+            .execute(&mut conn)
+            .await
+            .expect("expire");
+        let lock = super::upsert_lock(&mut conn, tid, "o1", "u1", false)
+            .await
+            .expect("expired acquire");
+        assert_eq!(lock["userId"], "u1");
+    }
 
     #[test]
     fn order_json_uses_real_order_columns() {

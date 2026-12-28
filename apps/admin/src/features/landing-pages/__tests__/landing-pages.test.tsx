@@ -21,6 +21,7 @@ import {
   getLandingPageStatus,
   isCustomCodeEmpty,
   mergeTrackingJson,
+  openPreviewWindow,
 } from '../helpers'
 
 describe('getLandingPageStatus', () => {
@@ -117,6 +118,17 @@ describe('preview / view URLs', () => {
     const url = buildPreviewUrl('summer-sale')
     expect(url.startsWith('http')).toBe(true)
     expect(url.endsWith('/landing/summer-sale?preview=true')).toBe(true)
+  })
+
+  it('preview window keeps a navigable handle (noopener would return null and strand about:blank)', () => {
+    const fake = { opener: {} as unknown, location: { href: '' }, close: () => {} }
+    const calls: unknown[][] = []
+    const win = openPreviewWindow((...args: unknown[]) => { calls.push(args); return fake })
+    expect(calls).toEqual([['', '_blank']])
+    expect(win).toBe(fake)
+    expect(fake.opener).toBeNull()
+    win!.location.href = buildPreviewUrl('summer-sale', 'https://demo.ecomate.bd')
+    expect(fake.location.href).toBe('https://demo.ecomate.bd/landing/summer-sale?preview=true')
   })
 
   it('published page URL is absolute with the storefront origin', () => {

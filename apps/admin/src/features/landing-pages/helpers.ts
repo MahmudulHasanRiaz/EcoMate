@@ -260,6 +260,23 @@ export function buildCustomPreviewDocument({ customHtml, customCss, customJs, ti
 
 /** Absolute storefront preview URL. A relative /landing/… URL 404s on the
  *  admin host, so the origin must come from getStorefrontUrl(). */
+/**
+ * Open the preview tab synchronously (popup blockers) and return its
+ * handle so the caller can navigate it after the save succeeds.
+ * `window.open(url, '_blank', 'noopener')` returns null by spec, so
+ * passing noopener here would strand a blank about:blank tab and the
+ * later navigation would be popup-blocked (staging proof 2026-12-29).
+ * Open without features, then sever opener before navigating.
+ */
+export function openPreviewWindow(
+  open: (url: string, target: string) => { opener: unknown; location: { href: string }; close: () => void } | null =
+    (url, target) => window.open(url, target),
+): { opener: unknown; location: { href: string }; close: () => void } | null {
+  const win = open('', '_blank')
+  if (win) win.opener = null
+  return win
+}
+
 export function buildPreviewUrl(slug: string, storefrontUrl?: string): string {
   return `${getStorefrontUrl(storefrontUrl)}/landing/${slug}?preview=true`
 }
