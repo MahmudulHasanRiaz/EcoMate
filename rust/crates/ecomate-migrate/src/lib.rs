@@ -816,18 +816,23 @@ async fn heal_missing_role_permissions<C: DbClient>(
     }
     let rows = client
         .query(
-            "SELECT (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND (COALESCE(qual, '') ILIKE '%role_permissions%' OR COALESCE(with_check, '') ILIKE '%role_permissions%')) + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosrc ILIKE '%role_permissions%'))::text AS name",
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND (COALESCE(qual, '') ILIKE '%role_permissions%' OR COALESCE(with_check, '') ILIKE '%role_permissions%')) OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosrc ILIKE '%role_permissions%') THEN '1' ELSE '0' END AS name",
             &[],
         )
         .await;
-    // count(*) is bigint; DbRow.name is text-typed, so a decode
-    // error here must not block migrations on a healthy DB.
+    // A probe error must not block migrations on a healthy DB,
+    // but it must be visible: silent false left staging looping.
     let referenced = match rows {
         Ok(rows) => rows
             .first()
             .and_then(|r| r.name.as_deref())
             .is_some_and(|v| v != "0"),
-        Err(_) => false,
+        Err(e) => {
+            log(&format!(
+                "[db-migrate] WARNING heal probe failed (continuing): {e}"
+            ));
+            false
+        }
     };
     if !referenced {
         return Ok(());
@@ -837,13 +842,13 @@ async fn heal_missing_role_permissions<C: DbClient>(
     );
     client
         .query(
-            "CREATE TABLE IF NOT EXISTS role_permissions (               tenant_id uuid,                role text,                permission text,                role_id text,                permission_id text,                created_at timestamptz NOT NULL DEFAULT now())",
+            "CREATE TABLE IF NOT EXISTS public.role_permissions (               tenant_id uuid,                role text,                permission text,                role_id text,                permission_id text,                created_at timestamptz NOT NULL DEFAULT now())",
             &[],
         )
         .await?;
     client
         .query(
-            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ecomate_app') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON role_permissions TO ecomate_app; END IF; END $$",
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ecomate_app') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON public.role_permissions TO ecomate_app; END IF; END $$",
             &[],
         )
         .await?;
