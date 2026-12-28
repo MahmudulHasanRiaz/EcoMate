@@ -327,10 +327,10 @@ fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<St
             "{path}.variant: unknown variant {variant:?} for {kind}"
         ));
     }
-    if let Some(enabled) = obj.get("enabled") {
-        if !enabled.is_boolean() {
-            errors.push(format!("{path}.enabled: must be boolean"));
-        }
+    if let Some(enabled) = obj.get("enabled")
+        && !enabled.is_boolean()
+    {
+        errors.push(format!("{path}.enabled: must be boolean"));
     }
     match obj.get("settings") {
         None => {}
@@ -454,10 +454,10 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
             errors.push("templateVersion: must be semver".into());
         }
     }
-    if let Some(r) = obj.get("revision") {
-        if r.as_u64().is_none() {
-            errors.push("revision: must be a non-negative integer".into());
-        }
+    if let Some(r) = obj.get("revision")
+        && r.as_u64().is_none()
+    {
+        errors.push("revision: must be a non-negative integer".into());
     }
     if let Some(tokens) = obj.get("tokens") {
         match tokens.as_object() {
@@ -466,10 +466,9 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
                 if let (Some(text), Some(bg)) = (
                     map.get("text").and_then(Value::as_str),
                     map.get("bg").and_then(Value::as_str),
-                ) {
-                    if contrast_ratio(text, bg) < 4.5 {
-                        errors.push("tokens: text/bg contrast below AA 4.5".into());
-                    }
+                ) && contrast_ratio(text, bg) < 4.5
+                {
+                    errors.push("tokens: text/bg contrast below AA 4.5".into());
                 }
             }
             None => errors.push("tokens: must be an object".into()),
@@ -648,8 +647,9 @@ pub fn sign_preview_token(
 ) -> String {
     use hmac::{Hmac, KeyInit, Mac};
     // HMAC accepts any key length; new_from_slice cannot fail.
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
-        .expect("hmac accepts any key length");
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+        return String::new();
+    };
     mac.update(format!("{website_id}.{expires_at}.{revision}").as_bytes());
     let tag = mac.finalize().into_bytes();
     let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();

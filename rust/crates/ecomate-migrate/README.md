@@ -67,7 +67,9 @@ migrations (no migration history exists for it); `--dir` only.
   Crash mid-file can leave partial DDL with no row — recover with
   `resolve --applied` or fix and re-run.
 - **Drift**: applied file checksum changed = hard failure.
-  Applied-but-missing-from-repo = hard failure. Pending older than
+  Applied-but-missing-from-repo (deleted Node-era history, in
+  `_prisma_migrations` or `_ecomate_migrations`) = WARNING,
+  ignored — any old DB boots without hand-edits. Pending older than
   newest applied refused (`ECOMATE_MIGRATE_ALLOW_OUT_OF_ORDER=1`
   overrides). Tracking rows for a different `app` abort.
 - Session: `search_path=public`, `lock_timeout` 30s,
@@ -78,8 +80,9 @@ migrations (no migration history exists for it); `--dir` only.
 
 On `up`, `_prisma_migrations` history (if present) is imported
 with `adopted=true` in one transaction before applying anything
-new; the Prisma table is left untouched. Adoption refuses failed/
-partial rows and applied history missing from the repo. Prisma
+new; the Prisma table is left untouched. Adoption refuses
+failed/partial rows for repo migrations; historical rows missing
+from the repo warn and are ignored. Prisma
 checksum mismatch warns and adopts by name (file checksum becomes
 truth); `ECOMATE_MIGRATE_STRICT_PRISMA_CHECKSUM=1` hard-fails.
 Adoption runs on every `up` (idempotent).

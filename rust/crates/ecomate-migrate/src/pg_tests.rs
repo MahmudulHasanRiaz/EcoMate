@@ -340,3 +340,72 @@ async fn pg_heal_missing_role_permissions_trigger() {
     client.close().await;
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_historical_missing_both_tables_both_apps() {
+    // Real-PG proof of the 2026-12-28 staging shape on BOTH apps:
+    // historical rows in _prisma_migrations AND _ecomate_migrations
+    // (incl. 20261221010000/20261221140000 only in tracking) must
+    // warn+ignore; repo migration applies; second run idempotent.
+    for app in ["platform-api", "backend"] {
+        let (mut client, admin, db) = scratch_client().await;
+        client
+            .query(
+                "CREATE TABLE _prisma_migrations (id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL, finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count integer NOT NULL DEFAULT 0)",
+                &[],
+            )
+            .await
+            .expect("prisma table");
+        client.query(TRACKING_TABLE_DDL, &[]).await.expect("tracking");
+        for name in ["20260101000000_old_a", "20261221010000", "20261221140000"] {
+            client
+                .query(
+                    "INSERT INTO _ecomate_migrations (name, app, checksum, adopted, runner) VALUES ($1, $2, 'historical', true, 'node-era')",
+                    &[Param::Text(name.into()), Param::Text(app.into())],
+                )
+                .await
+                .expect("historical tracking row");
+        }
+        client
+            .query(
+                "INSERT INTO _prisma_migrations (id, checksum, finished_at, migration_name) VALUES ('x', 'historical', now(), '20260101000000_old_a')",
+                &[],
+            )
+            .await
+            .expect("historical prisma row");
+        let migrations = vec![migration(
+            "20261227193000_repo",
+            "CREATE TABLE repo_t (id int);",
+        )];
+        let summary = run_command(
+            &mut client,
+            &migrations,
+            &RunOptions::new(Command::Up, app),
+            &|_| {},
+        )
+        .await
+        .expect("up with historical history");
+        assert_eq!(summary.newly_applied, vec!["20261227193000_repo"]);
+        assert_eq!(summary.missing_from_repo.len(), 3);
+        let again = run_command(
+            &mut client,
+            &migrations,
+            &RunOptions::new(Command::Up, app),
+            &|_| {},
+        )
+        .await
+        .expect("idempotent");
+        assert!(again.newly_applied.is_empty());
+        run_command(
+            &mut client,
+            &migrations,
+            &RunOptions::new(Command::Verify, app),
+            &|_| {},
+        )
+        .await
+        .expect("verify");
+        client.close().await;
+        drop_scratch(&admin, &db).await;
+    }
+}

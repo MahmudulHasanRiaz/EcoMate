@@ -664,3 +664,80 @@ fn gate_decision_matrix() {
     );
     assert!(gate_decision(&env(&[("ECOMATE_MIGRATE_AUTO", "maybe")])).is_err());
 }
+
+#[tokio::test]
+async fn historical_tracking_missing_warns_and_applies_both_apps() {
+    // 2026-12-28 staging log shape: plan_adoption WARNING for
+    // historical _prisma_migrations rows, then ERROR for the same
+    // names in _ecomate_migrations plus 20261221010000 /
+    // 20261221140000 recorded only there. Both history tables must
+    // warn+ignore on any old DB, for platform-api and backend.
+    for app in ["platform-api", "backend"] {
+        let m = migration("20261227193000_repo", "CREATE TABLE repo_t (id int);");
+        let historical = [
+            "20260101000000_old_a",
+            "20261221010000",
+            "20261221140000",
+        ];
+        let mut client = FakeClient {
+            tracking: historical
+                .iter()
+                .map(|name| TrackingRow {
+                    name: (*name).into(),
+                    app: app.into(),
+                    checksum: "historical".into(),
+                    adopted: true,
+                })
+                .collect(),
+            prisma: Some(
+                historical
+                    .iter()
+                    .map(|name| PrismaRow {
+                        migration_name: (*name).into(),
+                        checksum: Some("historical".into()),
+                        finished: true,
+                        rolled_back: false,
+                    })
+                    .collect(),
+            ),
+            tracking_created: true,
+            ..FakeClient::default()
+        };
+        let warnings = Mutex::new(Vec::new());
+        let summary = run_command(
+            &mut client,
+            std::slice::from_ref(&m),
+            &RunOptions::new(Command::Up, app),
+            &|line| warnings.lock().unwrap().push(line.to_string()),
+        )
+        .await
+        .expect("historical tracking rows ignored");
+        assert_eq!(summary.newly_applied, vec!["20261227193000_repo"]);
+        assert_eq!(summary.missing_from_repo.len(), 3);
+        let lines = warnings.lock().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("WARNING") && l.contains("_prisma_migrations")),
+            "{app}: prisma warning missing: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| {
+                l.contains("WARNING")
+                    && l.contains("_ecomate_migrations")
+                    && l.contains("20261221010000")
+                    && l.contains("20261221140000")
+            }),
+            "{app}: tracking warning missing: {lines:?}"
+        );
+        // Verify (production gate path) also passes with history.
+        run_command(
+            &mut client,
+            std::slice::from_ref(&m),
+            &RunOptions::new(Command::Verify, app),
+            &quiet,
+        )
+        .await
+        .expect("verify ignores historical missing");
+    }
+}

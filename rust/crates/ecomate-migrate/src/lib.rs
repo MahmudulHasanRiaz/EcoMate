@@ -31,7 +31,11 @@
 //!   without the directive is refused before any DDL.
 //! - First run against a Prisma-managed DB adopts
 //!   `_prisma_migrations` history (read-only) after refusing
-//!   failed/partial rows and history missing from the repo.
+//!   failed/partial rows for repo migrations. Historical rows
+//!   missing from the repo (deleted Node-era migrations) are
+//!   ignored with a WARNING in BOTH history tables
+//!   (`_prisma_migrations` and `_ecomate_migrations`): an old DB
+//!   must boot on new code without hand-edits (2026-12-28).
 //! - Checksum drift on an already-applied migration is a hard failure.
 //! - Pending older than newest applied is refused (history
 //!   divergence) unless `ECOMATE_MIGRATE_ALLOW_OUT_OF_ORDER=1`.
@@ -503,8 +507,8 @@ pub struct PrismaRow {
 }
 
 /// Validate Prisma history and return rows still needing adoption.
-/// Throws (before any write) on failed rows or history missing from
-/// the repo. (Node `planAdoption` parity.)
+/// Throws (before any write) on failed/partial rows for repo
+/// migrations; historical rows missing from the repo warn+ignore.
 pub fn plan_adoption(
     prisma_rows: &[PrismaRow],
     migrations: &[Migration],
@@ -1136,9 +1140,22 @@ pub async fn run_command<C: DbClient>(
             ));
         }
         if !plan.missing_from_repo.is_empty() {
-            return err(format!(
-                "applied migration(s) missing from the repo: {}",
-                plan.missing_from_repo.join(", ")
+            // Second history path (2026-12-28 staging): the same
+            // deleted Node-era migrations also live in
+            // _ecomate_migrations (adopted/applied when their files
+            // still existed), plus rows only ever recorded there
+            // (e.g. 20261221010000, 20261221140000). plan_adoption
+            // warned+ignored the Prisma copies, then this check
+            // hard-failed the tracking copies. Historical missing
+            // is history, not divergence, in both tables: warn and
+            // continue on any old DB. Checksum drift, wrong-app
+            // rows and failed repo migrations still hard-fail.
+            let mut missing = plan.missing_from_repo.clone();
+            missing.sort_unstable();
+            log(&format!(
+                "[db-migrate] WARNING {} historical _ecomate_migrations row(s) not in repo (deleted Node-era history, ignored): {}",
+                missing.len(),
+                missing.join(", ")
             ));
         }
         // Validate every pending file up front so a bad file fails
