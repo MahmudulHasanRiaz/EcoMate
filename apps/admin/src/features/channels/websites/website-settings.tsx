@@ -218,7 +218,7 @@ export function WebsiteSettingsPage({ websiteId, section }: {
       <Header fixed>
         <div className='flex items-center gap-2'>
           <Button size='sm' variant='ghost' className='h-8 rounded-[4px]' asChild>
-            <Link to='/op/channels/website' aria-label='EcoMate Website'>
+            <Link to='/op/channels/website' aria-label='Website'>
               <ArrowLeft className='h-4 w-4' />
             </Link>
           </Button>

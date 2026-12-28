@@ -30,7 +30,7 @@ function inSection(item: NavItem, label: string): NavItem {
  *   Money: Payments, Refunds, Courier Settlement, Expenses, Accounting
  *   Catalog: Products
  *   Stock & Purchasing: Inventory, Suppliers, Purchase Orders
- *   Channels: Sales Channels (Overview/Website/Point of Sale/Messaging/Phone Call)
+ *   Channels: Sales Channels (Overview/Website/Point of Sale/Chat/Phone Call)
  *   Growth: Coupons & Discounts, Marketing, Marketing Attribution,
  *           Referrals, Landing Pages (outside Sales Channels)
  *   Tools: POS Terminal, Tasks, Blocked, Media Gallery
@@ -143,9 +143,9 @@ export const sidebarData: SidebarData = {
           title: 'Sales Channels', icon: Store,
           items: [
             { title: 'Overview', url: '/op/channels', icon: LayoutDashboard },
-            { title: 'EcoMate Website', url: '/op/channels/website', icon: Globe, anyFeatures: ['storefront', 'admin_stores'] },
+            { title: 'Website', url: '/op/channels/website', icon: Globe, anyFeatures: ['storefront', 'admin_stores'] },
             { title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone, feature: 'pos_system' },
-            { title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle, feature: 'admin_unified_inbox' },
+            { title: 'Chat', url: '/op/channels/messaging', icon: MessageCircle, feature: 'admin_unified_inbox' },
             { title: 'Phone Call', url: '/op/channels/phone', icon: Phone },
           ],
         }, 'Channels'),

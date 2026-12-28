@@ -103,6 +103,7 @@ const PHRASES: Record<string, string> = {
   'Landing Pages': 'ল্যান্ডিং পেজ',
   Inbox: 'ইনবক্স',
   Messaging: 'মেসেজিং',
+  Chat: 'চ্যাট',
   Connections: 'কানেকশন',
   'Sales Channels': 'সেলস চ্যানেল',
   Website: 'ওয়েবসাইট',

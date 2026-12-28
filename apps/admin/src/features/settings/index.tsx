@@ -66,11 +66,11 @@ export function Settings() {
       ],
     },
     {
-      // Moved to Sales Channels -> EcoMate Website (Phase 3).
+      // Moved to Sales Channels -> Website (channel type; EcoMate Website is a platform inside).
       // Search-only: findable here, opens the website settings.
-      groupLabel: 'EcoMate Website',
+      groupLabel: 'Website',
       items: [
-      ...gate(showStorefront, { title: 'EcoMate Website', href: '/op/channels/website', icon: <Store size={18} />, searchOnly: true, keywords: 'logo branding homepage menu domain seo template pixel tracking checkout delivery contact social' }),
+      ...gate(showStorefront, { title: 'Website', href: '/op/channels/website', icon: <Store size={18} />, searchOnly: true, keywords: 'logo branding homepage menu domain seo template pixel tracking checkout delivery contact social' }),
       ...gate(showStorefront, { title: 'Homepage & Menu', href: '/op/channels/website?section=homepage', icon: <Monitor size={18} />, searchOnly: true, keywords: 'homepage hero menu footer' }),
       ...gate(showStorefront, { title: 'Branding', href: '/op/channels/website?section=branding', icon: <Palette size={18} />, searchOnly: true, keywords: 'logo colour color favicon brand' }),
       ...gate(showDomains, { title: 'Domains', href: '/op/channels/website?section=seo', icon: <Globe size={18} />, searchOnly: true, keywords: 'domain canonical ssl' }),

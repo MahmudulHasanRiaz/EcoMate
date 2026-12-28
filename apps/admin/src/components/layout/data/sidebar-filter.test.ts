@@ -436,13 +436,13 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
       'items' in i && i.items !== undefined && i.title === 'Products',
   )!
 
-  it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Messaging/Phone', () => {
+  it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Chat/Phone', () => {
     expect(salesChannels).toBeDefined()
     expect(salesChannels.feature).toBeUndefined()
     const urls = salesChannels.items.map(i => i.url)
     expect(urls).toEqual(['/op/channels', '/op/channels/website', '/op/channels/pos', '/op/channels/messaging', '/op/channels/phone'])
     const titles = salesChannels.items.map(i => i.title)
-    expect(titles).toEqual(['Overview', 'EcoMate Website', 'Point of Sale', 'Messaging', 'Phone Call'])
+    expect(titles).toEqual(['Overview', 'Website', 'Point of Sale', 'Chat', 'Phone Call'])
   })
 
   it('sidebarData has Landing Pages as its own item outside Sales Channels', () => {
@@ -459,14 +459,14 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
     expect('items' in result[0] && result[0].items.map(i => i.title)).toEqual(['Overview', 'Phone Call'])
   })
 
-  it('EcoMate Website shows with internal storefront only, external only, hidden with neither', () => {
+  it('Website shows with internal storefront only, external only, hidden with neither', () => {
     const titles = (features: string[]) => {
       const r = filterNavItems([salesChannels], features, [])
       return r.length && 'items' in r[0] ? r[0].items.map(i => i.title) : []
     }
-    expect(titles(['storefront'])).toContain('EcoMate Website')
-    expect(titles(['admin_stores'])).toContain('EcoMate Website')
-    expect(titles(['admin_products'])).not.toContain('EcoMate Website')
+    expect(titles(['storefront'])).toContain('Website')
+    expect(titles(['admin_stores'])).toContain('Website')
+    expect(titles(['admin_products'])).not.toContain('Website')
   })
 
   it('sidebarData shows Sales Channels with admin_stores', () => {

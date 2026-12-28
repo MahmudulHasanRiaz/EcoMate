@@ -113,7 +113,7 @@ function ChannelsStoresList() {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Disconnect failed'),
   })
   return (<ChannelsBrandScope>
-    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">EcoMate Website</h1></div>
+    <Header fixed><div className="flex items-center gap-2"><span className="flex h-8 w-8 items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span><h1 className="font-semibold">Website</h1></div>
       <div className="ml-auto flex items-center gap-2"><ThemeSwitch /><ProfileDropdown /></div></Header>
     <Main><div className="mx-auto w-full max-w-[1560px]">
       <div className="mb-3 flex flex-wrap items-center gap-3">

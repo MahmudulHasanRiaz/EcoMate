@@ -201,7 +201,7 @@ export function ChannelsOverviewPage() {
   const posOfflineQueue = data?.pos.offlineQueue ?? 0
   const posMismatch = posOpenNow > posShowrooms || posTerminalsOnline > posTerminalsTotal
   const cards = [
-    { code: 'EcoMate Website', title: 'EcoMate Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
+    { code: 'Website', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
       count: websiteTotal, label: websiteTotal===1?'store':'stores',
       sub: websiteBuckets
         ? [`${websiteBuckets.healthy} connected`, ...(websiteBuckets.attention ? [`${websiteBuckets.attention} needs attention`] : []), ...(websiteBuckets.pending ? [`${websiteBuckets.pending} pending`] : []), ...(websiteBuckets.other ? [`${websiteBuckets.other} not connected`] : [])].join(' · ')
@@ -228,7 +228,7 @@ export function ChannelsOverviewPage() {
           : !posTerminalsTotal ? <span className="font-bold text-amber-600 dark:text-amber-400">No terminals yet</span>
           : posOfflineQueue ? <span className="font-bold text-amber-600 dark:text-amber-400">{posOfflineQueue} queued to sync</span>
           : <span className="font-bold text-emerald-600 dark:text-emerald-400">All open</span> },
-    { code: 'Accounts', title: 'Messaging', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
+    { code: 'Accounts', title: 'Chat', to: '/op/channels/messaging', icon: <MessageCircle className="h-[19px] w-[19px]" />,
       count: data?.messaging.entities ?? 0, label: (data?.messaging.entities ?? 0)===1?'account':'accounts', sub: `${data?.messaging.active ?? 0} active · ${data?.messaging.paused ?? 0} paused`,
       orders: ordersFor(['MESSAGING', 'FACEBOOK', 'INSTAGRAM', 'WHATSAPP', 'TIKTOK', 'MESSENGER', 'THREADS']),
       foot: !data?.messaging.entities ? <span className="font-bold text-muted-foreground">No accounts yet</span> : data?.messaging.paused ? <span className="font-bold text-amber-600 dark:text-amber-400">{data.messaging.paused} paused</span> : (data?.messaging.active ?? 0) === data.messaging.entities ? <span className="font-bold text-emerald-600 dark:text-emerald-400">All active</span> : <span className="font-bold text-amber-600 dark:text-amber-400">Status mismatch</span> },
@@ -280,7 +280,7 @@ export function ChannelsOverviewPage() {
       <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="border-b px-3 py-2"><h2 className="text-[13px] font-extrabold">Recent orders by channel</h2></div>
         {(data?.ordersToday ?? []).map(o => <div key={o.channel ?? 'none'} className="flex justify-between border-b px-3 py-2 text-sm last:border-0">
-          <span className="font-semibold">{{WEBSITE:'EcoMate Website',POS:'Point of Sale',MESSAGING:'Messaging',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
+          <span className="font-semibold">{{WEBSITE:'Website',POS:'Point of Sale',MESSAGING:'Chat',PHONE_CALL:'Phone Call',CALL:'Phone Call',FACEBOOK:'Facebook',INSTAGRAM:'Instagram',WHATSAPP:'WhatsApp',TIKTOK:'TikTok',MESSENGER:'Messenger',THREADS:'Threads'}[String(o.channel??'').toUpperCase()] ?? humanize(o.channel)}</span><span>{o.orders} {o.orders===1?'order':'orders'} · ৳{o.sales.toLocaleString()}</span></div>)}
         {isLoading ? <div className="space-y-2 p-4" aria-label="Loading"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div> : !data?.ordersToday?.length && <p className="p-5 text-center text-[13px] font-semibold text-muted-foreground">No orders today yet.</p>}
       </CardContent></Card>
     </div>
@@ -302,7 +302,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
   const rows = (data ?? []).filter(e => [e.name,e.platform,e.username,e.phone,e.address].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase()))
   const isMsg = channel === 'MESSAGING'
   const valid = !!form.name?.trim() && (isMsg ? (form.platform==='whatsapp' ? !!form.phone?.trim() : !!(form.username?.trim()||form.link?.trim())) : !!form.phone?.trim())
-  return <Shell title={isMsg ? 'Messaging' : 'Phone Call'} icon={isMsg ? <MessageCircle className="h-5 w-5" /> : <Phone className="h-5 w-5" />}>
+  return <Shell title={isMsg ? 'Chat' : 'Phone Call'} icon={isMsg ? <MessageCircle className="h-5 w-5" /> : <Phone className="h-5 w-5" />}>
     <div className="mb-3 flex flex-wrap gap-3 text-[13px] text-muted-foreground">
       <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{data?.length ?? 0}</b>} {isMsg?'accounts':'call centers'}</span>
       <span>{isLoading ? <CountSkeleton /> : <b className="text-foreground">{(data??[]).filter(e=>e.isActive).length}</b>} active</span>
