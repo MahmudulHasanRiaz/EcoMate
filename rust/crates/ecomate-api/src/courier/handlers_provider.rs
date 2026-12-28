@@ -744,13 +744,15 @@ fn manual_id(raw: Option<&str>) -> Result<Option<uuid::Uuid>, ApiError> {
 /// Group orders by resolved booking identity (account + Store/
 /// Shop ID), preserving first-seen group and order sequence.
 /// Resolution failures collect per order, never sink the batch.
+type GroupedOrders<'a> = (Vec<(Resolved, Vec<&'a Value>)>, Vec<(&'a Value, String)>);
+
 fn group_orders<'a>(
     book: &AccountBook,
     s: &CourierState,
     courier: &str,
     orders: &'a [Value],
     manual: Option<uuid::Uuid>,
-) -> (Vec<(Resolved, Vec<&'a Value>)>, Vec<(&'a Value, String)>) {
+) -> GroupedOrders<'a> {
     let mut groups: Vec<(Resolved, Vec<&Value>)> = Vec::new();
     let mut failed = Vec::new();
     for order in orders {

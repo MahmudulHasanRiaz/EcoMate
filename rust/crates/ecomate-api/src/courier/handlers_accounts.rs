@@ -271,13 +271,11 @@ pub async fn create_account(
         .ok_or_else(|| ApiError::bad("Account name is required"))?;
     let credentials = dto.credentials.clone().unwrap_or_else(|| json!({}));
     validate_required(&courier, &credentials)?;
-    if s.cipher.is_none() {
+    let Some(cipher) = s.cipher.as_ref() else {
         return Ok(not_yet().await.1);
-    }
+    };
     let enc = Some(
-        s.cipher
-            .as_ref()
-            .expect("cipher checked")
+        cipher
             .encrypt(&credentials)
             .map_err(|_| ApiError(HttpError::internal()))?,
     );
@@ -718,6 +716,7 @@ async fn channel_name_if_exists(
 /// courier, is enabled; channel exists; Steadfast never carries a
 /// separate Store/Shop ID. Returns the canonical channel name
 /// (stored, so order channelEntity name matching stays truthful).
+#[allow(clippy::too_many_arguments)]
 async fn validate_assignment(
     conn: &mut sqlx::PgConnection,
     t: Uuid,

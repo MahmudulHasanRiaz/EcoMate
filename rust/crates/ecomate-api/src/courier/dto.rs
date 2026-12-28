@@ -73,7 +73,6 @@ pub(crate) struct AssignmentDto {
     pub account_id: Option<String>,
     pub channel_kind: Option<String>,
     pub channel_ref_id: Option<String>,
-    pub channel_name: Option<String>,
     /// Double-option: absent = keep (PUT), explicit null = clear
     /// back to the account default, string = separate ID.
     #[serde(default, deserialize_with = "double_option")]
@@ -126,6 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn separate_id_absent_vs_null_vs_value() {
         let absent: AssignmentDto = serde_json::from_str("{}").unwrap();
         assert_eq!(absent.separate_store_shop_id, None);
