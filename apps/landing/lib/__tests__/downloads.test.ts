@@ -59,3 +59,28 @@ describe('download helpers', () => {
     expect(formatBuiltDate('junk')).toBe('');
   });
 });
+
+import { classifyReleaseAsset, parseAppReleases } from '../downloads';
+
+describe('EcoMate-Releases latest', () => {
+  it('classifies assets by platform and variant', () => {
+    expect(classifyReleaseAsset('EcoMate-Inbox-arm64.apk')).toEqual({ platform: 'android', label: 'Android · arm64', recommended: true });
+    expect(classifyReleaseAsset('EcoMate-Inbox-Windows.zip')?.platform).toBe('windows');
+    expect(classifyReleaseAsset('notes.txt')).toBeNull();
+  });
+  it('keeps only <app>-latest releases with downloadable assets', () => {
+    const rels = parseAppReleases([
+      { tag_name: 'inbox-latest', published_at: '2026-12-29T00:00:00Z', assets: [
+        { name: 'EcoMate-Inbox-armeabi-v7a.apk', size: 2, browser_download_url: 'https://x/v7' },
+        { name: 'EcoMate-Inbox-arm64.apk', size: 3, browser_download_url: 'https://x/arm' },
+        { name: 'checksum.txt', size: 1, browser_download_url: 'https://x/c' },
+      ]},
+      { tag_name: 'random', assets: [{ name: 'a-arm64.apk', size: 1, browser_download_url: 'https://x/a' }] },
+    ]);
+    expect(rels).toHaveLength(1);
+    expect(rels[0].assets.map((a) => a.label)).toEqual(['Android · arm64', 'Android · armeabi-v7a']);
+  });
+  it('rate-limit object payload yields empty, never throws', () => {
+    expect(parseAppReleases({ message: 'rate limit' })).toEqual([]);
+  });
+});

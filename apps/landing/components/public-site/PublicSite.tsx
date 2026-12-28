@@ -8,7 +8,8 @@ import { fetchPublicAddOns, fetchPublicPlans, MODULE_DEFS, moduleMonthlyPrice, t
 import { EMPTY_BLOG_LIST, fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
 import { buildHttpUrl, buildWhatsAppUrl } from '@/lib/contact';
 import { fetchBranding } from '@/lib/branding';
-import { downloadHref, fetchDownloadsManifest } from '@/lib/downloads';
+import { fetchAppReleases } from '@/lib/downloads';
+import { DOWNLOAD_JS, renderDownloadSection } from './download-section';
 import type { Locale } from '@/lib/landingTypes';
 import { PREVIEW_HTML } from './preview-html';
 import { PREVIEW_JS } from './preview-js';
@@ -256,7 +257,7 @@ export async function PublicSite({
       needsBlog ? fetchBlogCategories() : Promise.resolve([]),
       view === 'legal' ? fetchManagedLegal('privacy', locale) : null,
       view === 'legal' ? fetchManagedLegal('terms', locale) : null,
-      view === 'download' ? fetchDownloadsManifest() : null,
+      view === 'download' ? fetchAppReleases() : null,
     ]);
   const managedLocale = managed?.[locale];
   const overrides = managedLocale?.publicSite;
@@ -380,9 +381,7 @@ export async function PublicSite({
     social,
     openPost: postSlug ?? null,
     branding: { platformName: branding.platformName, logoUrl: branding.logoUrl, logoDarkUrl: branding.logoDarkUrl },
-    downloads: (downloads?.builds ?? []).map((b) => ({
-      app: b.app, platform: b.platform, href: downloadHref(b),
-    })),
+    downloads: [],
     legal: {
       privacy: legalPrivacy?.blocks ?? null,
       terms: legalTerms?.blocks ?? null,
@@ -460,6 +459,14 @@ export async function PublicSite({
       : '',
   );
 
+  // Approved download design (Boss 2026-12-29) inside the existing
+  // header/footer: replace only the download view's inner content.
+  if (view === 'download') {
+    html = html.replace(
+      /<div class="wrap view" id="view-download" hidden>[\s\S]*?(?=\n<!-- ================= View: Brand)/,
+      `<div class="wrap view" id="view-download" hidden>${renderDownloadSection(locale, downloads ?? [])}</div>\n`,
+    );
+  }
   // Ship only the requested view (see stripInactiveViews). The active
   // view may still carry the preview's `hidden` attribute — clear it.
   html = stripInactiveViews(html, view).replace(
@@ -552,7 +559,7 @@ var n=h.nextElementSibling;var stop=nextId?document.getElementById(nextId):null;
 while(n&&n!==stop&&!(n.tagName==="SECTION")){var nx=n.nextElementSibling;n.remove();n=nx;}
 h.insertAdjacentHTML("afterend",html);}
 fill("legal-privacy",L.privacy,"legal-terms");fill("legal-terms",L.terms,null);})();`;
-  js += `\n(function(){var D=__PS.downloads||[];if(!D.length)return;document.querySelectorAll('#appGrid a').forEach(function(a){var txt=(a.textContent||'').toLowerCase();var hit=D.find(function(b){return txt.includes(b.platform)||txt.includes(b.app);});if(hit){a.href=hit.href;a.removeAttribute('data-nav');}});})();`;
+  if (view === 'download') js += DOWNLOAD_JS;
   // Brand swatches: tap copies the hex (as the guideline copy says).
   js += `\ndocument.querySelectorAll("[data-hex]").forEach(function(b){b.addEventListener("click",function(){var hex=b.getAttribute("data-hex");if(navigator.clipboard)navigator.clipboard.writeText(hex);var s=b.querySelector(".swh");if(s){var old=s.textContent;s.textContent=hex+" ✓";setTimeout(function(){s.textContent=old;},1200);}});});`;
   // Locale + theme runtime.
