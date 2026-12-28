@@ -647,9 +647,9 @@ pub fn sign_preview_token(
 ) -> String {
     use hmac::{Hmac, KeyInit, Mac};
     // HMAC accepts any key length; new_from_slice cannot fail.
-    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
-        return String::new();
-    };
+    #[allow(clippy::expect_used)] // HMAC accepts any key length
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+        .expect("hmac accepts any key length");
     mac.update(format!("{website_id}.{expires_at}.{revision}").as_bytes());
     let tag = mac.finalize().into_bytes();
     let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
