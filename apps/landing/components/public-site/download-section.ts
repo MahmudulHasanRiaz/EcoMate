@@ -40,22 +40,18 @@ const ECOMATE_TILE =
   '<svg viewBox="0 0 192 192" aria-hidden="true"><rect width="192" height="192" rx="43" fill="#1446CB"/><g transform="translate(-8.45,-10.16) scale(1.0993)" fill="#FFFFFF"><path d="M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z"/><path d="M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z"/><path d="M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z"/></g></svg>';
 
 const APPS = [
-  { id: 'inbox', name: 'Inbox', color: 'linear-gradient(135deg,#7c3aed,#a855f7)',
+  { id: 'inbox', name: 'EcoChat', color: 'linear-gradient(135deg,#7c3aed,#a855f7)',
     icon: stroke('<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.3-1.1L3 20l1.1-5.2A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8.5 10.5h7M8.5 13.5h4"/>'),
     bn: 'Messenger, WhatsApp, Instagram — সব চ্যানেলের মেসেজ এক জায়গায়।',
     en: 'Messenger, WhatsApp and Instagram messages, all in one place.' },
   { id: 'ecomate', name: 'EcoMate', color: 'transparent', icon: ECOMATE_TILE,
     bn: 'পুরো অ্যাডমিন প্যানেল — অর্ডার, পণ্য, ইনবক্স সব এক অ্যাপে।',
     en: 'The full admin panel — orders, products and inbox in one app.' },
-  { id: 'orders', name: 'Orders', color: 'linear-gradient(135deg,#f59e0b,#f97316)',
-    icon: stroke('<path d="M6 2.8h12V21l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21Z"/><path d="M9 7.5h6M9 11h6M9 14.5h3.5"/>'),
-    bn: 'অর্ডার দেখা, স্ট্যাটাস বদল আর কুরিয়ার — দ্রুত হাতে।',
-    en: 'View orders, update status and book couriers, fast.' },
-  { id: 'packing', name: 'Packing', color: 'linear-gradient(135deg,#0e9f6e,#14b8a6)',
+  { id: 'packing', name: 'EcoPack', color: 'linear-gradient(135deg,#0e9f6e,#14b8a6)',
     icon: stroke('<path d="M12 2.8 21 7.6v8.8l-9 4.8-9-4.8V7.6Z"/><path d="M3.2 7.7 12 12.4l8.8-4.7M12 12.4v8.7"/>'),
     bn: 'প্যাকিং আর লেবেল প্রিন্ট — গুদামের কাজ সহজে।',
     en: 'Packing and label printing, made easy for the warehouse.' },
-  { id: 'pos', name: 'POS', color: 'linear-gradient(135deg,#e11d63,#f43f5e)',
+  { id: 'pos', name: 'EcoPOS', color: 'linear-gradient(135deg,#e11d63,#f43f5e)',
     icon: stroke('<rect x="5" y="2.8" width="14" height="18.4" rx="2"/><path d="M8.5 6.8h7"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5h.01M8.5 18h.01M12 18h.01M15.5 18h.01" stroke-width="2.6"/>'),
     bn: 'দোকানের বিক্রি আর হিসাব — ক্যাশ কাউন্টারের জন্য।',
     en: 'In-store sales and billing for the cash counter.' },
@@ -131,7 +127,7 @@ export function renderDownloadSection(locale: Locale, releases: AppRelease[]): s
         <span class="dlx-tile" style="background:${app.color}">${app.icon}</span>
         <div>
           <h2>${app.name} <span class="dlx-badge ${rel ? 'live' : 'soon'}">${rel ? t.latest : t.soon}</span></h2>
-          <p class="dlx-desc">${locale === 'en' ? app.en : app.bn}</p>
+          <p class="dlx-by">by EcoMate</p><p class="dlx-desc">${locale === 'en' ? app.en : app.bn}</p>
           <p class="dlx-meta">${meta}</p>
         </div>
       </div>
@@ -226,7 +222,7 @@ const DLX_CSS = `
 .dlx-badge{font-size:12.5px;font-weight:700;padding:2px 10px;border-radius:999px;line-height:1.5}
 .dlx-badge.live{background:rgba(14,159,110,.13);color:var(--green)}
 .dlx-badge.soon{background:var(--grey);color:var(--grey-ink)}
-.dlx-desc{color:var(--muted);font-size:16px;line-height:1.5;margin-top:3px}
+.dlx-by{color:var(--muted);font-size:13px;font-weight:600;margin-top:1px}.dlx-desc{color:var(--muted);font-size:16px;line-height:1.5;margin-top:3px}
 .dlx-meta{margin-top:7px;font-size:14px;color:var(--muted);font-weight:600;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .dlx-btn{margin-top:16px;min-height:52px;border-radius:14px;background:var(--brand);color:#fff!important;display:flex;align-items:center;gap:10px;padding:0 18px;font-weight:700;font-size:16.5px;text-decoration:none;box-shadow:0 8px 20px rgba(20,70,203,.35);transition:transform .16s}
 .dlx-btn:active{transform:scale(.97)}
