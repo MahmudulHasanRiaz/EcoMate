@@ -123,14 +123,26 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "category",
-        variants: &["image-row", "grid-icons", "chips-scroll", "mega-grid", "snap-row"],
+        variants: &[
+            "image-row",
+            "grid-icons",
+            "chips-scroll",
+            "mega-grid",
+            "snap-row",
+        ],
         settings: &[("heading", Text(120)), ("limit", Range(1, 24))],
         block_settings: &[],
         landing: true,
     },
     SectionDef {
         kind: "product-rail",
-        variants: &["carousel", "grid", "list-compact", "featured-large", "food-grid"],
+        variants: &[
+            "carousel",
+            "grid",
+            "list-compact",
+            "featured-large",
+            "food-grid",
+        ],
         settings: &[
             ("heading", Text(120)),
             (
@@ -146,7 +158,13 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "product-card",
-        variants: &["fashion-large", "compact-price", "list-row", "badge-heavy", "food"],
+        variants: &[
+            "fashion-large",
+            "compact-price",
+            "list-row",
+            "badge-heavy",
+            "food",
+        ],
         settings: &[("showBadge", Bool), ("showRating", Bool)],
         block_settings: &[],
         landing: false,

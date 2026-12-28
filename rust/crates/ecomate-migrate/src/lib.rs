@@ -377,6 +377,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261228110000_tracking_groups",
             "20261228160000_phase7_website_analytics_inbox_landing_invoice",
             "20261228220000_phase7_pageview_website",
+            "20261229050000_order_edit_lock_heal",
         )),
         "platform-api" => Ok(embedded!(
             "platform-api",
@@ -1540,3 +1541,4 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod pg_tests;
+

@@ -412,3 +412,104 @@ async fn pg_historical_missing_both_tables_both_apps() {
         drop_scratch(&admin, &db).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_order_edit_lock_heal_old_db() {
+    // Staging 2026-12-28 shape: "OrderEditLock" without
+    // "createdAt"/"updatedAt" (acquire 500s), duplicate rows
+    // (no unique ever existed), FORCE RLS on. The embedded heal
+    // migration must adopt it in code; absent table too.
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261229050000_order_edit_lock_heal")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    for fixture in ["old", "absent"] {
+        let (mut client, admin, db) = scratch_client().await;
+        if fixture == "old" {
+            client
+                .query(
+                    "CREATE TABLE \"OrderEditLock\" (tenant_id uuid, id text, \
+                     \"orderId\" text, \"userId\" text, \
+                     \"acquiredAt\" timestamp, \"heartbeatAt\" timestamp, \
+                     \"expiresAt\" timestamp); \
+                     ALTER TABLE \"OrderEditLock\" ENABLE ROW LEVEL SECURITY; \
+                     ALTER TABLE \"OrderEditLock\" FORCE ROW LEVEL SECURITY; \
+                     CREATE POLICY tenant_isolation ON \"OrderEditLock\" \
+                       USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid); \
+                     INSERT INTO \"OrderEditLock\" VALUES \
+                       ('11111111-1111-1111-1111-111111111111','l1','o1','u1', \
+                        now(), now(), now() - interval '1 minute'), \
+                       ('11111111-1111-1111-1111-111111111111','l2','o1','u2', \
+                        now(), now(), now() + interval '60 seconds')",
+                    &[],
+                )
+                .await
+                .expect("old fixture");
+        }
+        let summary = run_command(
+            &mut client,
+            &heal,
+            &RunOptions::new(Command::Up, "backend"),
+            &|_| {},
+        )
+        .await
+        .expect("heal applies");
+        assert_eq!(
+            summary.newly_applied,
+            vec!["20261229050000_order_edit_lock_heal"]
+        );
+        // Acquire-shaped insert (the exact staging failure) works.
+        client
+            .query(
+                "SELECT set_config('app.tenant_id', \
+                 '11111111-1111-1111-1111-111111111111', false)",
+                &[],
+            )
+            .await
+            .expect("tenant ctx");
+        let rows = client
+            .query(
+                "INSERT INTO \"OrderEditLock\" AS l \
+                   (tenant_id, id, \"orderId\", \"userId\", \"acquiredAt\", \
+                    \"heartbeatAt\", \"expiresAt\", \"createdAt\", \"updatedAt\") \
+                 VALUES ('11111111-1111-1111-1111-111111111111','l3','o2','u1', \
+                         now(), now(), now() + interval '60 seconds', \
+                         now(), now()) \
+                 ON CONFLICT DO NOTHING RETURNING l.\"orderId\"",
+                &[],
+            )
+            .await
+            .expect("acquire insert after heal");
+        assert_eq!(rows.len(), 1);
+        if fixture == "old" {
+            // Duplicates collapsed to the latest-expiry row (u2),
+            // healed pair backfilled non-null.
+            let rows = client
+                .query(
+                    "SELECT \"userId\" FROM \"OrderEditLock\" \
+                     WHERE \"orderId\" = 'o1' \
+                       AND \"createdAt\" IS NOT NULL \
+                       AND \"updatedAt\" IS NOT NULL",
+                    &[],
+                )
+                .await
+                .expect("deduped row");
+            assert_eq!(rows.len(), 1);
+        }
+        // Idempotent second run.
+        let again = run_command(
+            &mut client,
+            &heal,
+            &RunOptions::new(Command::Up, "backend"),
+            &|_| {},
+        )
+        .await
+        .expect("up again");
+        assert!(again.newly_applied.is_empty());
+        client.close().await;
+        drop_scratch(&admin, &db).await;
+    }
+}
