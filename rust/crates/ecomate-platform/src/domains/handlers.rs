@@ -1167,6 +1167,40 @@ async fn tls_host_allowed(
     Ok((status.is_some_and(|s| s != "DELETED"), None))
 }
 
+
+/// Suffixes whose TLS ask delegates to staging. Explicit list wins;
+/// empty/whitespace (compose-set-but-empty) falls back to suffixes
+/// derived from the configured staging tenant wildcard hosts
+/// (`*.staging.example` -> `.staging.example`); final default keeps
+/// the historical staging base. Never suffix-allows by itself: the
+/// staging ask still decides per tenant host.
+fn delegate_suffixes(
+    explicit: Option<&str>,
+    tenant_host: Option<&str>,
+    tenant_host_2: Option<&str>,
+) -> Vec<String> {
+    let explicit: Vec<String> = explicit
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !explicit.is_empty() {
+        return explicit;
+    }
+    let derived: Vec<String> = [tenant_host, tenant_host_2]
+        .into_iter()
+        .flatten()
+        .map(|h| h.trim().to_lowercase())
+        .filter_map(|h| h.strip_prefix("*.").map(|base| format!(".{base}")))
+        .filter(|s| !s.ends_with(".localhost"))
+        .collect();
+    if !derived.is_empty() {
+        return derived;
+    }
+    vec![".staging.faah.net".to_string()]
+}
+
 /// Production staging delegate (Node delegateAsk): fail closed.
 async fn delegate_ask(host: &str) -> bool {
     if std::env::var("DEPLOYMENT_ENV").as_deref() != Ok("production") {
@@ -1180,13 +1214,17 @@ async fn delegate_ask(host: &str) -> bool {
     else {
         return false;
     };
-    let suffixes = std::env::var("EDGE_TLS_ASK_DELEGATE_SUFFIXES")
-        .unwrap_or_else(|_| ".staging.faah.net".to_string());
-    let suffix_match = suffixes
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .any(|s| host.ends_with(&s));
+    // Compose always sets EDGE_TLS_ASK_DELEGATE_SUFFIXES (empty when
+    // the stack env omits it), so empty must mean unset — otherwise
+    // delegation silently never matches and staging tenant hosts
+    // fail TLS (ERR_SSL_PROTOCOL_ERROR, 2026-12-29). Fall back to
+    // the configured staging tenant wildcard hosts, then default.
+    let suffixes = delegate_suffixes(
+        std::env::var("EDGE_TLS_ASK_DELEGATE_SUFFIXES").ok().as_deref(),
+        std::env::var("EDGE_STAGING_TENANT_HOST").ok().as_deref(),
+        std::env::var("EDGE_STAGING_TENANT_HOST_2").ok().as_deref(),
+    );
+    let suffix_match = suffixes.iter().any(|s| host.ends_with(s.as_str()));
     if url.is_empty() || !suffix_match {
         return false;
     }
@@ -1312,6 +1350,27 @@ mod edge_cache_tests {
         let existing = cache.keys().next().unwrap().clone();
         insert_capped(&mut cache, existing, false, exp, 10);
         assert_eq!(cache.len(), 10);
+    }
+
+    #[test]
+    fn delegate_suffixes_empty_env_falls_back() {
+        // Compose set-but-empty must not disable delegation.
+        assert_eq!(
+            delegate_suffixes(Some(""), Some("*.staging.example.com"), None),
+            vec![".staging.example.com".to_string()]
+        );
+        assert_eq!(
+            delegate_suffixes(None, None, Some("*.staging2.example.com")),
+            vec![".staging2.example.com".to_string()]
+        );
+        assert_eq!(
+            delegate_suffixes(Some(" .a.example , .b.example "), None, None),
+            vec![".a.example".to_string(), ".b.example".to_string()]
+        );
+        assert_eq!(
+            delegate_suffixes(Some(""), Some("*.edge-staging-tenant.localhost"), None),
+            vec![".staging.faah.net".to_string()]
+        );
     }
 
     #[test]

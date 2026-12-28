@@ -2174,6 +2174,8 @@ services:
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
       EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
       EDGE_TLS_ASK_DELEGATE_SUFFIXES: ${EDGE_TLS_ASK_DELEGATE_SUFFIXES:-}
+      EDGE_STAGING_TENANT_HOST: ${EDGE_STAGING_TENANT_HOST:-}
+      EDGE_STAGING_TENANT_HOST_2: ${EDGE_STAGING_TENANT_HOST_2:-}
       # Exact platform hosts the ask endpoint always allows: the
       # staging landing + apex exact vhosts also match the tenant
       # wildcard / :443 on-demand catch-all automation policies, so
