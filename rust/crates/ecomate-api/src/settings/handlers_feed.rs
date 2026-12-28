@@ -106,7 +106,23 @@ pub async fn feed_catalog(
         ));
     }
     assert_feed_feature(&ctx, &platform)?;
-    let name = store_name(&s, t).await;
+    // Phase 4/8 gap: the same feed token fetched on an EcoMate
+    // Website host serves that website's feed (hidden products
+    // excluded, override prices, links on its canonical host,
+    // its name as brand fallback). Dark / central host = the
+    // legacy tenant feed, byte-identical.
+    let website = crate::website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c));
+    let website_id = website.as_ref().map(|w| w.website_id);
+    let base_url = website.as_ref().and_then(|_| {
+        ctx.as_ref()
+            .and_then(|Extension(c)| c.website_canonical_host.clone())
+            .filter(|h| !h.is_empty())
+            .map(|h| format!("https://{h}"))
+    });
+    let name = match website.as_ref().and_then(|w| w.website_name.clone()) {
+        Some(n) if !n.is_empty() => n,
+        _ => store_name(&s, t).await,
+    };
     let ids = if cfg.exclude_oos {
         Some(in_stock_ids(&s, t).await?)
     } else {
@@ -115,17 +131,21 @@ pub async fn feed_catalog(
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss xmlns:g=\"http://base.google.com/ns/1.0\" version=\"2.0\">\n  <channel>\n    <title>Product Catalog — {}</title>\n    <link>{}</link>\n    <description>Auto-generated product catalog feed for {}</description>\n",
         escape_xml(&platform),
-        std::env::var("STOREFRONT_URL").unwrap_or_else(|_| "https://yourstore.com".into()),
+        base_url
+            .clone()
+            .unwrap_or_else(|| std::env::var("STOREFRONT_URL")
+                .unwrap_or_else(|_| "https://yourstore.com".into())),
         escape_xml(&platform),
     );
     let mut after: Option<String> = None;
     loop {
-        let mut products = product_chunk(&s, t, &cfg, &ids, 250, after.as_deref()).await?;
+        let mut products =
+            product_chunk(&s, t, &cfg, &ids, 250, after.as_deref(), website_id).await?;
         if products.is_empty() {
             break;
         }
         enrich(&s, t, &mut products).await?;
-        for item in build_items(&products, &cfg, &name) {
+        for item in build_items(&products, &cfg, &name, base_url.as_deref()) {
             xml += &item_xml(&item, &cfg);
         }
         after = products
@@ -247,9 +267,9 @@ pub async fn feed_preview(
         })
     })
     .await?;
-    let mut products = product_chunk(&s, t, &cfg, &ids, 5, None).await?;
+    let mut products = product_chunk(&s, t, &cfg, &ids, 5, None, None).await?;
     enrich(&s, t, &mut products).await?;
-    let items = build_items(&products, &cfg, &name);
+    let items = build_items(&products, &cfg, &name, None);
     // Preview price/salePrice are Numbers (Node), attrs spread.
     let mut preview_items = Vec::new();
     for item in &items {

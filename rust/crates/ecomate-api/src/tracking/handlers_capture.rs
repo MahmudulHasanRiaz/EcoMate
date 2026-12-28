@@ -423,6 +423,12 @@ pub async fn page_view(
         return Err(validation(errors));
     }
     let t = tenant_pub(&ctx)?;
+    // Phase 7 gap: stamp the host-resolved EcoMate Website
+    // (server-side only; a body websiteId is never read). Dark
+    // (flag off / no active website) = legacy INSERT, so the
+    // website_id column is never referenced pre-DDL.
+    let website_id = crate::website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c))
+        .map(|c| c.website_id);
     let source = classify_source(referrer.as_deref());
     let clean_url = sanitize_url(Some(&url)).unwrap_or_default();
     let clean_ref = sanitize_url(referrer.as_deref());
@@ -430,17 +436,51 @@ pub async fn page_view(
     let ip = client_ip(&headers);
     with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
-            sqlx::query(
-                r#"INSERT INTO "PageView"
-                     (tenant_id, id, url, referrer, source, "userAgent", ip, "sessionId", "timestamp")
-                   VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, (now() AT TIME ZONE 'UTC'))"#,
-            )
-            .bind(t).bind(Uuid::new_v4().to_string()).bind(&clean_url).bind(&clean_ref)
-            .bind(source).bind(&ua).bind(&ip).bind(&session)
-            .execute(&mut *conn).await.map_err(repo::db_err)?;
+            let q = sqlx::query(sqlx::AssertSqlSafe(page_view_insert_sql(
+                website_id.is_some(),
+            )))
+            .bind(t)
+            .bind(Uuid::new_v4().to_string())
+            .bind(&clean_url)
+            .bind(&clean_ref)
+            .bind(source)
+            .bind(&ua)
+            .bind(&ip)
+            .bind(&session);
+            let q = match website_id {
+                Some(w) => q.bind(w),
+                None => q,
+            };
+            q.execute(&mut *conn).await.map_err(repo::db_err)?;
             Ok::<_, ApiError>(())
         })
     })
     .await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// PageView INSERT shape. Dark = legacy columns only (pre-DDL
+/// safe); website-stamped adds `website_id` as $9.
+fn page_view_insert_sql(website: bool) -> &'static str {
+    if website {
+        r#"INSERT INTO "PageView"
+             (tenant_id, id, url, referrer, source, "userAgent", ip, "sessionId", "timestamp", website_id)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, (now() AT TIME ZONE 'UTC'), $9::uuid)"#
+    } else {
+        r#"INSERT INTO "PageView"
+             (tenant_id, id, url, referrer, source, "userAgent", ip, "sessionId", "timestamp")
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, (now() AT TIME ZONE 'UTC'))"#
+    }
+}
+
+#[cfg(test)]
+mod page_view_sql_tests {
+    use super::page_view_insert_sql;
+
+    #[test]
+    fn dark_insert_never_names_website_id() {
+        assert!(!page_view_insert_sql(false).contains("website_id"));
+        assert!(page_view_insert_sql(true).contains("website_id"));
+        assert!(page_view_insert_sql(true).contains("$9::uuid"));
+    }
 }

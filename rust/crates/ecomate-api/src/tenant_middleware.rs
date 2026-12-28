@@ -586,6 +586,43 @@ pub async fn tenant_middleware(
         request.extensions_mut().insert(Arc::new(c));
     }
 
+    // Phase 8 gap: rate limit by resolved tenant + EcoMate
+    // Website (dark unless WEBSITE_RATE_LIMIT_ENABLED=true).
+    // Internal (SSR/storefront-rewrite) traffic and requests
+    // with no tenant context are exempt; one website's abuse
+    // must not starve the tenant's other websites.
+    if !internal
+        && let Some(ctx) = request.extensions().get::<TenantContext>()
+        && !ctx.is_system
+        && !request.uri().path().starts_with("/health")
+    {
+        let client_ip = header_str(request.headers(), "x-forwarded-for")
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| peer.ip().to_string());
+        if let Err(retry_secs) = website_rate_limit_check(
+            &ctx.tenant_id,
+            ctx.website_id.as_deref().unwrap_or("default"),
+            &client_ip,
+        ) {
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "statusCode": 429,
+                    "code": "RATE_LIMITED",
+                    "message": "Too many requests",
+                })),
+            )
+                .into_response();
+            if let Ok(v) = HeaderValue::from_str(&retry_secs.to_string()) {
+                response.headers_mut().insert("retry-after", v);
+            }
+            return response;
+        }
+    }
+
     let mut response = next.run(request).await;
     if noindex {
         response
@@ -593,6 +630,157 @@ pub async fn tenant_middleware(
             .insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
     response
+}
+
+/// Phase 8 gap — per-tenant+EcoMate-Website rate limiting.
+///
+/// Dark by default: nothing is limited unless
+/// `WEBSITE_RATE_LIMIT_ENABLED=true` (exact value, same
+/// convention as WEBSITE_COMMERCE_ENABLED), so enabling is a
+/// staging-first operator decision with env-tunable ceilings:
+/// - per (tenant, website, client IP): `WEBSITE_RATE_LIMIT_IP_RPS`
+///   (default 30) + `WEBSITE_RATE_LIMIT_IP_BURST` (default 60);
+/// - aggregate per (tenant, website): `WEBSITE_RATE_LIMIT_RPS`
+///   (default 600) + `WEBSITE_RATE_LIMIT_BURST` (default 1200),
+///   so rotating/spoofing client IPs cannot evade the ceiling.
+/// A value of 0 disables that bucket. In-memory per replica
+/// (tenant-api replicas multiply the effective ceiling — tune
+/// env when scaling out, same caveat as the Phase 8 cert bucket).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RateLimitConfig {
+    enabled: bool,
+    ip_rps: f64,
+    ip_burst: f64,
+    agg_rps: f64,
+    agg_burst: f64,
+}
+
+fn rate_limit_config(get: impl Fn(&str) -> Option<String>) -> RateLimitConfig {
+    fn num(get: &impl Fn(&str) -> Option<String>, key: &str, default: f64) -> f64 {
+        match get(key).and_then(|v| v.trim().parse::<f64>().ok()) {
+            Some(v) if v == 0.0 => 0.0,
+            Some(v) if v > 0.0 => v.clamp(1.0, 100_000.0),
+            _ => default,
+        }
+    }
+    RateLimitConfig {
+        enabled: get("WEBSITE_RATE_LIMIT_ENABLED").as_deref() == Some("true"),
+        ip_rps: num(&get, "WEBSITE_RATE_LIMIT_IP_RPS", 30.0),
+        ip_burst: num(&get, "WEBSITE_RATE_LIMIT_IP_BURST", 60.0),
+        agg_rps: num(&get, "WEBSITE_RATE_LIMIT_RPS", 600.0),
+        agg_burst: num(&get, "WEBSITE_RATE_LIMIT_BURST", 1200.0),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TokenBucket {
+    tokens: f64,
+    last_ms: u64,
+}
+
+/// Token-bucket store; pure (clock injected) for tests.
+#[derive(Default)]
+struct WebsiteRateLimiter {
+    buckets: HashMap<String, TokenBucket>,
+}
+
+const RATE_LIMIT_MAX_BUCKETS: usize = 100_000;
+
+impl WebsiteRateLimiter {
+    /// Ok = allowed (one token taken from each enabled bucket);
+    /// Err(secs) = retry after. A denied request takes no token
+    /// from either bucket, so a hot IP cannot drain the
+    /// aggregate bucket for everyone else.
+    fn check(
+        &mut self,
+        cfg: &RateLimitConfig,
+        tenant: &str,
+        website: &str,
+        client_ip: &str,
+        now_ms: u64,
+    ) -> Result<(), u64> {
+        if !cfg.enabled {
+            return Ok(());
+        }
+        let keys = [
+            (
+                format!("{tenant}|{website}|{client_ip}"),
+                cfg.ip_rps,
+                cfg.ip_burst,
+            ),
+            (format!("{tenant}|{website}"), cfg.agg_rps, cfg.agg_burst),
+        ];
+        // Refill + peek first; only consume when both allow.
+        let mut retry: Option<u64> = None;
+        for (key, rps, burst) in &keys {
+            if *rps <= 0.0 || *burst <= 0.0 {
+                continue;
+            }
+            let bucket = self.bucket(key, *burst, now_ms);
+            let refilled = refilled_tokens(bucket, *rps, *burst, now_ms);
+            if refilled < 1.0 {
+                let wait = ((1.0 - refilled) / rps).ceil() as u64;
+                retry = Some(retry.map_or(wait.max(1), |r: u64| r.max(wait.max(1))));
+            }
+        }
+        if let Some(secs) = retry {
+            return Err(secs);
+        }
+        for (key, rps, burst) in &keys {
+            if *rps <= 0.0 || *burst <= 0.0 {
+                continue;
+            }
+            if let Some(bucket) = self.buckets.get_mut(key) {
+                bucket.tokens = refilled_tokens(bucket, *rps, *burst, now_ms) - 1.0;
+                bucket.last_ms = now_ms;
+            }
+        }
+        Ok(())
+    }
+
+    fn bucket(&mut self, key: &str, burst: f64, now_ms: u64) -> &TokenBucket {
+        if !self.buckets.contains_key(key) && self.buckets.len() >= RATE_LIMIT_MAX_BUCKETS {
+            // Shed idle buckets; if still full, the new key gets
+            // a transient full bucket below via entry on a
+            // cleared slot — never grow unbounded under IP churn.
+            self.buckets
+                .retain(|_, b| now_ms.saturating_sub(b.last_ms) < 60_000);
+            if self.buckets.len() >= RATE_LIMIT_MAX_BUCKETS {
+                self.buckets.clear();
+            }
+        }
+        self.buckets.entry(key.to_string()).or_insert(TokenBucket {
+            tokens: burst,
+            last_ms: now_ms,
+        })
+    }
+}
+
+fn refilled_tokens(bucket: &TokenBucket, rps: f64, burst: f64, now_ms: u64) -> f64 {
+    let elapsed = now_ms.saturating_sub(bucket.last_ms) as f64 / 1000.0;
+    (bucket.tokens + elapsed * rps).min(burst)
+}
+
+fn website_rate_limit_check(tenant: &str, website: &str, client_ip: &str) -> Result<(), u64> {
+    use std::sync::OnceLock;
+    static CFG: OnceLock<RateLimitConfig> = OnceLock::new();
+    let cfg = CFG.get_or_init(|| rate_limit_config(|k| std::env::var(k).ok()));
+    if !cfg.enabled {
+        return Ok(());
+    }
+    static LIMITER: std::sync::Mutex<Option<WebsiteRateLimiter>> = std::sync::Mutex::new(None);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut guard = match LIMITER.lock() {
+        Ok(g) => g,
+        // Poisoned lock: fail open rather than 429 everyone.
+        Err(_) => return Ok(()),
+    };
+    guard
+        .get_or_insert_with(WebsiteRateLimiter::default)
+        .check(cfg, tenant, website, client_ip, now_ms)
 }
 
 /// Node forbidden() contract: 403 {statusCode, code, message}.
@@ -629,6 +817,55 @@ mod tests {
     use axum::http::Request as HttpRequest;
     use axum::routing::get;
     use tower::ServiceExt;
+
+    #[test]
+    fn rate_limit_dark_by_default_and_config_parses() {
+        let cfg = rate_limit_config(|_| None);
+        assert!(!cfg.enabled);
+        assert_eq!((cfg.ip_rps, cfg.ip_burst), (30.0, 60.0));
+        assert_eq!((cfg.agg_rps, cfg.agg_burst), (600.0, 1200.0));
+        let cfg = rate_limit_config(|k| match k {
+            "WEBSITE_RATE_LIMIT_ENABLED" => Some("true".into()),
+            "WEBSITE_RATE_LIMIT_IP_RPS" => Some("0".into()),
+            "WEBSITE_RATE_LIMIT_RPS" => Some("junk".into()),
+            _ => None,
+        });
+        assert!(cfg.enabled);
+        assert_eq!(cfg.ip_rps, 0.0);
+        assert_eq!(cfg.agg_rps, 600.0);
+        // Dark: unlimited.
+        let mut limiter = WebsiteRateLimiter::default();
+        let dark = rate_limit_config(|_| None);
+        for _ in 0..10_000 {
+            assert!(limiter.check(&dark, "t", "w", "1.2.3.4", 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn rate_limit_is_per_website_and_per_ip_with_aggregate() {
+        let cfg = RateLimitConfig {
+            enabled: true,
+            ip_rps: 1.0,
+            ip_burst: 2.0,
+            agg_rps: 1.0,
+            agg_burst: 3.0,
+        };
+        let mut limiter = WebsiteRateLimiter::default();
+        // IP bucket: burst 2 on website A.
+        assert!(limiter.check(&cfg, "t", "a", "1.1.1.1", 0).is_ok());
+        assert!(limiter.check(&cfg, "t", "a", "1.1.1.1", 0).is_ok());
+        assert_eq!(limiter.check(&cfg, "t", "a", "1.1.1.1", 0), Err(1));
+        // Same IP, other website: unaffected (isolation).
+        assert!(limiter.check(&cfg, "t", "b", "1.1.1.1", 0).is_ok());
+        // Other IP on A: aggregate (3) still has 1 left.
+        assert!(limiter.check(&cfg, "t", "a", "2.2.2.2", 0).is_ok());
+        // Aggregate now empty: a fresh IP is capped too.
+        assert!(limiter.check(&cfg, "t", "a", "3.3.3.3", 0).is_err());
+        // Refill after 1s at 1 rps.
+        assert!(limiter.check(&cfg, "t", "a", "3.3.3.3", 1000).is_ok());
+        // Denied requests did not drain: website B still fine.
+        assert!(limiter.check(&cfg, "t", "b", "9.9.9.9", 1000).is_ok());
+    }
 
     fn two_website_state() -> TenantMiddlewareState {
         use ecomate_domain::tenancy::{WebsiteHost, WebsiteRecord};

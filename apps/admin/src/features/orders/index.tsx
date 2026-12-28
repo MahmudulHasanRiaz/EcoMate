@@ -957,13 +957,14 @@ export function Orders() {
   // exactly the checked rows.
   const exportOrders = () => {
     downloadServerCsv('orders', 'orders.csv', showTrashed
-      ? { search: debouncedSearch || undefined, includeTrashed: true, trashedOnly: true }
+      ? { search: debouncedSearch || undefined, includeTrashed: true, trashedOnly: true, websiteId: websiteFilterParam(websiteFilter) }
       : {
           search: debouncedSearch || undefined,
           statusId: statusFilter !== 'all' ? statusFilter : undefined,
           courier: effectiveCourierFilter !== 'all' ? effectiveCourierFilter : undefined,
           assignedToId: assigneeFilter !== 'all' ? assigneeFilter : undefined,
           kind: kindFilter !== 'all' ? kindFilter : undefined,
+          websiteId: websiteFilterParam(websiteFilter),
         }, selected).catch((e: Error) => toast.error(e.message || 'Export failed'))
   }
   const toggleExpand = useCallback((id: string) => setExpandedRows(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])

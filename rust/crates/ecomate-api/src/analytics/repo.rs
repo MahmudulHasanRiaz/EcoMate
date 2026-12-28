@@ -67,6 +67,15 @@ pub(super) fn website_pred(alias: &str, bind: usize, website: Option<Uuid>) -> S
     }
 }
 
+/// Phase 7 gap: PageView predicate (unaliased table in the
+/// marketing queries). Dark = empty, never names website_id.
+pub(super) fn pageview_website_pred(website: Option<Uuid>) -> &'static str {
+    match website {
+        Some(_) => " AND website_id = $4::uuid",
+        None => "",
+    }
+}
+
 /// One row of the by-website sales report. `website_id: None`
 /// = unattributed (POS/manual/pre-tag orders) — included so
 /// total = sum of all rows, never silently dropped.
@@ -265,8 +274,14 @@ pub async fn marketing_kpi(
     tenant_id: Uuid,
     start: Option<i64>,
     end: Option<i64>,
+    website: Option<Uuid>,
 ) -> Result<MarketingAggregates, ApiError> {
-    let row = sqlx::query(
+    // Phase 7 gap: PageView.website_id predicate only when
+    // filtering (flag on + ?websiteId=); dark SQL unchanged.
+    // Unstamped historical rows are unattributed: counted in
+    // the unfiltered total, excluded from a website filter.
+    let pred = pageview_website_pred(website);
+    let mut q = sqlx::query(AssertSqlSafe(format!(
         "SELECT COALESCE(SUM(cnt), 0)::text AS \"pageViews\", \
          COUNT(*) FILTER (WHERE \"sessionId\" IS NOT NULL)::text AS \"uniqueVisitors\", \
          COUNT(*) FILTER (WHERE \"sessionId\" IS NOT NULL)::text AS sessions, \
@@ -274,14 +289,16 @@ pub async fn marketing_kpi(
          FROM (SELECT \"sessionId\", COUNT(*) AS cnt FROM \"PageView\" \
          WHERE tenant_id = $1::uuid \
          AND ($2::timestamptz IS NULL OR \"timestamp\" >= ($2::timestamptz AT TIME ZONE 'UTC')) \
-         AND ($3::timestamptz IS NULL OR \"timestamp\" <= ($3::timestamptz AT TIME ZONE 'UTC')) \
+         AND ($3::timestamptz IS NULL OR \"timestamp\" <= ($3::timestamptz AT TIME ZONE 'UTC')){pred} \
          GROUP BY \"sessionId\") per_session",
-    )
+    )))
     .bind(tenant_id)
     .bind(ts_opt(start))
-    .bind(ts_opt(end))
-    .fetch_one(&mut *conn)
-    .await?;
+    .bind(ts_opt(end));
+    if let Some(w) = website {
+        q = q.bind(w);
+    }
+    let row = q.fetch_one(&mut *conn).await?;
     Ok(MarketingAggregates {
         page_views: count(&row, "pageViews"),
         unique_visitors: count(&row, "uniqueVisitors"),
@@ -296,19 +313,23 @@ pub async fn traffic_sources(
     tenant_id: Uuid,
     start: Option<i64>,
     end: Option<i64>,
+    website: Option<Uuid>,
 ) -> Result<Vec<(String, i64)>, ApiError> {
-    let rows = sqlx::query(
+    let pred = pageview_website_pred(website);
+    let mut q = sqlx::query(AssertSqlSafe(format!(
         "SELECT COALESCE(\"source\", 'direct') AS source, COUNT(*)::text AS visits \
          FROM \"PageView\" WHERE tenant_id = $1::uuid \
          AND ($2::timestamptz IS NULL OR (\"timestamp\" AT TIME ZONE 'UTC') >= $2) \
-         AND ($3::timestamptz IS NULL OR (\"timestamp\" AT TIME ZONE 'UTC') <= $3) \
+         AND ($3::timestamptz IS NULL OR (\"timestamp\" AT TIME ZONE 'UTC') <= $3){pred} \
          GROUP BY \"source\" ORDER BY COUNT(*) DESC, source ASC",
-    )
+    )))
     .bind(tenant_id)
     .bind(ts_opt(start))
-    .bind(ts_opt(end))
-    .fetch_all(&mut *conn)
-    .await?;
+    .bind(ts_opt(end));
+    if let Some(w) = website {
+        q = q.bind(w);
+    }
+    let rows = q.fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -770,6 +791,15 @@ mod tests {
         assert_eq!(website_pred("o", 4, None), "");
         let pred = website_pred("o", 4, Some(Uuid::new_v4()));
         assert_eq!(pred, " AND o.website_id = $4::uuid");
+    }
+
+    #[test]
+    fn pageview_pred_dark_is_empty_live_binds() {
+        assert_eq!(pageview_website_pred(None), "");
+        assert_eq!(
+            pageview_website_pred(Some(Uuid::new_v4())),
+            " AND website_id = $4::uuid"
+        );
     }
 
     #[test]

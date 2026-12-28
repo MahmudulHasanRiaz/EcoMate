@@ -5,6 +5,7 @@ function qp(p: DateRangeParams): string {
   const params = new URLSearchParams()
   if (p.startDate) params.set('startDate', p.startDate)
   if (p.endDate) params.set('endDate', p.endDate)
+  if (p.websiteId) params.set('websiteId', p.websiteId)
   const qs = params.toString()
   return qs ? `?${qs}` : ''
 }

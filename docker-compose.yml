@@ -1697,6 +1697,18 @@ services:
       tracking_send_external_store_orders: ${tracking_send_external_store_orders:-false}
       store_webhook_max_body_bytes: ${store_webhook_max_body_bytes:-262144}
       NEW_SALES_CHANNEL_MODEL_ENABLED: ${NEW_SALES_CHANNEL_MODEL_ENABLED:-false}
+      # Multiple EcoMate Website Phase 4/7 commerce (per-website
+      # overrides/orders/analytics/feed/PageView stamp): dark
+      # unless true; enable only after Phase 1+7 DDL, staging first.
+      WEBSITE_COMMERCE_ENABLED: ${WEBSITE_COMMERCE_ENABLED:-false}
+      # Phase 8 gap: rate limit by tenant+EcoMate Website (dark
+      # unless true; empty = code defaults 30/60 per IP,
+      # 600/1200 aggregate, 0 disables that bucket).
+      WEBSITE_RATE_LIMIT_ENABLED: ${WEBSITE_RATE_LIMIT_ENABLED:-false}
+      WEBSITE_RATE_LIMIT_IP_RPS: ${WEBSITE_RATE_LIMIT_IP_RPS:-}
+      WEBSITE_RATE_LIMIT_IP_BURST: ${WEBSITE_RATE_LIMIT_IP_BURST:-}
+      WEBSITE_RATE_LIMIT_RPS: ${WEBSITE_RATE_LIMIT_RPS:-}
+      WEBSITE_RATE_LIMIT_BURST: ${WEBSITE_RATE_LIMIT_BURST:-}
       # Scale-test seeder opt-in (staging only — never set on a client
       # stack). Empty default = off. startup.sh + the script itself both
       # gate on ALLOW_SCALE_SEED=1, and the script also refuses known

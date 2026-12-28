@@ -42,4 +42,6 @@ export interface TopProduct {
 export interface DateRangeParams {
   startDate?: string;
   endDate?: string;
+  /** Phase 7 gap: per-EcoMate-Website PageView filter. */
+  websiteId?: string;
 }

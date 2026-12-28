@@ -376,6 +376,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261227223000_inbox_customer_profile_picture",
             "20261228110000_tracking_groups",
             "20261228160000_phase7_website_analytics_inbox_landing_invoice",
+            "20261228220000_phase7_pageview_website",
         )),
         "platform-api" => Ok(embedded!(
             "platform-api",

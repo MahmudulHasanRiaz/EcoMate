@@ -7236,6 +7236,36 @@
       "default": "",
       "label": "Phase 8 storefront host verdict cache cap (empty = 100000)",
       "name": "HOST_VERDICT_CACHE_MAX"
+    },
+    {
+      "default": "false",
+      "label": "EcoMate Website per-website commerce/analytics/feed (dark unless true; DDL first, staging first)",
+      "name": "WEBSITE_COMMERCE_ENABLED"
+    },
+    {
+      "default": "false",
+      "label": "Phase 8 rate limit by tenant+EcoMate Website (dark unless true)",
+      "name": "WEBSITE_RATE_LIMIT_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Rate limit per tenant+website+IP rps (empty = 30, 0 = off)",
+      "name": "WEBSITE_RATE_LIMIT_IP_RPS"
+    },
+    {
+      "default": "",
+      "label": "Rate limit per tenant+website+IP burst (empty = 60)",
+      "name": "WEBSITE_RATE_LIMIT_IP_BURST"
+    },
+    {
+      "default": "",
+      "label": "Rate limit aggregate per tenant+website rps (empty = 600, 0 = off)",
+      "name": "WEBSITE_RATE_LIMIT_RPS"
+    },
+    {
+      "default": "",
+      "label": "Rate limit aggregate per tenant+website burst (empty = 1200)",
+      "name": "WEBSITE_RATE_LIMIT_BURST"
     }
   ]
 }

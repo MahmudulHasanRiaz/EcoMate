@@ -1054,7 +1054,11 @@ pub async fn assert_domain_attachable(
     tenant_id: &str,
     website_id: &str,
     host: &str,
-) -> Result<(), ApiError> {
-    owned_website(conn, tenant_id, website_id).await?;
-    quarantine_check(conn, tenant_id, host).await
+) -> Result<bool, ApiError> {
+    let website = owned_website(conn, tenant_id, website_id).await?;
+    quarantine_check(conn, tenant_id, host).await?;
+    // Caller needs this: a non-default website's MAIN domain is
+    // that website's PRIMARY only — it must never become the
+    // tenant-wide main (makePrimaryOnVerify) on verification.
+    Ok(website.is_default)
 }

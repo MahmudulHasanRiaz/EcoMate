@@ -269,10 +269,15 @@ export function WebsiteSettingsPage({ websiteId, section }: {
                       </span>
                     </span>
                   </CardContent>
-                  {/* Tenant-level domain editor until per-website domain
-                      management lands (Phase 5); old settings route
-                      redirects here, so the editor lives here now. */}
-                  <div className='border-t p-3'><DomainsSettings /></div>
+                  {/* Per-EcoMate-Website domain editor (Phase 5):
+                      list scoped to this website, adds attach
+                      to it (Owner/Admin enforced API-side). */}
+                  <div className='border-t p-3'>
+                    <DomainsSettings
+                      websiteId={websiteId}
+                      isDefaultWebsite={website.isDefault}
+                    />
+                  </div>
                 </Card>
               )}
             </>

@@ -41,6 +41,9 @@ export interface TenantDomain {
   verifiedAt: string | null
   lastCheckedAt: string | null
   createdAt: string
+  /** Owning EcoMate Website (Phase 5); null/absent = legacy tenant-level. */
+  websiteId?: string | null
+  websiteRole?: 'PRIMARY' | 'ALIAS' | 'SUBDOMAIN_FALLBACK' | null
   /** DNS setup instructions, only while a custom domain needs setup. */
   dns: DnsInstructions | null
 }
@@ -201,4 +204,34 @@ export function errorMessage(err: unknown, fallback: string): string {
 export function isForbiddenError(err: unknown): boolean {
   const axiosErr = err as { response?: { status?: number } }
   return axiosErr?.response?.status === 403
+}
+
+/**
+ * Domains belonging to one EcoMate Website. Legacy unassigned
+ * rows belong to the default website (Phase 1 backfill assigns
+ * them there; a null here is a pre-backfill row, never another
+ * website's domain).
+ */
+export function domainsForWebsite(
+  domains: readonly TenantDomain[],
+  websiteId: string,
+  isDefaultWebsite: boolean,
+): TenantDomain[] {
+  return domains.filter(
+    (d) => d.websiteId === websiteId || (isDefaultWebsite && !d.websiteId),
+  )
+}
+
+/** Add-domain default inside one EcoMate Website: MAIN until
+ *  that website has a verified PRIMARY domain. */
+export function defaultWebsiteDomainPurpose(
+  domains: readonly TenantDomain[],
+): DomainPurpose {
+  return domains.some(
+    (d) =>
+      d.websiteRole === 'PRIMARY' &&
+      (d.status === 'VERIFIED' || d.status === 'ACTIVE'),
+  )
+    ? 'STANDARD'
+    : 'MAIN'
 }

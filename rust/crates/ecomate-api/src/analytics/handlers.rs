@@ -187,8 +187,9 @@ pub async fn marketing_kpi(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     let (start, end) = date_range(&q)?;
+    let website = website_filter(&q)?;
     let agg = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::marketing_kpi(conn, tenant_id, start, end).await })
+        Box::pin(async move { repo::marketing_kpi(conn, tenant_id, start, end, website).await })
     })
     .await?;
     let derived = marketing_kpi_derived(agg.page_views, agg.sessions, agg.bounce_sessions);
@@ -208,8 +209,9 @@ pub async fn traffic_sources(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid(&ctx)?;
     let (start, end) = date_range(&q)?;
+    let website = website_filter(&q)?;
     let rows = with_tenant(&state.db, tenant_id, read_opts(), |conn| {
-        Box::pin(async move { repo::traffic_sources(conn, tenant_id, start, end).await })
+        Box::pin(async move { repo::traffic_sources(conn, tenant_id, start, end, website).await })
     })
     .await?;
     let total: i64 = rows.iter().map(|(_, v)| v).sum();

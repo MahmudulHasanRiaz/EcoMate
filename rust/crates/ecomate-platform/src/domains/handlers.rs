@@ -535,10 +535,11 @@ pub async fn internal_add(
         .get("websiteId")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let mut website_is_default = true;
     if let Some(wid) = &website_id {
         parse_uuid(wid)?;
         let (tid, wid, host_q) = (tenant_id.clone(), wid.clone(), host.clone());
-        actor
+        website_is_default = actor
             .read(&state, "domains.internal.add.website-guard", |conn| {
                 Box::pin(async move {
                     crate::websites::repo::assert_domain_attachable(conn, &tid, &wid, &host_q).await
@@ -546,6 +547,10 @@ pub async fn internal_add(
             })
             .await?;
     }
+    // MAIN purpose on a non-default website = that website's
+    // PRIMARY role only (attach_domain); tenant-wide
+    // makePrimaryOnVerify stays with the default website.
+    let tenant_make_primary = make_primary && website_is_default;
     let (tid, host2, token2) = (tenant_id.clone(), host.clone(), token.clone());
     let domain = actor
         .write(&state, "domains.internal.add", |conn| {
@@ -558,7 +563,7 @@ pub async fn internal_add(
                     Some(&token2),
                     role,
                     is_apex,
-                    make_primary,
+                    tenant_make_primary,
                 )
                 .await?;
                 if let Some(wid) = &website_id {

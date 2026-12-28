@@ -41,6 +41,8 @@ import {
   CUSTOM_DOMAIN_FEATURE,
   LOCKED_MESSAGE,
   defaultDomainPurpose,
+  defaultWebsiteDomainPurpose,
+  domainsForWebsite,
   domainStatusMeta,
   errorMessage,
   isForbiddenError,
@@ -170,7 +172,15 @@ function DnsInstructionsCard({
   )
 }
 
-export function DomainsSettings() {
+export function DomainsSettings({
+  websiteId,
+  isDefaultWebsite = false,
+}: {
+  /** Scope to one EcoMate Website (Phase 5): list filtered,
+   *  adds attach to it. Absent = legacy tenant-level editor. */
+  websiteId?: string
+  isDefaultWebsite?: boolean
+} = {}) {
   const queryClient = useQueryClient()
   const { hasFeature, loading: featuresLoading } = useFeatures()
   const [featureDenied, setFeatureDenied] = useState(false)
@@ -208,7 +218,14 @@ export function DomainsSettings() {
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ['tenant-domains'] })
 
-  const selectedPurpose = purpose ?? defaultDomainPurpose(domains ?? [])
+  const scopedDomains = websiteId
+    ? domainsForWebsite(domains ?? [], websiteId, isDefaultWebsite)
+    : domains
+  const selectedPurpose =
+    purpose ??
+    (websiteId
+      ? defaultWebsiteDomainPurpose(scopedDomains ?? [])
+      : defaultDomainPurpose(domains ?? []))
 
   const handleCopy = async (key: string, value: string) => {
     try {
@@ -237,7 +254,9 @@ export function DomainsSettings() {
     try {
       const { data } = await apiClient.post<AddDomainResult>(
         '/settings/domains',
-        { host, purpose: selectedPurpose },
+        websiteId
+          ? { host, purpose: selectedPurpose, websiteId }
+          : { host, purpose: selectedPurpose },
       )
       setAddResult(data)
       setHostInput('')
@@ -333,7 +352,7 @@ export function DomainsSettings() {
     }
   }
 
-  const deletingDomain = domains?.find((d) => d.id === deleteId)
+  const deletingDomain = scopedDomains?.find((d) => d.id === deleteId)
 
   return (
     <div className='space-y-6'>
@@ -474,13 +493,13 @@ export function DomainsSettings() {
             <p className='py-6 text-center text-sm text-muted-foreground'>
               Could not load your domains. Please try again.
             </p>
-          ) : !domains || domains.length === 0 ? (
+          ) : !scopedDomains || scopedDomains.length === 0 ? (
             <p className='py-6 text-center text-sm text-muted-foreground'>
               No domains found.
             </p>
           ) : (
             <ul className='space-y-4'>
-              {domains.map((domain) => {
+              {scopedDomains.map((domain) => {
                 const meta = domainStatusMeta(domain.status)
                 const recheck = recheckResults[domain.id]
                 const traffic = recheck
@@ -502,6 +521,8 @@ export function DomainsSettings() {
                       </Badge>
                       <Badge variant={meta.variant}>{meta.label}</Badge>
                       {domain.isPrimary ? (
+                        <Badge variant='default'>Main</Badge>
+                      ) : domain.websiteRole === 'PRIMARY' ? (
                         <Badge variant='default'>Main</Badge>
                       ) : null}
                       {domain.role === 'REDIRECT' ? (
@@ -597,6 +618,10 @@ export function DomainsSettings() {
                         </Button>
                         ) : null}
                         {!domain.isPrimary &&
+                        // Tenant-wide main belongs to the default
+                        // EcoMate Website; a non-default website's
+                        // main is chosen by the MAIN purpose on add.
+                        (!websiteId || isDefaultWebsite) &&
                         (domain.type === 'SUBDOMAIN' ||
                           domain.status === 'VERIFIED' ||
                           domain.status === 'ACTIVE') ? (

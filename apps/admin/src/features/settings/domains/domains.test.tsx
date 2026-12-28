@@ -175,6 +175,41 @@ describe('DomainsSettings', () => {
     expect(screen.getByText('cname.ecomate.bd')).toBeInTheDocument()
   })
 
+  it('website-scoped editor filters the list and sends websiteId on add', async () => {
+    const otherWebsite = { ...subdomain, websiteId: 'w-a', websiteRole: 'PRIMARY' as const }
+    const thisWebsite = {
+      ...pendingCustom,
+      id: 'dom-b',
+      host: 'b.example.com',
+      websiteId: 'w-b',
+      websiteRole: 'PRIMARY' as const,
+    }
+    mockedApi.get.mockResolvedValue({ data: [otherWebsite, thisWebsite] })
+    mockedApi.post.mockResolvedValue({
+      data: { domain: pendingCustom, dns: pendingCustom.dns },
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <DomainsSettings websiteId='w-b' />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('b.example.com')).toBeInTheDocument()
+    expect(screen.queryByText('mystore.ecomate.bd')).not.toBeInTheDocument()
+    const input = await screen.findByPlaceholderText('shop.yourstore.com')
+    fireEvent.change(input, { target: { value: 'new.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /add domain/i }))
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith('/settings/domains', {
+        host: 'new.example.com',
+        purpose: 'MAIN',
+        websiteId: 'w-b',
+      })
+    })
+  })
+
   it('rejects an invalid hostname without calling the API', async () => {
     mockedApi.get.mockResolvedValue({ data: [subdomain] })
 

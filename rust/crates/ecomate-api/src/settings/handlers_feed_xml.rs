@@ -155,6 +155,62 @@ pub(super) async fn in_stock_ids(s: &SettingsState, t: Uuid) -> Result<Vec<Strin
     })
     .await
 }
+/// Phase 4/8 gap: per-EcoMate-Website feed presentation.
+/// Website scope swaps only the product-level price fragments
+/// for the override-aware expressions (catalog parity:
+/// sale = sale_override, else NULL when a price override is
+/// set so the tenant sale price never undercuts it, else the
+/// tenant salePrice; base = price_override else basePrice).
+/// Variant prices stay tenant prices (schema limit, as catalog).
+fn product_json(website: bool) -> String {
+    if !website {
+        return PRODUCT_JSON.to_string();
+    }
+    PRODUCT_JSON
+        .replace(
+            "'basePrice',p.\"basePrice\"::text",
+            "'basePrice',COALESCE(wo.price_override, p.\"basePrice\")::text",
+        )
+        .replace(
+            "'salePrice',p.\"salePrice\"::text",
+            "'salePrice',(CASE WHEN wo.sale_price_override IS NOT NULL \
+                           THEN wo.sale_price_override \
+                           WHEN wo.price_override IS NOT NULL THEN NULL \
+                           ELSE p.\"salePrice\" END)::text",
+        )
+}
+
+/// Feed chunk SQL. Dark (no website) is the legacy query and
+/// never names ProductWebsiteOverride (pre-Phase-1-DDL safe);
+/// website scope joins the override, excludes hidden products
+/// and applies minPrice to the effective override price.
+fn product_chunk_sql(website: bool) -> String {
+    if !website {
+        return format!(
+            r#"SELECT {} FROM "Product" p
+           WHERE p.tenant_id = $1::uuid AND p."isActive" = true
+             AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
+             AND ($3::numeric IS NULL OR p."basePrice" >= $3::numeric)
+             AND ($4::text IS NULL OR p.id > $4)
+           ORDER BY p.id ASC LIMIT $5"#,
+            product_json(false)
+        );
+    }
+    format!(
+        r#"SELECT {} FROM "Product" p
+           LEFT JOIN "ProductWebsiteOverride" wo
+             ON wo.tenant_id = p.tenant_id AND wo.website_id = $6::uuid
+            AND wo.product_id = p.id
+           WHERE p.tenant_id = $1::uuid AND p."isActive" = true
+             AND COALESCE(wo.hidden, false) = false
+             AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
+             AND ($3::numeric IS NULL OR COALESCE(wo.sale_price_override, wo.price_override, p."basePrice") >= $3::numeric)
+             AND ($4::text IS NULL OR p.id > $4)
+           ORDER BY p.id ASC LIMIT $5"#,
+        product_json(true)
+    )
+}
+
 pub(super) async fn product_chunk(
     s: &SettingsState,
     t: Uuid,
@@ -162,29 +218,24 @@ pub(super) async fn product_chunk(
     ids: &Option<Vec<String>>,
     take: i64,
     after: Option<&str>,
+    website: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
-    let sql = format!(
-        r#"SELECT {PRODUCT_JSON} FROM "Product" p
-           WHERE p.tenant_id = $1::uuid AND p."isActive" = true
-             AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
-             AND ($3::numeric IS NULL OR p."basePrice" >= $3::numeric)
-             AND ($4::text IS NULL OR p.id > $4)
-           ORDER BY p.id ASC LIMIT $5"#
-    );
+    let sql = product_chunk_sql(website.is_some());
     let min = cfg.min_price.clone();
     let after = after.map(str::to_string);
     let ids = ids.clone();
     with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
-            let r: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut q = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(&ids)
                 .bind(&min)
                 .bind(&after)
-                .bind(take)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(repo::db_err)?;
+                .bind(take);
+            if let Some(w) = website {
+                q = q.bind(w);
+            }
+            let r: Vec<(Value,)> = q.fetch_all(&mut *conn).await.map_err(repo::db_err)?;
             Ok::<_, ApiError>(r.into_iter().map(|x| x.0).collect())
         })
     })
@@ -388,8 +439,17 @@ pub(super) struct Item {
     pub(super) labels: Vec<String>,
     pub(super) group: Option<String>,
 }
-pub(super) fn build_items(products: &[Value], cfg: &Config, store_name: &str) -> Vec<Item> {
-    let base = std::env::var("STOREFRONT_URL").unwrap_or_else(|_| "https://yourstore.com".into());
+pub(super) fn build_items(
+    products: &[Value],
+    cfg: &Config,
+    store_name: &str,
+    base_url: Option<&str>,
+) -> Vec<Item> {
+    // Per-website feed: item links point at that website's
+    // canonical host; dark/tenant feed keeps the legacy env base.
+    let base = base_url.map(str::to_string).unwrap_or_else(|| {
+        std::env::var("STOREFRONT_URL").unwrap_or_else(|_| "https://yourstore.com".into())
+    });
     let mut out = Vec::new();
     for p in products {
         let variants = p["variants"].as_array().cloned().unwrap_or_default();
@@ -539,4 +599,35 @@ pub(super) fn item_xml(item: &Item, cfg: &Config) -> String {
     }
     xml += "    </item>\n";
     xml
+}
+
+#[cfg(test)]
+mod feed_website_sql_tests {
+    use super::{product_chunk_sql, product_json};
+
+    #[test]
+    fn dark_feed_sql_never_names_override() {
+        let sql = product_chunk_sql(false);
+        assert!(!sql.contains("ProductWebsiteOverride"), "{sql}");
+        assert!(sql.contains("p.\"basePrice\" >= $3::numeric"));
+        assert_eq!(product_json(false).matches("wo.").count(), 0);
+    }
+
+    #[test]
+    fn website_feed_sql_hides_and_overrides_price() {
+        let sql = product_chunk_sql(true);
+        assert!(
+            sql.contains("LEFT JOIN \"ProductWebsiteOverride\" wo"),
+            "{sql}"
+        );
+        assert!(sql.contains("wo.website_id = $6::uuid"), "{sql}");
+        assert!(sql.contains("COALESCE(wo.hidden, false) = false"), "{sql}");
+        assert!(sql.contains("COALESCE(wo.price_override"), "{sql}");
+        assert!(sql.contains("wo.sale_price_override"), "{sql}");
+        // Tenant sale price must not leak beside a price override.
+        assert!(
+            sql.contains("WHEN wo.price_override IS NOT NULL THEN NULL"),
+            "{sql}"
+        );
+    }
 }

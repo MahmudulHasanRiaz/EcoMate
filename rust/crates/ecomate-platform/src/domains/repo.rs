@@ -33,7 +33,9 @@ const DOMAIN_JSON: &str = r#"jsonb_build_object(
     'verifiedAt', to_char(d."verifiedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'lastCheckedAt', to_char(d."lastCheckedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'createdAt', to_char(d."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-    'updatedAt', to_char(d."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
+    'updatedAt', to_char(d."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'websiteId', to_jsonb(d)->>'websiteId',
+    'websiteRole', to_jsonb(d)->>'websiteRole')"#;
 
 /// Stored `domains` setting value (null when absent; legacy
 /// string rows JSON-parsed like Node).

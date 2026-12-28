@@ -34,6 +34,7 @@ import { DATE_PRESETS } from '../dashboard/constants'
 import { toDhakaDateString } from '@/lib/dhaka-time'
 import { TrafficSourcesChart } from '../analytics/components/TrafficSourcesChart'
 import { useEntitlementsStore } from '../../stores/entitlements-store'
+import { WebsiteFilterSelect, websiteFilterParam } from '@/features/channels/websites/website-filter'
 
 const COUNT_FORMAT = (v: number) => v.toLocaleString('en-BD')
 
@@ -252,6 +253,7 @@ export function UndatedFixList({
 export default function MarketingAnalytics() {
   const [filters, setFilters] = useAnalyticsFilters()
   const [page, setPage] = useState(1)
+  const [websiteFilter, setWebsiteFilter] = useState('')
   const pageSize = 20
   const { data, isLoading, error, refetch } = useMarketingSummary(filters)
   const campaigns = useMarketingCampaigns(filters)
@@ -262,12 +264,14 @@ export default function MarketingAnalytics() {
   // Presets must reach GA4 too — start/end only exist for custom ranges,
   // so a preset silently left GA4 on its own default window.
   const presetRange = DATE_PRESETS.find((p) => p.key === filters.preset)?.getRange()
-  const ga4Range =
-    filters.preset === 'custom'
+  const ga4Range = {
+    ...(filters.preset === 'custom'
       ? { startDate: filters.startDate, endDate: filters.endDate }
       : presetRange
         ? { startDate: toDhakaDateString(presetRange.start), endDate: toDhakaDateString(presetRange.end) }
-        : { startDate: filters.startDate, endDate: filters.endDate }
+        : { startDate: filters.startDate, endDate: filters.endDate }),
+    websiteId: websiteFilterParam(websiteFilter),
+  }
 
   const onFilters = (n: AnalyticsFilters) => {
     setFilters(n)
@@ -470,7 +474,10 @@ export default function MarketingAnalytics() {
 
             {showGa4 ? (
               <section aria-label="Web traffic (GA4)">
-                <p className="text-sm font-medium">Web Traffic (GA4)</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-medium">Web Traffic (GA4)</p>
+                  <WebsiteFilterSelect value={websiteFilter} onChange={setWebsiteFilter} />
+                </div>
                 <p className="text-[11px] text-muted-foreground mt-0.5 mb-3">
                   Website visits by session. Separate from ad cost and Delivered sales. Never mixed into totals.
                 </p>

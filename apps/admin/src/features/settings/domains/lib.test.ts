@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   defaultDomainPurpose,
+  defaultWebsiteDomainPurpose,
+  domainsForWebsite,
   domainStatusMeta,
   errorMessage,
   isForbiddenError,
@@ -8,6 +10,7 @@ import {
   normalizeHostnameInput,
   recheckSummary,
   type RecheckResult,
+  type TenantDomain,
 } from './lib'
 
 describe('normalizeHostnameInput', () => {
@@ -235,5 +238,37 @@ describe('isForbiddenError', () => {
     expect(isForbiddenError({ response: { status: 403 } })).toBe(true)
     expect(isForbiddenError({ response: { status: 409 } })).toBe(false)
     expect(isForbiddenError(new Error('x'))).toBe(false)
+  })
+})
+
+describe('per-EcoMate-Website domains (Phase 5 gap)', () => {
+  const d = (over: Partial<TenantDomain>): TenantDomain => ({
+    id: 'x', host: 'x.example.com', type: 'CUSTOM', isPrimary: false,
+    status: 'ACTIVE', tlsStatus: null, verifiedAt: null,
+    lastCheckedAt: null, createdAt: '2026-12-28T00:00:00.000Z', dns: null,
+    ...over,
+  })
+  const rows = [
+    d({ id: 'a', websiteId: 'w-a', websiteRole: 'PRIMARY' }),
+    d({ id: 'b', websiteId: 'w-b', websiteRole: 'PRIMARY' }),
+    d({ id: 'legacy', websiteId: null }),
+  ]
+
+  it('scopes the list to one website; legacy rows belong to default', () => {
+    expect(domainsForWebsite(rows, 'w-b', false).map((r) => r.id)).toEqual(['b'])
+    expect(domainsForWebsite(rows, 'w-a', true).map((r) => r.id)).toEqual([
+      'a',
+      'legacy',
+    ])
+  })
+
+  it('defaults MAIN until the website has a verified PRIMARY', () => {
+    expect(defaultWebsiteDomainPurpose([])).toBe('MAIN')
+    expect(
+      defaultWebsiteDomainPurpose([
+        d({ websiteRole: 'PRIMARY', status: 'PENDING' }),
+      ]),
+    ).toBe('MAIN')
+    expect(defaultWebsiteDomainPurpose([rows[1]])).toBe('STANDARD')
   })
 })

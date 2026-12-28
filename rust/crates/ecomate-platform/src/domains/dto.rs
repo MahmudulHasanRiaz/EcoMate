@@ -261,6 +261,10 @@ pub fn to_view(config: &Value, row: &Value) -> Value {
         "verifiedAt": get("verifiedAt"),
         "lastCheckedAt": get("lastCheckedAt"),
         "createdAt": get("createdAt"),
+        // Phase 5 gap: owning EcoMate Website (null = legacy /
+        // tenant-level row); admin domain editor scopes by this.
+        "websiteId": get("websiteId"),
+        "websiteRole": get("websiteRole"),
         "dns": dns,
     })
 }

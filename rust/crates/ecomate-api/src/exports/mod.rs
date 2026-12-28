@@ -63,6 +63,9 @@ pub struct ExportQuery {
     pub trashed_only: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
+    /// Phase 7 gap: source EcoMate Website (orders export only;
+    /// flag-gated like the orders list filter).
+    pub website_id: Option<String>,
     // products
     pub category_id: Option<String>,
     pub status: Option<String>,
@@ -148,7 +151,7 @@ impl Where {
 const DATE: &str = "'YYYY-MM-DD'";
 const TS: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'";
 
-fn orders_spec(q: &ExportQuery) -> Result<Spec, String> {
+fn orders_spec(q: &ExportQuery, website: Option<Uuid>) -> Result<Spec, String> {
     let mut w = Where::new();
     match (
         q.trashed_only.as_deref() == Some("true"),
@@ -230,6 +233,13 @@ fn orders_spec(q: &ExportQuery) -> Result<Spec, String> {
     if let Some(s) = nonempty(&q.date_to) {
         let p = w.bind(s);
         w.parts.push(format!("o.\"createdAt\" <= {p}::timestamptz"));
+    }
+    // Phase 7 gap: same source-website scope as the orders
+    // list. Only present when the flag is on + a valid uuid was
+    // sent, so dark export SQL never names website_id.
+    if let Some(wid) = website {
+        let p = w.bind(wid.to_string());
+        w.parts.push(format!("o.website_id = {p}::uuid"));
     }
     w.ids(q, "o.id");
     Ok(Spec {
@@ -635,7 +645,17 @@ async fn export_orders(
     ctx: Option<Extension<TenantContext>>,
     Query(q): Query<ExportQuery>,
 ) -> Response {
-    respond(s, ctx, orders_spec(&q))
+    // Dark = param ignored; flag on + malformed = 400 (never
+    // silently export every website), matching the list filter.
+    let website = crate::website_commerce::parse_website_filter(
+        q.website_id.as_deref(),
+        crate::website_commerce::enabled(),
+    );
+    let spec = match website {
+        Ok(w) => orders_spec(&q, w),
+        Err(m) => Err(m),
+    };
+    respond(s, ctx, spec)
 }
 
 async fn export_products(
@@ -694,14 +714,17 @@ mod tests {
 
     #[test]
     fn orders_spec_mirrors_list_filters() {
-        let spec = orders_spec(&ExportQuery {
-            search: Some("01712".into()),
-            status_id: Some("st1".into()),
-            courier: Some("STEADFAST".into()),
-            assigned_to_id: Some("unassigned".into()),
-            kind: Some("SALE".into()),
-            ..q()
-        })
+        let spec = orders_spec(
+            &ExportQuery {
+                search: Some("01712".into()),
+                status_id: Some("st1".into()),
+                courier: Some("STEADFAST".into()),
+                assigned_to_id: Some("unassigned".into()),
+                kind: Some("SALE".into()),
+                ..q()
+            },
+            None,
+        )
         .unwrap();
         assert!(spec.sql.contains("o.tenant_id = $1::uuid"));
         assert!(spec.sql.contains("o.\"trashedAt\" IS NULL"));
@@ -715,15 +738,28 @@ mod tests {
 
     #[test]
     fn orders_spec_defaults_exclude_returns_and_trash() {
-        let spec = orders_spec(&q()).unwrap();
+        let spec = orders_spec(&q(), None).unwrap();
         assert!(spec.sql.contains("o.kind::text <> 'RETURN'"));
         assert!(spec.sql.contains("o.\"trashedAt\" IS NULL"));
-        let trashed = orders_spec(&ExportQuery {
-            trashed_only: Some("true".into()),
-            ..q()
-        })
+        let trashed = orders_spec(
+            &ExportQuery {
+                trashed_only: Some("true".into()),
+                ..q()
+            },
+            None,
+        )
         .unwrap();
         assert!(trashed.sql.contains("o.\"trashedAt\" IS NOT NULL"));
+    }
+
+    #[test]
+    fn orders_spec_website_filter_dark_and_live() {
+        let dark = orders_spec(&q(), None).unwrap();
+        assert!(!dark.sql.contains("website_id"), "{}", dark.sql);
+        let wid = Uuid::new_v4();
+        let live = orders_spec(&q(), Some(wid)).unwrap();
+        assert!(live.sql.contains("o.website_id = $2::uuid"), "{}", live.sql);
+        assert_eq!(live.binds, vec![Bind::Text(wid.to_string())]);
     }
 
     #[test]
