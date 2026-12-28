@@ -4,6 +4,8 @@ import { test } from 'node:test';
 
 import {
   buildRedeployPayload,
+  buildStackFilePayload,
+  composeDefinesService,
   deploy,
   describeFetchError,
   mergeStackEnv,
@@ -221,7 +223,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     log: () => {},
     sleep: () => Promise.resolve(),
   });
-  assert.equal(calls, 5); // GET retry + PUT + services/tasks verify
+  assert.equal(calls, 7); // GET retry + PUT + post-redeploy stack/file proof reads + services/tasks verify
 
   // HTTP 401 is not retried: exactly one fetch call, error names the status.
   let httpCalls = 0;
@@ -468,4 +470,82 @@ test('verifyRollout accepts completed one-shot db-migrate task, rejects failed',
     verifyRollout({ ...base, fetchImpl: mk('failed', 1) }),
     /db-migrate.*exit code 1/,
   );
+});
+
+test('redeploy payload carries stored git auth (Deploy #342 anonymous clone)', () => {
+  const payload = buildRedeployPayload([{ name: 'A', value: '1' }], 'refs/heads/main',
+    { Authentication: { Username: 'git-user', Password: '' } });
+  assert.equal(payload.RepositoryAuthentication, true);
+  assert.equal(payload.RepositoryUsername, 'git-user');
+  assert.equal(payload.RepositoryPassword, '');
+  const anon = buildRedeployPayload([], 'refs/heads/main', null);
+  assert.equal(anon.RepositoryAuthentication, false);
+});
+
+test('composeDefinesService matches service-level keys only', () => {
+  const compose = 'services:\n  db-migrate:\n    image: x\n  tenant-api:\n    depends_on:\n      db-migrate:\n        condition: service_completed_successfully\n';
+  assert.equal(composeDefinesService(compose, 'db-migrate'), true);
+  assert.equal(composeDefinesService(compose, 'downloads-sync'), false);
+  assert.equal(composeDefinesService(null, 'db-migrate'), false);
+  assert.equal(buildStackFilePayload([], compose).Prune, false);
+});
+
+test('deploy falls back to direct stack-file update when git pull unproven (#342)', async () => {
+  const calls = [];
+  const compose = 'services:\n  db-migrate:\n    image: ghcr.io/x/ecomate-db-migrate:${DB_MIGRATE_IMAGE_TAG:-latest}\n';
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/docker/tasks')) {
+      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+    }
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    if (roll) return roll;
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      // Cached OLD compose: no db-migrate service.
+      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: x\n' }) };
+    }
+    if ((init.method ?? 'GET') === 'GET') {
+      return { ok: true, json: async () => ({
+        Name: 'ecomate-staging', EndpointId: 6, Env: [],
+        GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: '01efe6e000000000000000000000000000000000', Authentication: { Username: 'git-user', Password: '' } },
+      }) };
+    }
+    return { ok: true, json: async () => ({}), text: async () => '' };
+  };
+  await deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    updates: new Map([['db-migrate', '2774e17']]),
+    composeContent: compose, expectedSha: '2774e17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  });
+  const redeploy = calls.find((c) => c.url.includes('/git/redeploy'));
+  assert.equal(JSON.parse(redeploy.init.body).RepositoryAuthentication, true);
+  assert.equal(JSON.parse(redeploy.init.body).RepositoryUsername, 'git-user');
+  const filePut = calls.find((c) => /\/api\/stacks\/51\?endpointId=6$/.test(c.url) && c.init.method === 'PUT');
+  assert.ok(filePut, 'direct stack-file update sent');
+  const body = JSON.parse(filePut.init.body);
+  assert.equal(body.StackFileContent, compose);
+  assert.equal(body.Prune, false);
+  assert.equal(body.Env.find((i) => i.name === 'DB_MIGRATE_IMAGE_TAG').value, 'rust-2774e17');
+});
+
+test('deploy refuses when git pull unproven and no compose fallback given', async () => {
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: x\n' }) };
+    }
+    if ((init.method ?? 'GET') === 'GET') {
+      return { ok: true, json: async () => ({
+        Name: 'ecomate-staging', EndpointId: 6, Env: [],
+        GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: '01efe6e000000000000000000000000000000000' },
+      }) };
+    }
+    return { ok: true, json: async () => ({}), text: async () => '' };
+  };
+  await assert.rejects(deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    updates: new Map([['db-migrate', '2774e17']]),
+    expectedSha: '2774e17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  }), /did not apply the new compose/);
 });

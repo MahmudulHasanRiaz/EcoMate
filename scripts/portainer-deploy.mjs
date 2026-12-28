@@ -148,6 +148,8 @@ export function parseArgs(argv) {
   let services = null;
   let dryRun = false;
   let allowLatest = false;
+  let composeFile = null;
+  let expectedSha = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -175,6 +177,8 @@ export function parseArgs(argv) {
       pins.set(service, digest);
     } else if (arg === '--env') { const [k, v] = parseEnvPair(next()); envUpdates.set(k, v); }
     else if (arg === '--env-file') { for (const [k, v] of parseEnvFile(readFileSync(next(), 'utf8'))) envUpdates.set(k, v); }
+    else if (arg === '--compose-file') composeFile = next();
+    else if (arg === '--expected-sha') expectedSha = next();
     else if (arg === '--dry-run') dryRun = true;
     else if (arg === '--allow-latest') allowLatest = true;
     else throw new Error(`Unknown argument: ${arg}`);
@@ -211,7 +215,7 @@ export function parseArgs(argv) {
     validateTag(normalized, { allowLatest });
     updates.set(service, normalized);
   }
-  return { updates, envUpdates, dryRun, allowLatest };
+  return { updates, envUpdates, dryRun, allowLatest, composeFile, expectedSha };
 }
 
 // Merge tag updates into the stack's existing env, preserving every
@@ -280,15 +284,48 @@ export const DEFAULT_GIT_REF = 'refs/heads/main';
 // time out even when the migration succeeded.
 export const ONE_SHOT_SERVICES = new Set(['db-migrate']);
 
-export function buildRedeployPayload(env, gitRef = DEFAULT_GIT_REF) {
+export function buildRedeployPayload(env, gitRef = DEFAULT_GIT_REF, gitConfig = null) {
+  const auth = gitConfig?.Authentication;
   return {
     Env: env,
     RepositoryReferenceName: gitRef,
+    // Deploy #342: the payload carried NO RepositoryAuthentication, so
+    // Portainer cloned anonymously (empty username/password) instead of
+    // with the stack's stored credentials, accepted the redeploy, and
+    // the service specs never moved (db-migrate never created, specs
+    // stayed rust-01efe6e while env vars updated). Send the stored
+    // username with an empty password (= keep stored password, per
+    // Portainer's stackGitRedeploy handler) whenever the stack has auth.
+    RepositoryAuthentication: Boolean(auth?.Username),
+    RepositoryUsername: auth?.Username ?? '',
+    RepositoryPassword: '',
     Prune: false,
     // Belt and braces: the changed spec already forces the roll; this
     // also makes Portainer re-pull every referenced image.
     RepullImageAndRedeploy: true,
   };
+}
+
+// Direct stack-file update payload (PUT /api/stacks/{id}): applies the
+// exact compose content from the CI checkout, bypassing Portainer's
+// git clone/cache entirely. Prune stays false so services absent from
+// a partial deploy are never deleted.
+export function buildStackFilePayload(env, stackFileContent) {
+  return {
+    StackFileContent: stackFileContent,
+    Env: env,
+    Prune: false,
+    RepullImageAndRedeploy: true,
+  };
+}
+
+// Does compose content define `service:` at service level (2-space
+// indent)? Used to prove Portainer's stored stack file is the new
+// compose, not a cached old one (Deploy #341/#342: db-migrate absent).
+export function composeDefinesService(content, service) {
+  if (!content) return false;
+  const esc = service.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^  ${esc}:\\s*$`, 'm').test(content);
 }
 
 // Node's fetch throws a bare `TypeError: fetch failed` and hides the
@@ -470,6 +507,8 @@ export async function deploy({
   expectedGitRef = DEFAULT_GIT_REF,
   updates = new Map(),
   envUpdates = new Map(),
+  composeContent = null,
+  expectedSha = null,
   dryRun = false,
   fetchImpl = fetch,
   log = console.log,
@@ -533,7 +572,10 @@ export async function deploy({
       `${expectedGitRef}, then re-dispatch. Refusing to deploy.`);
   }
   log(`stack git: ${gitConfig.URL ?? '?'} @ ${gitConfig.ReferenceName ?? '?'} ` +
-    `(compose ${gitConfig.ConfigFilePath ?? 'docker-compose.yml'})`);
+    `(compose ${gitConfig.ConfigFilePath ?? 'docker-compose.yml'}, ` +
+    `type ${stack.Type ?? '?'}, entrypoint ${stack.EntryPoint ?? '?'}, ` +
+    `configHash ${gitConfig.ConfigHash ?? '(none)'}, ` +
+    `gitAuth ${gitConfig.Authentication?.Username ? 'stored' : 'none'})`);
   if (gitConfig.ReferenceName !== expectedGitRef && !dryRun) {
     log(`stack git ref ${gitConfig.ReferenceName ?? '(none)'} != ${expectedGitRef} — updating stack git config first`);
     const auth = gitConfig.Authentication;
@@ -578,7 +620,7 @@ export async function deploy({
         baseUrl,
         apiKey,
         `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
-        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env, expectedGitRef)) },
+        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env, expectedGitRef, gitConfig)) },
         { log, sleep },
       );
       break;
@@ -592,6 +634,61 @@ export async function deploy({
     log('env-only redeploy accepted (no image change to verify)');
     return { changes, seeded, envChanges, dryRun: false };
   }
+  // Deploy #342 proof gap: git/redeploy returned 200, env vars updated,
+  // but specs stayed on the old image and db-migrate was never created
+  // — Portainer had not applied the new compose (anonymous clone /
+  // cached stack file). Never trust "accepted": re-read the stack and
+  // its stored file; if the pulled commit hash or the compose content
+  // does not prove the new compose, apply the exact compose content
+  // from the CI checkout directly (PUT /api/stacks/{id}), which does
+  // not depend on Portainer's git clone at all.
+  {
+    let pulledHash = null;
+    try {
+      const afterRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/stacks/${stackId}`, {}, { log, sleep });
+      const after = await afterRes.json().catch(() => ({}));
+      pulledHash = after?.GitConfig?.ConfigHash ?? null;
+    } catch (e) {
+      log(`post-redeploy stack read failed (${e.message}); hash unproven`);
+    }
+    let fileContent = null;
+    try {
+      const fileRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/stacks/${stackId}/file`, {}, { log, sleep });
+      fileContent = (await fileRes.json().catch(() => ({})))?.StackFileContent ?? null;
+    } catch (e) {
+      log(`stack file read failed (${e.message}); treating compose as unproven`);
+    }
+    const missing = fileContent
+      ? changes.map((c) => c.service)
+        .filter((svc) => !composeDefinesService(fileContent, svc))
+      : [];
+    log(`post-redeploy stack: configHash ${pulledHash ?? '(none)'} ` +
+      `(expected ${expectedSha ?? 'unknown'}), stack file ` +
+      `${fileContent ? `${fileContent.length} bytes` : 'unreadable'}` +
+      `${missing.length ? `, missing services: ${missing.join(',')}` : ''}`);
+    const hashProven = !expectedSha || !pulledHash ||
+      String(pulledHash).toLowerCase().startsWith(String(expectedSha).toLowerCase()) ||
+      String(expectedSha).toLowerCase().startsWith(String(pulledHash).toLowerCase());
+    if (!hashProven || missing.length) {
+      if (!composeContent) {
+        throw new Error(
+          `Git redeploy did not apply the new compose (configHash ` +
+          `${pulledHash ?? '(none)'} vs expected ${expectedSha ?? '?'}` +
+          `${missing.length ? `, stack file missing: ${missing.join(',')}` : ''}) ` +
+          'and no --compose-file was given for the direct stack-file ' +
+          'fallback. Refusing to call this deployed.');
+      }
+      log('git redeploy did not prove the new compose — applying compose ' +
+        'content directly via stack file update (PUT /api/stacks/{id})');
+      await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/stacks/${stackId}?endpointId=${endpointId}`,
+        { method: 'PUT', body: JSON.stringify(buildStackFilePayload(env, composeContent)) },
+        { log, sleep });
+      log('stack file update accepted; verifying rollout');
+    }
+  }
   log('redeploy accepted; verifying rollout (accepted is not live)…');
   await verifyRollout({
     fetchImpl, baseUrl, apiKey, endpointId,
@@ -602,7 +699,7 @@ export async function deploy({
 }
 
 async function main() {
-  const { updates, envUpdates, dryRun } = parseArgs(process.argv.slice(2));
+  const { updates, envUpdates, dryRun, composeFile, expectedSha } = parseArgs(process.argv.slice(2));
   const required = [
     'PORTAINER_URL',
     'PORTAINER_API_KEY',
@@ -632,6 +729,8 @@ async function main() {
     expectedGitRef: process.env.PORTAINER_GIT_REF || DEFAULT_GIT_REF,
     updates,
     envUpdates,
+    composeContent: composeFile ? readFileSync(composeFile, 'utf8') : null,
+    expectedSha,
     dryRun,
   });
 }
