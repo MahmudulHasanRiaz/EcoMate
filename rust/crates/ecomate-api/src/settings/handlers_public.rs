@@ -1295,9 +1295,8 @@ mod tests {
     fn default_icon_is_ecomate_brand_tile() {
         // No tenant logo -> EcoMate tile (white leaf on #1446CB),
         // not generated initials and not the old navy mark.
-        let img = decode(
-            &render_logo_icon(ECOMATE_TILE_PNG, 192, false, [0x14, 0x46, 0xCB]).unwrap(),
-        );
+        let img =
+            decode(&render_logo_icon(ECOMATE_TILE_PNG, 192, false, [0x14, 0x46, 0xCB]).unwrap());
         assert_eq!((img.width(), img.height()), (192, 192));
         assert_eq!(img.get_pixel(96, 10).0, [0x14, 0x46, 0xCB, 255]);
         assert!(img.pixels().any(|p| p.0 == [255, 255, 255, 255]));
