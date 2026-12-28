@@ -7244,6 +7244,11 @@
     },
     {
       "default": "false",
+      "label": "EcoMate Website lifecycle create/disable/delete (dark unless true; staging first, production only on Boss go)",
+      "name": "WEBSITE_LIFECYCLE_ENABLED"
+    },
+    {
+      "default": "false",
       "label": "Phase 8 rate limit by tenant+EcoMate Website (dark unless true)",
       "name": "WEBSITE_RATE_LIMIT_ENABLED"
     },

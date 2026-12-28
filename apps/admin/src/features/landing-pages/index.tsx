@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { classifyApiError } from '@/lib/api-error'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, Monitor, Smartphone, RefreshCw, type LucideIcon } from 'lucide-react'
+import { Plus, Globe, GlobeOff, Trash2, Pencil, ExternalLink, Code, Layout, Search, X, Copy, Eye, EyeOff, ChevronUp, ChevronDown, GripVertical, History, RotateCcw, ImagePlus, LayoutPanelTop, Sparkles, FileText, LayoutGrid, ShoppingCart, ShieldCheck, Megaphone, Images, Video, Star, MessagesSquare, HelpCircle, Monitor, Smartphone, RefreshCw, type LucideIcon } from 'lucide-react'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Header } from '@/components/layout/header'
@@ -22,6 +22,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
+import { LANDING_TEMPLATES, presetSections, type LandingTemplatePreset } from './landing-templates'
+import {
+  DndContext, KeyboardSensor, PointerSensor, closestCenter,
+  useSensor, useSensors, type DragEndEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext, arrayMove, sortableKeyboardCoordinates,
+  useSortable, verticalListSortingStrategy,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
 import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
@@ -123,6 +133,49 @@ function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** Drag-sortable section card (defect 5: arrows were the only
+ *  reorder). Arrows stay as the non-drag alternative; the grip
+ *  handle carries the drag listeners so fields stay editable. */
+function SortableSection({ id, children }: { id: string; children: (handle: React.ReactNode) => React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
+    useSortable({ id })
+  return (
+    <div ref={setNodeRef} className='space-y-3 rounded-[4px] border p-3'
+      style={{
+        transform: CSS.Transform.toString(transform), transition,
+        opacity: isDragging ? 0.6 : undefined,
+        zIndex: isDragging ? 10 : undefined, position: 'relative',
+        background: 'var(--background)',
+      }}>
+      {children(
+        <button type='button' aria-label='Drag to reorder section' title='Drag to reorder'
+          className='cursor-grab touch-none rounded p-1 text-muted-foreground transition-colors hover:bg-muted/50 active:cursor-grabbing'
+          {...attributes} {...listeners}>
+          <GripVertical className='h-4 w-4' />
+        </button>,
+      )}
+    </div>
+  )
+}
+
+/** Schematic thumbnail for a gallery preset (not a fake screenshot). */
+function TemplateThumbnail({ preset }: { preset: LandingTemplatePreset }) {
+  return (
+    <span className='block space-y-1 rounded-[4px] border bg-background/60 p-1.5' aria-hidden='true'>
+      {preset.thumbnail.map((b, i) => b.kind === 'grid' ? (
+        <span key={i} className='grid grid-cols-3 gap-1'>
+          {[0, 1, 2].map((j) => (
+            <span key={j} className='h-4 rounded-[4px]' style={{ backgroundColor: b.tone }} />
+          ))}
+        </span>
+      ) : (
+        <span key={i} className={`block rounded-[4px] ${b.kind === 'hero' ? 'h-7' : b.kind === 'form' ? 'h-5' : 'h-4'}`}
+          style={{ backgroundColor: b.tone }} />
+      ))}
+    </span>
   )
 }
 
@@ -276,7 +329,7 @@ export function LandingPages() {
 
   const createMut = useMutation({
     mutationFn: landingPagesApi.create,
-    onSuccess: async () => { setListSearch(''); setListStatus('all'); setPage(1); await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); toast.success('Landing page created'); setHasUnsaved(false); },
+    onSuccess: async (res: any, sent: any) => { setListSearch(''); setListStatus('all'); setPage(1); await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); setFormOpen(false); reset(); const sentCount = Array.isArray(sent?.sections) ? sent.sections.length : 0; const savedCount = Array.isArray(res?.data?.sections) ? res.data.sections.length : 0; if (sentCount !== savedCount) toast.error(`Created, but sections saved ${savedCount} of ${sentCount} — reopen and save again`); else toast.success('Landing page created'); setHasUnsaved(false); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e)),
   })
 
@@ -302,6 +355,27 @@ export function LandingPages() {
     mutationFn: landingPagesApi.unpublish,
     onSuccess: async (res: any) => { await queryClient.invalidateQueries({ queryKey: ['landing-pages'] }); syncEditRow(res); toast.success('Unpublished'); },
     onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Unpublish failed')),
+  })
+
+  const rollbackMut = useMutation({
+    mutationFn: ({ id, savedAt }: { id: string; savedAt: string }) =>
+      landingPagesApi.rollback(id, savedAt),
+    onSuccess: async (res: any) => {
+      await queryClient.invalidateQueries({ queryKey: ['landing-pages'] })
+      const row = res?.data
+      if (row?.id) {
+        setEditRow(row)
+        setTitle(row.title); setSlug(row.slug); setPageType(row.pageType)
+        setTemplateId(row.templateId || 'clothing')
+        setSections(row.sections || [])
+        setCustomHtml(row.customHtml || ''); setCustomCss(row.customCss || '')
+        setCustomJs(row.customJs || '')
+        setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
+        setHasUnsaved(false)
+      }
+      toast.success('Rolled back')
+    },
+    onError: (e: any) => toast.error(extractApiErrorMessage(e, 'Rollback failed')),
   })
 
   const cloneMut = useMutation({
@@ -402,6 +476,45 @@ export function LandingPages() {
     } catch {
       // The failing mutation's onError already toasted the reason;
       // publish is not attempted when the save failed.
+    }
+  }
+
+  // Preview must never open a blank/stale page (defect 5): unsaved
+  // changes are saved first (a new page is created as a draft),
+  // then the saved slug is previewed. Failure = no preview opens.
+  const [previewing, setPreviewing] = useState(false)
+  const handlePreview = async () => {
+    const payload = validatedPayload()
+    if (!payload) return
+    setPreviewing(true)
+    // Open synchronously so popup blockers allow it; navigate
+    // only after the save succeeds, close it on failure.
+    const win = window.open('', '_blank', 'noopener,noreferrer')
+    try {
+      let slug = editRow?.slug
+      if (!editRow) {
+        const res: any = await landingPagesApi.create(payload)
+        const row = res?.data
+        if (row?.id) { setEditRow(row); slug = row.slug }
+        await queryClient.invalidateQueries({ queryKey: ['landing-pages'] })
+        setHasUnsaved(false)
+        toast.success('Draft created — preview shows the saved version')
+      } else if (hasUnsaved) {
+        const res: any = await updateMut.mutateAsync({ id: editRow.id, data: payload })
+        slug = res?.data?.slug ?? slug
+      }
+      if (slug) {
+        const url = buildPreviewUrl(slug)
+        if (win) win.location.href = url
+        else window.open(url, '_blank', 'noopener,noreferrer')
+      } else {
+        win?.close()
+      }
+    } catch (e: any) {
+      win?.close()
+      toast.error(extractApiErrorMessage(e, 'Save failed — preview not opened'))
+    } finally {
+      setPreviewing(false)
     }
   }
 
@@ -540,6 +653,30 @@ export function LandingPages() {
       return next
     })
     markDirty()
+  }
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  const onSectionDragEnd = (e: DragEndEvent) => {
+    const { active, over } = e
+    if (!over || active.id === over.id) return
+    const from = Number(String(active.id).replace('sec-', ''))
+    const to = Number(String(over.id).replace('sec-', ''))
+    if (Number.isNaN(from) || Number.isNaN(to)) return
+    setSections(prev => arrayMove(prev, from, to))
+    markDirty()
+  }
+
+  // Gallery preset: seeds its starter sections (Eid Sale = 3) so a
+  // new page never creates with 0 sections. Replacing existing
+  // sections is explicit via the card button label.
+  const applyPreset = (preset: LandingTemplatePreset) => {
+    setTemplateId(preset.id)
+    setSections(presetSections(preset))
+    markDirty()
+    toast.success(`${preset.label}: ${preset.sections.length} sections added`)
   }
 
   const renderSectionFields = (sec: any, i: number) => {
@@ -972,6 +1109,7 @@ export function LandingPages() {
               <TabsTrigger value='general'>General</TabsTrigger>
               <TabsTrigger value='content'>{pageType === 'custom' ? 'Code' : 'Content'}</TabsTrigger>
               <TabsTrigger value='products'>Products</TabsTrigger>
+              {editRow && <TabsTrigger value='history'>History</TabsTrigger>}
             </TabsList>
 
             <div className='flex-1 overflow-y-auto px-6 py-4'>
@@ -1036,7 +1174,21 @@ export function LandingPages() {
                 {pageType === 'template' && (
                   <div className='space-y-1.5'>
                     <Label>Template</Label>
-                    <SearchableSelect triggerClassName='h-9 rounded-[4px] shadow-none' value={templateId} onChange={v => { setTemplateId(v); markDirty() }} options={[{id:'clothing',label:'Clothing Sales Page'}]} />
+                    <div className='grid gap-2 sm:grid-cols-3'>
+                      {LANDING_TEMPLATES.map((preset) => (
+                        <div key={preset.id}
+                          className={`rounded-[4px] border p-2 ${templateId === preset.id ? 'border-primary ring-1 ring-primary' : ''}`}>
+                          <TemplateThumbnail preset={preset} />
+                          <p className='mt-2 text-[13px] font-bold'>{preset.label}</p>
+                          <p className='text-xs text-muted-foreground'>{preset.sections.length} sections</p>
+                          <Button type='button' size='sm' variant={templateId === preset.id ? 'default' : 'outline'}
+                            className='mt-2 h-8 w-full rounded-[4px]'
+                            onClick={() => applyPreset(preset)}>
+                            {sections.length > 0 ? 'Replace sections' : 'Use template'}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {pageType === 'template' && (
@@ -1086,11 +1238,15 @@ export function LandingPages() {
                     {sections.length === 0 ? (
                       <div className='rounded-[4px] border border-dashed py-8 text-center text-sm text-muted-foreground'>No sections yet</div>
                     ) : (
+                      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onSectionDragEnd}>
+                      <SortableContext items={sections.map((_, i) => `sec-${i}`)} strategy={verticalListSortingStrategy}>
                       <div className='space-y-3'>
                         {sections.map((sec, i) => (
-                          <div key={i} className='space-y-3 rounded-[4px] border p-3'>
+                          <SortableSection key={i} id={`sec-${i}`}>
+                            {(dragHandle) => (<>
                             <div className='flex items-center justify-between'>
                               <div className='flex items-center gap-2'>
+                                {dragHandle}
                                 <Badge variant='outline' className='flex items-center gap-1 text-xs uppercase'>
                                   {SECTION_TYPES[sec.type] && (() => { const SecIcon = SECTION_TYPES[sec.type].icon; return <SecIcon className='h-3 w-3' /> })()}
                                   {SECTION_TYPES[sec.type]?.label || sec.type}
@@ -1120,9 +1276,12 @@ export function LandingPages() {
                             <div className='grid grid-cols-2 gap-3'>
                               {renderSectionFields(sec, i)}
                             </div>
-                          </div>
+                            </>)}
+                          </SortableSection>
                         ))}
                       </div>
+                      </SortableContext>
+                      </DndContext>
                     )}
                   </div>
                 ) : !canUseCustomCode ? (
@@ -1279,19 +1438,48 @@ export function LandingPages() {
                 </div>
 
               </TabsContent>
+
+              {editRow && (
+                <TabsContent value='history' className='mt-0 space-y-2'>
+                  {(() => {
+                    const revisions: any[] = Array.isArray(editRow.trackingJson?.__revisions)
+                      ? editRow.trackingJson.__revisions : []
+                    if (revisions.length === 0) {
+                      return <div className='rounded-[4px] border border-dashed py-8 text-center text-sm text-muted-foreground'>No earlier versions yet — saving or publishing keeps the previous version here.</div>
+                    }
+                    return revisions.map((r: any) => (
+                      <div key={r.savedAt} className='flex flex-wrap items-center gap-2 rounded-[4px] border p-3'>
+                        <History className='h-4 w-4 text-muted-foreground' />
+                        <span className='min-w-0 flex-1'>
+                          <span className='block truncate text-[13px] font-bold'>{r.title || editRow.title}</span>
+                          <span className='block text-xs text-muted-foreground'>
+                            {fmtDateTime(r.savedAt)} · {Array.isArray(r.sections) ? r.sections.length : 0} sections
+                          </span>
+                        </span>
+                        <Button type='button' size='sm' variant='outline' className='h-8 rounded-[4px]'
+                          disabled={rollbackMut.isPending || hasUnsaved}
+                          title={hasUnsaved ? 'Save or discard unsaved changes first' : 'Restore this version'}
+                          onClick={() => rollbackMut.mutate({ id: editRow.id, savedAt: r.savedAt })}>
+                          <RotateCcw className='mr-1 h-4 w-4' /> Rollback
+                        </Button>
+                      </div>
+                    ))
+                  })()}
+                  {hasUnsaved && <p className='text-xs font-medium text-warning'>Unsaved changes — save first, then rollback.</p>}
+                </TabsContent>
+              )}
             </div>
           </Tabs>
 
-          <div className='border-t px-6 py-3 flex justify-between items-center'>
-            {editRow && (
-              <div className='flex gap-2'>
-                <Button variant='outline' size='sm' onClick={() => {
-                  if (hasUnsaved) toast('EcoMate Website preview shows the last saved version — save to include your changes.')
-                  window.open(buildPreviewUrl(editRow.slug), '_blank', 'noopener,noreferrer')
-                }}>
-                  <ExternalLink className='h-4 w-4 mr-1' /> Preview
+          <div className='border-t px-6 py-3 flex flex-wrap gap-2 justify-between items-center'>
+            <div className='flex flex-wrap items-center gap-2'>
+                <Button variant='outline' size='sm' disabled={previewing || !title || !slug} onClick={handlePreview}>
+                  <ExternalLink className='h-4 w-4 mr-1' /> {previewing ? 'Saving…' : hasUnsaved || !editRow ? 'Save & Preview' : 'Preview'}
                 </Button>
-                {editRow.isActive && !editRow.isDraft ? (
+                {hasUnsaved && (
+                  <span className='text-xs font-medium text-warning'>Unsaved changes — preview saves first, never shows a blank or stale page.</span>
+                )}
+                {editRow && (editRow.isActive && !editRow.isDraft ? (
                   <Button variant='outline' size='sm' disabled={isPublishing} onClick={() => unpublishMut.mutate(editRow.id)}>
                     <GlobeOff className='h-4 w-4 mr-1' /> Unpublish
                   </Button>
@@ -1299,9 +1487,8 @@ export function LandingPages() {
                   <Button variant='outline' size='sm' className='text-success border-green-600' disabled={isPending || isPublishing} onClick={handlePublish}>
                     <Globe className='h-4 w-4 mr-1' /> {hasUnsaved ? 'Save & Publish' : 'Publish'}
                   </Button>
-                )}
-              </div>
-            )}
+                ))}
+            </div>
             <div className='flex gap-2 ms-auto'>
               <Button variant='outline' onClick={requestClose}>Cancel</Button>
               <Button onClick={handleSave} disabled={!title || !slug || isPending}>

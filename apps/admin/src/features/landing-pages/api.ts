@@ -37,4 +37,6 @@ export const landingPagesApi = {
     apiClient.post<LandingPage>(`/landing-pages/${id}/publish`),
   unpublish: (id: string) =>
     apiClient.post<LandingPage>(`/landing-pages/${id}/unpublish`),
+  rollback: (id: string, savedAt: string) =>
+    apiClient.post<LandingPage>(`/landing-pages/${id}/rollback`, { savedAt }),
 }

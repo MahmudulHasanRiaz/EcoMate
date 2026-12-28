@@ -88,9 +88,10 @@ pub async fn main_host_for_website(
            WHERE "tenantId"::text = $1::text
              AND to_jsonb("TenantDomain")->>'websiteId' = $2::text
            ORDER BY CASE
-                      WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'PRIMARY' THEN 0
-                      WHEN "isPrimary" = true THEN 1
-                      WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'SUBDOMAIN_FALLBACK' THEN 2
+                      WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'PRIMARY'
+                           AND type = 'CUSTOM' THEN 0
+                      WHEN "isPrimary" = true AND type = 'CUSTOM' THEN 1
+                      WHEN type = 'SUBDOMAIN' THEN 2
                       ELSE 3 END,
                     "createdAt" ASC, id ASC
            LIMIT 1"#,
@@ -844,17 +845,29 @@ pub async fn list_websites(
              'templateVersion', w."templateVersion",
              'sortOrder', w."sortOrder",
              'domain', COALESCE(
+               -- Serving main first: a verified custom PRIMARY.
+               -- An unverified / TLS-pending custom domain must
+               -- never become the Visit target while the
+               -- subdomain fallback serves (SSL error); legacy
+               -- subdomain rows may still carry role PRIMARY/ALIAS
+               -- (pre-fix create / demotion), so type decides.
                (SELECT d.host FROM "TenantDomain" d
                  WHERE d."websiteId" = w.id AND d."websiteRole" = 'PRIMARY'
+                   AND d.type = 'CUSTOM'
+                   AND d.status IN ('VERIFIED', 'ACTIVE')
+                   AND COALESCE(d."tlsStatus", 'ACTIVE') = 'ACTIVE'
                  LIMIT 1),
                (SELECT d.host FROM "TenantDomain" d
-                 WHERE d."websiteId" = w.id
-                   AND d."websiteRole" = 'SUBDOMAIN_FALLBACK'
+                 WHERE d."websiteId" = w.id AND d.type = 'SUBDOMAIN'
+                 ORDER BY d."createdAt" ASC LIMIT 1),
+               (SELECT d.host FROM "TenantDomain" d
+                 WHERE d."websiteId" = w.id AND d."websiteRole" = 'PRIMARY'
                  LIMIT 1)),
              'domains', COALESCE(
                (SELECT jsonb_agg(jsonb_build_object(
                          'host', d.host, 'role', d."websiteRole",
-                         'status', d.status)
+                         'status', d.status, 'type', d.type,
+                         'tlsStatus', d."tlsStatus")
                        ORDER BY d."createdAt" ASC)
                   FROM "TenantDomain" d WHERE d."websiteId" = w.id),
                '[]'::jsonb)) AS j

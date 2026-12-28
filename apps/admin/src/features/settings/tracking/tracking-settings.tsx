@@ -13,7 +13,12 @@ import { Radio, Save } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { TrackingTabs } from './tracking-nav'
-import { TrackingAssignmentsCard, TrackingGroupsCard } from './tracking-groups-card'
+import {
+  TrackingAssignmentsCard,
+  TrackingDraftsProvider,
+  TrackingGroupsCard,
+  useTrackingDrafts,
+} from './tracking-groups-card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProviderHeader, PurchaseTimingFields } from './tracking-ui'
 import { OrderSourcePolicy } from './order-source-policy'
@@ -35,6 +40,15 @@ export const GOOGLE_ADS_LABEL_FIELDS = [
 ] as const
 
 export function TrackingSettings() {
+  return (
+    <TrackingDraftsProvider>
+      <TrackingSettingsInner />
+    </TrackingDraftsProvider>
+  )
+}
+
+function TrackingSettingsInner() {
+  const groupDrafts = useTrackingDrafts()
   const queryClient = useQueryClient()
   const { data: settings, isLoading } = useQuery({
     queryKey: ['system-settings'],
@@ -97,7 +111,7 @@ export function TrackingSettings() {
     }
   }, [settings])
 
-  const isDirty = !!settings && (
+  const isDirty = groupDrafts.dirty || (!!settings && (
     metaEnabled !== (settings.tracking_meta_enabled === 'true') ||
     metaPurchaseMode !== (settings.tracking_meta_purchase_mode || 'validated') ||
     metaValidatedStatus !== (settings.tracking_meta_validated_status || 'Confirmed') ||
@@ -109,14 +123,14 @@ export function TrackingSettings() {
     consentRequired !== (settings.tracking_consent_required === 'true') ||
     clarityEnabled !== (settings.tracking_clarity_enabled === 'true') ||
     GOOGLE_ADS_LABEL_FIELDS.some((f) => (googleAdsLabels[f.key] || '') !== (settings[f.key] || ''))
-  )
+  ))
 
   const setMut = useMutation({
     mutationFn: ({ key, value }: { key: string; value: string }) => systemSettingsApi.set(key, value),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['system-settings'] }),
   })
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (showMeta && metaPurchaseMode === 'validated' && !metaValidatedStatus) {
       toast.error('Please select a trigger status for Meta Purchase event');
       return;
@@ -167,6 +181,17 @@ export function TrackingSettings() {
       return true
     })
 
+    // One Save for the whole page (X1): group/assignment drafts
+    // flush FIRST; if they cannot save (empty Pixel ID, limit),
+    // nothing claims success and the draft stays on screen.
+    try {
+      await groupDrafts.flush()
+    } catch (e: any) {
+      toast.error(
+        e?.response?.data?.message || e?.message || 'Failed to save tracking groups',
+      )
+      return
+    }
     Promise.all(entitledUpdates.map(u => setMut.mutateAsync(u)))
       .then(() => toast.success('Tracking settings saved successfully'))
       .catch(() => toast.error('Failed to save some settings'))
@@ -389,8 +414,8 @@ export function TrackingSettings() {
         <div className='text-sm text-muted-foreground'>
           Changes will take effect immediately. Tracked events include PageView, AddToCart, Purchase, and more.
         </div>
-        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending}>
-          {setMut.isPending ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
+        <Button onClick={handleSave} size='lg' className='px-8 shadow-lg shadow-primary/20 transition-all hover:scale-[1.02]' disabled={setMut.isPending || groupDrafts.saving}>
+          {setMut.isPending || groupDrafts.saving ? <EcoMateLoader size='sm' className='mr-2 text-white dark:text-white' /> : <Save className='h-4 w-4 mr-2' />}
           Save Changes
         </Button>
       </div>

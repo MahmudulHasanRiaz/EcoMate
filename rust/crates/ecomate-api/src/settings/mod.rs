@@ -151,6 +151,10 @@ pub fn routes(state: SettingsState) -> Router {
             "/api/landing-pages/{id}/unpublish",
             post(p::landing_unpublish),
         )
+        .route(
+            "/api/landing-pages/{id}/rollback",
+            post(p::landing_rollback),
+        )
         .route("/api/landing-pages/preview/{slug}", get(p::landing_preview))
         .route(
             "/api/landing-pages/published/{slug}",

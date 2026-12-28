@@ -34,20 +34,24 @@ pub(super) async fn upsert_setting(
     Ok(())
 }
 
+/// Naive timestamp columns hold UTC (Prisma-era contract). Emitting
+/// them bare made browsers parse the UTC wall time as local and label
+/// it GMT+6. to_char on the naive value + literal Z is session-TZ
+/// independent (to_char on timestamptz would render in session TZ).
 pub(super) const LANDING_JSON: &str = r#"jsonb_build_object(
  'tenantId',lp.tenant_id,'id',lp.id,'title',lp.title,'slug',lp.slug,
  'pageType',lp."pageType",'templateId',lp."templateId",'sections',lp.sections,
  'customHtml',lp."customHtml",'customCss',lp."customCss",'customJs',lp."customJs",
  'productIds',lp."productIds",'comboIds',lp."comboIds",'trackingJson',lp."trackingJson",
  'isActive',lp."isActive",'isDraft',lp."isDraft",
- 'publishedAt',lp."publishedAt",'createdAt',lp."createdAt",'updatedAt',lp."updatedAt")"#;
+ 'publishedAt',to_char(lp."publishedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'createdAt',to_char(lp."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(lp."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 pub(super) const LANDING_PUBLIC_JSON: &str = r#"jsonb_build_object(
  'id',lp.id,'title',lp.title,'slug',lp.slug,
  'pageType',lp."pageType",'templateId',lp."templateId",'sections',lp.sections,
  'customHtml',lp."customHtml",'customCss',lp."customCss",'customJs',lp."customJs",
  'productIds',lp."productIds",'comboIds',lp."comboIds",'trackingJson',lp."trackingJson",
  'isActive',lp."isActive",'isDraft',lp."isDraft",
- 'publishedAt',lp."publishedAt",'createdAt',lp."createdAt",'updatedAt',lp."updatedAt")"#;
+ 'publishedAt',to_char(lp."publishedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'createdAt',to_char(lp."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(lp."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 /// Landing row JSON; Phase 7 websiteId merged only when the
 /// flag is on (dark = byte-identical legacy, pre-DDL safe).
 pub(super) fn landing_json(public: bool) -> String {
@@ -68,12 +72,12 @@ pub(super) const CMS_JSON: &str = r#"jsonb_build_object(
  'type',c.type,'templateKey',c."templateKey",'config',c.config,
  'metaDescription',c."metaDescription",'ogImage',c."ogImage",
  'effectiveDate',c."effectiveDate",'version',c.version,
- 'createdAt',c."createdAt",'updatedAt',c."updatedAt")"#;
+ 'createdAt',to_char(c."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(c."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 pub(super) const FEED_JSON: &str = r#"jsonb_build_object(
  'id',id,'tenantId',tenant_id,'platform',platform,'secureToken',"secureToken",
  'isActive',"isActive",'excludeOutOfStock',"excludeOutOfStock",
  'minPriceFilter',"minPriceFilter"::text,'googleProductCategory',"googleProductCategory",
- 'lastFetchedAt',"lastFetchedAt",'createdAt',"createdAt",'updatedAt',"updatedAt")"#;
+ 'lastFetchedAt',to_char("lastFetchedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'createdAt',to_char("createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char("updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#;
 
 /// Node BlockSettings DEFAULT_SETTINGS verbatim.
 pub(super) fn block_defaults() -> Value {
@@ -115,6 +119,14 @@ pub(super) fn deep_merge(target: Value, source: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_json_timestamps_carry_utc_zone() {
+        for j in [LANDING_JSON, LANDING_PUBLIC_JSON, CMS_JSON, FEED_JSON] {
+            assert!(j.contains("SS.MS\"Z\""), "{j}");
+            assert!(!j.contains("'updatedAt',lp.\"updatedAt\")"), "{j}");
+            assert!(!j.contains("'updatedAt',c.\"updatedAt\")"), "{j}");
+        }
+    }
     #[test]
     fn deep_merge_defaults_under_stored() {
         let out = deep_merge(

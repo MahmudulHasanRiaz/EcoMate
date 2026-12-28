@@ -27,7 +27,7 @@ import { mediaUrl } from '@/features/media/api'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { EcoMateWebsiteList } from './websites/website-list'
 import { WebsiteSettingsPage } from './websites/website-settings'
-import { websitesApi } from './websites/api'
+import { countWebsites, websitesApi } from './websites/api'
 
 const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0 || isStoreSyncStale(s)
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
@@ -88,6 +88,13 @@ function ChannelsStoresList() {
   const { data: issues, isLoading: issuesLoading } = useSyncIssues('OPEN', hasExternal)
   const syncAll = useSyncAll()
   const external = (stores ?? []).filter(s => s.kind !== 'NATIVE')
+  // Header counts include the native EcoMate Websites (the
+  // external-only counts read 0 for a native-only tenant); the
+  // Stores card below stays external-only and says so.
+  const { data: websites } = useQuery({
+    queryKey: ['websites'], queryFn: websitesApi.list, enabled: hasInternal,
+  })
+  const native = countWebsites(hasInternal ? websites : undefined)
   const problems = external.filter(isProblem)
   const connected = external.filter(s => s.status === 'CONNECTED')
   const pending = external.filter(s => s.status === 'PENDING')
@@ -121,10 +128,10 @@ function ChannelsStoresList() {
           {/* Loading shows a placeholder, never a false 0 — the Overview tab
               already does this, and a transient 0 here is read as a wrong
               count (the Sales Channels count-mismatch report). */}
-          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{connected.length}</b>} connected</span>
-          {!isLoading && !!pending.length && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length}</b> pending</span>}
+          <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-emerald-500" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{connected.length + native.active}</b>} connected</span>
+          {!isLoading && !!(pending.length + native.pending) && <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-amber-500" /><b className="text-foreground">{pending.length + native.pending}</b> pending</span>}
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{problems.length}</b>} need attention</span>
-          <span>{isLoading ? <CountSkeleton /> : `${external.length} stores total`}</span>
+          <span>{isLoading ? <CountSkeleton /> : `${external.length + native.total} websites total`}</span>
         </div>
         {hasExternal && <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="w-40 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={scope} onChange={setScope}
@@ -163,7 +170,7 @@ function ChannelsStoresList() {
       {hasInternal && view === 'stores' && <EcoMateWebsiteList />}
       {view === 'issues' ? <SyncCenter embedded initialTab="issues" /> : <Card className="rounded-[4px] shadow-none"><CardContent className="p-0">
         <div className="flex items-center gap-2 border-b px-3 py-2">
-          <h2 className="text-[13px] font-extrabold">Stores</h2>
+          <h2 className="text-[13px] font-extrabold">External stores</h2>
           <span className="text-xs font-semibold text-muted-foreground">{isLoading ? <CountSkeleton /> : <>{rows.length} of {external.length} stores</>}</span>
           <span className="flex-1" />
           <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[

@@ -1,7 +1,13 @@
-import { useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { toast } from 'sonner'
-import { Pencil, Plus, Radio, Save, Trash2, Undo2 } from 'lucide-react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Pencil, Plus, Radio, Trash2, Undo2 } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -115,7 +121,7 @@ const PLATFORM_FIELDS: Record<
     title: 'Meta Groups',
     browserIdKey: 'pixelId',
     browserIdLabel: 'Pixel ID',
-    browserIdPlaceholder: '123456789012345',
+    browserIdPlaceholder: 'Pixel ID',
     secretLabel: 'Access Token',
     testCodeKey: 'testEventCode',
   },
@@ -123,7 +129,7 @@ const PLATFORM_FIELDS: Record<
     title: 'TikTok Groups',
     browserIdKey: 'pixelCode',
     browserIdLabel: 'Pixel Code',
-    browserIdPlaceholder: 'CABC12345',
+    browserIdPlaceholder: 'Pixel Code',
     secretLabel: 'Access Token',
     testCodeKey: 'testCode',
   },
@@ -131,14 +137,14 @@ const PLATFORM_FIELDS: Record<
     title: 'GA4 Groups',
     browserIdKey: 'measurementId',
     browserIdLabel: 'Measurement ID',
-    browserIdPlaceholder: 'G-XXXXXXXXXX',
+    browserIdPlaceholder: 'Measurement ID',
     secretLabel: 'API Secret',
   },
   clarity: {
     title: 'Clarity Groups',
     browserIdKey: 'projectId',
     browserIdLabel: 'Project ID',
-    browserIdPlaceholder: 'abc123xyz9',
+    browserIdPlaceholder: 'Project ID',
   },
 }
 
@@ -162,9 +168,133 @@ export function atLimit(groups: TrackingGroup[], limit: number | null | undefine
   return limit != null && liveCount(groups) >= limit
 }
 
-export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform }) {
+export function groupBrowserId(platform: TrackingPlatform, g: TrackingGroup): string {
+  return (g[PLATFORM_FIELDS[platform].browserIdKey] ?? '').trim()
+}
+
+/** Client mirror of the server validate(): a live group without its
+ *  browser id can never save, and the console cap is hard. Returns
+ *  the first blocking message, or null when the draft can save. */
+export function validateGroupDrafts(
+  platform: TrackingPlatform,
+  groups: TrackingGroup[],
+  limit: number | null | undefined,
+): string | null {
+  if (limit != null && liveCount(groups) > limit) {
+    return `${PLATFORM_FIELDS[platform].title}: at most ${limit} tracking group(s) allowed by your plan (${liveCount(groups)} configured)`
+  }
+  for (const g of groups) {
+    if (!g.removedAt && !groupBrowserId(platform, g)) {
+      return `${g.name || g.id}: ${PLATFORM_FIELDS[platform].browserIdLabel} is required`
+    }
+  }
+  return null
+}
+
+interface TrackingDrafts {
+  draftsByPlatform: Partial<Record<TrackingPlatform, TrackingGroup[]>>
+  setPlatformDrafts: (platform: TrackingPlatform, groups: TrackingGroup[]) => void
+  assignmentDraft: Record<string, string[] | null>
+  setAssignmentDraft: (draft: Record<string, string[] | null>) => void
+  dirty: boolean
+  saving: boolean
+  flush: () => Promise<void>
+}
+
+const TrackingDraftsContext = createContext<TrackingDrafts | null>(null)
+
+export function useTrackingDrafts(): TrackingDrafts {
+  const ctx = useContext(TrackingDraftsContext)
+  if (!ctx) throw new Error('useTrackingDrafts needs TrackingDraftsProvider')
+  return ctx
+}
+
+/**
+ * Group + assignment drafts live ABOVE the provider tabs and the
+ * page's sticky Save bar (X1): tab switches never drop a draft, and
+ * the one Save Changes button flushes groups/assignments together
+ * with the provider settings — success is only claimed after the
+ * groups PUT lands, so a toast can never outlive a reload again.
+ */
+export function TrackingDraftsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const { data } = useTrackingGroups()
+  const [draftsByPlatform, setDraftsByPlatform] = useState<
+    Partial<Record<TrackingPlatform, TrackingGroup[]>>
+  >({})
+  const [assignmentDraft, setAssignmentDraft] = useState<
+    Record<string, string[] | null>
+  >({})
+  const [saving, setSaving] = useState(false)
+
+  const dirtyPlatforms = useMemo(
+    () =>
+      (Object.entries(draftsByPlatform) as [TrackingPlatform, TrackingGroup[]][]).filter(
+        ([platform, groups]) =>
+          JSON.stringify(groups) !== JSON.stringify(data?.groups?.[platform] ?? []),
+      ),
+    [draftsByPlatform, data],
+  )
+  const dirty = dirtyPlatforms.length > 0 || Object.keys(assignmentDraft).length > 0
+
+  const setPlatformDrafts = useCallback(
+    (platform: TrackingPlatform, groups: TrackingGroup[]) =>
+      setDraftsByPlatform((prev) => ({ ...prev, [platform]: groups })),
+    [],
+  )
+
+  const flush = useCallback(async () => {
+    if (!dirty) return
+    for (const [platform, groups] of dirtyPlatforms) {
+      const error = validateGroupDrafts(platform, groups, data?.limits?.[platform] ?? null)
+      if (error) throw new Error(error)
+    }
+    setSaving(true)
+    try {
+      await trackingGroupsApi.put({
+        ...(dirtyPlatforms.length > 0
+          ? { groups: Object.fromEntries(dirtyPlatforms) }
+          : {}),
+        ...(Object.keys(assignmentDraft).length > 0
+          ? {
+              assignments: Object.entries(assignmentDraft).map(([key, groupIds]) => {
+                const [targetKind, targetId, platform] = key.split(':')
+                return { targetKind, targetId, platform, groupIds }
+              }) as never,
+            }
+          : {}),
+      })
+      setDraftsByPlatform({})
+      setAssignmentDraft({})
+      await queryClient.invalidateQueries({ queryKey: ['tracking-groups'] })
+      queryClient.invalidateQueries({ queryKey: ['system-settings'] })
+    } finally {
+      setSaving(false)
+    }
+  }, [dirty, dirtyPlatforms, assignmentDraft, data, queryClient])
+
+  const value = useMemo<TrackingDrafts>(
+    () => ({
+      draftsByPlatform,
+      setPlatformDrafts,
+      assignmentDraft,
+      setAssignmentDraft,
+      dirty,
+      saving,
+      flush,
+    }),
+    [draftsByPlatform, setPlatformDrafts, assignmentDraft, dirty, saving, flush],
+  )
+  return (
+    <TrackingDraftsContext.Provider value={value}>
+      {children}
+    </TrackingDraftsContext.Provider>
+  )
+}
+
+export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform }) {
+  const { data } = useTrackingGroups()
+  const { draftsByPlatform, setPlatformDrafts } = useTrackingDrafts()
   const fields = PLATFORM_FIELDS[platform]
   const serverGroups = useMemo(
     () => data?.groups?.[platform] ?? [],
@@ -179,29 +309,30 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
     return map
   }, [data, platform])
 
-  const [drafts, setDrafts] = useState<TrackingGroup[] | null>(null)
+  const drafts = draftsByPlatform[platform] ?? null
+  const setDrafts = (groups: TrackingGroup[]) => setPlatformDrafts(platform, groups)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const groups = drafts ?? serverGroups
   const dirty = drafts !== null && JSON.stringify(drafts) !== JSON.stringify(serverGroups)
   const full = atLimit(groups, limit)
 
-  const save = useMutation({
-    mutationFn: () => trackingGroupsApi.put({ groups: { [platform]: groups } }),
-    onSuccess: () => {
-      setDrafts(null)
-      queryClient.invalidateQueries({ queryKey: ['tracking-groups'] })
-      queryClient.invalidateQueries({ queryKey: ['system-settings'] })
-      toast.success('Tracking groups saved')
-    },
-    onError: (e: any) =>
-      toast.error(e?.response?.data?.message || 'Failed to save tracking groups'),
-  })
-
   // Loading or unentitled platform (server omits it): hide entirely.
   if (!data || !(platform in (data.groups ?? {}))) return null
 
   const update = (index: number, patch: Partial<TrackingGroup>) =>
-    setDrafts(groups.map((g, i) => (i === index ? { ...g, ...patch } : g)))
+    setDrafts(
+      groups.map((g, i) => {
+        if (i !== index) return g
+        const next = { ...g, ...patch }
+        // Config truth: no browser id = never Enabled/Default,
+        // however the id was cleared.
+        if (!groupBrowserId(platform, next)) {
+          next.enabled = false
+          next.isDefault = false
+        }
+        return next
+      }),
+    )
 
   const addGroup = () => {
     if (full) return
@@ -211,8 +342,11 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
       {
         id,
         name: `${fields.title.replace(' Groups', '')} ${liveCount(groups) + 1}`,
-        enabled: true,
-        isDefault: liveCount(groups) === 0,
+        // A new group starts empty: Disabled, not Default, until
+        // its browser id is typed and both are switched on
+        // explicitly (never a surprise second default).
+        enabled: false,
+        isDefault: false,
         browserEnabled: true,
         removedAt: null,
         testMode: false,
@@ -239,19 +373,10 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
             </Badge>
           </div>
           <div className='flex items-center gap-2'>
+            {dirty && <Badge variant='outline'>Unsaved</Badge>}
             {!full && (
               <Button type='button' variant='outline' size='sm' onClick={addGroup}>
                 <Plus className='h-4 w-4 mr-1' /> Add Group
-              </Button>
-            )}
-            {dirty && (
-              <Button
-                type='button'
-                size='sm'
-                onClick={() => save.mutate()}
-                disabled={save.isPending}
-              >
-                <Save className='h-4 w-4 mr-1' /> Save
               </Button>
             )}
           </div>
@@ -272,6 +397,8 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                     <span className='truncate text-sm font-medium'>{g.name || g.id}</span>
                     {g.removedAt ? (
                       <Badge variant='secondary'>Removed</Badge>
+                    ) : !groupBrowserId(platform, g) ? (
+                      <Badge variant='destructive'>Incomplete</Badge>
                     ) : g.enabled ? (
                       <Badge>Enabled</Badge>
                     ) : (
@@ -295,7 +422,13 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                     type='button'
                     variant='ghost'
                     size='sm'
-                    onClick={() => update(index, { removedAt: null, enabled: true })}
+                    disabled={full}
+                    onClick={() =>
+                      update(index, {
+                        removedAt: null,
+                        enabled: Boolean(groupBrowserId(platform, g)),
+                      })
+                    }
                     aria-label={`Restore group ${g.name || g.id}`}
                   >
                     <Undo2 className='h-4 w-4 mr-1' /> Restore
@@ -364,6 +497,7 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                             value={g.apiSecret ?? ''}
                             onChange={(v) => update(index, { apiSecret: v })}
                             saved={Boolean(g.hasApiSecret)}
+                            placeholder={fields.secretLabel}
                           />
                         ) : (
                           <SecretInput
@@ -372,6 +506,7 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                             value={g.accessToken ?? ''}
                             onChange={(v) => update(index, { accessToken: v })}
                             saved={Boolean(g.hasAccessToken)}
+                            placeholder={fields.secretLabel}
                           />
                         ))}
                       {fields.testCodeKey && (
@@ -385,7 +520,7 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                                 [fields.testCodeKey!]: e.target.value.trim(),
                               })
                             }
-                            placeholder='TEST12345'
+                            placeholder='Test Event Code'
                           />
                         </div>
                       )}
@@ -412,6 +547,7 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
                         <Label className='text-sm'>{label}</Label>
                         <Switch
                           checked={Boolean(g[key])}
+                          disabled={!groupBrowserId(platform, g)}
                           onCheckedChange={(v) => update(index, { [key]: v })}
                           aria-label={`${label} ${g.name || g.id}`}
                         />
@@ -430,10 +566,9 @@ export function TrackingGroupsCard({ platform }: { platform: TrackingPlatform })
 
 /** Per website / landing / store group assignment (override defaults). */
 export function TrackingAssignmentsCard() {
-  const queryClient = useQueryClient()
   const { data } = useTrackingGroups()
+  const { assignmentDraft: draft, setAssignmentDraft: setDraft } = useTrackingDrafts()
   const [target, setTarget] = useState<string>('')
-  const [draft, setDraft] = useState<Record<string, string[] | null>>({})
 
   const targets = useMemo(() => {
     if (!data) return []
@@ -489,23 +624,6 @@ export function TrackingAssignmentsCard() {
     return row ? row.groupIds : null
   }
 
-  const save = useMutation({
-    mutationFn: () => {
-      const rows = Object.entries(draft).map(([key, groupIds]) => {
-        const [kind, id, platform] = key.split(':')
-        return { targetKind: kind, targetId: id, platform, groupIds }
-      })
-      return trackingGroupsApi.put({ assignments: rows as any })
-    },
-    onSuccess: () => {
-      setDraft({})
-      queryClient.invalidateQueries({ queryKey: ['tracking-groups'] })
-      toast.success('Tracking assignment saved')
-    },
-    onError: (e: any) =>
-      toast.error(e?.response?.data?.message || 'Failed to save assignment'),
-  })
-
   if (!data || targets.length === 0 || platforms.length === 0) return null
 
   return (
@@ -521,14 +639,7 @@ export function TrackingAssignmentsCard() {
             />
           </div>
           {Object.keys(draft).length > 0 && (
-            <Button
-              type='button'
-              size='sm'
-              onClick={() => save.mutate()}
-              disabled={save.isPending}
-            >
-              <Save className='h-4 w-4 mr-1' /> Save
-            </Button>
+            <Badge variant='outline'>Unsaved</Badge>
           )}
         </div>
       </CardHeader>

@@ -176,21 +176,7 @@ pub async fn create(
             Box::pin(async move {
                 // Configured primary domain only (never a literal):
                 // empty config = website without a subdomain host.
-                let stored: Option<(Value,)> = sqlx::query_as(
-                    r#"SELECT value FROM "PlatformSetting" WHERE key = 'domains' LIMIT 1"#,
-                )
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(crate::rowjson::db_err)?;
-                let stored = stored.map(|(v,)| match v {
-                    Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
-                    other => other,
-                });
-                let domains_cfg = crate::domains::config::load(stored.as_ref());
-                let primary = domains_cfg
-                    .get("primaryDomain")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                let primary = repo::primary_domain(conn).await;
                 repo::create_website(conn, &tid, &actor, &name, &slug, primary.as_deref()).await
             })
         })

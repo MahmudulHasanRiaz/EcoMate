@@ -25,7 +25,70 @@ export interface EcoMateWebsite {
   sortOrder: number
   /** Primary custom domain, else configured-primary subdomain fallback. */
   domain: string | null
-  domains: { host: string; role: string | null; status: string }[]
+  domains: {
+    host: string
+    role: string | null
+    status: string
+    /** SUBDOMAIN | CUSTOM; absent on older API payloads. */
+    type?: string | null
+    /** ACTIVE | PENDING | FAILED | null (subdomain: null). */
+    tlsStatus?: string | null
+  }[]
+}
+
+const isSubdomain = (d: EcoMateWebsite['domains'][number]) =>
+  d.type === 'SUBDOMAIN' || d.role === 'SUBDOMAIN_FALLBACK'
+
+/** The always-serving platform subdomain host, if any. Legacy
+ *  rows may carry role PRIMARY/ALIAS — type decides. */
+export function subdomainHost(w: EcoMateWebsite): string | null {
+  return w.domains.find(isSubdomain)?.host ?? null
+}
+
+/** Custom domain attached but not yet serving (unverified or
+ *  TLS still issuing): shown as pending, never a Visit target. */
+export function pendingCustomDomain(w: EcoMateWebsite): string | null {
+  const d = w.domains.find((x) => !isSubdomain(x) && x.role === 'PRIMARY'
+    && !((x.status === 'VERIFIED' || x.status === 'ACTIVE')
+      && (x.tlsStatus == null || x.tlsStatus === 'ACTIVE')))
+  return d?.host ?? null
+}
+
+/**
+ * Host the Visit button may open — only a host that actually
+ * serves this website over HTTPS:
+ * - staging admin (a `staging` hostname label): the staging
+ *   subdomain; a custom domain there points at production / has
+ *   no staging cert, so Visit must not use it.
+ * - otherwise a verified custom PRIMARY with active TLS wins;
+ *   unverified or TLS-pending custom falls back to the
+ *   subdomain; nothing serving = null (no Visit button).
+ */
+export function visitHost(
+  w: EcoMateWebsite,
+  adminHostname: string,
+): string | null {
+  const sub = subdomainHost(w)
+  if (adminHostname.toLowerCase().split('.').includes('staging')) return sub
+  const custom = w.domains.find((d) => !isSubdomain(d) && d.role === 'PRIMARY'
+    && (d.status === 'VERIFIED' || d.status === 'ACTIVE')
+    && (d.tlsStatus == null || d.tlsStatus === 'ACTIVE'))
+  return custom?.host ?? sub
+}
+
+/** EcoMate Website counts for channel headers/overview: the
+ *  native websites are part of the Website channel — counts
+ *  that exclude them read 0 for a native-only tenant and
+ *  undercount every extra website. */
+export function countWebsites(websites: EcoMateWebsite[] | undefined) {
+  const live = (websites ?? []).filter((w) => w.status !== 'DELETED')
+  return {
+    total: live.length,
+    active: live.filter((w) => w.status === 'ACTIVE').length,
+    pending: live.filter((w) => w.status === 'PENDING_PAYMENT').length,
+    other: live.filter(
+      (w) => w.status !== 'ACTIVE' && w.status !== 'PENDING_PAYMENT').length,
+  }
 }
 
 export interface WebsiteSettings {
@@ -39,6 +102,8 @@ export interface WebsiteSettings {
 /** Phase 5 lifecycle entitlement (platform-reconciled). */
 export interface WebsiteEntitlement {
   enabled: boolean
+  /** Configured-primary base for slug.<primaryDomain> preview. */
+  primaryDomain?: string | null
   hasWebsite?: boolean
   trial?: boolean
   paymentPending?: boolean
@@ -262,6 +327,41 @@ export function settingLabel(key: string): string {
 export const MEDIA_KEYS = new Set(['store_logo', 'storefront_favicon', 'storefront_og_image',
   'hero_secondary_banner'])
 export const COLOR_KEYS = new Set(WEBSITE_SECTIONS[0].keys.filter((k) => k.startsWith('brand_')))
+/** Effective colour when a brand_* key is unset — mirrors the General
+ *  branding defaults (settings/branding/branding-settings.tsx). The
+ *  swatch shows this; the stored value stays empty until the user
+ *  actually picks a colour (never one fake blue for every box). */
+export const COLOR_DEFAULTS: Record<string, string> = {
+  brand_primary: '#1446cb', brand_primary_dark: '#0f3497',
+  brand_accent: '#e77250', brand_text: '#0a0a0a', brand_bg: '#ffffff',
+  brand_success: '#22c55e', brand_danger: '#ef4444', brand_border: '#e5e7eb',
+}
+export function effectiveColor(key: string, value: string): string {
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : (COLOR_DEFAULTS[key] ?? '#1446cb')
+}
+/** Human summary of a structured (JSON) setting — raw `[]`/`{}` is
+ *  never shown to operators. Returns null for unparseable text. */
+export function jsonSettingSummary(value: string): string | null {
+  const text = value.trim()
+  if (!text) return 'Not set'
+  try {
+    const parsed = JSON.parse(text)
+    if (Array.isArray(parsed))
+      return parsed.length === 0 ? 'Not set' : `${parsed.length} item${parsed.length === 1 ? '' : 's'}`
+    if (parsed && typeof parsed === 'object') {
+      const n = Object.keys(parsed).length
+      return n === 0 ? 'Not set' : `${n} setting${n === 1 ? '' : 's'}`
+    }
+    return 'Set'
+  } catch {
+    return null
+  }
+}
+export function isValidJsonSetting(value: string): boolean {
+  const text = value.trim()
+  if (!text) return true
+  try { JSON.parse(text); return true } catch { return false }
+}
 export const JSON_KEYS = new Set(['homepage_sections', 'hero_slides', 'menu_config',
   'faq_items', 'hours_details', 'store_systems', 'delivery_info_rows', 'district_charges',
   'tracking_meta_destinations', 'catalogImageRatio'])

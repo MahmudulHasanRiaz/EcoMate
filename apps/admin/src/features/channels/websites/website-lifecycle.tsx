@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
-  AlertTriangle, Check, MoreVertical, Plus, Power, Star, Trash2,
+  AlertTriangle, Check, Globe, MoreVertical, Palette, Plus, Power, Star,
+  Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -45,19 +46,29 @@ export function AddWebsiteButton({
   entitlement: WebsiteEntitlement
 }) {
   const refresh = useLifecycle()
+  const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [slugTouched, setSlugTouched] = useState(false)
   const create = useMutation({
     mutationFn: () => websitesApi.create(name.trim(), slug.trim()),
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       toast.success('EcoMate Website added')
       setOpen(false)
       setName('')
       setSlug('')
       setSlugTouched(false)
       refresh()
+      // Straight to this website's own branding — a second
+      // website must not silently keep the first one's logo.
+      const id = res?.website?.id
+      if (id) {
+        navigate({
+          to: '/op/channels/website',
+          search: { website: id, section: 'branding' } as any,
+        })
+      }
     },
     onError: err,
   })
@@ -103,7 +114,7 @@ export function AddWebsiteButton({
               />
             </div>
             <div className='space-y-1.5'>
-              <Label htmlFor='website-slug'>Slug</Label>
+              <Label htmlFor='website-slug'>Subdomain</Label>
               <Input
                 id='website-slug'
                 value={slug}
@@ -113,6 +124,11 @@ export function AddWebsiteButton({
                 }}
                 className='rounded-[4px]'
               />
+              {slug.trim() && entitlement.primaryDomain && (
+                <p className='truncate text-xs font-semibold text-muted-foreground'>
+                  {slug.trim()}.{entitlement.primaryDomain}
+                </p>
+              )}
             </div>
             {extra && price && entitlement.billing?.chargeEnabled && (
               <p className='text-xs font-semibold text-muted-foreground'>
@@ -142,17 +158,26 @@ export function AddWebsiteButton({
   )
 }
 
-export function WebsiteRowMenu({ website }: { website: EcoMateWebsite }) {
+export function WebsiteRowMenu({ website, canDelete = true, onDeleted }: {
+  website: EcoMateWebsite
+  /** False for the default while siblings exist (API blocks it;
+   *  hide instead of offering a dead action). */
+  canDelete?: boolean
+  /** Settings page: leave the deleted website's settings. */
+  onDeleted?: () => void
+}) {
   const refresh = useLifecycle()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [confirmSlug, setConfirmSlug] = useState('')
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
-    onSuccess: () => {
+    onSuccess: (_data, _fn, _ctx) => {
       toast.success('Saved')
+      const wasDelete = deleteOpen
       setDeleteOpen(false)
       setConfirmSlug('')
       refresh()
+      if (wasDelete) onDeleted?.()
     },
     onError: err,
   })
@@ -170,6 +195,20 @@ export function WebsiteRowMenu({ website }: { website: EcoMateWebsite }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' className='rounded-[4px]'>
+          <DropdownMenuItem asChild>
+            <Link to='/op/channels/website'
+              search={{ website: website.id, section: 'branding' } as any}>
+              <Palette className='mr-2 h-4 w-4' />
+              Branding
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to='/op/channels/website'
+              search={{ website: website.id, section: 'domains' } as any}>
+              <Globe className='mr-2 h-4 w-4' />
+              Domains
+            </Link>
+          </DropdownMenuItem>
           {website.status === 'ACTIVE' && (
             <DropdownMenuItem
               onClick={() => act.mutate(() => websitesApi.disable(website.id))}
@@ -194,13 +233,15 @@ export function WebsiteRowMenu({ website }: { website: EcoMateWebsite }) {
               Make default
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem
-            className='text-destructive focus:text-destructive'
-            onClick={() => setDeleteOpen(true)}
-          >
-            <Trash2 className='mr-2 h-4 w-4' />
-            Delete
-          </DropdownMenuItem>
+          {canDelete && (
+            <DropdownMenuItem
+              className='text-destructive focus:text-destructive'
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 className='mr-2 h-4 w-4' />
+              Delete
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>

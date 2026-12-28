@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { ArrowLeft, Globe, ImageIcon, RotateCcw, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -23,11 +23,15 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { ThemeEditor } from './theme-editor'
 import { TemplateGallery } from './template-gallery'
 import {
-  COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS, OVERRIDE_SECTION,
-  WEBSITE_SECTIONS, isBooleanKey, isOverridden, resolveWebsiteSetting,
-  settingLabel, websitesApi, type WebsiteSection,
+  COLOR_DEFAULTS, COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS,
+  OVERRIDE_SECTION, WEBSITE_SECTIONS, canManageWebsites,
+  effectiveColor, isBooleanKey, isOverridden, isValidJsonSetting,
+  jsonSettingSummary, resolveWebsiteSetting, settingLabel,
+  subdomainHost, websitesApi, type WebsiteSection,
   type WebsiteSettings,
 } from './api'
+import { WebsiteRowMenu } from './website-lifecycle'
+import { useAuthStore } from '@/stores/auth-store'
 
 const gradient = 'bg-gradient-to-br from-primary/10 via-background to-background'
 
@@ -42,7 +46,10 @@ function FieldRow({ websiteId, settingKey, data, override }: {
   const overridden = isOverridden(settingKey, data)
   const [value, setValue] = useState(resolved.value)
   const [picker, setPicker] = useState(false)
+  const [editingJson, setEditingJson] = useState(false)
   useEffect(() => { setValue(resolved.value) }, [resolved.value])
+  const dirty = value !== resolved.value
+  const isJson = JSON_KEYS.has(settingKey)
 
   const invalidate = () =>
     qc.invalidateQueries({ queryKey: ['website-settings', websiteId] })
@@ -57,9 +64,26 @@ function FieldRow({ websiteId, settingKey, data, override }: {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Save failed'),
   })
 
+  // Explicit Save (button / Enter): blur alone never writes, so an
+  // edit is never silently lost or silently saved.
+  const commit = () => {
+    if (!dirty || save.isPending) return
+    if (isJson && !isValidJsonSetting(value)) {
+      toast.error('Invalid format — check the value and try again')
+      return
+    }
+    save.mutate(value, { onSuccess: () => setEditingJson(false) })
+  }
+
   // C-class inherited: read-only until the user opts into an override.
   const inherited = !!override && !overridden
   const label = settingLabel(settingKey)
+  const saveButton = dirty && !inherited && (
+    <Button size='sm' className='h-8 shrink-0 rounded-[4px]'
+      disabled={save.isPending} onClick={commit}>
+      Save
+    </Button>
+  )
 
   return (
     <div className='flex flex-wrap items-center gap-2 border-b px-3 py-2 last:border-0'>
@@ -84,24 +108,55 @@ function FieldRow({ websiteId, settingKey, data, override }: {
             onCheckedChange={(on) => save.mutate(on ? 'true' : 'false')} />
         ) : COLOR_KEYS.has(settingKey) ? (
           <div className='flex items-center gap-2'>
+            {/* Unset colour: swatch shows this key's real default and
+                the hex box stays empty (placeholder = default) — the
+                stored value is only written when the user picks/types
+                a colour and saves. */}
             <input type='color' aria-label={label} disabled={inherited}
               className='h-9 w-12 shrink-0 cursor-pointer rounded-[4px] border bg-background p-0.5'
-              value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#1446cb'}
-              onChange={(e) => setValue(e.target.value)}
-              onBlur={() => value !== resolved.value && save.mutate(value)} />
+              value={effectiveColor(settingKey, value)}
+              onChange={(e) => setValue(e.target.value)} />
             <Input className='h-9 rounded-[4px]' value={value} disabled={inherited}
+              aria-label={`${label} hex`} placeholder={COLOR_DEFAULTS[settingKey] ?? ''}
               onChange={(e) => setValue(e.target.value)}
-              onBlur={() => value !== resolved.value && save.mutate(value)} />
+              onKeyDown={(e) => e.key === 'Enter' && commit()} />
+            {saveButton}
           </div>
-        ) : JSON_KEYS.has(settingKey) || LONG_KEYS.has(settingKey) ? (
-          <Textarea className='rounded-[4px] text-[13px]' rows={JSON_KEYS.has(settingKey) ? 4 : 2}
-            value={value} disabled={inherited} aria-label={label}
-            onChange={(e) => setValue(e.target.value)}
-            onBlur={() => value !== resolved.value && save.mutate(value)} />
+        ) : isJson && !editingJson ? (
+          <div className='flex items-center gap-2'>
+            <span className='min-w-0 flex-1 truncate text-[13px] text-muted-foreground'>
+              {jsonSettingSummary(value) ?? 'Set'}
+            </span>
+            <Button type='button' size='sm' variant='outline' className='h-8 shrink-0 rounded-[4px]'
+              disabled={inherited} onClick={() => setEditingJson(true)}>
+              Edit
+            </Button>
+          </div>
+        ) : isJson || LONG_KEYS.has(settingKey) ? (
+          <div className='space-y-2'>
+            <Textarea className='rounded-[4px] text-[13px]' rows={isJson ? 4 : 2}
+              value={value} disabled={inherited} aria-label={label}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && commit()} />
+            {(dirty || isJson) && (
+            <div className='flex items-center gap-2'>
+              {saveButton}
+              {isJson && (
+                <Button type='button' size='sm' variant='ghost' className='h-8 rounded-[4px]'
+                  onClick={() => { setValue(resolved.value); setEditingJson(false) }}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+            )}
+          </div>
         ) : (
-          <Input className='h-9 rounded-[4px]' value={value} disabled={inherited}
-            aria-label={label} onChange={(e) => setValue(e.target.value)}
-            onBlur={() => value !== resolved.value && save.mutate(value)} />
+          <div className='flex items-center gap-2'>
+            <Input className='h-9 rounded-[4px]' value={value} disabled={inherited}
+              aria-label={label} onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && commit()} />
+            {saveButton}
+          </div>
         )}
       </div>
       {override && (
@@ -152,12 +207,24 @@ export function WebsiteSettingsPage({ websiteId, section }: {
   section?: string
 }) {
   const { hasFeature } = useFeatures()
+  const navigate = useNavigate()
   const websites = useQuery({ queryKey: ['websites'], queryFn: websitesApi.list })
   const settings = useQuery({
     queryKey: ['website-settings', websiteId],
     queryFn: () => websitesApi.settings(websiteId),
   })
   const website = websites.data?.find((w) => w.id === websiteId)
+  // Lifecycle (disable/enable/default/delete) also lives here,
+  // flag-gated exactly like the list: hidden when off, and
+  // Owner/Admin only (API enforces the same).
+  const role = useAuthStore((st) => st.auth.user?.role)
+  const manager = canManageWebsites(role)
+  const entitlement = useQuery({
+    queryKey: ['website-entitlement'],
+    queryFn: websitesApi.entitlement,
+    enabled: manager,
+  })
+  const lifecycle = manager && entitlement.data?.enabled === true
 
   useEffect(() => {
     if (!section || settings.isLoading) return
@@ -188,7 +255,15 @@ export function WebsiteSettingsPage({ websiteId, section }: {
             </span>
           )}
         </div>
-        <div className='ml-auto flex items-center gap-2'><ThemeSwitch /><ProfileDropdown /></div>
+        <div className='ml-auto flex items-center gap-2'>
+          {lifecycle && website && (
+            <WebsiteRowMenu website={website}
+              canDelete={!(website.isDefault
+                && (websites.data?.length ?? 0) > 1)}
+              onDeleted={() => navigate({ to: '/op/channels/website' })} />
+          )}
+          <ThemeSwitch /><ProfileDropdown />
+        </div>
       </Header>
       <Main>
         <div className='mx-auto w-full max-w-[1100px] space-y-3'>
@@ -213,26 +288,30 @@ export function WebsiteSettingsPage({ websiteId, section }: {
               ))}
               <SectionCard websiteId={websiteId} section={OVERRIDE_SECTION}
                 data={settings.data} override />
-              {hasFeature('custom_domain') && (
-                <Card className={`rounded-[4px] shadow-none ${gradient}`}>
+              {(
+                <Card id='website-section-domains'
+                  className={`rounded-[4px] shadow-none ${gradient}`}>
                   <CardContent className='flex flex-wrap items-center gap-2 p-3'>
                     <Globe className='h-4 w-4 text-primary-ink' />
                     <span className='min-w-0 flex-1'>
                       <span className='block text-[13px] font-extrabold'>Domains</span>
                       <span className='block truncate text-xs text-muted-foreground'>
-                        {website.domains.map((d) => d.host).join(' · ') || website.domain || '—'}
+                        {website.domains.map((d) => d.host).join(' · ')
+                          || subdomainHost(website) || website.domain || '—'}
                       </span>
                     </span>
                   </CardContent>
                   {/* Per-EcoMate-Website domain editor (Phase 5):
                       list scoped to this website, adds attach
                       to it (Owner/Admin enforced API-side). */}
-                  <div className='border-t p-3'>
-                    <DomainsSettings
-                      websiteId={websiteId}
-                      isDefaultWebsite={website.isDefault}
-                    />
-                  </div>
+                  {hasFeature('custom_domain') && (
+                    <div className='border-t p-3'>
+                      <DomainsSettings
+                        websiteId={websiteId}
+                        isDefaultWebsite={website.isDefault}
+                      />
+                    </div>
+                  )}
                 </Card>
               )}
             </>

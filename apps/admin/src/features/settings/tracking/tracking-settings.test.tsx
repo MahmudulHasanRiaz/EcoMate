@@ -191,7 +191,7 @@ describe('TrackingSettings Meta group rows', () => {
     groupsFixture.current.groups.meta = []
     const screen = await renderSettings()
     await userEvent.click(screen.getByRole('button', { name: /add group/i }))
-    await expect.element(screen.getByPlaceholder('123456789012345')).toBeVisible()
+    await expect.element(screen.getByPlaceholder('Pixel ID')).toBeVisible()
   })
 
   it('masks the stored token (placeholder only, never a value)', async () => {
@@ -312,5 +312,61 @@ describe('TrackingSettings Google Ads per-event labels', () => {
     await userEvent.fill(screen.getByLabelText(/page view conversion label/i), 'PURCHASE-LABEL')
     await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
     expect(systemSettingsApi.set).not.toHaveBeenCalled()
+  })
+})
+
+describe('TrackingSettings group persistence (X1)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useEntitlementsStore.setState({ features: ['*'], loaded: true })
+    groupsFixture.current = {
+      groups: { meta: [], tiktok: [], ga4: [], clarity: [] },
+      limits: { meta: 1, tiktok: null, ga4: null, clarity: null },
+      usage: {},
+      assignments: [],
+      targets: { websites: [], landingPages: [], stores: [] },
+      dispatchedByGroup: [],
+    }
+  })
+
+  it('new group is Incomplete, never Enabled/Default, placeholder is a label', async () => {
+    const screen = await renderSettings()
+    await userEvent.click(screen.getByRole('button', { name: /add group/i }))
+    await expect.element(screen.getByText('Incomplete')).toBeVisible()
+    await expect.element(screen.getByPlaceholder('Pixel ID')).toBeVisible()
+    await expect
+      .element(screen.getByRole('switch', { name: /enabled meta 1/i }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByRole('switch', { name: /default meta 1/i }))
+      .toBeDisabled()
+    // Limit 1 reached by the draft: no second Add Group.
+    await expect
+      .element(screen.getByRole('button', { name: /add group/i }))
+      .not.toBeInTheDocument()
+  })
+
+  it('sticky Save Changes cannot claim success for an empty group, then persists a filled one', async () => {
+    const { apiClient } = await import('@/lib/api-client')
+    const screen = await renderSettings()
+    await userEvent.click(screen.getByRole('button', { name: /add group/i }))
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
+    // Draft retained, nothing written, no settings save either.
+    await expect.element(screen.getByText('Incomplete')).toBeVisible()
+    expect(apiClient.put).not.toHaveBeenCalled()
+    expect(systemSettingsApi.set).not.toHaveBeenCalled()
+
+    await userEvent.fill(screen.getByLabelText('Pixel ID'), '999888777')
+    await userEvent.click(screen.getByRole('switch', { name: /enabled meta 1/i }))
+    await userEvent.click(screen.getByRole('switch', { name: /default meta 1/i }))
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }))
+    await vi.waitFor(() => expect(apiClient.put).toHaveBeenCalled())
+    const [url, body] = vi.mocked(apiClient.put).mock.calls[0] as any[]
+    expect(url).toBe('/tracking/admin/groups')
+    expect(body.groups.meta[0]).toMatchObject({
+      pixelId: '999888777',
+      enabled: true,
+      isDefault: true,
+    })
   })
 })

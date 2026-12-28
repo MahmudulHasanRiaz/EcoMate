@@ -26,6 +26,8 @@ import { CHANNELS_OVERVIEW_KEY, invalidateChannelCounts, useStores } from './hoo
 import { usePublicBranding } from '@/features/auth/use-public-branding'
 import { brandAccentVars } from '@/components/layout/brand-accent'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { countWebsites, websitesApi } from './websites/api'
 
 const PLATFORMS = ['facebook','instagram','whatsapp','tiktok','telegram','threads']
 export const PLATFORM_LABELS: Record<string,string> = { facebook:'Facebook', instagram:'Instagram', whatsapp:'WhatsApp', tiktok:'TikTok', telegram:'Telegram', threads:'Threads' }
@@ -173,16 +175,26 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 export function ChannelsOverviewPage() {
   const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: CHANNELS_OVERVIEW_KEY, queryFn: channelEntitiesApi.overview })
   const { data: stores } = useStores()
+  // Native EcoMate Websites belong to this channel's counts:
+  // the overview payload counts external stores only, so a
+  // native-only tenant read "0 stores / No stores yet" and a
+  // second website never moved the number.
+  const hasInternal = useEntitlementsStore(st => st.hasFeature('storefront'))
+  const { data: websites } = useQuery({
+    queryKey: ['websites'], queryFn: websitesApi.list, enabled: hasInternal,
+  })
+  const native = countWebsites(hasInternal ? websites : undefined)
   const ordersFor = (keys: string[]) => (data?.ordersToday ?? [])
     .filter(o => keys.includes(String(o.channel ?? '').toUpperCase())).reduce((a, o) => a + o.orders, 0)
-  const websiteTotal = data?.website.total ?? 0
-  const websiteConnected = data?.website.connected ?? 0
+  const websiteTotal = (data?.website.total ?? 0) + native.total
+  const websiteConnected = (data?.website.connected ?? 0) + native.active
   const websiteOpenIssues = data?.website.openIssues ?? 0
   const websiteProblems = data?.website.problems ?? 0
   // The overview payload does not split PENDING from other non-connected
   // statuses, so count it from the store list instead of guessing.
   const websitePending = stores
     ? stores.filter(store => store.kind !== 'NATIVE' && store.status === 'PENDING').length
+      + native.pending
     : null
   // Mutually exclusive buckets (sum = total): a connected store with open
   // issues is "needs attention", not both connected AND attention.
@@ -190,9 +202,13 @@ export function ChannelsOverviewPage() {
     const ext = stores.filter(s => s.kind !== 'NATIVE')
     const attention = ext.filter(s => s.status === 'CONNECTED' && ((s.openIssues ?? 0) > 0 || s.healthState === 'ATTENTION_REQUIRED' || isStoreSyncStale(s))).length
     const healthy = ext.filter(s => s.status === 'CONNECTED').length - attention
-    const pending = ext.filter(s => s.status === 'PENDING').length
-    const other = Math.max(0, ext.length - healthy - attention - pending)
-    return { healthy, attention, pending, other, total: ext.length }
+    const pending = ext.filter(s => s.status === 'PENDING').length + native.pending
+    const other = Math.max(0, ext.length - healthy - attention
+      - ext.filter(s => s.status === 'PENDING').length) + native.other
+    return {
+      healthy: healthy + native.active, attention, pending, other,
+      total: ext.length + native.total,
+    }
   })() : null
   const posShowrooms = data?.pos.showrooms ?? 0
   const posOpenNow = data?.pos.openNow ?? 0
@@ -202,16 +218,16 @@ export function ChannelsOverviewPage() {
   const posMismatch = posOpenNow > posShowrooms || posTerminalsOnline > posTerminalsTotal
   const cards = [
     { code: 'Website', title: 'Website', to: '/op/channels/website', icon: <Globe className="h-[19px] w-[19px]" />,
-      count: websiteTotal, label: websiteTotal===1?'store':'stores',
+      count: websiteTotal, label: websiteTotal===1?'website':'websites',
       sub: websiteBuckets
         ? [`${websiteBuckets.healthy} connected`, ...(websiteBuckets.attention ? [`${websiteBuckets.attention} needs attention`] : []), ...(websiteBuckets.pending ? [`${websiteBuckets.pending} pending`] : []), ...(websiteBuckets.other ? [`${websiteBuckets.other} not connected`] : [])].join(' · ')
         : `${websiteConnected} of ${websiteTotal} connected`, 
       orders: ordersFor(['WEBSITE']), foot: websiteOpenIssues
         ? <span className="font-bold text-destructive">{plural(websiteOpenIssues,'open issue')}</span>
         : websitePending
-          ? <span className="font-bold text-amber-600 dark:text-amber-400">{plural(websitePending,'store')} pending setup</span>
-          : websiteProblems ? <span className="font-bold text-destructive">{plural(websiteProblems,'store')} {websiteProblems===1?'needs':'need'} attention</span>
-          : !websiteTotal ? <span className="font-bold text-muted-foreground">No stores yet</span>
+          ? <span className="font-bold text-amber-600 dark:text-amber-400">{plural(websitePending,'website')} pending setup</span>
+          : websiteProblems ? <span className="font-bold text-destructive">{plural(websiteProblems,'website')} {websiteProblems===1?'needs':'need'} attention</span>
+          : !websiteTotal ? <span className="font-bold text-muted-foreground">No websites yet</span>
           : websiteConnected === websiteTotal
             ? <span className="font-bold text-emerald-600 dark:text-emerald-400">All connected</span>
             : <span className="font-bold text-amber-600 dark:text-amber-400">{websiteTotal - websiteConnected} not connected</span> },

@@ -287,10 +287,15 @@ pub async fn registry_payload(
                     "role": website_role,
                     "isRedirect": role == "REDIRECT" || website_role.as_deref() == Some("ALIAS"),
                 }));
-                // Website main: PRIMARY row wins, then fallback.
+                // Website main: verified custom PRIMARY wins, then
+                // the subdomain fallback. A legacy subdomain row
+                // can still carry role PRIMARY (created before the
+                // SUBDOMAIN_FALLBACK fix) — it must never outrank
+                // the custom main merely by being created first.
                 let rank = match website_role.as_deref() {
-                    Some("PRIMARY") => 2,
+                    Some("PRIMARY") if kind != "SUBDOMAIN" => 2,
                     Some("SUBDOMAIN_FALLBACK") => 1,
+                    _ if kind == "SUBDOMAIN" => 1,
                     _ if primary => 1,
                     _ => 0,
                 };

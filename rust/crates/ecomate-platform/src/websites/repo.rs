@@ -543,6 +543,9 @@ pub async fn reconcile(
 
     Ok(json!({
         "enabled": true,
+        // Configured-primary base for the create dialog's subdomain
+        // preview (slug.<primaryDomain>); never a literal domain.
+        "primaryDomain": primary_domain(conn).await,
         "hasWebsite": tenant.facts.has_website,
         "trial": tenant.facts.trial,
         "paymentPending": tenant.facts.payment_pending,
@@ -554,6 +557,29 @@ pub async fn reconcile(
         "graceEndsAt": grace_ends_at,
         "billing": billing,
     }))
+}
+
+/// Configured primary domain (PlatformSetting `domains`), the
+/// base every website subdomain fallback is created under. Empty
+/// config = None (website created without a subdomain host).
+pub async fn primary_domain(conn: &mut PgConnection) -> Option<String> {
+    let stored: Option<(Value,)> = sqlx::query_as(
+        r#"SELECT value FROM "PlatformSetting" WHERE key = 'domains' LIMIT 1"#,
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .ok()
+    .flatten();
+    let stored = stored.map(|(v,)| match v {
+        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        other => other,
+    });
+    crate::domains::config::load(stored.as_ref())
+        .get("primaryDomain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
 }
 
 /// Dark view when the flag is off: counts only, no reconcile,
@@ -712,7 +738,7 @@ pub async fn create_website(
                SELECT $1::uuid, t.id, $3, 'SUBDOMAIN'::"TenantDomainType",
                  $4, false, 'STANDARD'::"TenantDomainRole", false, false,
                  NULL, 'ACTIVE'::"TenantDomainStatus", NULL, now(), NULL,
-                 now(), now(), $5, 'PRIMARY'
+                 now(), now(), $5, 'SUBDOMAIN_FALLBACK'
                FROM "Tenant" t WHERE t.id::text = $2::text"#,
         )
         .bind(new_id())

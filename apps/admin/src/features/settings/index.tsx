@@ -75,6 +75,10 @@ export function Settings() {
       ...gate(showStorefront, { title: 'Branding', href: '/op/channels/website?section=branding', icon: <Palette size={18} />, searchOnly: true, keywords: 'logo colour color favicon brand' }),
       ...gate(showDomains, { title: 'Domains', href: '/op/channels/website?section=seo', icon: <Globe size={18} />, searchOnly: true, keywords: 'domain canonical ssl' }),
       ...gate(showMenu, { title: 'Menu', href: '/op/channels/website?section=homepage', icon: <List size={18} />, searchOnly: true, keywords: 'menu navigation footer' }),
+      // Per-website tracking lives in website settings; searching
+      // "tracking" here must find it even when the tenant holds no
+      // integration add-on (Tracking & Analytics below stays gated).
+      ...gate(showStorefront, { title: 'Tracking', href: '/op/channels/website?section=tracking', icon: <Radio size={18} />, searchOnly: true, keywords: 'tracking pixel meta facebook tiktok ga4 google analytics tag manager clarity' }),
       ],
     },
     {
@@ -84,7 +88,7 @@ export function Settings() {
         ...gate(showInventorySettings, { title: 'Inventory', href: '/mon/settings/inventory', icon: <Warehouse size={18} /> }),
         ...gate(showCourier, { title: 'Courier', href: '/mon/settings/courier', icon: <Truck size={18} /> }),
         ...gate(showShipping, { title: 'Shipping', href: '/mon/settings/shipping', icon: <Package size={18} /> }),
-        ...gate(showTracking, { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} /> }),
+        ...gate(showTracking, { title: 'Tracking & Analytics', href: '/mon/settings/tracking', icon: <Radio size={18} />, keywords: 'tracking pixel meta facebook tiktok ga4 google analytics tag manager clarity' }),
         ...(showSmtp
           ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
           : []),

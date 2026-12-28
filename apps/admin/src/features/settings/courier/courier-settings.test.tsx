@@ -226,3 +226,29 @@ describe('CourierSettings — credential eye reveal (2026-10-31)', () => {
     expect(payload.secretKey).toBe('')
   })
 })
+
+describe('CourierSettings — empty state Add CTA (X1)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('no credential rows: entitled couriers get Add, clicking opens the card and Save upserts', async () => {
+    mockGets([])
+    putMock.mockResolvedValue({ data: {} } as never)
+    const screen = await renderSettings()
+
+    await expect.element(screen.getByText('No courier found')).toBeInTheDocument()
+    const add = screen.getByRole('button', { name: /add steadfast/i })
+    await expect.element(add).toBeInTheDocument()
+    await userEvent.click(add)
+
+    await expect
+      .element(screen.getByRole('button', { name: /save credentials/i }))
+      .toBeInTheDocument()
+    await userEvent.fill(screen.getByPlaceholder('Enter API Key...'), 'key-1')
+    await userEvent.click(screen.getByRole('button', { name: /save credentials/i }))
+    await vi.waitFor(() => expect(putMock).toHaveBeenCalled())
+    expect(putMock.mock.calls[0][0]).toBe('/couriers/credentials/steadfast')
+    expect((putMock.mock.calls[0][1] as Record<string, unknown>).apiKey).toBe('key-1')
+  })
+})

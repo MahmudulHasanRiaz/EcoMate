@@ -230,6 +230,22 @@ fn normalize(platform: &str, raw: &Value, derived_default: bool) -> Option<Value
             g.insert("projectId".into(), json!(s(raw, "projectId")));
         }
     }
+    // Config truth (X1): a group with no browser id can never be
+    // Enabled/Default — legacy empty rows and half-typed drafts
+    // must not resolve or display as live defaults.
+    let browser_key = match platform {
+        "meta" => "pixelId",
+        "tiktok" => "pixelCode",
+        "ga4" => "measurementId",
+        _ => "projectId",
+    };
+    if g.get(browser_key)
+        .and_then(Value::as_str)
+        .is_none_or(|x| x.trim().is_empty())
+    {
+        g.insert("enabled".into(), json!(false));
+        g.insert("isDefault".into(), json!(false));
+    }
     if let Some((field, has)) = secret_field(platform) {
         let present = !s(raw, field).is_empty() || b(raw, has, false);
         g.insert(has.into(), json!(present));
@@ -689,6 +705,22 @@ mod tests {
         let clarity = json!({"id": "d", "projectId": "abc",
             "enabled": true});
         assert!(!server_dispatchable("clarity", &clarity));
+    }
+
+    #[test]
+    fn empty_id_group_is_never_enabled_or_default() {
+        let g = groups_from_settings(&map(&[(
+            "tracking_groups",
+            r#"{"meta":[{"id":"a","name":"A","pixelId":"","accessToken":"","enabled":true,"isDefault":true},{"id":"b","name":"B","pixelId":"111","enabled":true,"isDefault":true}]}"#,
+        )]));
+        let items = platform_groups(&g, "meta");
+        assert_eq!(items[0]["enabled"], json!(false));
+        assert_eq!(items[0]["isDefault"], json!(false));
+        assert_eq!(items[1]["enabled"], json!(true));
+        assert_eq!(items[1]["isDefault"], json!(true));
+        // Empty live group still blocks save until filled/removed.
+        assert!(!validate(&g, &HashMap::new()).is_empty());
+        assert_eq!(resolve(&g, "meta", None).len(), 1);
     }
 
     #[test]

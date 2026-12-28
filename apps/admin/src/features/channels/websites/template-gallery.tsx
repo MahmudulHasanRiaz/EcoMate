@@ -32,7 +32,8 @@ const LABELS = {
     search: 'Search', all: 'All', update: 'Update',
     patch: 'Patch', minor: 'Minor', major: 'Major',
     applied: 'Applied to draft', previewFailed: 'Preview failed',
-    applyFailed: 'Apply failed',
+    applyFailed: 'Apply failed', loading: 'Loading…',
+    empty: 'No template published yet', retry: 'Retry',
   },
   bn: {
     template: 'টেমপ্লেট', current: 'বর্তমান', draft: 'ড্রাফট',
@@ -40,7 +41,8 @@ const LABELS = {
     search: 'খুঁজুন', all: 'সব', update: 'আপডেট',
     patch: 'প্যাচ', minor: 'মাইনর', major: 'মেজর',
     applied: 'ড্রাফটে প্রয়োগ হয়েছে', previewFailed: 'প্রিভিউ করা যায়নি',
-    applyFailed: 'প্রয়োগ করা যায়নি',
+    applyFailed: 'প্রয়োগ করা যায়নি', loading: 'লোড হচ্ছে…',
+    empty: 'এখনো কোনো টেমপ্লেট পাবলিশ হয়নি', retry: 'আবার চেষ্টা করুন',
   },
 } as const
 
@@ -53,17 +55,17 @@ function TemplateSchematic({ template }: { template: GalleryTemplate }) {
   const grid = (
     <span className='grid grid-cols-4 gap-1' aria-hidden='true'>
       {[0, 1, 2, 3].map((i) => (
-        <span key={i} className='h-5 rounded-[4px] border'
+        <span key={i} className='h-9 rounded-[4px] border'
           style={{ backgroundColor: i === 0 ? accent : bg }} />
       ))}
     </span>
   )
   const hero = (
-    <span className='block h-8 rounded-[4px]' aria-hidden='true'
+    <span className='block h-16 rounded-[4px]' aria-hidden='true'
       style={{ backgroundColor: primary }} />
   )
   return (
-    <span className='mt-3 block space-y-1.5 rounded-[4px] border bg-background/60 p-2'>
+    <span className='mt-3 block space-y-1.5 rounded-[4px] border bg-background/60 p-2' role='img' aria-label={template.name.en}>
       <span className='flex items-center gap-1.5' aria-hidden='true'>
         <span className='h-2 w-8 rounded-[4px]' style={{ backgroundColor: primary }} />
         <span className='h-2 flex-1 rounded-[4px] bg-muted' />
@@ -119,6 +121,25 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
     onError: (e: any) => toast.error(e?.response?.data?.message ?? t.applyFailed),
   })
 
+  // Never silently missing (defect 4): loading and error show the
+  // gallery card; only a confirmed disabled gate hides it.
+  if (gallery.isLoading || gallery.isError) {
+    return (
+      <Card id='website-section-template'
+        className={`rounded-[4px] shadow-none ${gradient}`} data-no-translate>
+        <CardContent className='flex items-center gap-2 p-3'>
+          <h2 className='text-[13px] font-extrabold'>{t.template}</h2>
+          <span className='text-[13px] text-muted-foreground'>
+            {gallery.isLoading ? t.loading : t.previewFailed}
+          </span>
+          {gallery.isError && (
+            <Button size='sm' variant='outline' className='ml-auto h-8 rounded-[4px]'
+              onClick={() => gallery.refetch()}>{t.retry}</Button>
+          )}
+        </CardContent>
+      </Card>
+    )
+  }
   if (!gallery.data?.enabled) return null
 
   const openPreview = async (template: GalleryTemplate) => {
@@ -181,6 +202,9 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
           </div>
         </div>
 
+        {(gallery.data.templates?.length ?? 0) === 0 && (
+          <div className='p-3 text-[13px] text-muted-foreground'>{t.empty}</div>
+        )}
         <div className='grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3'>
           {templates.map((template) => {
             const isDraft = draft?.templateId === template.templateId

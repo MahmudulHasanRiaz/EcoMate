@@ -193,6 +193,107 @@ fn assert_custom_code_write(
     Ok(())
 }
 
+/// Version history (defect 5: only unpublish existed). Snapshots
+/// live in trackingJson.__revisions (cap 5, newest first) — no
+/// DDL, deploy-safe; stripped from every public/preview payload
+/// in landing_by_slug. Rollback pushes the outgoing version, so
+/// it is itself reversible (same rule as theme rollback).
+const REVISION_CAP: usize = 5;
+const CONTENT_KEYS: [&str; 9] = [
+    "title",
+    "slug",
+    "pageType",
+    "templateId",
+    "sections",
+    "customHtml",
+    "customCss",
+    "customJs",
+    "productIds",
+];
+
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+fn revision_snapshot(row: &Value, saved_at: &str) -> Value {
+    let mut snap = Map::new();
+    snap.insert("savedAt".into(), json!(saved_at));
+    for key in CONTENT_KEYS {
+        snap.insert(key.into(), row.get(key).cloned().unwrap_or(Value::Null));
+    }
+    snap.insert(
+        "primaryColor".into(),
+        row.get("trackingJson")
+            .and_then(|t| t.get("primaryColor"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    Value::Object(snap)
+}
+
+fn same_content(a: &Value, b: &Value) -> bool {
+    CONTENT_KEYS.iter().all(|k| a.get(k) == b.get(k))
+}
+
+/// Server-authoritative tracking merge: incoming keys win except
+/// __revisions, which only the server writes.
+fn merge_tracking(existing: &Value, incoming: Option<&Value>) -> Value {
+    let mut out = existing.as_object().cloned().unwrap_or_default();
+    if let Some(inc) = incoming.and_then(Value::as_object) {
+        for (k, v) in inc {
+            if k != "__revisions" {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn push_revision(tracking: &mut Value, snapshot: Value) {
+    if !tracking.is_object() {
+        *tracking = json!({});
+    }
+    let obj = tracking.as_object_mut().expect("object");
+    let mut revisions: Vec<Value> = obj
+        .get("__revisions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if revisions
+        .first()
+        .is_some_and(|r| same_content(r, &snapshot))
+    {
+        return;
+    }
+    revisions.insert(0, snapshot);
+    revisions.truncate(REVISION_CAP);
+    obj.insert("__revisions".into(), Value::Array(revisions));
+}
+
+/// Sections must be an array when sent — a non-array silently
+/// stored/returned as 0 sections is defect 4's failure mode.
+fn validate_landing_arrays(d: &LandingPageDto) -> Result<(), ApiError> {
+    for (name, v) in [
+        ("sections", &d.sections),
+        ("productIds", &d.product_ids),
+        ("comboIds", &d.combo_ids),
+    ] {
+        if let Some(v) = v
+            && !v.is_array()
+        {
+            return Err(ApiError::bad(&format!("{name} must be an array")));
+        }
+    }
+    if let Some(t) = &d.tracking_json
+        && !t.is_object()
+    {
+        return Err(ApiError::bad("trackingJson must be an object"));
+    }
+    Ok(())
+}
+
 fn host_website(ctx: &Option<Extension<TenantContext>>) -> Option<Uuid> {
     crate::website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c))
         .map(|w| w.website_id)
@@ -253,6 +354,10 @@ async fn landing_by_slug(
             page[key] = Value::Null;
         }
     }
+    // Version history is admin-only, never public/preview.
+    if let Some(tracking) = page.get_mut("trackingJson").and_then(Value::as_object_mut) {
+        tracking.remove("__revisions");
+    }
     Ok(page)
 }
 pub async fn landing_preview(
@@ -296,6 +401,7 @@ pub async fn landing_create(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     assert_custom_code_write(&ctx, &d)?;
+    validate_landing_arrays(&d)?;
     validate_landing_create(d.title.as_deref(), d.slug.as_deref())
         .map_err(|e| ApiError::bad(e.to_string()))?;
     let website = landing_website(&d)?;
@@ -324,7 +430,7 @@ pub async fn landing_create(
             "templateId", sections, "customHtml", "customCss", "customJs", "productIds",
             "comboIds", "trackingJson", "isActive", "isDraft", "publishedAt", "createdAt", "updatedAt"{cols})
             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                    false, true, NULL, now(), now(){vals})
+                    false, true, NULL, (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'){vals})
             RETURNING {} AS j"#, repo::landing_json(false).replace("lp.", ""));
         let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(t).bind(Uuid::new_v4().to_string()).bind(&d.title).bind(&d.slug)
@@ -351,6 +457,7 @@ pub async fn landing_update(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     assert_custom_code_write(&ctx, &d)?;
+    validate_landing_arrays(&d)?;
     if let Some(title) = &d.title
         && title.trim().is_empty()
     {
@@ -412,6 +519,52 @@ pub async fn landing_update(
                     }
                 }
             }
+            // Snapshot the outgoing version before overwriting it.
+            let current_sql = format!(
+                r#"SELECT {} AS j FROM "LandingPage" lp
+                   WHERE lp.tenant_id = $1::uuid AND lp.id = $2"#,
+                repo::landing_json(false)
+            );
+            let current: Option<(Value,)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(current_sql.as_str()))
+                    .bind(t)
+                    .bind(&id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+            let Some((current,)) = current else {
+                return Ok::<_, ApiError>(None);
+            };
+            let mut tracking = merge_tracking(
+                current.get("trackingJson").unwrap_or(&Value::Null),
+                d.tracking_json.as_ref(),
+            );
+            // Effective content after this update (absent = kept).
+            let effective = json!({
+                "title": d.title.clone().map(Value::String)
+                    .unwrap_or_else(|| current["title"].clone()),
+                "slug": d.slug.clone().map(Value::String)
+                    .unwrap_or_else(|| current["slug"].clone()),
+                "pageType": d.page_type.clone().map(Value::String)
+                    .unwrap_or_else(|| current["pageType"].clone()),
+                "templateId": match &d.template_id {
+                    Some(v) => v.clone().map(Value::String).unwrap_or(Value::Null),
+                    None => current["templateId"].clone(),
+                },
+                "sections": d.sections.clone()
+                    .unwrap_or_else(|| current["sections"].clone()),
+                "customHtml": d.custom_html.clone().map(Value::String)
+                    .unwrap_or_else(|| current["customHtml"].clone()),
+                "customCss": d.custom_css.clone().map(Value::String)
+                    .unwrap_or_else(|| current["customCss"].clone()),
+                "customJs": d.custom_js.clone().map(Value::String)
+                    .unwrap_or_else(|| current["customJs"].clone()),
+                "productIds": d.product_ids.clone()
+                    .unwrap_or_else(|| current["productIds"].clone()),
+            });
+            if !same_content(&effective, &current) {
+                push_revision(&mut tracking, revision_snapshot(&current, &now_rfc3339()));
+            }
             let website_set = if website.is_some() {
                 ", website_id = $15::uuid"
             } else {
@@ -425,7 +578,7 @@ pub async fn landing_update(
             sections = COALESCE($8, sections), "customHtml" = COALESCE($9, "customHtml"),
             "customCss" = COALESCE($10, "customCss"), "customJs" = COALESCE($11, "customJs"),
             "productIds" = COALESCE($12, "productIds"), "comboIds" = COALESCE($13, "comboIds"),
-            "trackingJson" = COALESCE($14, "trackingJson"), "updatedAt" = now(){website_set}
+            "trackingJson" = COALESCE($14, "trackingJson"), "updatedAt" = (now() AT TIME ZONE 'UTC'){website_set}
             WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
                 repo::landing_json(false)
             );
@@ -443,11 +596,106 @@ pub async fn landing_update(
                 .bind(&d.custom_js)
                 .bind(&d.product_ids)
                 .bind(&d.combo_ids)
-                .bind(&d.tracking_json);
+                .bind(&tracking);
             if let Some(w) = website {
                 query = query.bind(w);
             }
             let r: Option<(Value,)> = query
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r)
+        })
+    })
+    .await?;
+    Ok(Json(row.map(|r| r.0).ok_or_else(|| {
+        ApiError::not_found("Landing page not found")
+    })?))
+}
+
+/// POST /api/landing-pages/{id}/rollback {savedAt} — restore a
+/// history snapshot; the outgoing version joins history first.
+pub async fn landing_rollback(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    let saved_at = body
+        .get("savedAt")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad("savedAt is required"))?
+        .to_string();
+    let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            let sql = format!(
+                r#"SELECT {} AS j FROM "LandingPage" lp
+                   WHERE lp.tenant_id = $1::uuid AND lp.id = $2"#,
+                repo::landing_json(false)
+            );
+            let current: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+            let Some((current,)) = current else {
+                return Ok::<_, ApiError>(None);
+            };
+            let revision = current
+                .get("trackingJson")
+                .and_then(|t| t.get("__revisions"))
+                .and_then(Value::as_array)
+                .and_then(|revs| {
+                    revs.iter()
+                        .find(|r| r.get("savedAt").and_then(Value::as_str) == Some(&saved_at))
+                        .cloned()
+                })
+                .ok_or_else(|| ApiError::not_found("Version not found"))?;
+            let mut tracking =
+                merge_tracking(current.get("trackingJson").unwrap_or(&Value::Null), None);
+            if let Some(color) = revision.get("primaryColor")
+                && !color.is_null()
+                && let Some(obj) = tracking.as_object_mut()
+            {
+                obj.insert("primaryColor".into(), color.clone());
+            }
+            push_revision(&mut tracking, revision_snapshot(&current, &now_rfc3339()));
+            let sql = format!(
+                r#"UPDATE "LandingPage" lp SET
+                   title = $3, slug = $4, "pageType" = $5,
+                   "templateId" = $6, sections = $7,
+                   "customHtml" = $8, "customCss" = $9,
+                   "customJs" = $10, "productIds" = $11,
+                   "trackingJson" = $12, "updatedAt" = now()
+                   WHERE lp.tenant_id = $1::uuid AND lp.id = $2
+                   RETURNING {} AS j"#,
+                repo::landing_json(false)
+            );
+            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(t)
+                .bind(&id)
+                .bind(revision.get("title").and_then(Value::as_str))
+                .bind(revision.get("slug").and_then(Value::as_str))
+                .bind(revision.get("pageType").and_then(Value::as_str))
+                .bind(revision.get("templateId").and_then(Value::as_str))
+                .bind(
+                    revision
+                        .get("sections")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                )
+                .bind(revision.get("customHtml").and_then(Value::as_str))
+                .bind(revision.get("customCss").and_then(Value::as_str))
+                .bind(revision.get("customJs").and_then(Value::as_str))
+                .bind(
+                    revision
+                        .get("productIds")
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                )
+                .bind(&tracking)
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
@@ -468,23 +716,51 @@ async fn landing_flip(
     let t = tenant(&ctx)?;
     let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
+            // Publishing snapshots the published version into
+            // history (dedupe in push_revision).
+            let mut tracking: Option<Value> = None;
+            if publish {
+                let sql = format!(
+                    r#"SELECT {} AS j FROM "LandingPage" lp
+                       WHERE lp.tenant_id = $1::uuid AND lp.id = $2"#,
+                    repo::landing_json(false)
+                );
+                let current: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(t)
+                    .bind(&id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(repo::db_err)?;
+                if let Some((current,)) = current {
+                    let mut merged =
+                        merge_tracking(current.get("trackingJson").unwrap_or(&Value::Null), None);
+                    push_revision(&mut merged, revision_snapshot(&current, &now_rfc3339()));
+                    tracking = Some(merged);
+                }
+            }
             let sql = if publish {
                 format!(
                     r#"UPDATE "LandingPage" lp SET "isActive" = true, "isDraft" = false,
-                "publishedAt" = now(), "updatedAt" = now()
+                "publishedAt" = (now() AT TIME ZONE 'UTC'),
+                "updatedAt" = (now() AT TIME ZONE 'UTC'),
+                "trackingJson" = COALESCE($3, "trackingJson")
                 WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
                     repo::landing_json(false)
                 )
             } else {
                 format!(
-                    r#"UPDATE "LandingPage" lp SET "isActive" = false, "updatedAt" = now()
+                    r#"UPDATE "LandingPage" lp SET "isActive" = false, "updatedAt" = (now() AT TIME ZONE 'UTC')
                 WHERE lp.tenant_id = $1::uuid AND lp.id = $2 RETURNING {} AS j"#,
                     repo::landing_json(false)
                 )
             };
-            let r: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
-                .bind(&id)
+                .bind(&id);
+            if publish {
+                query = query.bind(&tracking);
+            }
+            let r: Option<(Value,)> = query
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
@@ -538,6 +814,48 @@ pub async fn landing_delete(
     })?))
 }
 
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+
+    fn row(title: &str, sections: Value) -> Value {
+        json!({"title": title, "slug": "eid-sale", "pageType": "template",
+               "templateId": "eid-sale", "sections": sections,
+               "customHtml": null, "customCss": null, "customJs": null,
+               "productIds": [], "trackingJson": {"primaryColor": "#047857"}})
+    }
+
+    #[test]
+    fn snapshot_keeps_three_sections_and_push_caps_and_dedupes() {
+        let three = json!([{"type":"hero"},{"type":"featured-grid"},{"type":"checkout-form"}]);
+        let snap = revision_snapshot(&row("Eid Sale", three), "2026-12-29T00:00:00Z");
+        assert_eq!(snap["sections"].as_array().unwrap().len(), 3);
+        let mut tracking = json!({"primaryColor": "#047857"});
+        push_revision(&mut tracking, snap.clone());
+        push_revision(&mut tracking, snap); // dedupe
+        assert_eq!(tracking["__revisions"].as_array().unwrap().len(), 1);
+        for i in 0..6 {
+            push_revision(
+                &mut tracking,
+                revision_snapshot(&row(&format!("v{i}"), json!([])), &format!("t{i}")),
+            );
+        }
+        assert_eq!(
+            tracking["__revisions"].as_array().unwrap().len(),
+            REVISION_CAP
+        );
+    }
+
+    #[test]
+    fn merge_tracking_never_accepts_client_revisions() {
+        let existing = json!({"__revisions": [{"savedAt": "a"}], "primaryColor": "#111111"});
+        let incoming = json!({"__revisions": [], "primaryColor": "#222222"});
+        let merged = merge_tracking(&existing, Some(&incoming));
+        assert_eq!(merged["__revisions"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["primaryColor"], "#222222");
+    }
+}
+
 // ---- cms-pages ----
 pub async fn cms_list(
     State(s): State<SettingsState>,
@@ -571,7 +889,7 @@ pub async fn cms_public(
     let t = tenant(&ctx)?;
     let rows: Vec<(Value,)> = with_tenant(&s.db, t, ro(), |conn| Box::pin(async move {
         let r: Vec<(Value,)> = sqlx::query_as(
-            r#"SELECT jsonb_build_object('id',id,'slug',slug,'title',title,'type',type,'updatedAt',"updatedAt") AS j
+            r#"SELECT jsonb_build_object('id',id,'slug',slug,'title',title,'type',type,'updatedAt',to_char("updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS j
                FROM "CmsPage" WHERE tenant_id = $1::uuid AND "isActive" = true
                ORDER BY "sortOrder" ASC, title ASC, id ASC"#)
             .bind(t).fetch_all(&mut *conn).await.map_err(repo::db_err)?;

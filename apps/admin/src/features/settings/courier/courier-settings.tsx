@@ -22,7 +22,7 @@ import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Save, CheckCircle2, XCircle, ExternalLink, Webhook, Copy, RefreshCw, Eye, EyeOff, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp } from 'lucide-react'
+import { Save, Plus, CheckCircle2, XCircle, ExternalLink, Webhook, Copy, RefreshCw, Eye, EyeOff, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
 import { useAdminLanguage } from '@/lib/language'
@@ -153,6 +153,29 @@ export function CourierSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rawList, hasFeature, entitledFeatures],
   )
+
+  // X1: a tenant with no CourierCredentials rows (or a missing row
+  // for an entitled courier) had no way in — the empty state only
+  // offered Refresh. Entitled-but-absent couriers get an Add CTA;
+  // clicking opens the normal card locally and Save Credentials
+  // upserts the row (backend INSERT ... ON CONFLICT). Unentitled
+  // couriers are never named (hidden, config truth).
+  const [addedCouriers, setAddedCouriers] = useState<string[]>([])
+  const entitledCouriers = Object.keys(courierInfo).filter((c) =>
+    hasFeature(`courier_${c}`),
+  )
+  const presentCouriers = new Set(
+    list.map((c) => (c as Record<string, unknown>)['courier'] as string),
+  )
+  const missingEntitled = entitledCouriers.filter(
+    (c) => !presentCouriers.has(c) && !addedCouriers.includes(c),
+  )
+  const displayList = [
+    ...list,
+    ...addedCouriers
+      .filter((c) => entitledCouriers.includes(c) && !presentCouriers.has(c))
+      .map((courier) => ({ courier })),
+  ]
 
   // SECURITY (2026-10-25): GET /couriers/credentials no longer returns
   // values — only fieldsPresent. Saved secrets stay blank in the form
@@ -350,7 +373,7 @@ export function CourierSettings() {
     )
   }
 
-  if (list.length === 0) {
+  if (displayList.length === 0) {
     return (
       <div>
         <div className='flex items-center justify-between mb-6'>
@@ -360,20 +383,32 @@ export function CourierSettings() {
         </div>
         <div className='flex flex-col items-center justify-center p-8 border border-dashed rounded-lg bg-muted/30 text-center max-w-lg mx-auto mt-8'>
           <AlertCircle className='h-10 w-10 text-muted-foreground mb-3' />
-          {rawList.length > 0 ? (
+          {missingEntitled.length > 0 ? (
             <>
-              {/* Providers exist but none are in this plan: locked
-                  providers stay hidden, with no Retry/Refresh bait. */}
-              <h3 className='text-base font-semibold text-foreground'>{t('No courier in your plan', 'আপনার প্ল্যানে কোনো কুরিয়ার নেই')}</h3>
-              <Button size='sm' className='mt-3' asChild>
-                <Link to='/mon/settings/plan'>{t('Upgrade plan', 'প্ল্যান আপগ্রেড করুন')}</Link>
-              </Button>
+              <h3 className='text-base font-semibold text-foreground'>{t('No courier found', 'কোনো কুরিয়ার পাওয়া যায়নি')}</h3>
+              <div className='mt-3 flex flex-wrap justify-center gap-2'>
+                {missingEntitled.map((courier) => (
+                  <Button
+                    key={courier}
+                    size='sm'
+                    onClick={() => setAddedCouriers((prev) => [...prev, courier])}
+                  >
+                    <Plus className='h-3.5 w-3.5 mr-1' />
+                    {t(
+                      `Add ${courierInfo[courier].name}`,
+                      `${courierInfo[courier].name} যোগ করুন`,
+                    )}
+                  </Button>
+                ))}
+              </div>
             </>
           ) : (
             <>
-              <h3 className='text-base font-semibold text-foreground'>{t('No courier found', 'কোনো কুরিয়ার পাওয়া যায়নি')}</h3>
-              <Button size='sm' onClick={() => refetch()} variant='outline' className='gap-2'>
-                <RefreshCw className='h-3.5 w-3.5' /> {t('Refresh', 'রিফ্রেশ')}
+              {/* No entitled courier: locked providers stay hidden,
+                  with no Retry/Refresh bait. */}
+              <h3 className='text-base font-semibold text-foreground'>{t('No courier in your plan', 'আপনার প্ল্যানে কোনো কুরিয়ার নেই')}</h3>
+              <Button size='sm' className='mt-3' asChild>
+                <Link to='/mon/settings/plan'>{t('Upgrade plan', 'প্ল্যান আপগ্রেড করুন')}</Link>
               </Button>
             </>
           )}
@@ -383,8 +418,7 @@ export function CourierSettings() {
   }
 
   const handleSave = (courier: string) => {
-    const f = forms[courier]
-    if (!f) return
+    const f = forms[courier] ?? defaultForm
     updateMut.mutate({ courier, data: { ...f, credentials: {} } })
   }
 
@@ -439,7 +473,7 @@ export function CourierSettings() {
       </Card>
 
       <div className='grid gap-4 md:grid-cols-2'>
-        {list.map((c: Record<string, unknown>) => {
+        {displayList.map((c: Record<string, unknown>) => {
           const courier = c['courier'] as string
           const info = courierInfo[courier]
           const form = forms[courier] || defaultForm
@@ -503,7 +537,7 @@ export function CourierSettings() {
                   <Badge variant='outline' className='text-xs'>{form.mode === 'production' ? t('Production', 'প্রোডাকশন') : t('Sandbox', 'স্যান্ডবক্স')}</Badge>
                   <button
                     className='text-xs text-muted-foreground hover:text-primary'
-                    onClick={() => setForms(prev => ({ ...prev, [courier]: { ...prev[courier], mode: prev[courier].mode === 'sandbox' ? 'production' : 'sandbox' } }))}
+                    onClick={() => setForms(prev => ({ ...prev, [courier]: { ...prev[courier], mode: (prev[courier] ?? defaultForm).mode === 'sandbox' ? 'production' : 'sandbox' } }))}
                   >
                     {t('Switch to', 'বদলে')} {form.mode === 'sandbox' ? t('Production', 'প্রোডাকশন') : t('Sandbox', 'স্যান্ডবক্স')}
                   </button>
@@ -672,6 +706,25 @@ export function CourierSettings() {
           )
         })}
       </div>
+
+      {missingEntitled.length > 0 && (
+        <div className='mt-4 flex flex-wrap gap-2'>
+          {missingEntitled.map((courier) => (
+            <Button
+              key={courier}
+              size='sm'
+              variant='outline'
+              onClick={() => setAddedCouriers((prev) => [...prev, courier])}
+            >
+              <Plus className='h-3.5 w-3.5 mr-1' />
+              {t(
+                `Add ${courierInfo[courier].name}`,
+                `${courierInfo[courier].name} যোগ করুন`,
+              )}
+            </Button>
+          ))}
+        </div>
+      )}
 
       <Dialog open={regenDialog.open} onOpenChange={(open) => setRegenDialog(prev => ({ ...prev, open }))}>
         <DialogContent>

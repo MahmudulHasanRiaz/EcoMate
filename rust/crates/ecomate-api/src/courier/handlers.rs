@@ -261,10 +261,16 @@ pub async fn generate_webhook_secret(
     let secret2 = secret.clone();
     let n = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
+            // Upsert (X1): an entitled courier with no row yet
+            // (fresh tenant / Add CTA card) must be configurable
+            // before its first Save Credentials.
             let r = sqlx::query(
-                r#"UPDATE "CourierCredentials" SET "webhookSecret"=$3,
-                     "updatedAt"=now()
-                   WHERE tenant_id=$1::uuid AND courier=$2"#,
+                r#"INSERT INTO "CourierCredentials" (id, tenant_id, courier,
+                     enabled, mode, "webhookSecret", "createdAt", "updatedAt")
+                   VALUES (gen_random_uuid(),$1::uuid,$2,false,'sandbox',$3,now(),now())
+                   ON CONFLICT (tenant_id, courier) DO UPDATE SET
+                     "webhookSecret"=EXCLUDED."webhookSecret",
+                     "updatedAt"=now()"#,
             )
             .bind(t)
             .bind(&courier2)

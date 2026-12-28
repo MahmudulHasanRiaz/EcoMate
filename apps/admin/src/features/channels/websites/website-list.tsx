@@ -7,7 +7,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Pill } from '../channel-pages'
 import { useAuthStore } from '@/stores/auth-store'
 import {
-  canManageWebsites, websitesApi, type WebsiteStatus,
+  canManageWebsites, pendingCustomDomain, subdomainHost, visitHost,
+  websitesApi, type WebsiteStatus,
 } from './api'
 import {
   AddWebsiteButton, DowngradeChoice, WebsiteRowMenu,
@@ -68,6 +69,10 @@ export function EcoMateWebsiteList() {
         )}
         {websites.map((w) => {
           const status = STATUS[w.status]
+          const visit = w.status === 'ACTIVE'
+            ? visitHost(w, window.location.hostname) : null
+          const sub = subdomainHost(w)
+          const pendingDomain = pendingCustomDomain(w)
           return (
             <div key={w.id}
               className='flex min-h-[52px] flex-wrap items-center gap-2.5 border-b px-3 py-2 last:border-0 hover:bg-muted/40'>
@@ -82,13 +87,15 @@ export function EcoMateWebsiteList() {
                   )}
                 </span>
                 <span className='block truncate text-xs text-muted-foreground'>
-                  {w.domain || '—'}
+                  {[w.domain, sub && sub !== w.domain ? sub : null]
+                    .filter(Boolean).join(' · ') || '—'}
                 </span>
               </span>
               <Pill tone={status.tone}>{status.label}</Pill>
-              {w.domain && w.status === 'ACTIVE' && (
+              {pendingDomain && <Pill tone='a'>Domain pending</Pill>}
+              {visit && (
                 <Button size='sm' variant='outline' className='h-8 rounded-[4px]' asChild>
-                  <a href={`https://${w.domain}`} target='_blank' rel='noreferrer'>
+                  <a href={`https://${visit}`} target='_blank' rel='noreferrer'>
                     <ExternalLink className='mr-1 h-3.5 w-3.5' />Visit
                   </a>
                 </Button>
@@ -99,7 +106,10 @@ export function EcoMateWebsiteList() {
                   <Settings className='h-4 w-4' />
                 </Link>
               </Button>
-              {lifecycle && <WebsiteRowMenu website={w} />}
+              {lifecycle && (
+                <WebsiteRowMenu website={w}
+                  canDelete={!(w.isDefault && websites.length > 1)} />
+              )}
             </div>
           )
         })}
