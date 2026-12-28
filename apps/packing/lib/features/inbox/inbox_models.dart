@@ -98,6 +98,8 @@ class InboxConversation {
     this.lastOrderLabel = '',
     this.note = '',
     this.assigneeId,
+    this.assigneeEmail,
+    this.assigneeImageUrl,
     this.status = 'OPEN',
     this.accountName = '',
     this.customerReadThroughAt,
@@ -139,6 +141,11 @@ class InboxConversation {
   /// carries no assignee name, so the UI shows a generic marker
   /// unless this is the signed-in user.
   final String? assigneeId;
+
+  /// Assignee email / manual photo when the payload carries them
+  /// (StaffAvatar: manual -> Gravatar -> initials, web parity).
+  final String? assigneeEmail;
+  final String? assigneeImageUrl;
 
   /// OPEN / PENDING / RESOLVED (server truth).
   final String status;
@@ -207,6 +214,8 @@ class InboxConversation {
       typing: typing ?? this.typing,
       tags: tags ?? this.tags,
       assigneeId: clearAssigneeId ? null : (assigneeId ?? this.assigneeId),
+      assigneeEmail: assigneeEmail,
+      assigneeImageUrl: assigneeImageUrl,
       status: status ?? this.status,
       accountName: accountName,
       customerReadThroughAt:

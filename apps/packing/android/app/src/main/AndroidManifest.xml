@@ -7,6 +7,10 @@
     <!-- Inbox attach sheet recent-gallery grid (photo_manager) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <!-- Android 14+ partial photo access (limited selection) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <!-- Inbox attach-sheet camera tile -->
+    <uses-permission android:name="android.permission.CAMERA"/>
     <application
         android:label="@string/app_name"
         android:name="${applicationName}"

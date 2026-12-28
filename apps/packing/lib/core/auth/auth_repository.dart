@@ -21,19 +21,23 @@ enum AuthState {
 
 /// The signed-in user, from Better Auth `/get-session`.
 class SessionUser {
-  const SessionUser({required this.id, required this.email, this.name});
+  const SessionUser({required this.id, required this.email, this.name, this.image});
 
   factory SessionUser.fromJson(Map<String, dynamic> json) {
     return SessionUser(
       id: json['id'] as String? ?? '',
       email: json['email'] as String? ?? '',
       name: json['name'] as String?,
+      // Better Auth user.image = manual/office-set photo (web
+      // PersonAvatar first source); avatarUrl tolerated.
+      image: (json['image'] ?? json['avatarUrl']) as String?,
     );
   }
 
   final String id;
   final String email;
   final String? name;
+  final String? image;
 }
 
 /// One tenant the user belongs to, from `/organization/list`.
@@ -209,7 +213,11 @@ class AuthRepository {
       if (userJson is! Map<String, dynamic>) return null;
       final user = SessionUser.fromJson(userJson);
       _currentUser = user;
-      await sessionStore.saveUser(email: user.email, name: user.name);
+      await sessionStore.saveUser(
+        email: user.email,
+        name: user.name,
+        image: user.image,
+      );
       return user;
     } on UnauthorizedException {
       await _clearSession();

@@ -27,6 +27,7 @@ import 'customer_avatar.dart';
 import 'inbox_cache.dart';
 import 'inbox_models.dart';
 import 'platform_icon.dart';
+import 'staff_avatar.dart';
 import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
 import 'inbox_seed.dart';
@@ -144,7 +145,8 @@ class _InboxPageState extends State<InboxPage> {
   /// opens same-frame; null = still loading (skeleton inside).
   List<({String id, bool isEntity, String label, String channel})>?
   _accountOptions;
-  List<({String id, String name})>? _staffOptions;
+  List<({String id, String name, String? email, String? imageUrl})>?
+  _staffOptions;
   List<String>? _tagOptions;
 
   /// Attendance header widget gate: HR entitled (`admin_hr`) —
@@ -206,6 +208,24 @@ class _InboxPageState extends State<InboxPage> {
   Timer? _recordTicker;
   int _recordSeconds = 0;
   String? _playingMessageId;
+  String? _pausedMessageId;
+  int _playElapsedSeconds = 0;
+  int _playDurationSeconds = 0;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration>? _durationSub;
+  StreamSubscription<void>? _completeSub;
+
+  /// Tenant origin for resolving relative media URLs
+  /// (`/api/files?key=...`) — images/voice/avatar (round-4 root).
+  String? _mediaOrigin;
+  String? _myEmail;
+  String? _myImageUrl;
+
+  /// Local bytes for optimistic image bubbles, keyed by
+  /// clientMessageId — the photo shows instantly, never a grey
+  /// placeholder while upload/send settles.
+  final Map<String, List<int>> _localImageBytes = <String, List<int>>{};
+  int _imageRetryNonce = 0;
 
   // Telegram-grade voice state machine: hold -> (slide left cancel /
   // slide up lock) -> locked pause/resume -> preview -> send.
@@ -242,6 +262,8 @@ class _InboxPageState extends State<InboxPage> {
         : null;
     _myUserId = widget.myUserId ?? sessionUser?.id;
     _myName = widget.myName ?? sessionUser?.name;
+    _myEmail = sessionUser?.email;
+    _myImageUrl = sessionUser?.image;
     _conversations = _real
         ? <InboxConversation>[]
         : List<InboxConversation>.of(
@@ -270,6 +292,14 @@ class _InboxPageState extends State<InboxPage> {
       // from local cache first, server delta replaces them;
       // skeleton only when truly empty. Heavy warm-up (filter
       // options, attendance gate) defers past first frame.
+      unawaited(
+        _api
+            .tenantOrigin()
+            .then((origin) {
+              if (mounted) setState(() => _mediaOrigin = origin);
+            })
+            .catchError((_) {}),
+      );
       unawaited(_paintCachedList());
       unawaited(_loadList());
       unawaited(_loadOverview());
@@ -319,6 +349,9 @@ class _InboxPageState extends State<InboxPage> {
     _recordTicker?.cancel();
     unawaited(_recorder.dispose());
     unawaited(_amplitudeSub?.cancel());
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
+    unawaited(_completeSub?.cancel());
     unawaited(_player.dispose());
     _composer.dispose();
     _composerRevision.dispose();
@@ -368,7 +401,10 @@ class _InboxPageState extends State<InboxPage> {
         return score(b).compareTo(score(a));
       });
     for (final c in ranked.take(12)) {
-      final url = c.avatarUrl;
+      final url = resolveMediaUrl(
+        c.customerProfilePictureUrl ?? c.avatarUrl,
+        _mediaOrigin,
+      );
       if (url != null && url.isNotEmpty) {
         unawaited(precacheImage(NetworkImage(url), context).catchError((_) {}));
       }
@@ -403,7 +439,8 @@ class _InboxPageState extends State<InboxPage> {
             >[],
       ),
       repo.staffOptions().catchError(
-        (_) => const <({String id, String name})>[],
+        (_) =>
+            const <({String id, String name, String? email, String? imageUrl})>[],
       ),
       repo
           .tags()
@@ -417,7 +454,11 @@ class _InboxPageState extends State<InboxPage> {
               as List<
                 ({String id, bool isEntity, String label, String channel})
               >;
-      _staffOptions = results[1] as List<({String id, String name})>;
+      _staffOptions =
+          results[1]
+              as List<
+                ({String id, String name, String? email, String? imageUrl})
+              >;
       _tagOptions = results[2] as List<String>;
     });
   }
@@ -960,14 +1001,18 @@ class _InboxPageState extends State<InboxPage> {
         settle(viaSocket);
         return;
       }
-      final json = await _api.sendMessageHttp(
-        conversationId: conversationId,
-        body: optimistic.body,
-        internalNote: optimistic.isNote,
-        clientMessageId: optimistic.clientMessageId!,
-        replyToMessageId: optimistic.replyToMessageId,
-        attachment: attachment?.toJson(),
-      );
+      // Bounded: a stalled send must land in failed+retry, never
+      // a pending clock forever (Boss round-4 photo send).
+      final json = await _api
+          .sendMessageHttp(
+            conversationId: conversationId,
+            body: optimistic.body,
+            internalNote: optimistic.isNote,
+            clientMessageId: optimistic.clientMessageId!,
+            replyToMessageId: optimistic.replyToMessageId,
+            attachment: attachment?.toJson(),
+          )
+          .timeout(const Duration(seconds: 25));
       settle(messageFromJson(json));
     } catch (_) {
       // Failed bubble stays with its idempotency key; tap retries
@@ -1021,7 +1066,23 @@ class _InboxPageState extends State<InboxPage> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
+    // Android back (Boss round-4): conversation -> list, never
+    // straight out of the app. Sheets/dialogs/menus are routes
+    // above this page and close first; only the list may exit.
+    return PopScope(
+      canPop: !_mobileThread && !_customerOpen,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        setState(() {
+          if (_customerOpen) {
+            _customerOpen = false;
+          } else {
+            _mobileThread = false;
+            _replyTo = null;
+          }
+        });
+      },
+      child: LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final wide = width >= 900;
@@ -1048,7 +1109,8 @@ class _InboxPageState extends State<InboxPage> {
             ],
           ],
         );
-      },
+        },
+      ),
     );
   }
 
@@ -1295,11 +1357,12 @@ class _InboxPageState extends State<InboxPage> {
                       : (user?.email ?? '');
                   return Row(
                     children: <Widget>[
-                      CircleAvatar(
+                      StaffAvatar(
+                        name: user?.name,
+                        email: user?.email,
+                        imageUrl: user?.image,
+                        origin: _mediaOrigin,
                         radius: 22,
-                        child: Text(
-                          name.isEmpty ? '?' : name[0].toUpperCase(),
-                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -1553,9 +1616,6 @@ class _InboxPageState extends State<InboxPage> {
     final user = GetIt.instance.isRegistered<AuthRepository>()
         ? GetIt.instance<AuthRepository>().currentUser
         : null;
-    final name = (user?.name ?? '').trim().isNotEmpty
-        ? user!.name!.trim()
-        : (user?.email ?? '');
     return Padding(
       padding: const EdgeInsets.only(right: 14, left: 4),
       child: InkWell(
@@ -1564,17 +1624,12 @@ class _InboxPageState extends State<InboxPage> {
         child: Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
-            CircleAvatar(
+            StaffAvatar(
+              name: user?.name ?? _myName,
+              email: user?.email ?? _myEmail,
+              imageUrl: user?.image ?? _myImageUrl,
+              origin: _mediaOrigin,
               radius: 17,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: Text(
-                name.isEmpty ? '?' : name[0].toUpperCase(),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: theme.colorScheme.onPrimaryContainer,
-                ),
-              ),
             ),
             Positioned(
               right: -1,
@@ -2278,6 +2333,13 @@ class _InboxPageState extends State<InboxPage> {
                                       ),
                                       for (final member in staff)
                                         chip(
+                                          icon: StaffAvatar(
+                                            name: member.name,
+                                            email: member.email,
+                                            imageUrl: member.imageUrl,
+                                            origin: _mediaOrigin,
+                                            radius: 10,
+                                          ),
                                           label: member.name,
                                           selected: _fAssigned == member.id,
                                           onTap: () => apply(
@@ -2662,10 +2724,21 @@ class _InboxPageState extends State<InboxPage> {
     // fall back to account/channel ("Website chat") duplicating
     // the source line under it (Boss screenshot) — now an honest
     // no-message label.
+    // Server previews for media are fixed English labels
+    // ("Photo", "Voice message") — localize the known ones so a
+    // Bangla page never mixes languages (Boss round-4).
+    final rawPreview = c.preview.trim();
+    final localizedPreview = switch (rawPreview.toLowerCase()) {
+      'photo' || 'image' => strings.inboxPhoto,
+      'voice message' || 'voice' || 'audio' => strings.inboxVoiceMessage,
+      'video' => strings.inboxVideo,
+      'file' || 'document' => strings.inboxFile,
+      _ => rawPreview,
+    };
     final preview = c.typing
         ? strings.inboxTyping
-        : c.preview.trim().isNotEmpty
-        ? c.preview.trim()
+        : rawPreview.isNotEmpty
+        ? localizedPreview
         : strings.inboxNoMessages;
     final time = _timeLabel(strings, c.lastMessageAt);
     return RepaintBoundary(
@@ -2813,43 +2886,27 @@ class _InboxPageState extends State<InboxPage> {
                                       (_isMine(c)
                                           ? (_myName ?? strings.inboxFolderMine)
                                           : strings.inboxAssignee),
-                                  child: CircleAvatar(
+                                  child: StaffAvatar(
+                                    name:
+                                        c.assigneeName ??
+                                        (_isMine(c) ? _myName : null),
+                                    email:
+                                        c.assigneeEmail ??
+                                        (_isMine(c) ? _myEmail : null),
+                                    imageUrl:
+                                        c.assigneeImageUrl ??
+                                        (_isMine(c) ? _myImageUrl : null),
+                                    origin: _mediaOrigin,
                                     radius: 10,
                                     backgroundColor: _isMine(c)
                                         ? theme.colorScheme.primaryContainer
                                         : theme
                                               .colorScheme
                                               .surfaceContainerHighest,
-                                    child:
-                                        (c.assigneeName ??
-                                                (_isMine(c)
-                                                    ? _myName
-                                                    : null)) !=
-                                            null
-                                        ? Text(
-                                            (c.assigneeName ?? _myName)![0]
-                                                .toUpperCase(),
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w700,
-                                              color: _isMine(c)
-                                                  ? theme
-                                                        .colorScheme
-                                                        .onPrimaryContainer
-                                                  : theme
-                                                        .colorScheme
-                                                        .onSurfaceVariant,
-                                            ),
-                                          )
-                                        : Icon(
-                                            Icons.person_outline,
-                                            size: 12,
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
+                                    foregroundColor: _isMine(c)
+                                        ? theme.colorScheme.onPrimaryContainer
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
-                                ),
                               ),
                             if (c.unread > 0) ...<Widget>[
                               const SizedBox(width: 6),
@@ -3248,6 +3305,68 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
+  /// Image bubble: local bytes first (optimistic send shows the
+  /// photo instantly), else the resolved tenant media URL with
+  /// loading shimmer and tap-to-retry on error — never a grey
+  /// placeholder forever (Boss round-4).
+  Widget _imageBubble(InboxMessage m, Color textColor) {
+    final local = _localImageBytes[m.clientMessageId];
+    final url = resolveMediaUrl(m.attachmentUrl, _mediaOrigin);
+    Widget placeholder({bool retry = false}) => Container(
+      width: 220,
+      height: 150,
+      color: textColor.withValues(alpha: 0.12),
+      child: Icon(
+        retry ? Icons.refresh : Icons.image_outlined,
+        color: textColor,
+      ),
+    );
+    return GestureDetector(
+      onTap: () => _openMediaViewer(m),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: local != null
+            ? Image.memory(
+                Uint8List.fromList(local),
+                width: 220,
+                height: 150,
+                fit: BoxFit.cover,
+                cacheWidth: 440,
+                gaplessPlayback: true,
+              )
+            : url == null
+            ? placeholder(retry: true)
+            : Image.network(
+                url,
+                key: ValueKey<String>('$url#$_imageRetryNonce'),
+                width: 220,
+                height: 150,
+                fit: BoxFit.cover,
+                cacheWidth: 440,
+                gaplessPlayback: true,
+                loadingBuilder: (context, child, progress) =>
+                    progress == null
+                    ? child
+                    : SizedBox(
+                        width: 220,
+                        height: 150,
+                        child: Center(
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: textColor,
+                          ),
+                        ),
+                      ),
+                errorBuilder: (context, error, stackTrace) =>
+                    GestureDetector(
+                      onTap: () => setState(() => _imageRetryNonce++),
+                      child: placeholder(retry: true),
+                    ),
+              ),
+      ),
+    );
+  }
+
   Widget _bubble(InboxMessage m, {required bool grouped}) {
     final strings = context.strings;
     final theme = Theme.of(context);
@@ -3300,11 +3419,17 @@ class _InboxPageState extends State<InboxPage> {
                   bottomRight: Radius.circular(mine ? 4 : 16),
                 ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+              // Shrink-wrap (Boss round-4: a "." bubble spanned
+              // the full width because the timestamp Align
+              // expanded the column). Content sizes the bubble;
+              // time/status overlays bottom-right, Telegram-style.
+              child: Stack(
                 children: <Widget>[
-                  if (m.quote != null)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (m.quote != null)
                     Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
@@ -3341,30 +3466,7 @@ class _InboxPageState extends State<InboxPage> {
                       ),
                     )
                   else if (m.isImage && m.attachmentUrl != null)
-                    GestureDetector(
-                      onTap: () => _openMediaViewer(m),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.network(
-                          m.attachmentUrl!,
-                          width: 220,
-                          height: 150,
-                          fit: BoxFit.cover,
-                          // Decode at display size, never full resolution.
-                          cacheWidth: 440,
-                          errorBuilder: (context, error, stackTrace) =>
-                              Container(
-                                width: 220,
-                                height: 150,
-                                color: textColor.withValues(alpha: 0.12),
-                                child: Icon(
-                                  Icons.broken_image_outlined,
-                                  color: textColor,
-                                ),
-                              ),
-                        ),
-                      ),
-                    )
+                    _imageBubble(m, textColor)
                   else if (m.isImage)
                     Container(
                       width: 220,
@@ -3414,7 +3516,10 @@ class _InboxPageState extends State<InboxPage> {
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            '${strings.numText(m.voiceSeconds)}s',
+                            _playingMessageId == m.id ||
+                                    _pausedMessageId == m.id
+                                ? '${strings.numText(_playElapsedSeconds)}/${strings.numText(_playDurationSeconds > 0 ? _playDurationSeconds : m.voiceSeconds)}s'
+                                : '${strings.numText(m.voiceSeconds)}s',
                             style: TextStyle(color: textColor),
                           ),
                           if (!m.fromCustomer || _listened.contains(m.id))
@@ -3428,7 +3533,8 @@ class _InboxPageState extends State<InboxPage> {
                                     : textColor.withValues(alpha: 0.5),
                               ),
                             ),
-                          if (_playingMessageId == m.id)
+                          if (_playingMessageId == m.id ||
+                              _pausedMessageId == m.id)
                             GestureDetector(
                               onTap: () {
                                 setState(() {
@@ -3470,7 +3576,11 @@ class _InboxPageState extends State<InboxPage> {
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(8),
                                     child: Image.network(
-                                      product.imageUrl!,
+                                      resolveMediaUrl(
+                                            product.imageUrl,
+                                            _mediaOrigin,
+                                          ) ??
+                                          '',
                                       width: 44,
                                       height: 44,
                                       fit: BoxFit.cover,
@@ -3544,9 +3654,12 @@ class _InboxPageState extends State<InboxPage> {
                       m.body,
                       style: TextStyle(fontSize: 15.5, color: textColor),
                     ),
-                  const SizedBox(height: 2),
-                  Align(
-                    alignment: Alignment.centerRight,
+                      const SizedBox(height: 13),
+                    ],
+                  ),
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
@@ -3556,7 +3669,7 @@ class _InboxPageState extends State<InboxPage> {
                             child: Text(reaction),
                           ),
                         Text(
-                          m.timeLabel,
+                          strings.digits(m.timeLabel),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: textColor.withValues(alpha: 0.75),
                             fontSize: 11,
@@ -3587,6 +3700,7 @@ class _InboxPageState extends State<InboxPage> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -4247,6 +4361,9 @@ class _InboxPageState extends State<InboxPage> {
       final clientMessageId =
           'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
       _pendingAttachments[clientMessageId] = attachment;
+      if (attachment.kind == 'image') {
+        _localImageBytes[clientMessageId] = bytes;
+      }
       final optimistic = InboxMessage(
         id: 'optimistic:$clientMessageId',
         conversationId: c.id,
@@ -4591,56 +4708,42 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  /// Mic permission flow, never a dead-end toast: granted ->
-  /// record; not yet asked/denied -> rationale sheet with Allow
-  /// (in-app request); permanently denied -> one-tap Open
-  /// settings + retry. Returns true when recording may start.
-  Future<bool> _ensureMicPermission(AppStrings strings) async {
-    var status = await Permission.microphone.status;
-    if (status.isGranted || status.isLimited) return true;
-    if (!mounted) return false;
-    if (status.isPermanentlyDenied || status.isRestricted) {
-      final open = await showModalBottomSheet<bool>(
-        context: context,
-        showDragHandle: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        builder: (sheetContext) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const Icon(Icons.mic_off_outlined, size: 36),
-                const SizedBox(height: 12),
-                Text(
-                  strings.inboxMicRationale,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 15),
-                ),
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: () => Navigator.of(sheetContext).pop(true),
-                  child: Text(strings.inboxMicOpenSettings),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.of(sheetContext).pop(false),
-                  child: Text(strings.cancel),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      if (open == true) await openAppSettings();
-      status = await Permission.microphone.status;
-      return status.isGranted || status.isLimited;
+  /// Mic permission flow, never a dead-end toast (Boss round-4:
+  /// permission granted in Android settings, app still said
+  /// denied and showed no Allow button). Two independent checks:
+  /// permission_handler AND the recorder plugin's own
+  /// hasPermission — either saying granted records. A plugin
+  /// exception lands in the rationale sheet, never a toast.
+  /// Granted -> record; not asked/denied -> rationale sheet with
+  /// Allow (system dialog); permanently denied -> one-tap Open
+  /// settings + recheck on return.
+  Future<bool> _micGranted() async {
+    try {
+      final status = await Permission.microphone.status;
+      if (status.isGranted || status.isLimited) return true;
+    } catch (_) {
+      // Fall through to the recorder's own check.
     }
-    // First ask / soft-denied: rationale first, then the system
-    // prompt from inside the app.
-    final allow = await showModalBottomSheet<bool>(
+    try {
+      return await _recorder.hasPermission();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _ensureMicPermission(AppStrings strings) async {
+    if (await _micGranted()) return true;
+    if (!mounted) return false;
+    PermissionStatus? status;
+    try {
+      status = await Permission.microphone.status;
+    } catch (_) {
+      status = null;
+    }
+    final permanent =
+        status != null &&
+        (status.isPermanentlyDenied || status.isRestricted);
+    final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(
@@ -4662,11 +4765,23 @@ class _InboxPageState extends State<InboxPage> {
               ),
               const SizedBox(height: 16),
               FilledButton(
-                onPressed: () => Navigator.of(sheetContext).pop(true),
-                child: Text(strings.inboxMicAllow),
+                onPressed: () => Navigator.of(
+                  sheetContext,
+                ).pop(permanent ? 'settings' : 'allow'),
+                child: Text(
+                  permanent
+                      ? strings.inboxMicOpenSettings
+                      : strings.inboxMicAllow,
+                ),
               ),
+              if (!permanent)
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(sheetContext).pop('settings'),
+                  child: Text(strings.inboxMicOpenSettings),
+                ),
               TextButton(
-                onPressed: () => Navigator.of(sheetContext).pop(false),
+                onPressed: () => Navigator.of(sheetContext).pop('cancel'),
                 child: Text(strings.cancel),
               ),
             ],
@@ -4674,13 +4789,19 @@ class _InboxPageState extends State<InboxPage> {
         ),
       ),
     );
-    if (allow != true) return false;
-    status = await Permission.microphone.request();
-    if (status.isGranted || status.isLimited) return true;
-    // Just became permanently denied: offer settings immediately.
-    if (mounted &&
-        (status.isPermanentlyDenied || status.isRestricted)) {
-      return _ensureMicPermission(strings);
+    if (action == 'allow') {
+      try {
+        await Permission.microphone.request();
+      } catch (_) {}
+      if (await _micGranted()) return true;
+      // Just became permanently denied: offer settings at once.
+      return mounted ? _ensureMicPermission(strings) : false;
+    }
+    if (action == 'settings') {
+      try {
+        await openAppSettings();
+      } catch (_) {}
+      return _micGranted();
     }
     return false;
   }
@@ -4832,41 +4953,95 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
+  /// Voice playback (Boss round-4: icon toggled, no sound, no
+  /// progress). Root causes fixed: relative `/api/files?...` URL
+  /// now resolved against the tenant origin; one position/
+  /// duration/complete subscription (the old code stacked a new
+  /// listener per tap); pause keeps position and resume continues
+  /// it; any player error resets the icon and says so instead of
+  /// pretending to play.
   Future<void> _toggleVoice(InboxMessage m) async {
-    if (_playingMessageId == m.id) {
-      await _player.pause();
-      if (mounted) setState(() => _playingMessageId = null);
-      return;
-    }
-    await _player.stop();
-    if (!mounted) return;
-    setState(() {
-      _playingMessageId = m.id;
-      _playProgress = 0;
-      _listened.add(m.id);
-    });
-    _player.onPositionChanged.listen((position) {
-      if (!mounted || _playingMessageId != m.id || m.voiceSeconds <= 0) {
+    final strings = context.strings;
+    try {
+      if (_playingMessageId == m.id) {
+        await _player.pause();
+        if (mounted) {
+          setState(() {
+            _pausedMessageId = m.id;
+            _playingMessageId = null;
+          });
+        }
         return;
       }
-      setState(
-        () => _playProgress =
-            (position.inMilliseconds / (m.voiceSeconds * 1000)).clamp(0, 1),
-      );
-    });
-    _player.onPlayerComplete.first.then((_) {
-      if (mounted && _playingMessageId == m.id) {
-        setState(() => _playingMessageId = null);
+      if (_pausedMessageId == m.id) {
+        setState(() {
+          _playingMessageId = m.id;
+          _pausedMessageId = null;
+          _listened.add(m.id);
+        });
+        await _player.resume();
+        return;
       }
-    }).ignore();
-    await _player.setPlaybackRate(_playRate);
-    await _player.play(UrlSource(m.attachmentUrl!));
+      final url = resolveMediaUrl(m.attachmentUrl, _mediaOrigin);
+      if (url == null) {
+        _snack(strings.inboxSendFailed);
+        return;
+      }
+      await _player.stop();
+      if (!mounted) return;
+      setState(() {
+        _playingMessageId = m.id;
+        _pausedMessageId = null;
+        _playProgress = 0;
+        _playElapsedSeconds = 0;
+        _playDurationSeconds = m.voiceSeconds;
+        _listened.add(m.id);
+      });
+      await _positionSub?.cancel();
+      await _durationSub?.cancel();
+      await _completeSub?.cancel();
+      _durationSub = _player.onDurationChanged.listen((duration) {
+        if (!mounted || _playingMessageId != m.id) return;
+        if (duration.inSeconds > 0) {
+          setState(() => _playDurationSeconds = duration.inSeconds);
+        }
+      });
+      _positionSub = _player.onPositionChanged.listen((position) {
+        if (!mounted || _playingMessageId != m.id) return;
+        final total = _playDurationSeconds > 0
+            ? _playDurationSeconds
+            : m.voiceSeconds;
+        setState(() {
+          _playElapsedSeconds = position.inSeconds;
+          _playProgress = total <= 0
+              ? 0
+              : (position.inMilliseconds / (total * 1000)).clamp(0, 1);
+        });
+      });
+      _completeSub = _player.onPlayerComplete.listen((_) {
+        if (!mounted || _playingMessageId != m.id) return;
+        setState(() {
+          _playingMessageId = null;
+          _pausedMessageId = null;
+          _playProgress = 1;
+        });
+      });
+      await _player.setPlaybackRate(_playRate);
+      await _player.play(UrlSource(url));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _playingMessageId = null;
+        _pausedMessageId = null;
+      });
+      _snack(strings.inboxSendFailed);
+    }
   }
 
   /// Full-screen pinch-zoom media viewer; image decodes lazily at
   /// display size first (cacheWidth), never a blocking load.
   void _openMediaViewer(InboxMessage m) {
-    final url = m.attachmentUrl;
+    final url = resolveMediaUrl(m.attachmentUrl, _mediaOrigin);
     if (url == null) return;
     showDialog<void>(
       context: context,
@@ -5156,7 +5331,7 @@ class _InboxPageState extends State<InboxPage> {
   // ---- Shared bits -------------------------------------------------------
 
   Widget _avatar(InboxConversation c, {required double radius}) =>
-      CustomerAvatar(conversation: c, radius: radius);
+      CustomerAvatar(conversation: c, radius: radius, origin: _mediaOrigin);
 
   String _waitingLabel(AppStrings strings, int minutes) {
     if (minutes <= 0) return '';
@@ -5849,28 +6024,32 @@ class _AttachSheetState extends State<_AttachSheet> {
   }
 
   Future<void> _load() async {
-    // Plugin failure must land in the denied state, never an
-    // endless spinner.
-    PermissionStatus status;
+    // Two independent checks (Boss round-4: granted in Android
+    // settings, sheet still said no permission and Allow did
+    // nothing): permission_handler AND photo_manager's own
+    // requestPermissionExtend — either authorized/limited loads
+    // the grid. A plugin exception never dead-ends the button.
+    var granted = false;
+    var permanent = false;
     try {
-      status = await Permission.photos.status;
+      var status = await Permission.photos.status;
       if (!status.isGranted && !status.isLimited) {
         status = await Permission.photos.request();
       }
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _denied = true;
-        _permanent = false;
-        _assets = const <AssetEntity>[];
-      });
-      return;
+      granted = status.isGranted || status.isLimited;
+      permanent = status.isPermanentlyDenied || status.isRestricted;
+    } catch (_) {}
+    if (!granted) {
+      try {
+        final state = await PhotoManager.requestPermissionExtend();
+        granted = state.isAuth || state.hasAccess;
+      } catch (_) {}
     }
     if (!mounted) return;
-    if (!status.isGranted && !status.isLimited) {
+    if (!granted) {
       setState(() {
         _denied = true;
-        _permanent = status.isPermanentlyDenied || status.isRestricted;
+        _permanent = permanent;
         _assets = const <AssetEntity>[];
       });
       return;
@@ -5881,13 +6060,47 @@ class _AttachSheetState extends State<_AttachSheet> {
         onlyAll: true,
       );
       if (paths.isEmpty) {
-        if (mounted) setState(() => _assets = const <AssetEntity>[]);
+        if (mounted) {
+          setState(() {
+            _denied = false;
+            _assets = const <AssetEntity>[];
+          });
+        }
         return;
       }
       final assets = await paths.first.getAssetListPaged(page: 0, size: 60);
-      if (mounted) setState(() => _assets = assets);
+      if (mounted) {
+        setState(() {
+          _denied = false;
+          _assets = assets;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => _assets = const <AssetEntity>[]);
+      if (mounted) {
+        setState(() {
+          _denied = false;
+          _assets = const <AssetEntity>[];
+        });
+      }
+    }
+  }
+
+  /// Allow button: always visibly acts. First tap requests in-app
+  /// (system dialog); if still denied the button becomes Open
+  /// settings, and returning rechecks. Never a dead button.
+  Future<void> _allowPhotos() async {
+    if (_permanent) {
+      try {
+        await openAppSettings();
+      } catch (_) {}
+      await _load();
+      return;
+    }
+    await _load();
+    if (mounted && _denied && !_permanent) {
+      // Request was refused without a dialog (or plugin failed):
+      // next tap goes straight to settings.
+      setState(() => _permanent = true);
     }
   }
 
@@ -5959,12 +6172,7 @@ class _AttachSheetState extends State<_AttachSheet> {
                             ),
                             const SizedBox(height: 12),
                             FilledButton(
-                              onPressed: () async {
-                                if (_permanent) {
-                                  await openAppSettings();
-                                }
-                                await _load();
-                              },
+                              onPressed: () => unawaited(_allowPhotos()),
                               child: Text(
                                 _permanent
                                     ? strings.inboxMicOpenSettings

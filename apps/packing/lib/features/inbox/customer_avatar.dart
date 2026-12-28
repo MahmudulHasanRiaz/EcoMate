@@ -25,6 +25,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'inbox_models.dart';
 import 'platform_icon.dart';
+import 'staff_avatar.dart' show resolveMediaUrl;
 
 abstract final class GeneratedAvatar {
   static const List<List<Color>> palettes = <List<Color>>[
@@ -287,6 +288,7 @@ class CustomerAvatar extends StatelessWidget {
     this.name,
     this.avatarSeed,
     this.profilePictureUrl,
+    this.origin,
   });
 
   final InboxConversation? conversation;
@@ -294,6 +296,7 @@ class CustomerAvatar extends StatelessWidget {
   final String? name;
   final String? avatarSeed;
   final String? profilePictureUrl;
+  final String? origin;
 
   @override
   Widget build(BuildContext context) {
@@ -351,7 +354,10 @@ class CustomerAvatar extends StatelessWidget {
         ),
       ],
     );
-    final url = profilePictureUrl ?? c?.customerProfilePictureUrl ?? c?.avatarUrl;
+    final url = resolveMediaUrl(
+      profilePictureUrl ?? c?.customerProfilePictureUrl ?? c?.avatarUrl,
+      origin,
+    );
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[

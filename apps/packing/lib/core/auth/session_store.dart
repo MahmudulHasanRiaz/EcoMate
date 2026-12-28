@@ -28,10 +28,11 @@ class ActiveOrg {
 
 /// The signed-in user, as last seen from `/get-session`.
 class StoredUser {
-  const StoredUser({required this.email, this.name});
+  const StoredUser({required this.email, this.name, this.image});
 
   final String email;
   final String? name;
+  final String? image;
 }
 
 /// A Better Auth session cookie: the name the server set it under, plus
@@ -83,6 +84,7 @@ class SessionStore {
   static const _orgRoleKey = 'active_org_role';
   static const _userEmailKey = 'user_email';
   static const _userNameKey = 'user_name';
+  static const _userImageKey = 'user_image';
 
   // -- Session cookie ------------------------------------------------------
   Future<void> saveSessionCookie(SessionCookie cookie) async {
@@ -145,12 +147,17 @@ class SessionStore {
   }
 
   // -- User ------------------------------------------------------------------
-  Future<void> saveUser({required String email, String? name}) async {
+  Future<void> saveUser({required String email, String? name, String? image}) async {
     await _storage.write(key: _userEmailKey, value: email);
     if (name == null) {
       await _storage.delete(key: _userNameKey);
     } else {
       await _storage.write(key: _userNameKey, value: name);
+    }
+    if (image == null || image.isEmpty) {
+      await _storage.delete(key: _userImageKey);
+    } else {
+      await _storage.write(key: _userImageKey, value: image);
     }
   }
 
@@ -158,12 +165,14 @@ class SessionStore {
     final email = await _storage.read(key: _userEmailKey);
     if (email == null || email.isEmpty) return null;
     final name = await _storage.read(key: _userNameKey);
-    return StoredUser(email: email, name: name);
+    final image = await _storage.read(key: _userImageKey);
+    return StoredUser(email: email, name: name, image: image);
   }
 
   Future<void> clearUser() async {
     await _storage.delete(key: _userEmailKey);
     await _storage.delete(key: _userNameKey);
+    await _storage.delete(key: _userImageKey);
   }
 
   /// Clears everything — used on sign-out and on any 401.

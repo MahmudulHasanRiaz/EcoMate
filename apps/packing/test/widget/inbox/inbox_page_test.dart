@@ -15,6 +15,7 @@ Widget _app({required Size size}) {
 }
 
 void main() {
+  round4BackTest();
   setUp(() {
     LocaleController.instance.debugSetLanguage(AppLanguage.en);
   });
@@ -229,5 +230,33 @@ void main() {
 
     final field = tester.widget<TextField>(find.byType(TextField).last);
     expect(field.controller?.text, contains('Cash on delivery'));
+  });
+}
+
+void round4BackTest() {
+  testWidgets('android back from thread returns to list, not exit', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    LocaleController.instance.debugSetLanguage(AppLanguage.en);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(size: Size(400, 800)),
+          child: InboxPage(loadingDuration: Duration.zero),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Ariful Islam'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_back), findsWidgets);
+    // System back: PopScope must intercept and show the list.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('EcoMate Inbox'), findsWidgets);
+    expect(find.text('Tanvir Hasan'), findsOneWidget);
   });
 }

@@ -369,9 +369,10 @@ class InboxRepository {
   }
 
   /// Staff assignee options (Rust stub [] today — honest empty).
-  Future<List<({String id, String name})>> staffOptions() async {
+  Future<List<({String id, String name, String? email, String? imageUrl})>>
+      staffOptions() async {
     try {
-      return <({String id, String name})>[
+      return <({String id, String name, String? email, String? imageUrl})>[
         for (final row in await api.staffCandidates())
           if (row is Map &&
               (_string(_stringMap(row)['id']) ??
@@ -383,10 +384,14 @@ class InboxRepository {
                   _string(_stringMap(row)['id']) ??
                   _string(_stringMap(row)['userId'])!,
               name: _string(_stringMap(row)['name']) ?? 'Unknown',
+              email: _string(_stringMap(row)['email']),
+              imageUrl: _string(_stringMap(row)['image']) ??
+                  _string(_stringMap(row)['avatarUrl']) ??
+                  _string(_stringMap(row)['imageUrl']),
             ),
       ];
     } catch (_) {
-      return const <({String id, String name})>[];
+      return const <({String id, String name, String? email, String? imageUrl})>[];
     }
   }
 
@@ -416,7 +421,14 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
     assigneeId: _string(json['assignedToUserId']),
     // Rust rows carry no assignee name; only surface one if a
     // future payload provides it.
-    assigneeName: _string(json['assigneeName']),
+    assigneeName: _string(json['assigneeName']) ??
+        _string(_map(json['assignedTo'])['name']),
+    assigneeEmail: _string(json['assigneeEmail']) ??
+        _string(_map(json['assignedTo'])['email']),
+    assigneeImageUrl: _string(json['assigneeImageUrl']) ??
+        _string(json['assigneeAvatarUrl']) ??
+        _string(_map(json['assignedTo'])['image']) ??
+        _string(_map(json['assignedTo'])['avatarUrl']),
     priority: switch (_string(json['priority'])) {
       'urgent' => InboxPriority.urgent,
       'high' => InboxPriority.high,
@@ -491,7 +503,10 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
     status: switch (status) {
       'SEEN' || 'READ' => InboxMessageStatus.seen,
       'FAILED' => InboxMessageStatus.failed,
-      'QUEUED' || '' => InboxMessageStatus.sending,
+      // QUEUED = server accepted, channel worker delivering:
+      // a sent tick, never a pending clock forever.
+      'QUEUED' => InboxMessageStatus.sent,
+      '' => InboxMessageStatus.sending,
       _ => InboxMessageStatus.sent,
     },
     quote: _string(quoted['body']),

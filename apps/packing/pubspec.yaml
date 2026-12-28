@@ -63,6 +63,8 @@ dependencies:
   photo_manager: ^3.6.4
   image_picker: ^1.1.2
   audioplayers: ^6.8.1
+  # MD5 for Gravatar staff avatars (web parity).
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:
