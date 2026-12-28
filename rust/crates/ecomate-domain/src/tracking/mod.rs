@@ -3,6 +3,7 @@
 //! domain::courier; SQL legs land with the api sweep handlers.
 
 pub mod errors;
+pub mod groups;
 pub mod model;
 pub mod rules;
 #[cfg(test)]

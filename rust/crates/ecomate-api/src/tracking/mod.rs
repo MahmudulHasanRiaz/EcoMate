@@ -3,9 +3,10 @@ mod dto;
 mod handlers;
 mod handlers_admin;
 mod handlers_capture;
+pub mod handlers_groups;
 mod handlers_identity;
 mod handlers_monitoring;
-mod handlers_shared;
+pub(crate) mod handlers_shared;
 mod repo;
 use axum::{
     Router,
@@ -15,6 +16,7 @@ use handlers as h;
 pub use handlers::TrackingState;
 use handlers_admin as a;
 use handlers_capture as c;
+use handlers_groups as g;
 use handlers_identity as i;
 use handlers_monitoring as m;
 pub fn routes(state: TrackingState) -> Router {
@@ -63,6 +65,10 @@ pub fn routes(state: TrackingState) -> Router {
         )
         .route("/api/tracking/admin/replay/{p1}", post(a::replay))
         .route("/api/tracking/admin/replay/bulk", post(a::replay_bulk))
+        .route(
+            "/api/tracking/admin/groups",
+            get(g::groups_get).put(g::groups_put),
+        )
         .route(
             "/api/tracking/admin/source-policy",
             get(h::source_policy_get).post(h::source_policy_post),

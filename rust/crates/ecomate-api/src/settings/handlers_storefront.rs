@@ -38,6 +38,7 @@ pub async fn storefront(
                                          FROM jsonb_array_elements(value::jsonb) e), '[]'::jsonb)::text
                           ELSE value END
                    FROM "SystemSetting" WHERE tenant_id = $1::uuid
+                     AND key <> 'tracking_groups'
                      AND NOT (key ~* '(secret|password|passwd|_pass$|access_token|api_key|private_key|credential)')"#,
             )
             .bind(t)
@@ -253,6 +254,53 @@ pub async fn storefront(
             v.to_string()
         }
     };
+    // Centralized tracking groups assigned to this EcoMate
+    // Website (override else defaults): browser ids only, secrets
+    // masked in the loader. Empty = legacy flat-key projection.
+    let tracking_state = crate::tracking::TrackingState { db: s.db.clone() };
+    let website_target = ctx
+        .as_ref()
+        .and_then(|Extension(c)| c.website_id.clone())
+        .unwrap_or_else(|| "default".into());
+    let groups_masked =
+        crate::tracking::handlers_shared::load_groups_masked(&tracking_state, t).await;
+    let assignments = crate::tracking::handlers_shared::load_assignments(
+        &tracking_state,
+        t,
+        "website",
+        &website_target,
+    )
+    .await;
+    let browser_groups = |platform: &str| -> Vec<Value> {
+        if !can_use(
+            &held,
+            ecomate_domain::tracking::groups::feature_key(platform),
+        ) || !(map
+            .get(&format!("tracking_{platform}_enabled"))
+            .map(String::as_str)
+            == Some("true")
+            || (platform == "ga4"
+                && !map.contains_key("tracking_ga4_enabled")
+                && std::env::var("GA_MEASUREMENT_ID").is_ok_and(|v| !v.trim().is_empty())))
+        {
+            return Vec::new();
+        }
+        crate::tracking::handlers_shared::resolved_for(&groups_masked, &assignments, platform)
+            .iter()
+            .filter(|g| g["browserEnabled"].as_bool() != Some(false))
+            .map(|g| crate::tracking::handlers_shared::group_ref(platform, g))
+            .filter(|g| !g["browserId"].as_str().unwrap_or("").is_empty())
+            .collect()
+    };
+    let meta_groups = browser_groups("meta");
+    let tiktok_groups = browser_groups("tiktok");
+    let ga4_groups = browser_groups("ga4");
+    let clarity_groups = browser_groups("clarity");
+    let group_ids = |rows: &[Value]| -> Vec<String> {
+        rows.iter()
+            .filter_map(|g| g["browserId"].as_str().map(str::to_string))
+            .collect()
+    };
     let mut result = Map::new();
     result.insert("storefrontUrl".into(), json!(storefront_url));
     if !canonical.is_empty() {
@@ -337,7 +385,9 @@ pub async fn storefront(
         "pixelEnabled": meta_entitled && (map.get("tracking_meta_enabled")
             .or_else(|| map.get("meta_pixel_enabled")).map_or("", String::as_str) == "true"),
         "pixelId": pixel_id,
-        "pixelIds": if meta_entitled { public_pixel_ids(&map) } else { Vec::new() },
+        "pixelIds": if !meta_groups.is_empty() { group_ids(&meta_groups) }
+            else if meta_entitled { public_pixel_ids(&map) } else { Vec::new() },
+        "groups": meta_groups,
         "purchaseMode": or("tracking_meta_purchase_mode", "validated"),
         "validatedStatus": or("tracking_meta_validated_status", "Confirmed")}),
     );
@@ -346,9 +396,29 @@ pub async fn storefront(
         json!({
         "pixelEnabled": tiktok_entitled && (map.get("tracking_tiktok_enabled")
             .or_else(|| map.get("tiktok_pixel_enabled")).map_or("", String::as_str) == "true"),
-        "pixelCode": tiktok_code,
+        "pixelCode": tiktok_groups.first()
+            .and_then(|g| g["browserId"].as_str().map(str::to_string))
+            .unwrap_or_else(|| tiktok_code.clone()),
+        "pixelCodes": group_ids(&tiktok_groups),
+        "groups": tiktok_groups,
         "purchaseMode": or("tracking_tiktok_purchase_mode", "validated"),
         "validatedStatus": or("tracking_tiktok_validated_status", "Confirmed")}),
+    );
+    result.insert(
+        "ga4".into(),
+        json!({
+        "enabled": !ga4_groups.is_empty(),
+        "measurementId": ga4_groups.first().and_then(|g| g["browserId"].as_str()),
+        "measurementIds": group_ids(&ga4_groups),
+        "groups": ga4_groups}),
+    );
+    result.insert(
+        "clarity".into(),
+        json!({
+        "enabled": !clarity_groups.is_empty(),
+        "projectId": clarity_groups.first().and_then(|g| g["browserId"].as_str()),
+        "projectIds": group_ids(&clarity_groups),
+        "groups": clarity_groups}),
     );
     result.insert(
         "menu".into(),

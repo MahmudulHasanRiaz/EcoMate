@@ -160,6 +160,10 @@ fn limit_label(key: &str) -> &str {
         "warehouses" => "Warehouses",
         "courier_accounts_per_courier" => "Courier accounts per courier",
         "landing_pages" => "Landing pages",
+        "tracking_groups_meta" => "Meta tracking groups",
+        "tracking_groups_tiktok" => "TikTok tracking groups",
+        "tracking_groups_ga4" => "GA4 tracking groups",
+        "tracking_groups_clarity" => "Clarity tracking groups",
         other => other,
     }
 }
@@ -278,6 +282,23 @@ async fn limit_usage(
              WHERE tenant_id = $1::uuid",
             vec![],
         ),
+        // Live groups in the tracking_groups document.
+        "tracking_groups_meta"
+        | "tracking_groups_tiktok"
+        | "tracking_groups_ga4"
+        | "tracking_groups_clarity" => {
+            let platform = key.trim_start_matches("tracking_groups_");
+            (
+                "SELECT COALESCE((SELECT count(*)::bigint \
+                   FROM \"SystemSetting\" s, LATERAL jsonb_array_elements( \
+                     CASE WHEN pg_input_is_valid(s.value, 'jsonb') \
+                           AND jsonb_typeof(s.value::jsonb -> $2) = 'array' \
+                          THEN s.value::jsonb -> $2 ELSE '[]'::jsonb END) e \
+                   WHERE s.tenant_id = $1::uuid AND s.key = 'tracking_groups' \
+                     AND COALESCE(e->>'removedAt', '') = ''), 0) AS count",
+                vec![CountParam::Text(Some(platform.to_string()))],
+            )
+        }
         // Node getUsage default: unknown key counts 0.
         _ => return Ok(0),
     };

@@ -19,7 +19,7 @@
 use super::errors::SettingsError;
 use super::model::{SettingClass, SettingMap, SettingScope};
 
-/// Class A keys (37): General scope only. Sorted for binary search.
+/// Class A keys (38): General scope only. Sorted for binary search.
 pub const GENERAL_ONLY_KEYS: &[&str] = &[
     "accounting_enabled",
     "admin_app_store_url",
@@ -46,6 +46,9 @@ pub const GENERAL_ONLY_KEYS: &[&str] = &[
     "smtp_pass",
     "smtp_port",
     "smtp_user",
+    // Centralized tracking groups: tenant-wide document,
+    // per-target selection via TrackingGroupAssignment.
+    "tracking_groups",
     "tracking_relay_enabled",
     "tracking_send_external_store_orders",
     "tracking_send_incomplete_conversion_orders",

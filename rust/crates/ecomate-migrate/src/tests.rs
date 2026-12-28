@@ -147,6 +147,7 @@ fn embedded_checksums_match_node_and_files() {
         vec![
             "13520ff97f16aa5d147579b0821f0186aa0252a13d45f47c353e864778cede8d",
             "bead073adf678eba6264f58c627a6154c33c00d262dfc6e418bc9a085998d44d",
+            "d1aa73a503f7795e50632e73ef1683998be24b2b1d51678b9c3e1754b20927ae", // 20261228110000_tracking_groups
             "9ab7b666cd4d79c7fa8088e5fbc27c122c4f2d643187cf2c4fd96d5ef15db34e", // 20261228160000_phase7 (Phase 7)
         ]
     );

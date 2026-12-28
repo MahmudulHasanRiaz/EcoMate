@@ -28,6 +28,10 @@ pub async fn events(
     let custom = opt_object(&body, "customData", &mut errors);
     let user_data = opt_object(&body, "userData", &mut errors);
     let ctx_id = opt_string(&body, "ctxId", &mut errors);
+    let body_target = (
+        opt_string(&body, "targetKind", &mut errors),
+        opt_string(&body, "targetId", &mut errors),
+    );
     if !errors.is_empty() {
         return Err(validation(errors));
     }
@@ -154,7 +158,20 @@ pub async fn events(
                 payload.insert("orderId".into(), custom["order_id"].clone());
             }
             payload.insert("customer".into(), Value::Object(customer));
-            let mut snapshot = config_snapshot(&s, t, &ctx).await;
+            // Target: explicit landing/store/custom from the
+            // caller, else the resolved EcoMate Website. Group
+            // assignment override resolves against this target.
+            let target = match (body_target.0.as_deref(), body_target.1.as_deref()) {
+                (Some(kind), Some(id))
+                    if ecomate_domain::tracking::groups::valid_target_kind(kind)
+                        && !id.is_empty()
+                        && id.len() <= 128 =>
+                {
+                    Some((kind, id))
+                }
+                _ => None,
+            };
+            let mut snapshot = config_snapshot_for(&s, t, &ctx, target).await;
             snapshot["source"] = json!("browser");
             snapshot["capturedAt"] = json!(now_iso());
             snapshot["ip"] = json!(client_ip(&headers));

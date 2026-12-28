@@ -93,10 +93,14 @@ pub async fn source_policy_post(
 pub async fn config(
     State(s): State<TrackingState>,
     ctx: Option<Extension<TenantContext>>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> HandlerResult {
-    // Node: isEnabledOrDefault(key,false,env) + identity flag + public
-    // platform ids (entitlement-gated). GA4/Clarity ids stay null until
-    // platform entitlement leg lands (never fake an id).
+    // Public browser config: consent/identity flags + assigned
+    // group browser ids for the resolved EcoMate Website (or an
+    // explicit landing/store target). GA4/Clarity ids come from
+    // centralized groups — previously hardcoded null, so tenant
+    // GA4/Clarity tags never loaded. Secrets never leave here;
+    // unentitled/disabled platforms resolve to null/empty.
     let t = tenant_pub(&ctx)?;
     let map = settings(
         &s,
@@ -105,6 +109,10 @@ pub async fn config(
             "tracking_consent_required",
             "tracking_advanced_matching",
             "tracking_customer_external_id",
+            "tracking_meta_enabled",
+            "tracking_tiktok_enabled",
+            "tracking_ga4_enabled",
+            "tracking_clarity_enabled",
         ],
     )
     .await?;
@@ -114,12 +122,67 @@ pub async fn config(
             std::env::var(env).map(|v| v == "true").unwrap_or(false),
         )
     };
-    Ok(Json(
-        json!({"consentRequired":flag("tracking_consent_required","TRACKING_CONSENT_REQUIRED"),
-  "advancedMatching":flag("tracking_advanced_matching","TRACKING_ADVANCED_MATCHING"),
-  "externalIdEnabled":flag("tracking_customer_external_id","TRACKING_CUSTOMER_EXTERNAL_ID"),
-  "ga4":Value::Null,"clarity":Value::Null}),
-    ))
+    let held = super::handlers_shared::held(&ctx);
+    let (target_kind, target_id) = match (q.get("targetKind"), q.get("targetId")) {
+        (Some(k), Some(id))
+            if ecomate_domain::tracking::groups::valid_target_kind(k) && !id.is_empty() =>
+        {
+            (k.clone(), id.clone())
+        }
+        _ => (
+            "website".to_string(),
+            ctx.as_ref()
+                .and_then(|Extension(c)| c.website_id.clone())
+                .unwrap_or_else(|| "default".into()),
+        ),
+    };
+    let groups = super::handlers_shared::load_groups_masked(&s, t).await;
+    let assignments =
+        super::handlers_shared::load_assignments(&s, t, &target_kind, &target_id).await;
+    let browser_groups = |platform: &str| -> Vec<Value> {
+        if !crate::guard::can_use(
+            &held,
+            ecomate_domain::tracking::groups::feature_key(platform),
+        ) || !(map
+            .get(&format!("tracking_{platform}_enabled"))
+            .map(String::as_str)
+            == Some("true")
+            || (platform == "ga4"
+                && !map.contains_key("tracking_ga4_enabled")
+                && std::env::var("GA_MEASUREMENT_ID").is_ok_and(|v| !v.trim().is_empty())))
+        {
+            return Vec::new();
+        }
+        super::handlers_shared::resolved_for(&groups, &assignments, platform)
+            .iter()
+            .filter(|g| g["browserEnabled"].as_bool() != Some(false))
+            .map(|g| super::handlers_shared::group_ref(platform, g))
+            .filter(|g| !g["browserId"].as_str().unwrap_or("").is_empty())
+            .collect()
+    };
+    let ga4 = browser_groups("ga4");
+    let clarity = browser_groups("clarity");
+    // Singular legacy fields = first assigned group (storefront
+    // TrackingScripts shape); arrays carry every group.
+    let first_id = |rows: &[Value]| {
+        rows.first()
+            .and_then(|g| g["browserId"].as_str())
+            .map(str::to_string)
+    };
+    Ok(Json(json!({
+        "consentRequired": flag("tracking_consent_required", "TRACKING_CONSENT_REQUIRED"),
+        "advancedMatching": flag("tracking_advanced_matching", "TRACKING_ADVANCED_MATCHING"),
+        "externalIdEnabled": flag("tracking_customer_external_id", "TRACKING_CUSTOMER_EXTERNAL_ID"),
+        "ga4": first_id(&ga4).map(|id| json!({"measurementId": id})),
+        "clarity": first_id(&clarity).map(|id| json!({"projectId": id})),
+        "groups": {
+            "meta": browser_groups("meta"),
+            "tiktok": browser_groups("tiktok"),
+            "ga4": ga4,
+            "clarity": clarity,
+        },
+        "target": {"kind": target_kind, "id": target_id},
+    })))
 }
 
 #[cfg(test)]

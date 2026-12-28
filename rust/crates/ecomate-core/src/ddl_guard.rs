@@ -312,6 +312,7 @@ pub const KNOWN_TABLES: &[&str] = &[
     "TrackingContext",
     "TrackingDispatch",
     "TrackingDispatchEvent",
+    "TrackingGroupAssignment",
     "TrackingOutbox",
     "TrackingReplayArchive",
     "TrackingSnapshot",

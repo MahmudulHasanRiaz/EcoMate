@@ -9,16 +9,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
-import { Radio, Save, ExternalLink } from 'lucide-react'
+import { Radio, Save } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Separator } from '@/components/ui/separator'
 import { TrackingTabs } from './tracking-nav'
-import { MetaDestinationsCard } from './meta-destinations-card'
+import { TrackingAssignmentsCard, TrackingGroupsCard } from './tracking-groups-card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ProviderHeader, PurchaseTimingFields } from './tracking-ui'
 import { OrderSourcePolicy } from './order-source-policy'
 import { PageInfo } from '@/components/page-info'
-import { SecretInput } from '../components/secret-input'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 // Google Ads pre-purchase conversion labels, one tenant setting per
@@ -50,24 +49,14 @@ export function TrackingSettings() {
 
   const [metaEnabled, setMetaEnabled] = useState(false)
   const [tiktokEnabled, setTiktokEnabled] = useState(false)
-  const [tiktokPixelCode, setTiktokPixelCode] = useState('')
-  const [tiktokAccessToken, setTiktokAccessToken] = useState('')
-  const [tiktokAccessTokenSet, setTiktokAccessTokenSet] = useState(false)
-  const [tiktokTestCode, setTiktokTestCode] = useState('')
-  const [tiktokTestMode, setTiktokTestMode] = useState(false)
   const [metaPurchaseMode, setMetaPurchaseMode] = useState('validated')
   const [metaValidatedStatus, setMetaValidatedStatus] = useState('Confirmed')
   const [tiktokPurchaseMode, setTiktokPurchaseMode] = useState('validated')
   const [tiktokValidatedStatus, setTiktokValidatedStatus] = useState('Confirmed')
   const [relayEnabled, setRelayEnabled] = useState(false)
   const [ga4Enabled, setGa4Enabled] = useState(false)
-  const [ga4MeasurementId, setGa4MeasurementId] = useState('')
-  const [ga4ApiSecret, setGa4ApiSecret] = useState('')
-  const [ga4ApiSecretSet, setGa4ApiSecretSet] = useState(false)
-  const [ga4ServerEvents, setGa4ServerEvents] = useState(false)
   const [consentRequired, setConsentRequired] = useState(false)
   const [clarityEnabled, setClarityEnabled] = useState(false)
-  const [clarityProjectId, setClarityProjectId] = useState('')
   const [googleAdsLabels, setGoogleAdsLabels] = useState<Record<string, string>>({})
   // Paid-feature gating: every provider is a separate Tracking feature
   // (Meta/TikTok/GA4/Clarity). Fail closed — a platform the plan does
@@ -87,9 +76,6 @@ export function TrackingSettings() {
         : showGoogleAds
           ? 'google-ads'
           : 'clarity'
-  // Step 3 — the destination array is edited as a raw JSON string by the card and
-  // written back verbatim (the server validates it).
-  const [metaDestinations, setMetaDestinations] = useState('')
 
   useEffect(() => {
     if (settings) {
@@ -97,26 +83,12 @@ export function TrackingSettings() {
       setMetaPurchaseMode(settings.tracking_meta_purchase_mode || 'validated')
       setMetaValidatedStatus(settings.tracking_meta_validated_status || 'Confirmed')
       setTiktokEnabled(settings.tracking_tiktok_enabled === 'true')
-      setTiktokPixelCode(settings.tracking_tiktok_pixel_code || '')
-      setTiktokAccessToken('')
-      setTiktokAccessTokenSet(settings.tracking_tiktok_access_token_set === 'true')
-      setTiktokTestCode(settings.tracking_tiktok_test_code || '')
-      setTiktokTestMode(settings.tracking_tiktok_test_mode === 'true')
       setTiktokPurchaseMode(settings.tracking_tiktok_purchase_mode || 'validated')
       setTiktokValidatedStatus(settings.tracking_tiktok_validated_status || 'Confirmed')
       setRelayEnabled(settings.tracking_relay_enabled === 'true')
       setGa4Enabled(settings.tracking_ga4_enabled === 'true')
-      setGa4MeasurementId(settings.tracking_ga4_measurement_id || '')
-      // The API secret is write-only: the server redacts it on read and
-      // reports presence via tracking_ga4_api_secret_set. Empty on save
-      // means "keep the stored secret".
-      setGa4ApiSecret('')
-      setGa4ApiSecretSet(settings.tracking_ga4_api_secret_set === 'true')
-      setGa4ServerEvents(settings.tracking_ga4_server_events_enabled === 'true')
       setConsentRequired(settings.tracking_consent_required === 'true')
       setClarityEnabled(settings.tracking_clarity_enabled === 'true')
-      setClarityProjectId(settings.tracking_clarity_project_id || '')
-      setMetaDestinations(settings.tracking_meta_destinations || '')
       setGoogleAdsLabels(
         Object.fromEntries(
           GOOGLE_ADS_LABEL_FIELDS.map((f) => [f.key, settings[f.key] || '']),
@@ -129,22 +101,13 @@ export function TrackingSettings() {
     metaEnabled !== (settings.tracking_meta_enabled === 'true') ||
     metaPurchaseMode !== (settings.tracking_meta_purchase_mode || 'validated') ||
     metaValidatedStatus !== (settings.tracking_meta_validated_status || 'Confirmed') ||
-    metaDestinations !== (settings.tracking_meta_destinations || '') ||
     tiktokEnabled !== (settings.tracking_tiktok_enabled === 'true') ||
-    tiktokPixelCode !== (settings.tracking_tiktok_pixel_code || '') ||
-    tiktokAccessToken !== '' ||
-    tiktokTestCode !== (settings.tracking_tiktok_test_code || '') ||
-    tiktokTestMode !== (settings.tracking_tiktok_test_mode === 'true') ||
     tiktokPurchaseMode !== (settings.tracking_tiktok_purchase_mode || 'validated') ||
     tiktokValidatedStatus !== (settings.tracking_tiktok_validated_status || 'Confirmed') ||
     relayEnabled !== (settings.tracking_relay_enabled === 'true') ||
     ga4Enabled !== (settings.tracking_ga4_enabled === 'true') ||
-    ga4MeasurementId !== (settings.tracking_ga4_measurement_id || '') ||
-    ga4ApiSecret !== '' ||
-    ga4ServerEvents !== (settings.tracking_ga4_server_events_enabled === 'true') ||
     consentRequired !== (settings.tracking_consent_required === 'true') ||
     clarityEnabled !== (settings.tracking_clarity_enabled === 'true') ||
-    clarityProjectId !== (settings.tracking_clarity_project_id || '') ||
     GOOGLE_ADS_LABEL_FIELDS.some((f) => (googleAdsLabels[f.key] || '') !== (settings[f.key] || ''))
   )
 
@@ -160,18 +123,6 @@ export function TrackingSettings() {
     }
     if (showTiktok && tiktokPurchaseMode === 'validated' && !tiktokValidatedStatus) {
       toast.error('Please select a trigger status for TikTok Purchase event');
-      return;
-    }
-    if (showGa4 && ga4Enabled && !/^G-[A-Za-z0-9]{4,20}$/.test(ga4MeasurementId.trim())) {
-      toast.error('Enter a valid GA4 Measurement ID (for example G-XXXXXXXXXX)');
-      return;
-    }
-    if (showGa4 && ga4Enabled && ga4ServerEvents && !ga4ApiSecret && !ga4ApiSecretSet) {
-      toast.error('GA4 server-side events need a Measurement Protocol API secret');
-      return;
-    }
-    if (showClarity && clarityEnabled && !/^[A-Za-z0-9]{6,20}$/.test(clarityProjectId.trim())) {
-      toast.error('Enter a valid Microsoft Clarity Project ID');
       return;
     }
     if (showGoogleAds) {
@@ -195,21 +146,12 @@ export function TrackingSettings() {
       { key: 'tracking_meta_purchase_mode', value: metaPurchaseMode },
       { key: 'tracking_meta_validated_status', value: metaValidatedStatus },
       { key: 'tracking_tiktok_enabled', value: String(tiktokEnabled) },
-      { key: 'tracking_tiktok_pixel_code', value: tiktokPixelCode },
-      { key: 'tracking_tiktok_access_token', value: tiktokAccessToken },
-      { key: 'tracking_tiktok_test_code', value: tiktokTestCode },
-      { key: 'tracking_tiktok_test_mode', value: String(tiktokTestMode) },
       { key: 'tracking_tiktok_purchase_mode', value: tiktokPurchaseMode },
       { key: 'tracking_tiktok_validated_status', value: tiktokValidatedStatus },
       { key: 'tracking_relay_enabled', value: String(relayEnabled) },
-      { key: 'tracking_meta_destinations', value: metaDestinations },
       { key: 'tracking_ga4_enabled', value: String(ga4Enabled) },
-      { key: 'tracking_ga4_measurement_id', value: ga4MeasurementId.trim() },
-      { key: 'tracking_ga4_api_secret', value: ga4ApiSecret },
-      { key: 'tracking_ga4_server_events_enabled', value: String(ga4ServerEvents) },
       { key: 'tracking_consent_required', value: String(consentRequired) },
       { key: 'tracking_clarity_enabled', value: String(clarityEnabled) },
-      { key: 'tracking_clarity_project_id', value: clarityProjectId.trim() },
       ...GOOGLE_ADS_LABEL_FIELDS.map((f) => ({
         key: f.key,
         value: (googleAdsLabels[f.key] || '').trim(),
@@ -338,25 +280,17 @@ export function TrackingSettings() {
             </CardContent>
           </Card>
 
-          {/* Step 3 — Meta destinations (multi-pixel + multi-CAPI) */}
-          <MetaDestinationsCard
-            raw={metaDestinations}
-            onChange={setMetaDestinations}
-            disabled={setMut.isPending}
-          />
+          <TrackingGroupsCard platform='meta' />
 
         </TabsContent>
 
-        {/* TikTok — same visual language as Meta (header + purchase timing +
-            connection), but a SINGLE pixel connection: the backend and browser
-            currently support one TikTok destination only, so there is no Add
-            Destination control here. */}
+        {/* TikTok — purchase timing + centralized groups. */}
         <TabsContent value='tiktok' className='mt-6 space-y-6'>
           <Card className='overflow-hidden border-none shadow-md bg-gradient-to-br from-background to-muted/20'>
             <CardHeader className='pb-4'>
               <ProviderHeader title='TikTok Events API' enabled={tiktokEnabled} onToggle={setTiktokEnabled} />
               <CardDescription>
-                Server-side event tracking via TikTok Events API. Single pixel connection.
+                Server-side event tracking via TikTok Events API.
               </CardDescription>
             </CardHeader>
             <CardContent className={tiktokEnabled ? 'space-y-6' : 'space-y-6 opacity-50 pointer-events-none'}>
@@ -368,55 +302,9 @@ export function TrackingSettings() {
                 onStatusChange={setTiktokValidatedStatus}
                 statusList={statusList}
               />
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <div className='space-y-2'>
-                  <Label htmlFor='tiktok-pixel-code'>Pixel Code</Label>
-                  <Input
-                    id='tiktok-pixel-code'
-                    value={tiktokPixelCode}
-                    onChange={e => setTiktokPixelCode(e.target.value)}
-                    placeholder='CABC12345'
-                    className='bg-background/50'
-                  />
-                </div>
-                <SecretInput id='tiktok-access-token' label='Access Token' value={tiktokAccessToken} onChange={setTiktokAccessToken} saved={tiktokAccessTokenSet} placeholder='tt...' />
-              </div>
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <div className='space-y-2'>
-                  <Label htmlFor='tiktok-test-code'>Test Event Code (Optional)</Label>
-                  <Input
-                    id='tiktok-test-code'
-                    value={tiktokTestCode}
-                    onChange={e => setTiktokTestCode(e.target.value)}
-                    placeholder='Test event UUID from TikTok'
-                    className='bg-background/50'
-                  />
-                  <p className='text-xs text-muted-foreground'>
-                    TikTok Events Manager → Test Events gives a test code UUID. Leave empty for production.
-                  </p>
-                </div>
-                <div className='flex items-center justify-between rounded-lg border bg-background/50 px-3 py-2'>
-                  <div className='space-y-0.5'>
-                    <Label htmlFor='tiktok-test-mode'>Enable Test Mode</Label>
-                    <p className='text-xs text-muted-foreground'>
-                      Route events to the TikTok Test Events tool.
-                    </p>
-                  </div>
-                  <Switch id='tiktok-test-mode' checked={tiktokTestMode} onCheckedChange={setTiktokTestMode} />
-                </div>
-              </div>
-              <div>
-                <a
-                  href='https://ads.tiktok.com/help/article/evnts-api-get-started'
-                  target='_blank'
-                  rel='noreferrer'
-                  className='text-sm text-primary hover:inline-flex items-center gap-1'
-                >
-                  How to get TikTok Events API credentials <ExternalLink className='h-3 w-3' />
-                </a>
-              </div>
             </CardContent>
           </Card>
+          <TrackingGroupsCard platform='tiktok' />
         </TabsContent>
 
         {/* GA4 — tenant-configured. Browser tracking is flat; server-side
@@ -430,39 +318,8 @@ export function TrackingSettings() {
                 EcoMate Website traffic and sales in Google Analytics. Separate from Google Ads tracking.
               </CardDescription>
             </CardHeader>
-            <CardContent className={ga4Enabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <div className='space-y-2'>
-                  <Label htmlFor='ga4-measurement-id'>Measurement ID</Label>
-                  <Input
-                    id='ga4-measurement-id'
-                    value={ga4MeasurementId}
-                    onChange={e => setGa4MeasurementId(e.target.value)}
-                    placeholder='G-XXXXXXXXXX'
-                    className='bg-background/50'
-                  />
-                </div>
-                <SecretInput id='ga4-api-secret' label='API Secret (server events)' value={ga4ApiSecret} onChange={setGa4ApiSecret} saved={ga4ApiSecretSet} placeholder='Measurement Protocol API secret' />
-              </div>
-              <div className='flex items-center justify-between rounded-lg border bg-background/50 px-3 py-2'>
-                <div className='space-y-0.5'>
-                  <Label htmlFor='ga4-server-events'>Server-side events</Label>
-                  <p className='text-xs text-muted-foreground'>
-                    Also send purchase and refund events from the server (deduplicated, counted like Meta/TikTok server events). Browser tracking stays flat.
-                  </p>
-                </div>
-                <Switch id='ga4-server-events' checked={ga4ServerEvents} onCheckedChange={setGa4ServerEvents} />
-              </div>
-              <a
-                href='https://developers.google.com/analytics/devguides/collection/ga4'
-                target='_blank'
-                rel='noreferrer'
-                className='text-sm text-primary hover:underline inline-flex items-center gap-1'
-              >
-                GA4 setup guide <ExternalLink className='h-3 w-3' />
-              </a>
-            </CardContent>
           </Card>
+          <TrackingGroupsCard platform='ga4' />
         </TabsContent>
         )}
 
@@ -520,33 +377,13 @@ export function TrackingSettings() {
                 Heatmaps and session recordings on the EcoMate Website.
               </CardDescription>
             </CardHeader>
-            <CardContent className={clarityEnabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
-              <div className='space-y-2 sm:max-w-sm'>
-                <Label htmlFor='clarity-project-id'>Project ID</Label>
-                <Input
-                  id='clarity-project-id'
-                  value={clarityProjectId}
-                  onChange={e => setClarityProjectId(e.target.value)}
-                  placeholder='abc123xyz9'
-                  className='bg-background/50'
-                />
-                <p className='text-xs text-muted-foreground'>
-                  Clarity project → Settings → Overview → Project ID.
-                </p>
-              </div>
-              <a
-                href='https://clarity.microsoft.com'
-                target='_blank'
-                rel='noreferrer'
-                className='text-sm text-primary hover:underline inline-flex items-center gap-1'
-              >
-                Open Microsoft Clarity <ExternalLink className='h-3 w-3' />
-              </a>
-            </CardContent>
           </Card>
+          <TrackingGroupsCard platform='clarity' />
         </TabsContent>
         )}
       </Tabs>
+
+      <TrackingAssignmentsCard />
 
       <div className='sticky bottom-4 flex items-center justify-between gap-4 p-4 bg-muted/80 backdrop-blur rounded-lg border border-dashed border-muted-foreground/20 shadow-lg'>
         <div className='text-sm text-muted-foreground'>

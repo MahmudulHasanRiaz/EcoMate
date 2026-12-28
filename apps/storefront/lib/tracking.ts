@@ -562,6 +562,15 @@ export function initMetaPixel() {
  * two different page views). The TikTok pixel call carries no event id —
  * TikTok has no PageView server event, so there is nothing to dedup there.
  */
+/** Landing-page target for group assignment (slug; server resolves id). */
+export function trackingTarget(): { targetKind: string; targetId: string } | Record<string, never> {
+  if (typeof window === 'undefined') return {};
+  const match = window.location.pathname.match(/^\/landing\/([^/]+)/);
+  return match
+    ? { targetKind: 'landing', targetId: decodeURIComponent(match[1]) }
+    : {};
+}
+
 function firePageView() {
   const eventId = `page_view_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   if (window.fbq && _metaIds.length) {
@@ -572,6 +581,7 @@ function firePageView() {
   // every adapter SKIPs.
   if (_metaIds.length) {
     sendMirror(eventId, {
+      ...trackingTarget(),
       ctxId: getOrCreateCtxId(),
       eventId,
       eventName: 'page_view',
@@ -979,6 +989,7 @@ export function trackEvent(event: EventName, data?: Record<string, any>, userDat
 
   if (_metaIds.length || _tiktokCode || _ga4MeasurementId) {
     sendMirror(resolvedEventId, {
+      ...trackingTarget(),
       ctxId: getOrCreateCtxId(),
       eventId: resolvedEventId,
       eventName: eventNameToSnake(event),

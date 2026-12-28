@@ -47,10 +47,11 @@ pub(super) fn platform_enabled(entitled: bool, configured_on: bool) -> bool {
 
 /// GET config: HMAC `config.{storeId}.{ts}`. DB projection of
 /// SystemSetting + BlockSettings; every platform leg is gated on
-/// its integration micro (meta/tiktok/ga4/clarity/googleAds);
-/// server tokens never returned (see module doc); meta
-/// multi-destination array not parsed — legacy single pixel only
-/// (named gap).
+/// its integration micro (meta/tiktok/ga4/clarity/googleAds).
+/// Centralized groups assigned to this store (override else
+/// default groups) drive every platform; server secrets are
+/// returned ONLY here, on the HMAC-authenticated bridge, in
+/// `serverCredentials` (never on public/storefront config).
 pub async fn config(
     State(s): State<StoresState>,
     ctx: Ctx,
@@ -86,9 +87,20 @@ pub async fn config(
         "tracking_google_ads_label_initiate_checkout",
         "tracking_google_ads_label_add_payment_info",
         "tracking_google_ads_label_search",
+        // Centralized groups source (legacy derivation included).
+        "tracking_groups",
+        "tracking_meta_destinations",
+        "tracking_meta_access_token",
+        "tracking_meta_capi_token",
+        "tracking_meta_test_event_code",
+        "tracking_tiktok_pixel_id",
+        "tracking_tiktok_access_token",
+        "tracking_tiktok_test_code",
+        "tracking_tiktok_test_mode",
     ];
     let keys: Vec<String> = KEYS.iter().map(|k| k.to_string()).collect();
-    let (settings, block, phones) = with_tenant(&s.db, t, ro(), |conn| {
+    let store_id_q = store_id.clone();
+    let (settings, block, phones, store_kind, assignments) = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
             let rows: Vec<(String, String)> = sqlx::query_as(
                 r#"SELECT key, value FROM "SystemSetting"
@@ -145,10 +157,34 @@ pub async fn config(
                     break;
                 }
             }
+            let store_kind: Option<String> = sqlx::query_scalar(
+                r#"SELECT kind::text FROM "Store"
+                   WHERE tenant_id=$1::uuid AND id::text=$2 LIMIT 1"#,
+            )
+            .bind(t)
+            .bind(&store_id_q)
+            .fetch_optional(&mut *conn)
+            .await
+            .ok()
+            .flatten();
+            // Assignment overrides for this store (best-effort
+            // pre-migration: empty = default groups).
+            let assignment_rows: Vec<(String, String, Value)> = sqlx::query_as(
+                r#"SELECT target_kind, platform, group_ids
+                   FROM "TrackingGroupAssignment"
+                   WHERE tenant_id=$1::uuid AND target_id=$2"#,
+            )
+            .bind(t)
+            .bind(&store_id_q)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap_or_default();
             Ok::<_, ApiError>((
                 settings,
                 block.map(|r| r.0).unwrap_or_else(|| json!({})),
                 phones,
+                store_kind.unwrap_or_else(|| "CUSTOM".into()),
+                assignment_rows,
             ))
         })
     })
@@ -168,42 +204,105 @@ pub async fn config(
     let tiktok_entitled = feature_entitled(&ctx, "integration_tiktok");
     let ga4_entitled = feature_entitled(&ctx, "integration_ga4");
     let ads_entitled = feature_entitled(&ctx, "integration_google_ads");
+    let clarity_entitled = feature_entitled(&ctx, "integration_clarity");
     let meta_on = platform_enabled(meta_entitled, on("tracking_meta_enabled"));
     let tiktok_on = platform_enabled(tiktok_entitled, on("tracking_tiktok_enabled"));
-    let pixel = get("tracking_meta_pixel_id", Some("META_PIXEL_ID"));
-    let destinations: Vec<Value> = if meta_on {
-        pixel.iter().map(|p| json!({"pixelId": p})).collect()
-    } else {
-        Vec::new()
+    let ga4_on = platform_enabled(ga4_entitled, on("tracking_ga4_enabled"));
+    let clarity_on = platform_enabled(clarity_entitled, on("tracking_clarity_enabled"));
+    // Centralized groups assigned to this store: specific-kind
+    // override wins over generic 'store', else default groups.
+    use ecomate_domain::tracking::groups as tgroups;
+    let all_groups = tgroups::groups_from_settings_env(&settings, &tgroups::env_fallbacks());
+    let target_kind = tgroups::store_target_kind(&store_kind);
+    let mut override_map: HashMap<String, Vec<String>> = HashMap::new();
+    for pass in ["store", target_kind] {
+        for (kind, platform, ids) in &assignments {
+            if kind == pass {
+                override_map.insert(
+                    platform.clone(),
+                    ids.as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                );
+            }
+        }
+    }
+    let resolved = |platform: &str, on: bool| -> Vec<Value> {
+        if !on {
+            return Vec::new();
+        }
+        tgroups::resolve(
+            &all_groups,
+            platform,
+            override_map.get(platform).map(|v| v.as_slice()),
+        )
+        .into_iter()
+        .filter(|g| !tgroups::browser_id(platform, g).is_empty())
+        .collect()
     };
-    let ga4_id = get("tracking_ga4_measurement_id", None).filter(|v| {
-        let v = v.trim();
-        v.starts_with("G-")
-            && (4..=20).contains(&(v.len() - 2))
-            && v[2..].chars().all(|c| c.is_ascii_alphanumeric())
-    });
-    let ga4_browser = if !ga4_entitled {
-        None
-    } else if on("tracking_ga4_enabled") {
-        ga4_id.clone()
-    } else if !settings.contains_key("tracking_ga4_enabled") {
-        std::env::var("GA_MEASUREMENT_ID")
-            .ok()
-            .filter(|v| v.starts_with("G-"))
-    } else {
-        None
-    };
-    let ga4_server = ga4_browser.is_some()
-        && on("tracking_ga4_server_events_enabled")
-        && get("tracking_ga4_api_secret", Some("GA_API_SECRET")).is_some();
-    let clarity_entitled = feature_entitled(&ctx, "integration_clarity");
-    let clarity_id = if clarity_entitled && on("tracking_clarity_enabled") {
-        get("tracking_clarity_project_id", None).filter(|v| {
-            (6..=20).contains(&v.trim().len())
-                && v.trim().chars().all(|c| c.is_ascii_alphanumeric())
+    let meta_groups = resolved("meta", meta_on);
+    let tiktok_groups = resolved("tiktok", tiktok_on);
+    let ga4_groups: Vec<Value> = resolved("ga4", ga4_on)
+        .into_iter()
+        .filter(|g| {
+            let mid = tgroups::browser_id("ga4", g);
+            mid.strip_prefix("G-").is_some_and(|x| {
+                (4..=20).contains(&x.len()) && x.chars().all(|c| c.is_ascii_alphanumeric())
+            })
         })
-    } else {
-        None
+        .collect();
+    let clarity_groups: Vec<Value> = resolved("clarity", clarity_on)
+        .into_iter()
+        .filter(|g| {
+            let pid = tgroups::browser_id("clarity", g);
+            (6..=20).contains(&pid.len()) && pid.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .collect();
+    let destinations: Vec<Value> = meta_groups
+        .iter()
+        .map(|g| {
+            json!({"groupId": g["id"], "pixelId": tgroups::browser_id("meta", g),
+                   "browserPixelEnabled": g["browserEnabled"].as_bool().unwrap_or(true),
+                   "testEventCode": if g["testMode"].as_bool() == Some(true) {
+                       g["testEventCode"].clone()
+                   } else { json!("") }})
+        })
+        .collect();
+    let ga4_browser = ga4_groups
+        .first()
+        .map(|g| tgroups::browser_id("ga4", g))
+        .or_else(|| {
+            // Env fallback only when no group is configured at all.
+            if ga4_on && tgroups::platform_groups(&all_groups, "ga4").is_empty() {
+                std::env::var("GA_MEASUREMENT_ID")
+                    .ok()
+                    .filter(|v| v.starts_with("G-"))
+            } else {
+                None
+            }
+        });
+    let ga4_server = ga4_groups.iter().any(|g| {
+        g["serverEventsEnabled"].as_bool() == Some(true) && !tgroups::secret("ga4", g).is_empty()
+    });
+    let clarity_id = clarity_groups
+        .first()
+        .map(|g| tgroups::browser_id("clarity", g));
+    let group_rows = |platform: &str, groups: &[Value]| -> Vec<Value> {
+        groups
+            .iter()
+            .map(|g| {
+                json!({"groupId": g["id"], "name": g["name"],
+                       "browserId": tgroups::browser_id(platform, g),
+                       "browserEnabled": g["browserEnabled"].as_bool().unwrap_or(true),
+                       "testMode": g["testMode"].as_bool().unwrap_or(false),
+                       "serverEventsEnabled":
+                           g["serverEventsEnabled"].as_bool().unwrap_or(false)})
+            })
+            .collect()
     };
     let ads_id = get(
         "tracking_google_ads_conversion_id",
@@ -257,17 +356,25 @@ pub async fn config(
       "version": 1, "storeId": store_id,
       "currency": get("currency", None).unwrap_or_else(|| "BDT".into()),
       "platforms": {
-        "meta": {"entitled": meta_entitled, "enabled": meta_on,
+        "meta": {"entitled": meta_entitled, "enabled": meta_on && !meta_groups.is_empty(),
           "pixelIds": destinations.iter().filter_map(|d| d["pixelId"].as_str()).collect::<Vec<_>>(),
-          "destinations": destinations},
-        "tiktok": {"entitled": tiktok_entitled, "enabled": tiktok_on,
-          "pixelCode": if tiktok_on { get("tracking_tiktok_pixel_code", Some("TIKTOK_PIXEL_CODE")).map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
+          "destinations": destinations,
+          "groups": group_rows("meta", &meta_groups)},
+        "tiktok": {"entitled": tiktok_entitled, "enabled": tiktok_on && !tiktok_groups.is_empty(),
+          "pixelCode": tiktok_groups.first().map(|g| json!(tgroups::browser_id("tiktok", g))).unwrap_or(Value::Null),
+          "pixelCodes": tiktok_groups.iter().map(|g| tgroups::browser_id("tiktok", g)).collect::<Vec<_>>(),
+          "groups": group_rows("tiktok", &tiktok_groups),
           "accessToken": Value::Null},
         "ga4": {"entitled": ga4_entitled, "enabled": ga4_browser.is_some(),
-          "measurementId": ga4_browser, "serverEvents": ga4_server,
+          "measurementId": ga4_browser,
+          "measurementIds": ga4_groups.iter().map(|g| tgroups::browser_id("ga4", g)).collect::<Vec<_>>(),
+          "groups": group_rows("ga4", &ga4_groups),
+          "serverEvents": ga4_server,
           "apiSecret": Value::Null},
         "clarity": {"entitled": clarity_entitled, "enabled": clarity_id.is_some(),
-          "projectId": clarity_id},
+          "projectId": clarity_id,
+          "projectIds": clarity_groups.iter().map(|g| tgroups::browser_id("clarity", g)).collect::<Vec<_>>(),
+          "groups": group_rows("clarity", &clarity_groups)},
         "googleAds": {"entitled": ads_entitled, "enabled": ads_on,
           "conversionId": if ads_on { ads_id.map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
           "conversionLabel": if ads_on { purchase_label.map(Value::String).unwrap_or(Value::Null) } else { Value::Null },
@@ -280,8 +387,40 @@ pub async fn config(
         "purchaseTiming": {
           "meta": get("tracking_meta_purchase_mode", None).unwrap_or_else(|| "validated".into()),
           "tiktok": get("tracking_tiktok_purchase_mode", None).unwrap_or_else(|| "validated".into())}},
-      "serverCredentials": {"meta": [], "tiktok": Value::Null,
-        "ga4": Value::Null, "googleAds": Value::Null},
+      // HMAC-authenticated bridge only: per-group server secrets
+      // for direct sending from the connected store. Singular
+      // tiktok/ga4 = first group (shipped plugin shape); *Groups
+      // arrays carry every assigned group.
+      "serverCredentials": {
+        "meta": meta_groups.iter().map(|g| json!({
+            "groupId": g["id"], "pixelId": tgroups::browser_id("meta", g),
+            "accessToken": tgroups::secret("meta", g),
+            "testEventCode": if g["testMode"].as_bool() == Some(true) {
+                g["testEventCode"].clone()
+            } else { json!("") }})).collect::<Vec<_>>(),
+        "tiktok": tiktok_groups.first().map(|g| json!({
+            "groupId": g["id"], "pixelCode": tgroups::browser_id("tiktok", g),
+            "accessToken": tgroups::secret("tiktok", g),
+            "testEventCode": if g["testMode"].as_bool() == Some(true) {
+                g["testCode"].clone()
+            } else { json!("") }})),
+        "tiktokGroups": tiktok_groups.iter().map(|g| json!({
+            "groupId": g["id"], "pixelCode": tgroups::browser_id("tiktok", g),
+            "accessToken": tgroups::secret("tiktok", g),
+            "testEventCode": if g["testMode"].as_bool() == Some(true) {
+                g["testCode"].clone()
+            } else { json!("") }})).collect::<Vec<_>>(),
+        "ga4": ga4_groups.iter()
+            .find(|g| g["serverEventsEnabled"].as_bool() == Some(true))
+            .map(|g| json!({
+                "groupId": g["id"], "measurementId": tgroups::browser_id("ga4", g),
+                "apiSecret": tgroups::secret("ga4", g)})),
+        "ga4Groups": ga4_groups.iter()
+            .filter(|g| g["serverEventsEnabled"].as_bool() == Some(true))
+            .map(|g| json!({
+                "groupId": g["id"], "measurementId": tgroups::browser_id("ga4", g),
+                "apiSecret": tgroups::secret("ga4", g)})).collect::<Vec<_>>(),
+        "googleAds": Value::Null},
       "consent": {"required": match get("tracking_consent_required", Some("TRACKING_CONSENT_REQUIRED")) {
           Some(v) => v == "true", None => false }},
       "blocking": {"messages": {

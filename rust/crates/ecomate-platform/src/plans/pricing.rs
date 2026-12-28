@@ -9,7 +9,7 @@ use serde_json::{Map, Number, Value, json};
 
 use super::catalogue::FEATURE_KEYS;
 
-pub(super) const LIMIT_KEYS: [&str; 10] = [
+pub(super) const LIMIT_KEYS: [&str; 14] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -20,6 +20,10 @@ pub(super) const LIMIT_KEYS: [&str; 10] = [
     "warehouses",
     "courier_accounts_per_courier",
     "landing_pages",
+    "tracking_groups_meta",
+    "tracking_groups_tiktok",
+    "tracking_groups_ga4",
+    "tracking_groups_clarity",
 ];
 pub(super) const BILLING_CYCLES: [&str; 3] = ["MONTHLY", "YEARLY", "WEEKLY_7D"];
 pub(super) const METER_KEYS: [&str; 6] = [

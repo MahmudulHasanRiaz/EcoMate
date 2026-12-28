@@ -19,6 +19,12 @@ export const LIMIT_KEYS = [
   // Named courier accounts (multiple_courier_accounts add-on).
   // Blank = unlimited; existing accounts are grandfathered.
   'courier_accounts_per_courier',
+  // Centralized tracking groups per platform (Boss 2026-12-28).
+  // Blank = unlimited; existing groups are grandfathered.
+  'tracking_groups_meta',
+  'tracking_groups_tiktok',
+  'tracking_groups_ga4',
+  'tracking_groups_clarity',
 ] as const;
 
 export type ConsoleLimitKey = (typeof LIMIT_KEYS)[number];
@@ -33,6 +39,10 @@ export const LIMIT_LABELS: Record<string, string> = {
   custom_stores: 'Custom stores',
   warehouses: 'Warehouses',
   courier_accounts_per_courier: 'Courier accounts per courier',
+  tracking_groups_meta: 'Meta tracking groups',
+  tracking_groups_tiktok: 'TikTok tracking groups',
+  tracking_groups_ga4: 'GA4 tracking groups',
+  tracking_groups_clarity: 'Clarity tracking groups',
 };
 
 /** The three per-provider store-limit keys. */

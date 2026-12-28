@@ -102,6 +102,35 @@ pub async fn get_all(
         },
     );
     strip_unentitled_tracking(&mut map, &h);
+    // Centralized groups: secrets masked server-side (previously
+    // destination tokens left raw in this dump), unentitled
+    // platforms removed entirely.
+    if let Some(raw) = map.get("tracking_groups").cloned() {
+        let mut doc: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = doc.as_object_mut() {
+            obj.retain(|platform, _| {
+                ecomate_domain::tracking::groups::is_platform(platform)
+                    && can_use(&h, ecomate_domain::tracking::groups::feature_key(platform))
+            });
+        }
+        map.insert(
+            "tracking_groups".into(),
+            ecomate_domain::tracking::groups::masked(&doc).to_string(),
+        );
+    }
+    if let Some(raw) = map.get("tracking_meta_destinations").cloned()
+        && let Ok(Value::Array(mut items)) = serde_json::from_str::<Value>(&raw)
+    {
+        for item in &mut items {
+            let present = item["accessToken"].as_str().is_some_and(|v| !v.is_empty());
+            item["accessToken"] = json!("");
+            item["hasAccessToken"] = json!(present);
+        }
+        map.insert(
+            "tracking_meta_destinations".into(),
+            Value::Array(items).to_string(),
+        );
+    }
     Ok(Json(json!(map)))
 }
 
@@ -220,6 +249,20 @@ pub async fn set_key(
             "Feature \"{f}\" is not included in your plan"
         )));
     }
+    // Centralized groups: validated, limit-enforced, secrets
+    // merged server-side — the generic writer must not bypass it.
+    if key == "tracking_groups" {
+        let incoming: Value = serde_json::from_str(&value)
+            .map_err(|_| ApiError::bad("tracking_groups must be a JSON object"))?;
+        let masked =
+            crate::tracking::handlers_groups::save_groups(&s.db, t, &ctx, &incoming).await?;
+        return Ok(Json(json!({"key": key, "value": masked.to_string()})));
+    }
+    // Legacy destinations: empty token keeps the stored token for
+    // the same immutable id (masked reads round-trip safely).
+    if key == "tracking_meta_destinations" {
+        value = merge_destination_tokens(&s, t, &value).await;
+    }
     // Empty/mask secret submission keeps stored (never wipe credential).
     if should_persist_setting(&key, &value) {
         let (k, v) = (key.clone(), value.clone());
@@ -234,6 +277,41 @@ pub async fn set_key(
         value
     };
     Ok(Json(json!({"key": key, "value": response})))
+}
+
+async fn merge_destination_tokens(s: &SettingsState, t: Uuid, raw: &str) -> String {
+    let Ok(Value::Array(mut items)) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_string();
+    };
+    let stored: Option<String> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let r: Option<(String,)> = sqlx::query_as(
+                r#"SELECT value FROM "SystemSetting"
+                   WHERE tenant_id = $1::uuid AND key = 'tracking_meta_destinations'"#,
+            )
+            .bind(t)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(r.map(|x| x.0))
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(stored) = stored
+        && let Ok(Value::Array(prev)) = serde_json::from_str::<Value>(&stored)
+    {
+        for item in &mut items {
+            if item["accessToken"].as_str().unwrap_or("").is_empty()
+                && let Some(old) = prev.iter().find(|p| p["id"] == item["id"])
+                && let Some(tok) = old["accessToken"].as_str().filter(|v| !v.is_empty())
+            {
+                item["accessToken"] = json!(tok);
+            }
+        }
+    }
+    Value::Array(items).to_string()
 }
 
 pub async fn inventory_enabled(

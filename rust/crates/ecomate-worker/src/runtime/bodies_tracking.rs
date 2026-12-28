@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ecomate_db::DbPool;
+use ecomate_domain::tracking::groups as tgroups;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -106,35 +107,60 @@ impl DbTrackingDispatcher {
         snapshot_id: &str,
         event_id: &str,
         provider: &str,
+        group_id: Option<&str>,
+        target: (&str, &str),
         job_id: &str,
         from: &str,
         to: &str,
         attempt: i64,
         message: &str,
     ) {
-        let (sid, eid, prov, jid, from, to, msg) = (
+        let (sid, eid, prov, gid, tk, tid, jid, from, to, msg) = (
             snapshot_id.to_string(),
             event_id.to_string(),
             provider.to_string(),
+            group_id.map(str::to_string),
+            target.0.to_string(),
+            target.1.to_string(),
             job_id.to_string(),
             from.to_string(),
             to.to_string(),
             message.to_string(),
         );
-        let _ = tenant_tx(&self.db, tenant, |conn| {
+        // Per-group row = metering unit (event x group). Falls
+        // back to the pre-migration shape if group columns are
+        // not there yet, so audit never breaks dispatch.
+        let with_group = tenant_tx(&self.db, tenant, |conn| {
+            let (sid, eid, prov, gid, tk, tid, jid, from, to, msg) = (
+                sid.clone(),
+                eid.clone(),
+                prov.clone(),
+                gid.clone(),
+                tk.clone(),
+                tid.clone(),
+                jid.clone(),
+                from.clone(),
+                to.clone(),
+                msg.clone(),
+            );
             Box::pin(async move {
                 sqlx::query(
                     r#"INSERT INTO "TrackingDispatchEvent"
                          (tenant_id, id, "snapshotId", "eventId", provider,
+                          "groupId", "targetKind", "targetId",
                           "queueJobId", "fromStatus", "toStatus", attempt,
                           message, "createdAt")
-                       VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())"#,
+                       VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9,
+                               $10, $11, $12, $13, now())"#,
                 )
                 .bind(tenant)
                 .bind(Uuid::new_v4().to_string())
                 .bind(&sid)
                 .bind(&eid)
                 .bind(&prov)
+                .bind(&gid)
+                .bind(&tk)
+                .bind(&tid)
                 .bind(&jid)
                 .bind(&from)
                 .bind(&to)
@@ -147,6 +173,34 @@ impl DbTrackingDispatcher {
             })
         })
         .await;
+        if with_group.is_err() {
+            let _ = tenant_tx(&self.db, tenant, |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        r#"INSERT INTO "TrackingDispatchEvent"
+                             (tenant_id, id, "snapshotId", "eventId", provider,
+                              "queueJobId", "fromStatus", "toStatus", attempt,
+                              message, "createdAt")
+                           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())"#,
+                    )
+                    .bind(tenant)
+                    .bind(Uuid::new_v4().to_string())
+                    .bind(&sid)
+                    .bind(&eid)
+                    .bind(&prov)
+                    .bind(&jid)
+                    .bind(&from)
+                    .bind(&to)
+                    .bind(attempt)
+                    .bind(&msg)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_retry)?;
+                    Ok::<(), ProcessError>(())
+                })
+            })
+            .await;
+        }
     }
 }
 
@@ -255,20 +309,29 @@ impl TrackingDispatcher for DbTrackingDispatcher {
                 None => json!({}),
             };
 
-            let settings = self
-                .settings(
-                    tenant,
-                    &[
-                        "tracking_meta_destinations",
-                        "tracking_meta_pixel_id",
-                        "tracking_meta_access_token",
-                        "tracking_tiktok_pixel_code",
-                        "tracking_tiktok_access_token",
-                        "tracking_ga4_measurement_id",
-                        "tracking_ga4_api_secret",
-                    ],
-                )
-                .await?;
+            let settings = self.settings(tenant, &tgroups::SOURCE_KEYS).await?;
+            // Centralized groups (legacy derivation included);
+            // snapshot carries the resolved group ids for the
+            // event's target, secrets re-read here only.
+            let all_groups =
+                tgroups::groups_from_settings_env(&settings, &tgroups::env_fallbacks());
+            let target = (
+                config["target"]["kind"]
+                    .as_str()
+                    .unwrap_or("website")
+                    .to_string(),
+                config["target"]["id"]
+                    .as_str()
+                    .unwrap_or("default")
+                    .to_string(),
+            );
+            let snapshot_group_ids = |platform: &str| -> Option<Vec<String>> {
+                config["groups"][platform].as_array().map(|rows| {
+                    rows.iter()
+                        .filter_map(|r| r["groupId"].as_str().map(str::to_string))
+                        .collect()
+                })
+            };
 
             let providers: Vec<String> = config["enabledProviders"]
                 .as_array()
@@ -334,63 +397,86 @@ impl TrackingDispatcher for DbTrackingDispatcher {
             let mut results = Vec::new();
             let mut failures = Vec::new();
             for provider in &providers {
-                let outcome: Result<(), String> = match provider.as_str() {
-                    "meta" => {
-                        // Per-destination tokens from settings array.
-                        let destinations: Vec<Value> = settings
-                            .get("tracking_meta_destinations")
-                            .and_then(|raw| serde_json::from_str(raw).ok())
-                            .unwrap_or_default();
-                        let mut targets: Vec<(String, String)> = destinations
-                            .iter()
-                            .filter(|d| d["enabled"].as_bool() != Some(false))
-                            .filter_map(|d| {
-                                Some((
-                                    d["pixelId"].as_str()?.to_string(),
-                                    d["accessToken"].as_str()?.to_string(),
-                                ))
-                            })
-                            .collect();
-                        if targets.is_empty()
-                            && let (Some(px), Some(tok)) = (
-                                settings.get("tracking_meta_pixel_id"),
-                                settings.get("tracking_meta_access_token"),
-                            )
-                        {
-                            targets.push((px.clone(), tok.clone()));
-                        }
-                        if targets.is_empty() {
-                            Err("meta destination token missing".into())
-                        } else {
-                            let mut last = Ok(());
-                            for (pixel, token) in &targets {
-                                last = self
-                                    .post_json(
-                                        &format!("https://graph.facebook.com/v21.0/{pixel}/events"),
-                                        Some(token),
-                                        json!({"data": [{
-                                            "event_name": event_type,
-                                            "event_time": event_time,
-                                            "event_id": event_id,
-                                            "action_source": "website",
-                                            "user_data": user_data,
-                                            "custom_data": custom,
-                                        }]}),
-                                    )
-                                    .await;
-                                if last.is_err() {
-                                    break;
+                if provider == "google_ads" {
+                    results.push(json!({"provider": provider,
+                        "skipped": "google_ads_server_upload_not_ported"}));
+                    continue;
+                }
+                // Resolved groups for this platform: snapshot ids
+                // (assignment-aware) intersected with live groups;
+                // pre-groups snapshots fall back to default groups.
+                let ids = snapshot_group_ids(provider);
+                let groups: Vec<Value> = tgroups::resolve(&all_groups, provider, ids.as_deref())
+                    .into_iter()
+                    .filter(|g| {
+                        provider != "ga4" || g["serverEventsEnabled"].as_bool() == Some(true)
+                    })
+                    .collect();
+                if groups.is_empty() {
+                    let e = format!("{provider} group missing");
+                    self.audit(
+                        tenant,
+                        &job.snapshot_id,
+                        &event_id,
+                        provider,
+                        None,
+                        (&target.0, &target.1),
+                        job_id,
+                        "CLAIMED",
+                        "FAILED",
+                        attempt,
+                        &e,
+                    )
+                    .await;
+                    failures.push(e);
+                    continue;
+                }
+                // Fan out per group: one failure never blocks the
+                // other groups; retry resends with the same
+                // event_id (platform dedup) and metering counts
+                // distinct snapshot x group.
+                for group in &groups {
+                    let group_id = group["id"].as_str().unwrap_or("").to_string();
+                    let outcome: Result<(), String> = match provider.as_str() {
+                        "meta" => {
+                            let pixel = tgroups::browser_id("meta", group);
+                            let token = tgroups::secret("meta", group);
+                            if pixel.is_empty() || token.is_empty() {
+                                Err("meta group pixel/token missing".into())
+                            } else {
+                                // Meta CAPI: test_event_code is a
+                                // top-level field, sent ONLY in test
+                                // mode (test events still feed
+                                // measurement — never leak into prod).
+                                let mut body = json!({"data": [{
+                                    "event_name": event_type,
+                                    "event_time": event_time,
+                                    "event_id": event_id,
+                                    "action_source": "website",
+                                    "user_data": user_data,
+                                    "custom_data": custom,
+                                }]});
+                                let test_code =
+                                    group["testEventCode"].as_str().unwrap_or("").trim();
+                                if group["testMode"].as_bool() == Some(true)
+                                    && !test_code.is_empty()
+                                {
+                                    body["test_event_code"] = json!(test_code);
                                 }
+                                self.post_json(
+                                    &format!("https://graph.facebook.com/v21.0/{pixel}/events"),
+                                    Some(&token),
+                                    body,
+                                )
+                                .await
                             }
-                            last
                         }
-                    }
-                    "ga4" => {
-                        match (
-                            settings.get("tracking_ga4_measurement_id"),
-                            settings.get("tracking_ga4_api_secret"),
-                        ) {
-                            (Some(mid), Some(secret)) => {
+                        "ga4" => {
+                            let mid = tgroups::browser_id("ga4", group);
+                            let secret = tgroups::secret("ga4", group);
+                            if mid.is_empty() || secret.is_empty() {
+                                Err("ga4 group measurement id/secret missing".into())
+                            } else {
                                 self.post_json(
                                     &format!(
                                         "https://www.google-analytics.com/mp/collect?measurement_id={mid}&api_secret={secret}"
@@ -406,77 +492,81 @@ impl TrackingDispatcher for DbTrackingDispatcher {
                                 )
                                 .await
                             }
-                            _ => Err("ga4 measurement id/secret missing".into()),
                         }
-                    }
-                    "tiktok" => {
-                        match (
-                            settings.get("tracking_tiktok_pixel_code"),
-                            settings.get("tracking_tiktok_access_token"),
-                        ) {
-                            (Some(pixel), Some(token)) => {
+                        "tiktok" => {
+                            let pixel = tgroups::browser_id("tiktok", group);
+                            let token = tgroups::secret("tiktok", group);
+                            if pixel.is_empty() || token.is_empty() {
+                                Err("tiktok group pixel/token missing".into())
+                            } else {
+                                let mut body = json!({
+                                    "event_source": "web",
+                                    "event_source_id": pixel,
+                                    "data": [{
+                                        "event": event_type,
+                                        "event_time": event_time,
+                                        "event_id": event_id,
+                                        "user": {
+                                            "email": hashed(customer.get("email")),
+                                            "phone": hashed_phone(customer.get("phone")),
+                                        },
+                                        "properties": custom,
+                                    }]
+                                });
+                                let test_code = group["testCode"].as_str().unwrap_or("").trim();
+                                if group["testMode"].as_bool() == Some(true)
+                                    && !test_code.is_empty()
+                                {
+                                    body["test_event_code"] = json!(test_code);
+                                }
                                 self.post_json(
                                     "https://business-api.tiktok.com/open_api/v1.3/event/track/",
-                                    Some(token),
-                                    json!({
-                                        "event_source": "web",
-                                        "event_source_id": pixel,
-                                        "data": [{
-                                            "event": event_type,
-                                            "event_time": event_time,
-                                            "event_id": event_id,
-                                            "user": {
-                                                "email": hashed(customer.get("email")),
-                                                "phone": hashed_phone(customer.get("phone")),
-                                            },
-                                            "properties": custom,
-                                        }]
-                                    }),
+                                    Some(&token),
+                                    body,
                                 )
                                 .await
                             }
-                            _ => Err("tiktok pixel/token missing".into()),
                         }
-                    }
-                    "google_ads" => {
-                        results.push(json!({"provider": provider,
-                            "skipped": "google_ads_server_upload_not_ported"}));
-                        continue;
-                    }
-                    other => Err(format!("unknown tracking provider {other}")),
-                };
-                match outcome {
-                    Ok(()) => {
-                        self.audit(
-                            tenant,
-                            &job.snapshot_id,
-                            &event_id,
-                            provider,
-                            job_id,
-                            "CLAIMED",
-                            "SENT",
-                            attempt,
-                            "dispatched",
-                        )
-                        .await;
-                        results.push(json!({"provider": provider, "sent": true}));
-                    }
-                    Err(e) => {
-                        self.audit(
-                            tenant,
-                            &job.snapshot_id,
-                            &event_id,
-                            provider,
-                            job_id,
-                            "CLAIMED",
-                            "FAILED",
-                            attempt,
-                            &e,
-                        )
-                        .await;
-                        failures.push(format!("{provider}: {e}"));
-                        results.push(json!({"provider": provider, "sent": false,
-                                            "error": e}));
+                        other => Err(format!("unknown tracking provider {other}")),
+                    };
+                    match outcome {
+                        Ok(()) => {
+                            self.audit(
+                                tenant,
+                                &job.snapshot_id,
+                                &event_id,
+                                provider,
+                                Some(&group_id),
+                                (&target.0, &target.1),
+                                job_id,
+                                "CLAIMED",
+                                "SENT",
+                                attempt,
+                                "dispatched",
+                            )
+                            .await;
+                            results.push(json!({"provider": provider,
+                                "groupId": group_id, "sent": true}));
+                        }
+                        Err(e) => {
+                            self.audit(
+                                tenant,
+                                &job.snapshot_id,
+                                &event_id,
+                                provider,
+                                Some(&group_id),
+                                (&target.0, &target.1),
+                                job_id,
+                                "CLAIMED",
+                                "FAILED",
+                                attempt,
+                                &e,
+                            )
+                            .await;
+                            failures.push(format!("{provider}/{group_id}: {e}"));
+                            results.push(json!({"provider": provider,
+                                "groupId": group_id, "sent": false, "error": e}));
+                        }
                     }
                 }
             }

@@ -20,7 +20,7 @@ use crate::error::ApiError;
 use crate::rowjson::{db_err, fetch_json, fetch_json_one};
 use crate::state::PlatformState;
 
-pub(crate) const LIMIT_KEYS: [&str; 10] = [
+pub(crate) const LIMIT_KEYS: [&str; 14] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -31,9 +31,13 @@ pub(crate) const LIMIT_KEYS: [&str; 10] = [
     "warehouses",
     "courier_accounts_per_courier",
     "landing_pages",
+    "tracking_groups_meta",
+    "tracking_groups_tiktok",
+    "tracking_groups_ga4",
+    "tracking_groups_clarity",
 ];
 
-pub(crate) const LIMIT_LABELS: [(&str, &str); 10] = [
+pub(crate) const LIMIT_LABELS: [(&str, &str); 14] = [
     ("products", "Products"),
     ("staff_users", "Staff users"),
     ("orders_per_month", "Orders per month"),
@@ -47,6 +51,10 @@ pub(crate) const LIMIT_LABELS: [(&str, &str); 10] = [
         "Courier accounts per courier",
     ),
     ("landing_pages", "Landing pages"),
+    ("tracking_groups_meta", "Meta tracking groups"),
+    ("tracking_groups_tiktok", "TikTok tracking groups"),
+    ("tracking_groups_ga4", "GA4 tracking groups"),
+    ("tracking_groups_clarity", "Clarity tracking groups"),
 ];
 
 pub(crate) const METER_KEYS: [&str; 6] = [

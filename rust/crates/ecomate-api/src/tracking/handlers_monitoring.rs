@@ -521,11 +521,36 @@ pub async fn monitoring(
                 .map_err(repo::db_err)?,
                 None => Vec::new(),
             };
-            Ok::<_, ApiError>((agg.0, timeline, failures, missing_orders, events))
+            // Per-group dispatched proof numbers (best-effort
+            // pre-migration: empty, never breaks monitoring).
+            let dispatched_by_group: Vec<Value> = sqlx::query_scalar(
+                r#"SELECT jsonb_build_object(
+                     'platform', provider, 'groupId', "groupId",
+                     'status', "toStatus", 'count', count(DISTINCT "snapshotId"))
+                   FROM "TrackingDispatchEvent"
+                   WHERE tenant_id=$1::uuid AND "groupId" IS NOT NULL
+                     AND "createdAt">=$2::timestamp AND "createdAt"<=$3::timestamp
+                   GROUP BY provider, "groupId", "toStatus"
+                   ORDER BY provider, "groupId", "toStatus""#,
+            )
+            .bind(t)
+            .bind(&from)
+            .bind(&to)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap_or_default();
+            Ok::<_, ApiError>((
+                agg.0,
+                timeline,
+                failures,
+                missing_orders,
+                events,
+                dispatched_by_group,
+            ))
         })
     })
     .await?;
-    let (agg, timeline, failures, missing_orders, events) = data;
+    let (agg, timeline, failures, missing_orders, events, dispatched_by_group) = data;
     let snapshots = gi(&agg, "snapshots");
     let identity_any = agg["identity"]["any"].as_i64().unwrap_or(0);
     let dead = gi(&agg, "outboxDeadNow");
@@ -892,6 +917,7 @@ pub async fn monitoring(
             "dispatchByStatus": agg["dispatchByStatus"],
             "dispatchEventsByStatus": agg["dispatchEventsByStatus"],
             "dispatchEventsByProvider": agg["dispatchEventsByProvider"],
+            "dispatchedByGroup": dispatched_by_group,
             "identityCoveragePct": pct(identity_any, snapshots),
             "purchases": gi(&agg, "purchases"),
             "orders": gi(&agg, "orders"),

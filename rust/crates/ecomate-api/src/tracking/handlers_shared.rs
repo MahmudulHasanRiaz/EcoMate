@@ -17,6 +17,7 @@ use axum::extract::Extension;
 use axum::http::HeaderMap;
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, TxOptions, with_tenant};
+use ecomate_domain::tracking::groups as tgroups;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -328,10 +329,159 @@ pub(super) fn valid_ga4_id(v: Option<&str>) -> bool {
         })
     })
 }
+/// Raw settings rows (secrets included). Callers MUST mask via
+/// `tgroups::masked` before anything leaves the process; the
+/// snapshot/config projections below only emit browser ids.
+pub(crate) async fn raw_settings_map(
+    s: &TrackingState,
+    t: Uuid,
+    keys: &[&str],
+) -> HashMap<String, String> {
+    let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+    let r: Result<Vec<(String, String)>, ApiError> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                r#"SELECT key, value FROM "SystemSetting"
+                   WHERE tenant_id = $1::uuid AND key = ANY($2::text[])"#,
+            )
+            .bind(t)
+            .bind(&keys)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(rows)
+        })
+    })
+    .await;
+    r.map(|rows| rows.into_iter().collect()).unwrap_or_default()
+}
+
+/// Centralized groups for the tenant, secrets masked.
+pub(crate) async fn load_groups_masked(s: &TrackingState, t: Uuid) -> Value {
+    let map = raw_settings_map(s, t, &tgroups::SOURCE_KEYS).await;
+    tgroups::masked(&tgroups::groups_from_settings_env(
+        &map,
+        &tgroups::env_fallbacks(),
+    ))
+}
+
+/// Assignment overrides for one target: platform -> group ids.
+/// Best-effort empty pre-migration (table absent) = defaults.
+pub(crate) async fn load_assignments(
+    s: &TrackingState,
+    t: Uuid,
+    target_kind: &str,
+    target_id: &str,
+) -> HashMap<String, Vec<String>> {
+    let (kind, mut id) = (target_kind.to_string(), target_id.to_string());
+    // Landing targets arrive as slug from the storefront;
+    // assignments store the landing page id.
+    if kind == "landing" {
+        let slug = id.clone();
+        let resolved: Result<Option<String>, ApiError> = with_tenant(&s.db, t, ro(), |conn| {
+            Box::pin(async move {
+                let row: Option<String> = sqlx::query_scalar(
+                    r#"SELECT id FROM "LandingPage"
+                           WHERE tenant_id = $1::uuid AND slug = $2 LIMIT 1"#,
+                )
+                .bind(t)
+                .bind(&slug)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                Ok::<_, ApiError>(row)
+            })
+        })
+        .await;
+        if let Ok(Some(found)) = resolved {
+            id = found;
+        }
+    }
+    let r: Result<Vec<(String, String, Value)>, ApiError> = with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            // Specific kind wins over the generic 'store' row.
+            let rows: Vec<(String, String, Value)> = sqlx::query_as(
+                r#"SELECT target_kind, platform, group_ids
+                       FROM "TrackingGroupAssignment"
+                       WHERE tenant_id = $1::uuid AND target_id = $3
+                         AND target_kind IN ($2, 'store')"#,
+            )
+            .bind(t)
+            .bind(&kind)
+            .bind(&id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(rows)
+        })
+    })
+    .await;
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(rows) = r {
+        // Generic first, specific overwrites.
+        for pass in ["store", target_kind] {
+            for (k, platform, ids) in &rows {
+                if k == pass {
+                    out.insert(
+                        platform.clone(),
+                        ids.as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolved (live, secret-masked) groups per platform for a target.
+pub(crate) fn resolved_for(
+    groups: &Value,
+    assignments: &HashMap<String, Vec<String>>,
+    platform: &str,
+) -> Vec<Value> {
+    tgroups::resolve(
+        groups,
+        platform,
+        assignments.get(platform).map(|v| v.as_slice()),
+    )
+}
+
+/// Secret-free group ref for snapshots / browser config.
+pub(crate) fn group_ref(platform: &str, g: &Value) -> Value {
+    json!({
+        "groupId": g["id"],
+        "name": g["name"],
+        "browserId": tgroups::browser_id(platform, g),
+        "browserEnabled": g["browserEnabled"].as_bool().unwrap_or(true),
+        "testMode": g["testMode"].as_bool().unwrap_or(false),
+        "serverEventsEnabled": g["serverEventsEnabled"].as_bool().unwrap_or(false),
+        "hasSecret": g["hasAccessToken"].as_bool().unwrap_or(false)
+            || g["hasApiSecret"].as_bool().unwrap_or(false),
+    })
+}
+
 pub(super) async fn config_snapshot(
     s: &TrackingState,
     t: Uuid,
     ctx: &Option<Extension<TenantContext>>,
+) -> Value {
+    config_snapshot_for(s, t, ctx, None).await
+}
+
+/// Snapshot for one target (kind, id); None = the resolved
+/// EcoMate Website from tenant context (legacy implicit website
+/// when the registry has none).
+pub(super) async fn config_snapshot_for(
+    s: &TrackingState,
+    t: Uuid,
+    ctx: &Option<Extension<TenantContext>>,
+    target: Option<(&str, &str)>,
 ) -> Value {
     let map = settings_map(
         s,
@@ -339,95 +489,62 @@ pub(super) async fn config_snapshot(
         &[
             "tracking_meta_enabled",
             "tracking_tiktok_enabled",
+            "tracking_ga4_enabled",
+            "tracking_clarity_enabled",
             "tracking_meta_purchase_mode",
             "tracking_meta_validated_status",
             "tracking_tiktok_purchase_mode",
             "tracking_tiktok_validated_status",
             "currency",
-            "tracking_meta_destinations",
-            "tracking_meta_pixel_id",
             "tracking_success_policy",
-            "tracking_ga4_enabled",
-            "tracking_ga4_measurement_id",
-            "tracking_ga4_api_secret",
-            "tracking_ga4_server_events_enabled",
         ],
     )
     .await;
     let get = |k: &str| setting(&map, k, None);
     let meta_mode = get("tracking_meta_purchase_mode").unwrap_or_else(|| "validated".into());
-    // capturedDestinationRefs (active destinations, token-free).
-    let mut refs: Vec<Value> = Vec::new();
-    let raw_dest = get("tracking_meta_destinations");
-    let mut normalized_any = false;
-    if let Some(raw) = &raw_dest
-        && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw)
-    {
-        let mut seen: Vec<String> = Vec::new();
-        for item in items {
-            let id = item["id"].as_str().unwrap_or("").trim().to_string();
-            let valid = !id.is_empty()
-                && id.len() <= 64
-                && id
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-            if !valid || seen.contains(&id) {
-                continue;
-            }
-            seen.push(id.clone());
-            normalized_any = true;
-            if seen.len() > 10 {
-                break;
-            }
-            let removed = item["removedAt"]
-                .as_str()
-                .is_some_and(|x| !x.trim().is_empty());
-            let enabled = item["enabled"].as_bool().unwrap_or(true);
-            if !removed && enabled {
-                refs.push(json!({"provider": "meta", "destinationId": id,
-                    "pixelId": item["pixelId"].as_str().unwrap_or("").trim(),
-                    "purchaseMode": meta_mode}));
-            }
-        }
-    }
-    if !normalized_any {
-        let legacy =
-            setting(&map, "tracking_meta_pixel_id", Some("META_PIXEL_ID")).unwrap_or_default();
-        let legacy = legacy.trim();
-        if !legacy.is_empty() {
-            refs.push(json!({"provider": "meta", "destinationId": "default",
-                "pixelId": legacy, "purchaseMode": meta_mode}));
-        }
-    }
-    // GA4 server enabled: browser config + toggle + secret present.
+    let (target_kind, target_id) = match target {
+        Some((k, id)) => (k.to_string(), id.to_string()),
+        None => (
+            "website".to_string(),
+            ctx.as_ref()
+                .and_then(|Extension(c)| c.website_id.clone())
+                .unwrap_or_else(|| "default".into()),
+        ),
+    };
+    let groups = load_groups_masked(s, t).await;
+    let assignments = load_assignments(s, t, &target_kind, &target_id).await;
     let held = held(ctx);
-    let ga4_browser = can_use(&held, "integration_ga4")
-        && ((get("tracking_ga4_enabled").as_deref() == Some("true")
-            && valid_ga4_id(get("tracking_ga4_measurement_id").as_deref()))
-            || (get("tracking_ga4_enabled").is_none()
-                && valid_ga4_id(std::env::var("GA_MEASUREMENT_ID").ok().as_deref())));
-    let ga4_secret_present = map.get("tracking_ga4_api_secret").map(String::as_str) == Some("true")
-        || std::env::var("GA_API_SECRET").is_ok_and(|v| !v.is_empty());
-    let ga4_server = ga4_browser
-        && get("tracking_ga4_server_events_enabled").as_deref() == Some("true")
-        && ga4_secret_present;
+    let platform_on = |platform: &str| {
+        can_use(&held, tgroups::feature_key(platform))
+            && (get(&format!("tracking_{platform}_enabled")).as_deref() == Some("true")
+                // Legacy env GA4: no enabled row, env group derived.
+                || (platform == "ga4"
+                    && get("tracking_ga4_enabled").is_none()
+                    && std::env::var("GA_MEASUREMENT_ID")
+                        .is_ok_and(|v| !v.trim().is_empty())))
+    };
+    let mut resolved: HashMap<&str, Vec<Value>> = HashMap::new();
+    for platform in tgroups::PLATFORMS {
+        resolved.insert(platform, resolved_for(&groups, &assignments, platform));
+    }
+    // GA4 server leg: a resolved group opted in + secret present +
+    // valid measurement id (browser leg is config-only).
+    let ga4_server_groups: Vec<&Value> = resolved["ga4"]
+        .iter()
+        .filter(|g| {
+            g["serverEventsEnabled"].as_bool() == Some(true)
+                && g["hasApiSecret"].as_bool() == Some(true)
+                && valid_ga4_id(Some(&tgroups::browser_id("ga4", g)))
+        })
+        .collect();
     let mut providers: Vec<&str> = Vec::new();
-    if get("tracking_meta_enabled").as_deref() == Some("true")
-        && !refs.is_empty()
-        && can_use(&held, "integration_meta")
-    {
+    if platform_on("meta") && !resolved["meta"].is_empty() {
         providers.push("meta");
     }
-    if get("tracking_tiktok_enabled").as_deref() == Some("true")
-        && can_use(&held, "integration_tiktok")
-    {
+    if platform_on("tiktok") && !resolved["tiktok"].is_empty() {
         providers.push("tiktok");
     }
-    if ga4_server {
+    if platform_on("ga4") && !ga4_server_groups.is_empty() {
         providers.push("ga4");
     }
     if std::env::var("GA_ADS_CONVERSION_ID").is_ok_and(|v| !v.is_empty())
@@ -435,9 +552,31 @@ pub(super) async fn config_snapshot(
     {
         providers.push("google_ads");
     }
+    // Legacy destination refs (monitoring/back-compat readers).
+    let refs: Vec<Value> = resolved["meta"]
+        .iter()
+        .map(|g| {
+            json!({"provider": "meta", "destinationId": g["id"],
+                "pixelId": tgroups::browser_id("meta", g),
+                "purchaseMode": meta_mode})
+        })
+        .collect();
+    let group_refs = |platform: &str| -> Vec<Value> {
+        resolved[platform]
+            .iter()
+            .map(|g| group_ref(platform, g))
+            .collect()
+    };
     json!({
         "enabledProviders": providers,
         "destinations": if providers.contains(&"meta") { json!(refs) } else { json!([]) },
+        "groups": {
+            "meta": group_refs("meta"),
+            "tiktok": group_refs("tiktok"),
+            "ga4": group_refs("ga4"),
+            "clarity": group_refs("clarity"),
+        },
+        "target": {"kind": target_kind, "id": target_id},
         "successPolicy": get("tracking_success_policy").unwrap_or_else(|| "ALL_SENT".into()),
         "normalizerVersion": 2,
         "capturedAt": now_iso(),
@@ -447,6 +586,6 @@ pub(super) async fn config_snapshot(
         "validatedStatuses": {
             "meta": get("tracking_meta_validated_status").unwrap_or_else(|| "Confirmed".into()),
             "tiktok": get("tracking_tiktok_validated_status").unwrap_or_else(|| "Confirmed".into())},
-        "ga4ServerEvents": ga4_server,
+        "ga4ServerEvents": providers.contains(&"ga4"),
     })
 }

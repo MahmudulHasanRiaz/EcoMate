@@ -41,6 +41,14 @@ export const LIMIT_KEYS = [
   // unlimited (grandfathered); enforcement only refuses NEW page
   // creation, existing pages keep serving/editing over a lowered cap.
   'landing_pages',
+  // Centralized tracking groups per platform (Boss 2026-12-28):
+  // console cap on live groups per platform. Absent = unlimited
+  // (hard sanity cap in code); over a lowered cap, existing groups
+  // keep working and only saving MORE live groups is refused.
+  'tracking_groups_meta',
+  'tracking_groups_tiktok',
+  'tracking_groups_ga4',
+  'tracking_groups_clarity',
 ] as const;
 
 export type LimitKey = (typeof LIMIT_KEYS)[number];
@@ -56,6 +64,10 @@ export const LIMIT_LABELS: Record<LimitKey, string> = {
   warehouses: 'Warehouses',
   courier_accounts_per_courier: 'Courier accounts per courier',
   landing_pages: 'Landing pages',
+  tracking_groups_meta: 'Meta tracking groups',
+  tracking_groups_tiktok: 'TikTok tracking groups',
+  tracking_groups_ga4: 'GA4 tracking groups',
+  tracking_groups_clarity: 'Clarity tracking groups',
 };
 
 /**

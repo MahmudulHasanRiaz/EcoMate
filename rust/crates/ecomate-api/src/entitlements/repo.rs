@@ -23,7 +23,7 @@ pub(super) const MEDIA_JSON: &str = r#"jsonb_build_object(
  'processingError',m."processingError",'derivativeManifest',m."derivativeManifest",
  'blurUrl',m."blurUrl",'folder',m.folder,'createdAt',m."createdAt",'updatedAt',m."updatedAt")"#;
 
-pub(super) const LIMIT_KEYS: [&str; 10] = [
+pub(super) const LIMIT_KEYS: [&str; 14] = [
     "products",
     "staff_users",
     "orders_per_month",
@@ -34,6 +34,10 @@ pub(super) const LIMIT_KEYS: [&str; 10] = [
     "warehouses",
     "courier_accounts_per_courier",
     "landing_pages",
+    "tracking_groups_meta",
+    "tracking_groups_tiktok",
+    "tracking_groups_ga4",
+    "tracking_groups_clarity",
 ];
 pub(super) fn limit_label(key: &str) -> &str {
     match key {
@@ -47,6 +51,10 @@ pub(super) fn limit_label(key: &str) -> &str {
         "warehouses" => "Warehouses",
         "courier_accounts_per_courier" => "Courier accounts per courier",
         "landing_pages" => "Landing pages",
+        "tracking_groups_meta" => "Meta tracking groups",
+        "tracking_groups_tiktok" => "TikTok tracking groups",
+        "tracking_groups_ga4" => "GA4 tracking groups",
+        "tracking_groups_clarity" => "Clarity tracking groups",
         other => other,
     }
 }
@@ -210,6 +218,28 @@ pub(super) async fn usage_snapshot(
         &[u()],
     )
     .await?;
+    // Live tracking groups per platform (console limit usage).
+    let group_counts: std::collections::HashMap<String, i64> = {
+        let raw: Option<String> = sqlx::query_scalar(
+            r#"SELECT value FROM "SystemSetting"
+               WHERE tenant_id=$1 AND key='tracking_groups'"#,
+        )
+        .bind(t)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let mut map = std::collections::HashMap::new();
+        if let Some(doc) = raw.and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+            for platform in ecomate_domain::tracking::groups::PLATFORMS {
+                let live = ecomate_domain::tracking::groups::platform_groups(&doc, platform)
+                    .iter()
+                    .filter(|g| !ecomate_domain::tracking::groups::is_removed(g))
+                    .count() as i64;
+                map.insert(platform.to_string(), live);
+            }
+        }
+        map
+    };
     let used_for = |key: &str| -> i64 {
         match key {
             "products" => products,
@@ -222,6 +252,10 @@ pub(super) async fn usage_snapshot(
             "warehouses" => warehouses,
             "courier_accounts_per_courier" => courier_total,
             "landing_pages" => landing,
+            "tracking_groups_meta" => group_counts.get("meta").copied().unwrap_or(0),
+            "tracking_groups_tiktok" => group_counts.get("tiktok").copied().unwrap_or(0),
+            "tracking_groups_ga4" => group_counts.get("ga4").copied().unwrap_or(0),
+            "tracking_groups_clarity" => group_counts.get("clarity").copied().unwrap_or(0),
             _ => 0,
         }
     };
@@ -304,15 +338,64 @@ pub(super) async fn usage_snapshot(
     )
     .await?;
 
-    // Tracked events (U2) + attribution intake.
+    // Tracked events: one unit per event x group dispatched.
+    // Source is TrackingDispatchEvent SENT rows (the Rust worker
+    // writes these; legacy TrackingDispatch rows nothing writes
+    // any more, so the old source counted ~0). DISTINCT snapshot
+    // x provider x group so retries never double-count. Falls
+    // back to provider-level distinct pre-migration (no groupId
+    // column yet).
+    let has_group_col: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'TrackingDispatchEvent'
+               AND column_name = 'groupId')"#,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
     let dispatches = count(
         conn,
-        r#"SELECT count(*)::bigint FROM "TrackingDispatch" WHERE tenant_id=$1 AND "attemptCount" >= 1
-           AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC')
-           AND ($3::text IS NULL OR "createdAt" < ($3::timestamptz AT TIME ZONE 'UTC'))"#,
+        if has_group_col {
+            r#"SELECT count(*)::bigint FROM (
+                 SELECT DISTINCT "snapshotId", provider, "groupId"
+                 FROM "TrackingDispatchEvent"
+                 WHERE tenant_id=$1 AND "toStatus"='SENT'
+                   AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC')
+                   AND ($3::text IS NULL OR "createdAt" < ($3::timestamptz AT TIME ZONE 'UTC'))
+               ) d"#
+        } else {
+            r#"SELECT count(*)::bigint FROM (
+                 SELECT DISTINCT "snapshotId", provider
+                 FROM "TrackingDispatchEvent"
+                 WHERE tenant_id=$1 AND "toStatus"='SENT'
+                   AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC')
+                   AND ($3::text IS NULL OR "createdAt" < ($3::timestamptz AT TIME ZONE 'UTC'))
+               ) d"#
+        },
         &[u(), Bind::Text(from.clone()), Bind::OptText(to.clone())],
     )
     .await?;
+    // Per-group proof numbers for the same window.
+    let dispatched_by_group: Vec<Value> = if has_group_col {
+        sqlx::query_scalar(
+            r#"SELECT jsonb_build_object(
+                 'platform', provider, 'groupId', "groupId",
+                 'sent', count(DISTINCT "snapshotId"))
+               FROM "TrackingDispatchEvent"
+               WHERE tenant_id=$1 AND "toStatus"='SENT' AND "groupId" IS NOT NULL
+                 AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC')
+                 AND ($3::text IS NULL OR "createdAt" < ($3::timestamptz AT TIME ZONE 'UTC'))
+               GROUP BY provider, "groupId" ORDER BY provider, "groupId""#,
+        )
+        .bind(t)
+        .bind(&from)
+        .bind(&to)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?
+    } else {
+        Vec::new()
+    };
     let attribution = count(
         conn,
         r#"SELECT count(*)::bigint FROM "TrackingSnapshot" WHERE tenant_id=$1 AND "eventType"='AttributionIntake'
@@ -390,8 +473,9 @@ pub(super) async fn usage_snapshot(
                            "missLight": swu.3, "apiCalls": swu.4, "enumUnits": swu.5}},
             {"key": "tracked_events", "label": "Tracked events",
              "used": dispatches + attribution,
-             "note": "Defined and counted — not yet priced. No rate or allowance applies. One row = one event × one destination; attempts only (attemptCount ≥ 1). Includes attribution intake (one unit per external order carrying checkout attribution).",
-             "breakdown": {"attribution_intake": attribution}},
+             "note": "Defined and counted — not yet priced. No rate or allowance applies. One unit = one event × one tracking group dispatched (distinct snapshot × platform × group, retries never double-count). Includes attribution intake (one unit per external order carrying checkout attribution).",
+             "breakdown": {"attribution_intake": attribution,
+                           "dispatched_by_group": dispatched_by_group}},
             {"key": "storage_gb_months", "label": "Storage (GB-months)", "used": gb_months,
              "note": if fallback {
                  "Defined and counted — not yet priced. No rate or allowance applies. No daily gauge yet — live point-in-time count (fallback), not a measured period average.".to_string()

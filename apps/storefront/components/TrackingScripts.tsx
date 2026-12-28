@@ -5,7 +5,7 @@ import Script from "next/script";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { useAuth } from "@/context/AuthContext";
-import { setPixelIds, setPixelIdentity, setTrackingConfig, setConsent, setTrackingConsent, isTrackingAllowed, trackingAuthHeaders, setGa4MeasurementId, getGaSessionId } from "@/lib/tracking";
+import { setPixelIds, setPixelIdentity, setTrackingConfig, setConsent, setTrackingConsent, isTrackingAllowed, trackingAuthHeaders, setGa4MeasurementId, getGaSessionId, trackingTarget } from "@/lib/tracking";
 import { getTrackingApiUrl, syncContext, captureMarketingSession, collectIdentifiers } from "@/lib/tracking-client";
 import { captureLandingAttribution } from "@/lib/attribution";
 import { stringifyForScript } from "@/lib/safe-json";
@@ -41,7 +41,14 @@ export default function TrackingScripts() {
     : [];
   // Stable dependency key — the array identity changes on every render.
   const metaIdsKey = metaIds.join(',');
-  const tiktokCode = canTiktok && config.tiktok.pixelEnabled ? config.tiktok.pixelCode : "";
+  const tiktokCodes: string[] = canTiktok && config.tiktok.pixelEnabled
+    ? config.tiktok.pixelCodes?.length
+      ? config.tiktok.pixelCodes
+      : config.tiktok.pixelCode
+        ? [config.tiktok.pixelCode]
+        : []
+    : [];
+  const tiktokCode = tiktokCodes[0] || "";
   // GA4 + Microsoft Clarity are tenant-configured, entitlement-gated
   // platforms resolved by the backend (/tracking/config): null there means
   // hidden on this storefront. The NEXT_PUBLIC env id is only a fallback
@@ -49,6 +56,8 @@ export default function TrackingScripts() {
   const [platforms, setPlatforms] = useState<{
     ga4: { measurementId: string } | null;
     clarity: { projectId: string } | null;
+    ga4Ids: string[];
+    clarityIds: string[];
   } | null>(null);
   const [platformsFailed, setPlatformsFailed] = useState(false);
   const gaMeasurementId = !canGa4
@@ -59,6 +68,26 @@ export default function TrackingScripts() {
         ? process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || ''
         : '';
   const clarityProjectId = canClarity ? platforms?.clarity?.projectId || '' : '';
+  // Every assigned group loads (centralized groups); singular ids
+  // above stay the first group for session/identity helpers.
+  const gaMeasurementIds: string[] = !canGa4
+    ? []
+    : platforms?.ga4Ids?.length
+      ? platforms.ga4Ids
+      : config.ga4?.measurementIds?.length
+        ? config.ga4.measurementIds
+        : gaMeasurementId
+          ? [gaMeasurementId]
+          : [];
+  const clarityProjectIds: string[] = !canClarity
+    ? []
+    : platforms?.clarityIds?.length
+      ? platforms.clarityIds
+      : config.clarity?.projectIds?.length
+        ? config.clarity.projectIds
+        : clarityProjectId
+          ? [clarityProjectId]
+          : [];
   const gaAdsConversionId = canGoogleAds
     ? process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || ''
     : '';
@@ -90,16 +119,25 @@ export default function TrackingScripts() {
     let cancelled = false;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
-    fetch(`${getTrackingApiUrl()}/tracking/config`, {
+    const target = trackingTarget();
+    const targetQuery = 'targetKind' in target
+      ? `?targetKind=${target.targetKind}&targetId=${encodeURIComponent(target.targetId)}`
+      : '';
+    fetch(`${getTrackingApiUrl()}/tracking/config${targetQuery}`, {
       method: 'GET',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
       signal: controller.signal,
     })
       .then((r) => r.json())
-      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean; ga4?: { measurementId: string } | null; clarity?: { projectId: string } | null }) => {
+      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean; ga4?: { measurementId: string } | null; clarity?: { projectId: string } | null; groups?: { ga4?: { browserId: string }[]; clarity?: { browserId: string }[] } }) => {
         if (!cancelled) {
-          setPlatforms({ ga4: d.ga4 ?? null, clarity: d.clarity ?? null });
+          setPlatforms({
+            ga4: d.ga4 ?? null,
+            clarity: d.clarity ?? null,
+            ga4Ids: (d.groups?.ga4 ?? []).map((g) => g.browserId).filter(Boolean),
+            clarityIds: (d.groups?.clarity ?? []).map((g) => g.browserId).filter(Boolean),
+          });
         }
         if (cancelled) return;
         const required = !!d.consentRequired;
@@ -260,9 +298,10 @@ export default function TrackingScripts() {
           __html: `
           (function() {
             const metaIds = ${stringifyForScript(metaIds)};
-            const tiktokCode = ${stringifyForScript(tiktokCode)};
-            const gaId = ${stringifyForScript(gaMeasurementId || gaAdsConversionId)};
-            const clarityId = ${stringifyForScript(clarityProjectId)};
+            const tiktokCodes = ${stringifyForScript(tiktokCodes)};
+            const gaIds = ${stringifyForScript(gaMeasurementIds)};
+            const gaId = gaIds[0] || ${stringifyForScript(gaAdsConversionId)};
+            const clarityIds = ${stringifyForScript(clarityProjectIds)};
 
             // Meta Pixel — one fbq install serves every enabled pixel; each id is
             // registered by initMetaPixel() once identity is resolved.
@@ -280,7 +319,7 @@ export default function TrackingScripts() {
             }
 
             // TikTok Pixel
-            if (tiktokCode && !window.ttq) {
+            if (tiktokCodes.length && !window.ttq) {
               !function(w,d,t){
                 w.TiktokAnalyticsObject=t;
                 var ttq=w[t]=w[t]||[];
@@ -296,7 +335,7 @@ export default function TrackingScripts() {
                 };
               }(window,document,'ttq');
               
-              ttq.load(tiktokCode);
+              tiktokCodes.forEach(function(code) { ttq.load(code); });
               ttq.page();
             }
 
@@ -314,7 +353,10 @@ export default function TrackingScripts() {
                 ad_user_data: 'granted',
                 ad_personalization: 'granted',
               });
-              window.gtag('config', gaId, { send_page_view: true });
+              gaIds.forEach(function(id) {
+                window.gtag('config', id, { send_page_view: true });
+              });
+              if (!gaIds.length) window.gtag('config', gaId, { send_page_view: true });
               ${gaMeasurementId && gaAdsConversionId ? `window.gtag('config', ${stringifyForScript(gaAdsConversionId)});` : ''}
 
               var s = document.createElement('script');
@@ -327,12 +369,14 @@ export default function TrackingScripts() {
             // Microsoft Clarity (browser-only heatmaps/session replay).
             // Official async snippet; consentv2 granted because this script
             // only renders when tracking is allowed (see gtag consent above).
-            if (clarityId && !window.clarity) {
-              (function(c,l,a,r,i,t,y){
-                c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
-                t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
-                y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
-              })(window, document, "clarity", "script", clarityId);
+            if (clarityIds.length && !window.clarity) {
+              clarityIds.forEach(function(clarityId) {
+                (function(c,l,a,r,i,t,y){
+                  c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+                  t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+                  y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+                })(window, document, "clarity", "script", clarityId);
+              });
               window.clarity('consentv2', {
                 ad_Storage: 'granted',
                 analytics_Storage: 'granted',

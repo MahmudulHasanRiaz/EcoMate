@@ -19,6 +19,29 @@ vi.mock('@/features/order-statuses/api', () => ({
   },
 }))
 
+const groupsFixture = vi.hoisted(() => ({ current: null as any }))
+vi.mock('@/lib/api-client', () => ({
+  apiClient: {
+    get: vi.fn(async (url: string) => {
+      if (url === '/tracking/admin/groups') {
+        return {
+          data: groupsFixture.current ?? {
+            groups: { meta: [], tiktok: [], ga4: [], clarity: [] },
+            limits: { meta: null, tiktok: null, ga4: null, clarity: null },
+            usage: {},
+            assignments: [],
+            targets: { websites: [], landingPages: [], stores: [] },
+            dispatchedByGroup: [],
+          },
+        }
+      }
+      return { data: { settings: [] } }
+    }),
+    put: vi.fn(async () => ({ data: { success: true } })),
+    post: vi.fn(async () => ({ data: { success: true } })),
+  },
+}))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, className }: { to: string; children?: React.ReactNode; className?: string }) => (
     <a href={to} className={className}>{children}</a>
@@ -59,6 +82,7 @@ async function renderSettings(settings: Record<string, string> = {}) {
 describe('TrackingSettings provider navigation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    groupsFixture.current = null
     // Every provider tab is licence-gated now — seed an entitled tenant.
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
@@ -70,27 +94,45 @@ describe('TrackingSettings provider navigation', () => {
     await expect.element(screen.getByRole('tab', { name: /ga4/i })).toBeVisible()
     await expect.element(screen.getByRole('tab', { name: /google ads/i })).toBeVisible()
     // Meta content visible; other providers hidden until selected.
-    await expect.element(screen.getByText('Meta Destinations (Pixels)')).toBeVisible()
+    await expect.element(screen.getByText('Meta Groups')).toBeVisible()
     await expect.element(screen.getByText('TikTok Events API', { exact: true })).not.toBeInTheDocument()
   })
 
   it('shows only the selected provider panel when switching tabs', async () => {
     const screen = await renderSettings()
-    await expect.element(screen.getByText('Meta Destinations (Pixels)')).toBeVisible()
+    await expect.element(screen.getByText('Meta Groups')).toBeVisible()
     await userEvent.click(screen.getByRole('tab', { name: /tiktok/i }))
     await expect.element(screen.getByText('TikTok Events API', { exact: true })).toBeVisible()
-    await expect.element(screen.getByText('Meta Destinations (Pixels)')).not.toBeInTheDocument()
+    await expect.element(screen.getByText('Meta Groups')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: /ga4/i }))
     await expect.element(screen.getByText(/Google Analytics 4/)).toBeVisible()
     await expect.element(screen.getByText('TikTok Events API', { exact: true })).not.toBeInTheDocument()
   })
 
-  it('does not offer Add Destination on the TikTok tab (single connection only)', async () => {
+  it('offers Add Group on the TikTok tab (multiple groups)', async () => {
     const screen = await renderSettings()
     await userEvent.click(screen.getByRole('tab', { name: /tiktok/i }))
     await expect.element(screen.getByText('TikTok Events API', { exact: true })).toBeVisible()
-    await expect.element(screen.getByText(/single pixel connection/i)).toBeVisible()
-    await expect.element(screen.getByRole('button', { name: /add destination/i })).not.toBeInTheDocument()
+    await expect.element(screen.getByText('TikTok Groups')).toBeVisible()
+    await expect.element(screen.getByRole('button', { name: /add group/i })).toBeVisible()
+  })
+
+  it('hides Add Group at the console limit', async () => {
+    groupsFixture.current = {
+      groups: {
+        meta: [{ id: 'a', name: 'A', pixelId: '1', enabled: true, isDefault: true, browserEnabled: true }],
+        tiktok: [], ga4: [], clarity: [],
+      },
+      limits: { meta: 1, tiktok: null, ga4: null, clarity: null },
+      usage: { meta: 1 },
+      assignments: [],
+      targets: { websites: [], landingPages: [], stores: [] },
+      dispatchedByGroup: [{ platform: 'meta', groupId: 'a', sent: 42 }],
+    }
+    const screen = await renderSettings()
+    await expect.element(screen.getByText('Meta Groups')).toBeVisible()
+    await expect.element(screen.getByText(/42 sent/)).toBeVisible()
+    await expect.element(screen.getByRole('button', { name: /add group/i })).not.toBeInTheDocument()
   })
 
   it('keeps provider-level Meta purchase mode without per-destination mode UI', async () => {
@@ -102,12 +144,13 @@ describe('TrackingSettings provider navigation', () => {
 describe('TrackingSettings legacy section removed (Boss 2026-12-16)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    groupsFixture.current = null
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
   })
 
   it('does not render the legacy single-pixel configuration', async () => {
     const screen = await renderSettings({ tracking_meta_destinations: '' })
-    await expect.element(screen.getByText('Meta Destinations (Pixels)')).toBeVisible()
+    await expect.element(screen.getByText('Meta Groups')).toBeVisible()
     await expect.element(screen.getByText('Legacy Meta Configuration')).not.toBeInTheDocument()
     await expect.element(screen.getByText('Fallback only')).not.toBeInTheDocument()
     // Pixel credentials live on destination rows only — no standalone
@@ -118,42 +161,42 @@ describe('TrackingSettings legacy section removed (Boss 2026-12-16)', () => {
   })
 })
 
-describe('TrackingSettings Meta destination rows', () => {
+describe('TrackingSettings Meta group rows', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
+    groupsFixture.current = {
+      groups: {
+        meta: [{ id: 'primary', name: 'Main Pixel', pixelId: '123456789012345', accessToken: '', hasAccessToken: true, enabled: true, isDefault: true, browserEnabled: true, testMode: false }],
+        tiktok: [], ga4: [], clarity: [],
+      },
+      limits: { meta: null, tiktok: null, ga4: null, clarity: null },
+      usage: { meta: 1 },
+      assignments: [],
+      targets: { websites: [], landingPages: [], stores: [] },
+      dispatchedByGroup: [],
+    }
   })
 
-  it('renders a compact row per destination and expands details on Edit', async () => {
-    const screen = await renderSettings({
-      tracking_meta_destinations: JSON.stringify([
-        { id: 'primary', label: 'Main Pixel', pixelId: '123456789012345', accessToken: '', hasAccessToken: true, enabled: true, browserPixelEnabled: true, testMode: false },
-      ]),
-    })
-    // Compact row shows label + pixel id without opening the full form.
+  it('renders a compact row per group and expands details on Edit', async () => {
+    const screen = await renderSettings()
     await expect.element(screen.getByText('Main Pixel')).toBeVisible()
-    await expect.element(screen.getByText('123456789012345')).toBeVisible()
-    // Detail fields hidden until Edit (this fixture has a stored token, so the
-    // masked placeholder is the marker for the open detail form).
+    await expect.element(screen.getByText(/123456789012345/)).toBeVisible()
     await expect.element(screen.getByPlaceholder('•••••••• (stored)')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /edit destination main pixel/i }))
+    await userEvent.click(screen.getByRole('button', { name: /edit group main pixel/i }))
     await expect.element(screen.getByPlaceholder('•••••••• (stored)')).toBeVisible()
   })
 
-  it('opens the detail form immediately for a newly added destination', async () => {
-    const screen = await renderSettings({ tracking_meta_destinations: '' })
-    await userEvent.click(screen.getByRole('button', { name: /add destination/i }))
-    // New row has empty required fields and starts expanded.
+  it('opens the detail form immediately for a newly added group', async () => {
+    groupsFixture.current.groups.meta = []
+    const screen = await renderSettings()
+    await userEvent.click(screen.getByRole('button', { name: /add group/i }))
     await expect.element(screen.getByPlaceholder('123456789012345')).toBeVisible()
   })
 
   it('masks the stored token (placeholder only, never a value)', async () => {
-    const screen = await renderSettings({
-      tracking_meta_destinations: JSON.stringify([
-        { id: 'primary', label: 'Main Pixel', pixelId: '111', accessToken: '', hasAccessToken: true, enabled: true },
-      ]),
-    })
-    await userEvent.click(screen.getByRole('button', { name: /edit destination main pixel/i }))
+    const screen = await renderSettings()
+    await userEvent.click(screen.getByRole('button', { name: /edit group main pixel/i }))
     const tokenInput = screen.getByPlaceholder('•••••••• (stored)')
     await expect.element(tokenInput).toBeVisible()
     await expect.element(tokenInput).toHaveValue('')
@@ -163,33 +206,40 @@ describe('TrackingSettings Meta destination rows', () => {
 describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    groupsFixture.current = null
     useEntitlementsStore.setState({ features: [], loaded: false })
   })
 
   it('shows Clarity tab and project id field when entitled', async () => {
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
-    const screen = await renderSettings({
-      tracking_clarity_enabled: 'true',
-      tracking_clarity_project_id: 'abc123xyz9',
-    })
+    groupsFixture.current = {
+      groups: { meta: [], tiktok: [], ga4: [], clarity: [{ id: 'default', name: 'Clarity', projectId: 'abc123xyz9', enabled: true, isDefault: true, browserEnabled: true }] },
+      limits: {}, usage: {}, assignments: [],
+      targets: { websites: [], landingPages: [], stores: [] },
+      dispatchedByGroup: [],
+    }
+    const screen = await renderSettings({ tracking_clarity_enabled: 'true' })
     await userEvent.click(screen.getByRole('tab', { name: /clarity/i }))
     await expect.element(screen.getByRole('heading', { name: 'Microsoft Clarity' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: /edit group clarity/i }))
     await expect.element(screen.getByLabelText('Project ID')).toHaveValue('abc123xyz9')
   })
 
   it('GA4 tab has measurement id, write-only secret, and server-events toggle', async () => {
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
-    const screen = await renderSettings({
-      tracking_ga4_enabled: 'true',
-      tracking_ga4_measurement_id: 'G-TENANT123',
-      tracking_ga4_api_secret_set: 'true',
-      tracking_ga4_server_events_enabled: 'true',
-    })
+    groupsFixture.current = {
+      groups: { meta: [], tiktok: [], clarity: [], ga4: [{ id: 'default', name: 'GA4', measurementId: 'G-TENANT123', apiSecret: '', hasApiSecret: true, serverEventsEnabled: true, enabled: true, isDefault: true, browserEnabled: true }] },
+      limits: {}, usage: {}, assignments: [],
+      targets: { websites: [], landingPages: [], stores: [] },
+      dispatchedByGroup: [],
+    }
+    const screen = await renderSettings({ tracking_ga4_enabled: 'true' })
     await userEvent.click(screen.getByRole('tab', { name: /ga4/i }))
+    await userEvent.click(screen.getByRole('button', { name: /edit group ga4/i }))
     await expect.element(screen.getByLabelText('Measurement ID')).toHaveValue('G-TENANT123')
     const secret = screen.getByLabelText(/api secret/i)
     await expect.element(secret).toHaveValue('')
-    await expect.element(screen.getByLabelText(/server-side events/i)).toBeVisible()
+    await expect.element(screen.getByLabelText(/server events/i)).toBeVisible()
   })
 
   it('hides GA4 and Clarity tabs when the plan does not include them', async () => {
@@ -206,6 +256,7 @@ describe('TrackingSettings GA4 + Clarity (Boss 2026-12-09)', () => {
 describe('TrackingSettings Google Ads per-event labels', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    groupsFixture.current = null
     useEntitlementsStore.setState({ features: ['*'], loaded: true })
     vi.mocked(systemSettingsApi.set).mockResolvedValue({} as any)
   })

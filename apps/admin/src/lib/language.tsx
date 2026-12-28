@@ -27,6 +27,25 @@ const STORAGE_KEY = 'ecomate-admin-language'
  * left exactly as they are.
  */
 const PHRASES: Record<string, string> = {
+  // Centralized tracking groups (Boss 2026-12-28)
+  'Meta Groups': 'Meta গ্রুপ',
+  'TikTok Groups': 'TikTok গ্রুপ',
+  'GA4 Groups': 'GA4 গ্রুপ',
+  'Clarity Groups': 'Clarity গ্রুপ',
+  'Add Group': 'গ্রুপ যোগ করুন',
+  'Group Name': 'গ্রুপের নাম',
+  'Store Assignment': 'স্টোর অ্যাসাইনমেন্ট',
+  'Tracking groups saved': 'ট্র্যাকিং গ্রুপ সেভ হয়েছে',
+  'Failed to save tracking groups': 'ট্র্যাকিং গ্রুপ সেভ করা যায়নি',
+  'Tracking assignment saved': 'ট্র্যাকিং অ্যাসাইনমেন্ট সেভ হয়েছে',
+  'Failed to save assignment': 'অ্যাসাইনমেন্ট সেভ করা যায়নি',
+  'Server Events': 'সার্ভার ইভেন্ট',
+  'Landing Page': 'ল্যান্ডিং পেজ',
+  Browser: 'ব্রাউজার',
+  'Default groups apply to every connected store and EcoMate Website. Assign specific groups per website, landing page or store below.':
+    'ডিফল্ট গ্রুপ সব কানেক্টেড স্টোর আর EcoMate Website-এ চলবে। নির্দিষ্ট ওয়েবসাইট, ল্যান্ডিং পেজ বা স্টোরের জন্য নিচে আলাদা গ্রুপ অ্যাসাইন করুন।',
+  'No assignment means the default groups apply. Assign groups here to override for one EcoMate Website, landing page or connected store.':
+    'অ্যাসাইনমেন্ট না থাকলে ডিফল্ট গ্রুপ চলবে। একটা EcoMate Website, ল্যান্ডিং পেজ বা কানেক্টেড স্টোরের জন্য আলাদা গ্রুপ এখানে অ্যাসাইন করুন।',
   // Account menu / profile
   'Account menu': 'অ্যাকাউন্ট মেনু',
   'My Profile': 'আমার প্রোফাইল',

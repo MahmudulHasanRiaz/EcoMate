@@ -105,9 +105,14 @@ export interface StorefrontConfig {
   tiktok: {
     pixelEnabled: boolean;
     pixelCode: string;
+    /** Centralized groups: every assigned TikTok pixel code. */
+    pixelCodes?: string[];
     purchaseMode: 'instant' | 'validated';
     validatedStatus: string;
   };
+  /** Centralized groups assigned to this EcoMate Website (browser ids only). */
+  ga4?: { enabled: boolean; measurementId?: string | null; measurementIds?: string[] };
+  clarity?: { enabled: boolean; projectId?: string | null; projectIds?: string[] };
   menu: {
     header: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
     mobile: { mode: string; showAllCategories: boolean; excludedCategories: string[]; items: any[] };
