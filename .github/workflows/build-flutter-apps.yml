@@ -1,13 +1,13 @@
 name: Build Flutter Apps
 
 # EcoMate multi-app builds: one Flutter codebase (apps/packing) builds
-# EcoMate, EcoMate Packing, EcoMate Order Management and EcoMate POS
+# EcoMate, EcoPack, EcoMate Order Management and EcoPOS
 # for Android, iOS, Windows, macOS and Web (4 x 5 = 20).
 #
 # Optimisation (Boss, 2026-12-02): only affected app/platform
 # combinations build. Pushes are path-filtered and the detect job
 # narrows the matrix further (e.g. a packing-feature change builds
-# only EcoMate + EcoMate Packing; an android/ change builds only
+# only EcoMate + EcoPack; an android/ change builds only
 # Android). Superseded runs are cancelled. Flutter/pub/Gradle caches
 # are reused. All jobs run on GitHub-hosted runners.
 #
@@ -16,7 +16,7 @@ name: Build Flutter Apps
 # production hosts, manual dispatch only.
 #
 # UNIMPLEMENTED MODULES: Orders/POS feature UI does not exist yet,
-# so push builds ship only EcoMate + EcoMate Packing. Orders/POS
+# so push builds ship only EcoMate + EcoPack. Orders/POS
 # flavours build only on explicit manual dispatch (dev proof) and
 # are not published as downloadable client apps.
 #
@@ -380,7 +380,17 @@ jobs:
         run: |
           flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
           mkdir -p ../../mobile-builds
-          ditto -c -k --keepParent "build/macos/Build/Products/Release-$APP/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
+          # Package the .app Xcode actually produced (PRODUCT_NAME in
+          # the flavour config), never an assumed $DISPLAY.app: a
+          # display-name rename must not break packaging again.
+          APP_BUNDLE=$(find "build/macos/Build/Products/Release-$APP" -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::No .app in build/macos/Build/Products/Release-$APP"
+            ls -la "build/macos/Build/Products/Release-$APP" || true
+            exit 1
+          fi
+          echo "Packaging $APP_BUNDLE"
+          ditto -c -k --keepParent "$APP_BUNDLE" "../../mobile-builds/$ARTIFACT-macOS.zip"
 
       - name: Build Windows app
         if: matrix.platform == 'windows'
@@ -419,14 +429,18 @@ jobs:
   publish-release:
     name: Publish rolling release (app-latest)
     needs: build
-    # Rolling release/downloads publish production builds.
-    if: ${{ always() && needs.build.result == 'success' && inputs.app != 'orders' && inputs.app != 'pos' }}
+    # Rolling release/downloads publish production builds. Publish
+    # whatever artifacts succeeded: one platform failing/cancelling
+    # (e.g. macOS runner never acquired) must not block Android/
+    # Windows downloads. Empty artifact set = steps below no-op.
+    if: ${{ always() && needs.build.result != 'skipped' && inputs.app != 'orders' && inputs.app != 'pos' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
           path: release-assets
           merge-multiple: true
@@ -435,6 +449,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ ! -d release-assets ] || [ -z "$(ls -A release-assets 2>/dev/null)" ]; then
+            echo "::warning::No build artifacts succeeded; nothing to publish."
+            exit 0
+          fi
           ls -la release-assets
           if ! gh release view app-latest >/dev/null 2>&1; then
             gh release create app-latest --target "${{ github.sha }}" \
@@ -457,6 +475,10 @@ jobs:
         run: |
           if [ -z "$RELEASES_TOKEN" ]; then
             echo "RELEASES_REPO_TOKEN not configured; skipping."
+            exit 0
+          fi
+          if [ ! -d release-assets ] || [ -z "$(ls -A release-assets 2>/dev/null)" ]; then
+            echo "No build artifacts succeeded; nothing to publish."
             exit 0
           fi
           export GH_TOKEN="$RELEASES_TOKEN"

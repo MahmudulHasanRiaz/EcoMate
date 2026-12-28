@@ -383,7 +383,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -565,7 +565,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -588,7 +588,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -1341,12 +1341,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -1365,11 +1365,11 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -1388,11 +1388,11 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePacking;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
-				APP_DISPLAY_NAME = "EcoMate Packing";
+				APP_DISPLAY_NAME = "EcoPack";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -1482,7 +1482,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				APP_DISPLAY_NAME = "EcoMate POS";
+				APP_DISPLAY_NAME = "EcoPOS";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -1504,7 +1504,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
-				APP_DISPLAY_NAME = "EcoMate POS";
+				APP_DISPLAY_NAME = "EcoPOS";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -1526,7 +1526,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.ecomate.ecomatePos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
-				APP_DISPLAY_NAME = "EcoMate POS";
+				APP_DISPLAY_NAME = "EcoPOS";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
 			};
