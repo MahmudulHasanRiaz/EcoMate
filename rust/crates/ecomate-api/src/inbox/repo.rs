@@ -199,7 +199,8 @@ pub async fn overview(
     // badge totals above are unchanged either way). Same
     // entitled/connected scope as every other overview count.
     let by_website: Vec<Value> = if crate::website_commerce::enabled() {
-        let rows: Vec<(Option<uuid::Uuid>, Option<String>, i64, Option<i64>)> = sqlx::query_as(
+        type ByWebsiteRow = (Option<uuid::Uuid>, Option<String>, i64, Option<i64>);
+        let rows: Vec<ByWebsiteRow> = sqlx::query_as(
             r#"SELECT website_id,
                      (array_agg(website_name_snapshot
                         ORDER BY "updatedAt" DESC)

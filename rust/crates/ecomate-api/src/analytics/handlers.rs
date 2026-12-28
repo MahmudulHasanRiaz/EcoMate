@@ -150,7 +150,7 @@ pub async fn by_website(
                 q.end_date.as_deref(),
                 now_ms(),
             )
-            .map_err(|e| ApiError(HttpError::bad_request(&e.to_string())))?;
+            .map_err(|e| ApiError(HttpError::bad_request(e.to_string())))?;
             (Some(range.start_ms), Some(range.end_ms))
         }
         None => date_range(&q)?,
