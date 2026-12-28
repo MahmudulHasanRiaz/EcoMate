@@ -710,7 +710,7 @@ async fn historical_tracking_missing_warns_and_applies_both_apps() {
         .expect("historical tracking rows ignored");
         assert_eq!(summary.newly_applied, vec!["20261227193000_repo"]);
         assert_eq!(summary.missing_from_repo.len(), 3);
-        let lines = warnings.lock().unwrap();
+        let lines = warnings.lock().unwrap().clone();
         assert!(
             lines
                 .iter()
