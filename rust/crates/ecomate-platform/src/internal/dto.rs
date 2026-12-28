@@ -51,6 +51,10 @@ pub fn normalize_grants(grants: &[String]) -> Vec<String> {
                 "inbox_whatsapp",
                 "inbox_tiktok",
                 "inbox_website_chat",
+                // Website live-chat widget micro: sold as Unified
+                // Inbox + EcoMate Website, no separate add-on.
+                // Pruned by apply_overrides when storefront absent.
+                "storefront_live_chat",
             ],
             "courier-integration" | "courier_integration" => &[
                 "admin_courier",
@@ -275,6 +279,27 @@ mod tests {
         ] {
             assert!(f.iter().any(|x| x == k), "missing {k}: {f:?}");
         }
+        // No EcoMate Website grant: website-chat micros prune out.
+        assert!(!f.iter().any(|x| x == "inbox_website_chat"), "{f:?}");
+        assert!(!f.iter().any(|x| x == "storefront_live_chat"), "{f:?}");
+    }
+
+    #[test]
+    fn unified_inbox_plus_website_grants_live_chat_widget() {
+        // Boss defect 2026-12-28: Features Test Store (Unified
+        // Inbox + EcoMate Website) had no chat widget because the
+        // umbrella expansion omitted storefront_live_chat.
+        let f = effective_features(
+            &[],
+            &v(&["storefront", "admin-unified-inbox"]),
+            &[],
+            false,
+            false,
+            &no_overrides(),
+        );
+        for k in ["inbox_website_chat", "storefront_live_chat"] {
+            assert!(f.iter().any(|x| x == k), "missing {k}: {f:?}");
+        }
     }
 
     #[test]
@@ -293,3 +318,4 @@ mod tests {
         );
     }
 }
+

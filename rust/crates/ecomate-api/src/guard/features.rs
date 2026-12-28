@@ -59,7 +59,12 @@ fn held_via_alias(held: &HashSet<String>, feature: &str) -> bool {
     {
         return true;
     }
-    if feature.starts_with("inbox_")
+    // Unified Inbox umbrella covers every channel micro plus the
+    // EcoMate Website live-chat widget micro: website chat is sold
+    // as Unified Inbox + EcoMate Website, never as a separate
+    // add-on, so the umbrella must satisfy storefront_live_chat
+    // too (its catalogue deps still require storefront + inbox).
+    if (feature.starts_with("inbox_") || feature == "storefront_live_chat")
         && (held.contains("admin-unified-inbox") || held.contains("unified-inbox"))
     {
         return true;
@@ -103,6 +108,7 @@ pub fn expand_aliases(features: &[String]) -> Vec<String> {
                 "inbox_whatsapp",
                 "inbox_tiktok",
                 "inbox_website_chat",
+                "storefront_live_chat",
             ] {
                 if !out.iter().any(|x| x == extra) {
                     out.push(extra.to_string());
@@ -233,5 +239,27 @@ mod alias_tests {
         let out = expand_aliases(&["courier_redx".to_string()]);
         assert!(out.iter().any(|f| f == "admin_courier"));
         assert!(!out.iter().any(|f| f == "courier_pathao"));
+    }
+
+    #[test]
+    fn unified_inbox_umbrella_grants_website_live_chat_widget() {
+        // Boss defect 2026-12-28: Features Test Store held Unified
+        // Inbox + EcoMate Website yet the chat widget never showed
+        // because storefront_live_chat was missing from expansion.
+        let h = held(&["admin-unified-inbox", "storefront"]);
+        assert!(can_use(&h, "inbox_website_chat"));
+        assert!(can_use(&h, "storefront_live_chat"));
+        let out = expand_aliases(&[
+            "admin-unified-inbox".to_string(),
+            "storefront".to_string(),
+        ]);
+        assert!(out.iter().any(|f| f == "storefront_live_chat"));
+        // No EcoMate Website: deps fail closed, widget stays hidden.
+        let h = held(&["admin-unified-inbox"]);
+        assert!(!can_use(&h, "inbox_website_chat"));
+        assert!(!can_use(&h, "storefront_live_chat"));
+        // No Unified Inbox: hidden too.
+        let h = held(&["storefront"]);
+        assert!(!can_use(&h, "storefront_live_chat"));
     }
 }
