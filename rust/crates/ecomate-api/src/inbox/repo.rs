@@ -451,7 +451,10 @@ pub async fn active_user_exists(
     // Node activeUserId exact predicate unverified (coverage doc);
     // tenant-scoped user row is the conservative read.
     let row: Option<i32> = sqlx::query_scalar(
-        r#"SELECT 1 FROM "User" WHERE tenant_id = $1::uuid AND id = $2 LIMIT 1"#,
+        r#"SELECT 1 FROM "User" WHERE tenant_id = $1::uuid AND id = $2
+             AND COALESCE(username, '') NOT LIKE 'console-operator-%'
+             AND COALESCE(email, '') NOT LIKE '%@ecomate-support.invalid'
+           LIMIT 1"#,
     )
     .bind(tenant_id)
     .bind(user_id)
@@ -642,10 +645,13 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
         r#"SELECT jsonb_build_object(
              'id', u.id,
              'name', trim(concat_ws(' ', u."firstName", u."lastName")),
-             'email', u.email)
+             'email', u.email,
+             'betterAuthUserId', u."betterAuthUserId")
            FROM "User" u
            WHERE u.tenant_id = $1::uuid
              AND COALESCE(u.status::text, '') <> 'suspended'
+             AND COALESCE(u.username, '') NOT LIKE 'console-operator-%'
+             AND COALESCE(u.email, '') NOT LIKE '%@ecomate-support.invalid'
            ORDER BY u."firstName" ASC, u."lastName" ASC
            LIMIT 200"#,
     )
@@ -656,9 +662,33 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
+/// Tenant isolation: a User profile row in this tenant is NOT
+/// staff by itself (customers, console-operator support
+/// profiles, and profiles of people whose org membership is in
+/// another tenant all live here). Only central org members of
+/// THIS tenant are assignable staff. Strips the central id.
+pub fn only_org_members(
+    rows: Vec<Value>,
+    member_ids: &std::collections::HashSet<String>,
+) -> Vec<Value> {
+    rows.into_iter()
+        .filter(|r| {
+            r["betterAuthUserId"]
+                .as_str()
+                .is_some_and(|id| member_ids.contains(id))
+        })
+        .map(|mut r| {
+            if let Some(o) = r.as_object_mut() {
+                o.remove("betterAuthUserId");
+            }
+            r
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod seam_tests {
-    use super::clean_catalog_ids;
+    use super::{clean_catalog_ids, only_org_members};
 
     #[test]
     fn catalog_ids_trim_dedupe_cap() {
@@ -670,5 +700,24 @@ mod seam_tests {
         assert_eq!(cleaned.len(), 20);
         assert_eq!(cleaned[0], "p0");
         assert_eq!(cleaned[19], "p19");
+    }
+
+    #[test]
+    fn staff_candidates_only_this_tenant_org_members() {
+        // Two tenants share the profile table shape: tenant A
+        // member, tenant B member profile, console operator,
+        // customer (no central id) — only A survives.
+        let rows = vec![
+            serde_json::json!({"id":"a","betterAuthUserId":"ba-a"}),
+            serde_json::json!({"id":"b","betterAuthUserId":"ba-b"}),
+            serde_json::json!({"id":"op","betterAuthUserId":"ba-op"}),
+            serde_json::json!({"id":"cust","betterAuthUserId":null}),
+        ];
+        let members: std::collections::HashSet<String> =
+            ["ba-a".to_string()].into_iter().collect();
+        let out = only_org_members(rows, &members);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "a");
+        assert!(out[0].get("betterAuthUserId").is_none());
     }
 }

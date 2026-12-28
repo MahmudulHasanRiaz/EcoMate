@@ -460,8 +460,25 @@ pub async fn staff_candidates(
         })
     })
     .await;
-    match result {
-        Ok(staff) => Json(json!(staff)).into_response(),
-        Err(ApiErr(e)) => err_response(&e, path),
-    }
+    let staff = match result {
+        Ok(staff) => staff,
+        Err(ApiErr(e)) => return err_response(&e, path),
+    };
+    // Fail-closed membership leg (orders staff/list precedent):
+    // profile rows alone leaked console operators + other
+    // tenants' people into the assign filter.
+    let roles = match crate::users::member_roles(&tenant_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            let http = if e.0.status == 501 {
+                HttpError::new(503, "Central auth client is not configured")
+            } else {
+                e.0
+            };
+            return err_response(&http, path);
+        }
+    };
+    let member_ids: std::collections::HashSet<String> =
+        roles.into_keys().collect();
+    Json(json!(repo::only_org_members(staff, &member_ids))).into_response()
 }

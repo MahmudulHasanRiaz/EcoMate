@@ -573,12 +573,27 @@ pub async fn staff_candidates(
     ctx: Option<Extension<TenantContext>>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
+    // Tenant isolation, fail-closed: only central org members
+    // of THIS tenant are staff. Profile rows alone include
+    // customers, console-operator support profiles and people
+    // whose membership is in another tenant.
+    let roles = crate::users::member_roles(&t.to_string())
+        .await
+        .map_err(|e| {
+            if e.0.status == 501 {
+                ApiError::bad("Central auth client is not configured")
+            } else {
+                ApiError(e.0)
+            }
+        })?;
     let out = with_tenant(&s.db, t, ro(), |conn| {
         Box::pin(async move {
-            // role: memberRoles fail-soft 'customer'.
             let sql = format!(
-                r#"SELECT {} || jsonb_build_object('role','customer') AS j FROM "User" u
-                   WHERE u.tenant_id=$1 AND u.status::text='active' ORDER BY u."firstName" ASC, u.id ASC"#,
+                r#"SELECT {} AS j FROM "User" u
+                   WHERE u.tenant_id=$1 AND u.status::text='active'
+                     AND COALESCE(u.username,'') NOT LIKE 'console-operator-%'
+                     AND COALESCE(u.email,'') NOT LIKE '%@ecomate-support.invalid'
+                   ORDER BY u."firstName" ASC, u.id ASC"#,
                 repo::USER_JSON
             );
             let rows: Vec<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -586,7 +601,20 @@ pub async fn staff_candidates(
                 .fetch_all(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(Value::Array(rows.into_iter().map(|r| r.0).collect()))
+            let staff: Vec<Value> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let role = r.0["betterAuthUserId"]
+                        .as_str()
+                        .and_then(|id| roles.get(id))?;
+                    let mut v = r.0;
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("role".into(), json!(role));
+                    }
+                    Some(v)
+                })
+                .collect();
+            Ok::<_, ApiError>(Value::Array(staff))
         })
     })
     .await?;
