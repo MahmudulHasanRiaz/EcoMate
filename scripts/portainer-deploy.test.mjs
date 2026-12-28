@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import {
   buildRedeployPayload,
+  configHashMatches,
   buildStackFilePayload,
   composeDefinesService,
   deploy,
@@ -16,6 +17,10 @@ import {
   imageHasTag,
 } from './portainer-deploy.mjs';
 
+
+const EXPECTED_SHA = '2774e17' + 'a'.repeat(33);
+const composeFor = (...services) =>
+  'services:\n' + services.map((svc) => `  ${svc}:\n    image: x\n`).join('');
 
 // Rollout-verify mock: services + tasks already running the new tag.
 function rolloutMock(url, service, tag) {
@@ -193,7 +198,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
       Name: 'ecomate-staging',
       EndpointId: 6,
       Env: [],
-      GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' },
+      GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: EXPECTED_SHA },
     }),
   };
   const okPut = { ok: true, text: async () => '' };
@@ -211,6 +216,10 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     }
     if (calls <= 2) return okStack;
     if (calls === 3) return okPut;
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: composeFor('tenant-api') }) };
+    }
+    if (String(url).endsWith('/api/stacks/51')) return okStack;
     return rolloutMock(url, 'tenant-api', 'rust-2774e17');
   };
   await deploy({
@@ -219,6 +228,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     stackId: '51',
     endpointId: '6',
     updates: new Map([['tenant-api', '2774e17']]),
+    composeContent: composeFor('tenant-api'), expectedSha: EXPECTED_SHA,
     fetchImpl: flaky,
     log: () => {},
     sleep: () => Promise.resolve(),
@@ -259,6 +269,9 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
     calls.push({ url, init });
     const roll = rolloutMock(url, 'tenant-storefront', '2774e17');
     if (roll) return roll;
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: composeFor('tenant-storefront') }) };
+    }
     if ((init.method ?? 'GET') === 'GET') {
       return {
         ok: true,
@@ -266,7 +279,7 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
           Name: 'ecomate-staging',
           EndpointId: 6,
           Env: [{ name: 'CLIENT_DOMAIN', value: 'example.test' }],
-          GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' },
+          GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: EXPECTED_SHA },
         }),
       };
     }
@@ -278,6 +291,7 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
     stackId: '51',
     endpointId: '6',
     updates: new Map([['tenant-storefront', '2774e17']]),
+    composeContent: composeFor('tenant-storefront'), expectedSha: EXPECTED_SHA,
     fetchImpl,
     log: () => {},
   };
@@ -340,18 +354,22 @@ test('generic env-set: --env/--env-file parse, merge preserves, env-only deploy'
     { name: 'DRIZZLE_X', previous: 'old', next: 'new' },
     { name: 'DRIZZLE_Y', previous: null, next: '1' },
   ]);
-  // env-only deploy: GET stack + PUT redeploy, no rollout poll
+  // env-only deploy: GET stack + PUT redeploy + compose proof reads,
+  // no rollout poll (Deploy #343: proof runs even with no image change)
   let calls = 0;
   const fetchImpl = async (url, init = {}) => {
     calls += 1;
-    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [], GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' } }) };
+    if (String(url).endsWith('/api/stacks/51/file')) return { ok: true, json: async () => ({ StackFileContent: composeFor('tenant-api') }) };
+    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [], GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: EXPECTED_SHA } }) };
     const body = JSON.parse(init.body);
     assert.equal(body.Env.find((i) => i.name === 'DRIZZLE_X').value, 'new');
     return { ok: true, text: async () => '' };
   };
   const r = await deploy({ baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
-    envUpdates: new Map([['DRIZZLE_X', 'new']]), fetchImpl, log: () => {}, sleep: () => Promise.resolve() });
-  assert.equal(calls, 2);
+    envUpdates: new Map([['DRIZZLE_X', 'new']]),
+    composeContent: composeFor('tenant-api'), expectedSha: EXPECTED_SHA,
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve() });
+  assert.equal(calls, 4);
   assert.equal(r.envChanges.length, 1);
 });
 
@@ -411,6 +429,9 @@ test('deploy heals stale stack git ref to main before redeploy (Deploy #341)', a
     }
     const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
     if (roll) return roll;
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: composeFor('db-migrate') }) };
+    }
     if ((init.method ?? 'GET') === 'GET') {
       stackGets += 1;
       return { ok: true, json: async () => ({
@@ -420,6 +441,7 @@ test('deploy heals stale stack git ref to main before redeploy (Deploy #341)', a
         GitConfig: {
           URL: 'https://github.com/MahmudulHasanRiaz/EcoMate',
           ReferenceName: stackGets === 1 ? 'refs/heads/feat/rust-backend' : 'refs/heads/main',
+          ConfigHash: EXPECTED_SHA,
           Authentication: { Username: 'git-user', Password: '' },
         },
       }) };
@@ -429,6 +451,7 @@ test('deploy heals stale stack git ref to main before redeploy (Deploy #341)', a
   await deploy({
     baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
     updates: new Map([['db-migrate', '2774e17']]),
+    composeContent: composeFor('db-migrate'), expectedSha: EXPECTED_SHA,
     fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
   });
   const gitUpdate = calls.find((c) => /\/api\/stacks\/51\/git\?endpointId=6$/.test(c.url));
@@ -547,5 +570,103 @@ test('deploy refuses when git pull unproven and no compose fallback given', asyn
     updates: new Map([['db-migrate', '2774e17']]),
     expectedSha: '2774e17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  }), /did not apply the new compose/);
+});
+
+// Deploy #343 scenario: db-migrate deploy where the caller controls the
+// pulled configHash, the expected SHA and the stored stack file.
+async function deploy343Scenario({ pulledHash, expectedSha, fileContent, composeContent }) {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/docker/tasks')) {
+      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+    }
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    if (roll) return roll;
+    if (String(url).endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: fileContent }) };
+    }
+    if ((init.method ?? 'GET') === 'GET') {
+      return { ok: true, json: async () => ({
+        Name: 'ecomate-staging', EndpointId: 6, Env: [],
+        GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: pulledHash },
+      }) };
+    }
+    return { ok: true, json: async () => ({}), text: async () => '' };
+  };
+  await deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    updates: new Map([['db-migrate', '2774e17']]),
+    composeContent, expectedSha,
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  });
+  return calls.filter((c) => /\/api\/stacks\/51\?endpointId=6$/.test(c.url) && c.init.method === 'PUT');
+}
+
+test('configHashMatches: unknown/missing/short is never proven (#343)', () => {
+  assert.equal(configHashMatches('598227b', null), false);
+  assert.equal(configHashMatches(null, EXPECTED_SHA), false);
+  assert.equal(configHashMatches(undefined, undefined), false);
+  assert.equal(configHashMatches('', EXPECTED_SHA), false);
+  assert.equal(configHashMatches('2774e1', EXPECTED_SHA), false);
+  assert.equal(configHashMatches('598227b000000000000000000000000000000000', EXPECTED_SHA), false);
+  assert.equal(configHashMatches('2774e17', EXPECTED_SHA), true);
+  assert.equal(configHashMatches(EXPECTED_SHA, '2774e17'), true);
+  assert.equal(configHashMatches(EXPECTED_SHA.toUpperCase(), EXPECTED_SHA), true);
+});
+
+test('unknown expected + stale configHash still direct-applies compose (#343)', async () => {
+  // Exact #343 shape: older image_tag dispatched, expected unknown,
+  // configHash stuck at 598227b, stack file even contains the service.
+  const direct = await deploy343Scenario({
+    pulledHash: '598227b',
+    expectedSha: null,
+    fileContent: composeFor('db-migrate'),
+    composeContent: composeFor('db-migrate'),
+  });
+  assert.equal(direct.length, 1, 'direct stack-file update sent despite unknown expected');
+});
+
+test('missing pulled hash direct-applies; proven hash+file does not (#343)', async () => {
+  const missingHash = await deploy343Scenario({
+    pulledHash: null,
+    expectedSha: EXPECTED_SHA,
+    fileContent: composeFor('db-migrate'),
+    composeContent: composeFor('db-migrate'),
+  });
+  assert.equal(missingHash.length, 1);
+  const proven = await deploy343Scenario({
+    pulledHash: EXPECTED_SHA,
+    expectedSha: EXPECTED_SHA,
+    fileContent: composeFor('db-migrate'),
+    composeContent: composeFor('db-migrate'),
+  });
+  assert.equal(proven.length, 0, 'no direct apply when hash and stack file prove compose');
+});
+
+test('hash matches but stack file missing service direct-applies (#343 OR)', async () => {
+  const direct = await deploy343Scenario({
+    pulledHash: EXPECTED_SHA,
+    expectedSha: EXPECTED_SHA,
+    fileContent: composeFor('tenant-api'),
+    composeContent: composeFor('db-migrate'),
+  });
+  assert.equal(direct.length, 1);
+  const unreadable = await deploy343Scenario({
+    pulledHash: EXPECTED_SHA,
+    expectedSha: EXPECTED_SHA,
+    fileContent: null,
+    composeContent: composeFor('db-migrate'),
+  });
+  assert.equal(unreadable.length, 1, 'unreadable stack file is unproven, never bypass');
+});
+
+test('unknown expected without compose fallback refuses, never bypasses (#343)', async () => {
+  await assert.rejects(deploy343Scenario({
+    pulledHash: '598227b',
+    expectedSha: null,
+    fileContent: composeFor('db-migrate'),
+    composeContent: null,
   }), /did not apply the new compose/);
 });

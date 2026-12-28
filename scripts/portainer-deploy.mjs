@@ -328,6 +328,20 @@ export function composeDefinesService(content, service) {
   return new RegExp(`^  ${esc}:\\s*$`, 'm').test(content);
 }
 
+// Deploy #343: a configHash is proven ONLY when both hashes are known
+// and one is a prefix of the other (Portainer may store the short
+// hash). Unknown expected or missing pulled hash is NEVER proven —
+// #343 had expected=unknown with a stale 598227b configHash, the old
+// `!expectedSha || !pulledHash` clause called that proven, and the
+// direct compose apply was bypassed.
+export function configHashMatches(pulledHash, expectedSha) {
+  if (!pulledHash || !expectedSha) return false;
+  const pulled = String(pulledHash).trim().toLowerCase();
+  const expected = String(expectedSha).trim().toLowerCase();
+  if (pulled.length < 7 || expected.length < 7) return false;
+  return pulled.startsWith(expected) || expected.startsWith(pulled);
+}
+
 // Node's fetch throws a bare `TypeError: fetch failed` and hides the
 // real reason (DNS, ECONNREFUSED, TLS cert) in `error.cause`. Flatten
 // the whole cause chain so the deploy log names the failure instead of
@@ -630,11 +644,7 @@ export async function deploy({
       await sleep(30000);
     }
   }
-  if (changes.length === 0) {
-    log('env-only redeploy accepted (no image change to verify)');
-    return { changes, seeded, envChanges, dryRun: false };
-  }
-  // Deploy #342 proof gap: git/redeploy returned 200, env vars updated,
+  // Deploy #342/#343 proof gap: git/redeploy returned 200, env vars updated,
   // but specs stayed on the old image and db-migrate was never created
   // — Portainer had not applied the new compose (anonymous clone /
   // cached stack file). Never trust "accepted": re-read the stack and
@@ -660,17 +670,16 @@ export async function deploy({
     } catch (e) {
       log(`stack file read failed (${e.message}); treating compose as unproven`);
     }
-    const missing = fileContent
-      ? changes.map((c) => c.service)
-        .filter((svc) => !composeDefinesService(fileContent, svc))
-      : [];
+    // Unreadable stack file proves nothing: every requested service
+    // counts as missing (composeDefinesService(null) is false), so the
+    // direct apply below triggers instead of bypassing on unknown.
+    const missing = changes.map((c) => c.service)
+      .filter((svc) => !composeDefinesService(fileContent, svc));
     log(`post-redeploy stack: configHash ${pulledHash ?? '(none)'} ` +
       `(expected ${expectedSha ?? 'unknown'}), stack file ` +
       `${fileContent ? `${fileContent.length} bytes` : 'unreadable'}` +
       `${missing.length ? `, missing services: ${missing.join(',')}` : ''}`);
-    const hashProven = !expectedSha || !pulledHash ||
-      String(pulledHash).toLowerCase().startsWith(String(expectedSha).toLowerCase()) ||
-      String(expectedSha).toLowerCase().startsWith(String(pulledHash).toLowerCase());
+    const hashProven = configHashMatches(pulledHash, expectedSha);
     if (!hashProven || missing.length) {
       if (!composeContent) {
         throw new Error(
@@ -688,6 +697,10 @@ export async function deploy({
         { log, sleep });
       log('stack file update accepted; verifying rollout');
     }
+  }
+  if (changes.length === 0) {
+    log('env-only redeploy accepted (compose proven/applied, no image change to verify)');
+    return { changes, seeded, envChanges, dryRun: false };
   }
   log('redeploy accepted; verifying rollout (accepted is not live)…');
   await verifyRollout({

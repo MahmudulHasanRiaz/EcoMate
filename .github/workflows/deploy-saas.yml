@@ -156,14 +156,14 @@ jobs:
               [ -n "$pin" ] && args+=(--pin "$pin")
             done
           fi
-          # Deploy #342: git/redeploy can accept yet not apply the new
-          # compose. When this checkout IS the image_tag commit, hand
-          # the script the exact compose + expected commit so it can
-          # prove Portainer pulled it and fall back to a direct
-          # stack-file update if not. Older-tag promotes (checkout !=
-          # image_tag) keep git-only behaviour.
-          if [ "$(git rev-parse --short=7 HEAD)" = "$IMAGE_TAG" ]; then
-            args+=(--compose-file docker-compose.yml --expected-sha "$(git rev-parse HEAD)")
-          fi
+          # Deploy #342/#343: git/redeploy can accept yet not apply the
+          # new compose. ALWAYS hand the script this checkout's exact
+          # compose + commit, even when image_tag is an older promote:
+          # #343 dispatched an older tag, expected stayed unknown, the
+          # stale configHash (598227b) was treated as proven and the
+          # direct stack-file apply never triggered. The image env vars
+          # still pin the requested image_tag; only the compose proof /
+          # direct-apply contract follows the checkout.
+          args+=(--compose-file docker-compose.yml --expected-sha "$(git rev-parse HEAD)")
           echo "portainer-deploy args: ${args[*]}"
           node scripts/portainer-deploy.mjs "${args[@]}"
