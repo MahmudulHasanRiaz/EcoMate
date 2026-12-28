@@ -59,10 +59,17 @@ export const CHANNEL_KIND_ORDER: readonly ChannelKind[] = [
 ]
 
 export const CHANNEL_KIND_LABELS: Record<ChannelKind, string> = {
-  website: 'Websites',
+  website: 'EcoMate Websites',
   showroom: 'Showrooms',
   messaging: 'Messaging / Pages',
   call_center: 'Call centers',
+}
+
+export const CHANNEL_KIND_LABELS_BN: Record<ChannelKind, string> = {
+  website: 'EcoMate ওয়েবসাইট',
+  showroom: 'শোরুম',
+  messaging: 'মেসেজিং / পেজ',
+  call_center: 'কল সেন্টার',
 }
 
 export interface CourierAssignment {
@@ -102,10 +109,15 @@ export const COURIER_ACCOUNT_FIELDS: Record<string, readonly CourierCredentialFi
   carrybee: ['clientId', 'clientSecret', 'clientContext', 'username', 'password', 'storeId'],
 }
 
-export function accountFieldLabel(courier: string, field: CourierCredentialField): string {
+export function accountFieldLabel(
+  courier: string,
+  field: CourierCredentialField,
+  bn = false,
+): string {
   const base = COURIER_CREDENTIAL_FIELD_LABELS[field] ?? field
   // The account's own Store/Shop ID is the default assignments fall back to.
-  if (field === 'storeId' || field === 'shopId') return `Default ${base}`
+  if (field === 'storeId' || field === 'shopId')
+    return bn ? `ডিফল্ট ${base}` : `Default ${base}`
   if (courier === 'redx' && field === 'apiKey') return 'API Key (Access Token)'
   return base
 }
@@ -191,10 +203,11 @@ function normalizeChannelOption(raw: Raw): ChannelOption {
 export function groupByKind<T>(
   items: readonly T[],
   kindOf: (item: T) => ChannelKind,
+  bn = false,
 ): { kind: ChannelKind; label: string; items: T[] }[] {
   return CHANNEL_KIND_ORDER.map((kind) => ({
     kind,
-    label: CHANNEL_KIND_LABELS[kind],
+    label: (bn ? CHANNEL_KIND_LABELS_BN : CHANNEL_KIND_LABELS)[kind],
     items: items.filter((i) => kindOf(i) === kind),
   })).filter((g) => g.items.length > 0)
 }
@@ -233,17 +246,35 @@ export function validateAccountForm(
   courier: string,
   form: AccountFormValues,
   isEdit: boolean,
+  bn = false,
 ): string | null {
-  if (!form.name.trim()) return 'Account name is required'
+  if (!form.name.trim()) return bn ? 'অ্যাকাউন্টের নাম লাগবে' : 'Account name is required'
   if (!isEdit) {
     const missing = (REQUIRED_COURIER_CREDENTIALS[courier] ?? []).filter(
       (f) => !(form.credentials[f] ?? '').trim(),
     )
     if (missing.length > 0) {
-      return `Required: ${missing.map((f) => COURIER_CREDENTIAL_FIELD_LABELS[f] ?? f).join(', ')}`
+      const fields = missing
+        .map((f) => COURIER_CREDENTIAL_FIELD_LABELS[f] ?? f)
+        .join(', ')
+      return bn ? `লাগবে: ${fields}` : `Required: ${fields}`
     }
   }
   return null
+}
+
+/** Console count limit for accounts per courier; null = unlimited.
+ *  Backend enforces the same cap on create — this only drives the
+ *  Add button / usage chip so staff never hit a surprise 403. */
+export async function courierAccountsLimit(): Promise<number | null> {
+  try {
+    const r = await apiClient.get('/entitlements/me')
+    const limits = (r.data as { limits?: Record<string, unknown> })?.limits
+    const v = limits?.['courier_accounts_per_courier']
+    return typeof v === 'number' && Number.isFinite(v) ? v : null
+  } catch {
+    return null
+  }
 }
 
 export const courierAccountsApi = {
@@ -293,6 +324,12 @@ export const courierAccountsApi = {
     }),
   unassign: (assignmentId: string) =>
     apiClient.delete(`/couriers/channel-assignments/${assignmentId}`),
+  /** Change/clear an assignment's separate Store/Shop ID.
+   *  null clears back to the account default (explicit null). */
+  updateAssignmentStoreShopId: (assignmentId: string, storeShopId: string | null) =>
+    apiClient.put(`/couriers/channel-assignments/${assignmentId}`, {
+      separateStoreShopId: storeShopId,
+    }),
   channelOptions: (courier: string) =>
     apiClient
       .get('/couriers/channel-options', { params: { courier } })

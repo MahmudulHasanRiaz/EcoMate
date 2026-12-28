@@ -66,3 +66,25 @@ pub(super) async fn one(
         .map_err(db_err)?;
     Ok(row.map(|r| sanitize(r.0)))
 }
+
+/// Required credential fields per courier on account create
+/// (mirrors admin courier-connection-state REQUIRED map).
+pub(super) fn required_fields(courier: &str) -> &'static [&'static str] {
+    match courier {
+        "steadfast" => &["apiKey", "secretKey"],
+        "pathao" => &["clientId", "clientSecret", "username", "password"],
+        "redx" => &["apiKey"],
+        "carrybee" => &["clientId", "clientSecret"],
+        _ => &[],
+    }
+}
+
+/// Account-default Store/Shop ID field per courier. Steadfast has
+/// no Store/Shop ID concept at all.
+pub(super) fn store_shop_field(courier: &str) -> Option<&'static str> {
+    match courier {
+        "pathao" | "carrybee" => Some("storeId"),
+        "redx" => Some("shopId"),
+        _ => None,
+    }
+}

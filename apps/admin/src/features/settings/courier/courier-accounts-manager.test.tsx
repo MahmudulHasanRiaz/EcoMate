@@ -72,7 +72,7 @@ describe('CourierAccountsManager', () => {
     await expect.element(screen.getByText('Main Account')).toBeInTheDocument()
     await expect.element(screen.getByText('Default', { exact: true })).toBeInTheDocument()
     await expect.element(screen.getByText('Live')).toBeInTheDocument()
-    await expect.element(screen.getByText('Websites')).toBeInTheDocument()
+    await expect.element(screen.getByText('EcoMate Websites')).toBeInTheDocument()
     await expect.element(screen.getByText('Messaging / Pages')).toBeInTheDocument()
     await expect.element(screen.getByText('Showrooms')).toBeInTheDocument()
     await expect.element(screen.getByText('· Store ID 777')).toBeInTheDocument()
@@ -150,5 +150,22 @@ describe('CourierAccountsManager', () => {
         channelRefId: 'site-2', channelName: 'Second Website',
         separateStoreShopId: null, replace: true,
       }))
+  })
+
+  it('disables Add at the console per-courier limit and shows usage', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/couriers/accounts') return { data: pathaoAccounts } as never
+      if (url === '/couriers/channel-assignments') return { data: [] } as never
+      if (url === '/entitlements/me') {
+        return { data: { limits: { courier_accounts_per_courier: 2 } } } as never
+      }
+      throw new Error(`unexpected GET ${url}`)
+    })
+    const screen = await renderManager()
+    await expect.element(screen.getByText('Main Account')).toBeInTheDocument()
+    await expect.element(screen.getByText('2/2')).toBeInTheDocument()
+    await expect
+      .element(screen.getByRole('button', { name: /Add Account/ }))
+      .toBeDisabled()
   })
 })

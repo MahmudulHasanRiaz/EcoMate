@@ -48,7 +48,7 @@ describe('courier accounts api helpers', () => {
       ],
       (i) => i.kind,
     )
-    expect(groups.map((g) => g.label)).toEqual(['Websites', 'Call centers'])
+    expect(groups.map((g) => g.label)).toEqual(['EcoMate Websites', 'Call centers'])
     expect(groups[0].items).toHaveLength(2)
   })
 

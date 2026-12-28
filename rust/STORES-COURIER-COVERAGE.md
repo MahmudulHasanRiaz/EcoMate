@@ -78,8 +78,11 @@ as traits; dispatch/test-connection/etc validate then 501.
   probes not ported (read never fakes status). Create: platform
   binding claim, per-provider limit, provisioning, webhook
   ensure not ported. Disconnect: platform binding flip absent.
-- Accounts create: multiple-accounts feature/limit gate absent;
-  fieldsPresent from enc columns only (hasStoreShopId false).
+- Accounts create: multiple-accounts feature gate + console
+  `courier_accounts_per_courier` per-courier limit enforced in
+  handler (both create surfaces); required fields validated;
+  partial credential merge on update; fieldsPresent/
+  hasStoreShopId from decrypted blob (names only).
 - sanitize truncates by char, Node by grapheme cluster.
 - Guard metadata enforced by guard lane, not here.
 
@@ -146,8 +149,16 @@ oauth state/service/controller, stores.service testConnection).
   sku-mappings, webhook replay/ensure/health, sync attempts
   retry/retry-all, product-history, publish, retention purge,
   webhook intake (3). Sync enqueue seam unchanged (bin None 501).
-- Gaps/divergences named: single credential row (no channel-
-  assignment/account/set resolution, setId ignored); already-
+- Credential resolution centralized (2026-12-28): manual
+  credentialSetId -> channel assignment (website/showroom/
+  messaging/call-center, per-channel separate Store/Shop ID,
+  Steadfast none) -> default account -> legacy row; bulk groups
+  per resolved account; Dispatch stamps credentialSetId +
+  courierStoreShopId. Assignment integrity enforced (409 without
+  replace, courier/enabled/channel-exists, Steadfast separate-ID
+  reject, explicit-null clear); channel-options enumerates
+  EcoMate Websites/showrooms/entities with assignment state.
+- Gaps/divergences named: already-
   dispatched = any Dispatch row (live-row definition unverified);
   dispatch log/timeline/name-note persistence absent; pathao bulk
   accepted Dispatch row status DISPATCHED (Node bulk_accepted

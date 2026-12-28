@@ -3,6 +3,7 @@ import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { Label } from '@/components/ui/label'
 import { SelectDropdown } from '@/components/select-dropdown'
+import { useAdminLanguage } from '@/lib/language'
 
 export interface SteadfastSetMeta {
   id: string
@@ -41,25 +42,23 @@ export function SteadfastSetPicker({
   value: string
   onChange: (id: string) => void
 }) {
+  const bn = useAdminLanguage().language === 'bn'
   const { data: sets = [], isLoading } = useSteadfastSets()
 
   if (isLoading || sets.length <= 1) return null
 
   return (
     <div className='space-y-1'>
-      <Label>Steadfast Account</Label>
+      <Label>{bn ? 'Steadfast অ্যাকাউন্ট' : 'Steadfast Account'}</Label>
       <SelectDropdown
         defaultValue={value}
         onValueChange={onChange}
-        placeholder='Default account'
+        placeholder={bn ? 'ডিফল্ট অ্যাকাউন্ট' : 'Default account'}
         items={sets.map((s) => ({
-          label: `${s.label}${s.isDefault ? ' (default)' : ''}`,
+          label: `${s.label}${s.isDefault ? (bn ? ' (ডিফল্ট)' : ' (default)') : ''}`,
           value: s.id,
         }))}
       />
-      <p className='text-[11px] text-muted-foreground'>
-        Leave on default unless this order belongs to another merchant account.
-      </p>
     </div>
   )
 }

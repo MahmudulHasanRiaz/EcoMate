@@ -74,7 +74,10 @@ pub(crate) struct AssignmentDto {
     pub channel_kind: Option<String>,
     pub channel_ref_id: Option<String>,
     pub channel_name: Option<String>,
-    pub separate_store_shop_id: Option<String>,
+    /// Double-option: absent = keep (PUT), explicit null = clear
+    /// back to the account default, string = separate ID.
+    #[serde(default, deserialize_with = "double_option")]
+    pub separate_store_shop_id: Option<Option<String>>,
     pub replace: Option<bool>,
 }
 
@@ -94,6 +97,17 @@ pub(crate) struct CredentialSetDto {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DispatchDto {
     pub order_ids: Option<Vec<String>>,
+    /// Manual account override (order-detail picker). Validated:
+    /// exists, same courier, enabled — never silently ignored.
+    pub credential_set_id: Option<String>,
+}
+
+/// Serde double-option: distinguishes absent from explicit null.
+fn double_option<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(d)?))
 }
 
 /// List query.
@@ -105,4 +119,21 @@ pub(crate) struct ListQuery {
     pub outcome: Option<String>,
     pub limit: Option<String>,
     pub phone: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separate_id_absent_vs_null_vs_value() {
+        let absent: AssignmentDto = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.separate_store_shop_id, None);
+        let cleared: AssignmentDto =
+            serde_json::from_str(r#"{"separateStoreShopId":null}"#).unwrap();
+        assert_eq!(cleared.separate_store_shop_id, Some(None));
+        let set: AssignmentDto =
+            serde_json::from_str(r#"{"separateStoreShopId":"42"}"#).unwrap();
+        assert_eq!(set.separate_store_shop_id, Some(Some("42".into())));
+    }
 }

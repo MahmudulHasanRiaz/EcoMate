@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use super::dto::{ApiError, CredentialSetDto, HandlerResult};
 use super::handlers::{CourierState, not_yet, ro, rw, tenant};
-use super::handlers_accounts::{account_meta, multiple_denied, multiple_entitled};
+use super::handlers_accounts::{
+    account_meta, courier_account_limit, limit_reached, multiple_denied, multiple_entitled,
+};
 use super::repo;
 use crate::tenant_middleware::TenantContext;
 
@@ -95,6 +97,7 @@ pub async fn create_credential_set(
     );
     let t = tenant(&ctx)?;
     let entitled = multiple_entitled(&ctx);
+    let limit = courier_account_limit(&ctx);
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
@@ -107,6 +110,11 @@ pub async fn create_credential_set(
             .map_err(repo::db_err)?;
             if count.0 >= 1 && !entitled {
                 return Err(multiple_denied());
+            }
+            if let Some(limit) = limit
+                && count.0 >= limit
+            {
+                return Err(limit_reached(count.0, limit));
             }
             let is_default = count.0 == 0 || dto.is_default == Some(true);
             if is_default && count.0 > 0 {
@@ -139,11 +147,11 @@ pub async fn create_credential_set(
             .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            Ok::<_, ApiError>(account_meta(&row.0))
+            Ok::<_, ApiError>(row.0)
         })
     })
     .await?;
-    Ok(Json(row))
+    Ok(Json(account_meta(&s, &row)))
 }
 
 /// Node toMeta: flags only, never values (no updatedAt).

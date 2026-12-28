@@ -25,6 +25,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Save, CheckCircle2, XCircle, ExternalLink, Webhook, Copy, RefreshCw, Eye, EyeOff, AlertCircle, AlertTriangle, FileText, ChevronDown, ChevronUp } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
+import { useAdminLanguage } from '@/lib/language'
 
 const webhookBase = (() => {
   const apiUrl = import.meta.env.VITE_API_URL
@@ -123,6 +124,10 @@ function outcomeBadge(outcome: string): { variant: 'default' | 'destructive' | '
 }
 
 export function CourierSettings() {
+  // One surface, one language; text-less (labels/buttons only,
+  // guidance behind hover titles, teaching in Help & Tutorial).
+  const bn = useAdminLanguage().language === 'bn'
+  const t = (en: string, bnText: string) => (bn ? bnText : en)
   const queryClient = useQueryClient()
   const { data: creds, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['courier-creds'],
@@ -167,7 +172,7 @@ export function CourierSettings() {
       const r = await courierApi.revealCreds(courier)
       setRevealedValues(prev => ({ ...prev, [courier]: (r.data as any)?.values || {} }))
     } catch {
-      toast.error('Could not load the saved value')
+      toast.error(t('Could not load the saved value', 'সেভ করা মান লোড হয়নি'))
     }
   }
   const toggleFieldShown = (courier: string, field: string) => {
@@ -215,8 +220,8 @@ export function CourierSettings() {
 
   const updateMut = useMutation({
     mutationFn: ({ courier, data }: { courier: string; data: Record<string, unknown> }) => courierApi.updateCreds(courier, data),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['courier-creds'] }); toast.success('Credentials saved') },
-    onError: (e: unknown) => { toast.error((e as Error).message || 'Failed to save') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['courier-creds'] }); toast.success(t('Credentials saved', 'ক্রেডেনশিয়াল সেভ হয়েছে')) },
+    onError: (e: unknown) => { toast.error((e as Error).message || t('Failed to save', 'সেভ হয়নি')) },
   })
 
   // D1: enabling/disabling is its own persisted action. The switch updates
@@ -289,8 +294,8 @@ export function CourierSettings() {
 
   const saveDefaultNoteMut = useMutation({
     mutationFn: (note: string) => courierApi.saveDefaultNote(note),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['courier-default-note'] }); toast.success('Default note saved') },
-    onError: (e: unknown) => { toast.error((e as Error).message || 'Failed to save') },
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['courier-default-note'] }); toast.success(t('Default note saved', 'ডিফল্ট নোট সেভ হয়েছে')) },
+    onError: (e: unknown) => { toast.error((e as Error).message || t('Failed to save', 'সেভ হয়নি')) },
   })
 
   const generateWebhookMut = useMutation({
@@ -300,12 +305,12 @@ export function CourierSettings() {
       const secret = response?.data?.webhookSecret || response?.webhookSecret
       if (secret) {
         setForms(prev => ({ ...prev, [courier]: { ...prev[courier], webhookSecret: secret } }))
-        toast.success('Webhook secret generated')
+        toast.success(t('Webhook secret generated', 'ওয়েবহুক সিক্রেট তৈরি হয়েছে'))
       }
       queryClient.invalidateQueries({ queryKey: ['courier-creds'] })
       setRegenDialog({ open: false, courier: '' })
     },
-    onError: (e: unknown) => { toast.error((e as Error).message || 'Failed to generate secret') },
+    onError: (e: unknown) => { toast.error((e as Error).message || t('Failed to generate secret', 'সিক্রেট তৈরি হয়নি')) },
   })
 
   if (isLoading) return <div className='flex justify-center py-12'><EcoMateLoader size='lg' /></div>
@@ -318,13 +323,13 @@ export function CourierSettings() {
       <div>
         <div className='flex items-center justify-between mb-6'>
           <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Courier Integrations</h2>
+            <h2 className='text-2xl font-bold tracking-tight'>{t('Courier Integrations', 'কুরিয়ার ইন্টিগ্রেশন')}</h2>
           </div>
         </div>
         <div className='flex flex-col items-center justify-center p-8 border border-dashed rounded-lg bg-red-50/50 border-red-200 text-center max-w-lg mx-auto mt-8'>
           <XCircle className='h-10 w-10 text-red-500 mb-3' />
           <h3 className='text-base font-semibold text-red-900'>
-            {planGated ? 'Courier is not in your plan' : 'Failed to load courier credentials'}
+            {planGated ? t('Courier is not in your plan', 'কুরিয়ার আপনার প্ল্যানে নেই') : t('Failed to load courier credentials', 'কুরিয়ার ক্রেডেনশিয়াল লোড হয়নি')}
           </h3>
           {!planGated && (
             <p className='text-sm text-red-700 mt-1 mb-4 font-mono text-xs'>
@@ -333,11 +338,11 @@ export function CourierSettings() {
           )}
           {planGated ? (
             <Button size='sm' className='mt-3' asChild>
-              <Link to='/mon/settings/plan'>Upgrade plan</Link>
+              <Link to='/mon/settings/plan'>{t('Upgrade plan', 'প্ল্যান আপগ্রেড করুন')}</Link>
             </Button>
           ) : (
             <Button size='sm' onClick={() => refetch()} className='gap-2'>
-              <RefreshCw className='h-3.5 w-3.5' /> Retry Connection
+              <RefreshCw className='h-3.5 w-3.5' /> {t('Retry', 'আবার চেষ্টা')}
             </Button>
           )}
         </div>
@@ -350,7 +355,7 @@ export function CourierSettings() {
       <div>
         <div className='flex items-center justify-between mb-6'>
           <div className='flex items-center gap-1.5'>
-            <h2 className='text-2xl font-bold tracking-tight'>Courier Integrations</h2>
+            <h2 className='text-2xl font-bold tracking-tight'>{t('Courier Integrations', 'কুরিয়ার ইন্টিগ্রেশন')}</h2>
           </div>
         </div>
         <div className='flex flex-col items-center justify-center p-8 border border-dashed rounded-lg bg-muted/30 text-center max-w-lg mx-auto mt-8'>
@@ -359,22 +364,16 @@ export function CourierSettings() {
             <>
               {/* Providers exist but none are in this plan: locked
                   providers stay hidden, with no Retry/Refresh bait. */}
-              <h3 className='text-base font-semibold text-foreground'>No courier integrations in your plan</h3>
-              <p className='text-sm text-muted-foreground mt-1'>
-                Courier providers are not included in your current plan.
-              </p>
+              <h3 className='text-base font-semibold text-foreground'>{t('No courier in your plan', 'আপনার প্ল্যানে কোনো কুরিয়ার নেই')}</h3>
               <Button size='sm' className='mt-3' asChild>
-                <Link to='/mon/settings/plan'>Upgrade plan</Link>
+                <Link to='/mon/settings/plan'>{t('Upgrade plan', 'প্ল্যান আপগ্রেড করুন')}</Link>
               </Button>
             </>
           ) : (
             <>
-              <h3 className='text-base font-semibold text-foreground'>No courier integrations found</h3>
-              <p className='text-sm text-muted-foreground mt-1 mb-4'>
-                The system could not find any couriers seeded in the database. Please ensure you have run the database seed script.
-              </p>
+              <h3 className='text-base font-semibold text-foreground'>{t('No courier found', 'কোনো কুরিয়ার পাওয়া যায়নি')}</h3>
               <Button size='sm' onClick={() => refetch()} variant='outline' className='gap-2'>
-                <RefreshCw className='h-3.5 w-3.5' /> Refresh
+                <RefreshCw className='h-3.5 w-3.5' /> {t('Refresh', 'রিফ্রেশ')}
               </Button>
             </>
           )}
@@ -401,7 +400,7 @@ export function CourierSettings() {
     <div>
       <div className='flex items-center justify-between mb-6'>
         <div className='flex items-center gap-1.5'>
-          <h2 className='text-2xl font-bold tracking-tight'>Courier Integrations</h2>
+          <h2 className='text-2xl font-bold tracking-tight'>{t('Courier Integrations', 'কুরিয়ার ইন্টিগ্রেশন')}</h2>
         </div>
       </div>
 
@@ -416,15 +415,14 @@ export function CourierSettings() {
         <CardHeader className='pb-3'>
           <div className='flex items-center gap-2'>
             <FileText className='h-4 w-4 text-muted-foreground' />
-            <CardTitle className='text-base'>Default Office Note</CardTitle>
+            <CardTitle className='text-base'>{t('Default Office Note', 'ডিফল্ট অফিস নোট')}</CardTitle>
           </div>
-          <p className='text-xs text-muted-foreground'>This note is automatically added to every new order as the office note. Can be overridden per order in the order editor.</p>
         </CardHeader>
         <CardContent className='space-y-3'>
           <Textarea
             value={defaultNote}
             onChange={e => setDefaultNote(e.target.value)}
-            placeholder='e.g. Handle with care — fragile items'
+            placeholder={t('e.g. Handle with care — fragile items', 'যেমন: সাবধানে ধরুন — ভঙ্গুর জিনিস')}
             rows={3}
             className='resize-none text-sm'
           />
@@ -435,7 +433,7 @@ export function CourierSettings() {
             className='gap-2'
           >
             {saveDefaultNoteMut.isPending ? <EcoMateLoader size='sm' className='text-white dark:text-white' /> : <Save className='h-3.5 w-3.5' />}
-            Save Default Note
+            {t('Save Default Note', 'ডিফল্ট নোট সেভ করুন')}
           </Button>
         </CardContent>
       </Card>
@@ -481,7 +479,13 @@ export function CourierSettings() {
                           : connection.tone === 'warning'
                             ? <AlertTriangle className='h-3 w-3' aria-hidden='true' />
                             : <XCircle className='h-3 w-3' aria-hidden='true' />}
-                        {connection.label}
+                        {bn
+                          ? connection.state === 'connected'
+                            ? 'কানেক্টেড'
+                            : connection.state === 'disabled'
+                              ? 'বন্ধ'
+                              : 'ক্রেডেনশিয়াল বাকি'
+                          : connection.label}
                       </p>
                     </div>
                   </div>
@@ -496,15 +500,27 @@ export function CourierSettings() {
               </CardHeader>
               <CardContent className='space-y-3'>
                 <div className='flex gap-2'>
-                  <Badge variant='outline' className='text-xs'>{form.mode === 'production' ? 'Production' : 'Sandbox'}</Badge>
+                  <Badge variant='outline' className='text-xs'>{form.mode === 'production' ? t('Production', 'প্রোডাকশন') : t('Sandbox', 'স্যান্ডবক্স')}</Badge>
                   <button
                     className='text-xs text-muted-foreground hover:text-primary'
                     onClick={() => setForms(prev => ({ ...prev, [courier]: { ...prev[courier], mode: prev[courier].mode === 'sandbox' ? 'production' : 'sandbox' } }))}
                   >
-                    Switch to {form.mode === 'sandbox' ? 'Production' : 'Sandbox'}
+                    {t('Switch to', 'বদলে')} {form.mode === 'sandbox' ? t('Production', 'প্রোডাকশন') : t('Sandbox', 'স্যান্ডবক্স')}
                   </button>
                 </div>
 
+                {hasFeature(MULTIPLE_COURIER_ACCOUNTS_FEATURE) && (
+                  <Badge
+                    variant='outline'
+                    className='text-[9px] px-1'
+                    title={t(
+                      'Used only when no account matches the order channel and no default account exists',
+                      'অর্ডারের চ্যানেলের অ্যাকাউন্ট বা ডিফল্ট অ্যাকাউন্ট না থাকলেই শুধু এটা ব্যবহার হয়',
+                    )}
+                  >
+                    {t('Legacy default', 'লিগ্যাসি ডিফল্ট')}
+                  </Badge>
+                )}
                 <div className='space-y-2'>
                   {info.fields.map(field => {
                     const isSavedField = (savedFields[courier] || []).includes(field)
@@ -525,7 +541,7 @@ export function CourierSettings() {
                             value={displayValue}
                             onChange={e => setForms(prev => ({ ...prev, [courier]: { ...prev[courier], [field]: e.target.value } }))}
                             placeholder={isSavedField && !formValue && !shown
-                              ? 'Saved — leave blank to keep'
+                              ? t('Saved — leave blank to keep', 'সেভ করা আছে — খালি রাখলে আগেরটা থাকবে')
                               : `Enter ${fieldLabel[field] || field}...`}
                           />
                           {isSavedField && (
@@ -552,7 +568,7 @@ export function CourierSettings() {
                           value={String(form[info.integrationField] || '') || (shownFields[`${courier}:${info.integrationField}`] ? (revealedValues[courier]?.[info.integrationField] || '') : '')}
                           onChange={e => setForms(prev => ({ ...prev, [courier]: { ...prev[courier], [info.integrationField!]: e.target.value } }))}
                           placeholder={(savedFields[courier] || []).includes(info.integrationField) && !form[info.integrationField] && !shownFields[`${courier}:${info.integrationField}`]
-                            ? 'Saved — leave blank to keep'
+                            ? t('Saved — leave blank to keep', 'সেভ করা আছে — খালি রাখলে আগেরটা থাকবে')
                             : 'The fixed token shown in Pathao docs (e.g. f3992ecc-...) — echoed in the response header'}
                         />
                         {(savedFields[courier] || []).includes(info.integrationField) && (
@@ -571,20 +587,17 @@ export function CourierSettings() {
                   )}
                 </div>
 
-                <p className='text-[11px] text-muted-foreground leading-relaxed'>
-                  {info.guide}
-                  {info.docUrl && (
-                    <a href={info.docUrl} target='_blank' rel='noopener noreferrer' className='text-primary hover:underline ml-1 inline-flex items-center gap-0.5'>
-                      Docs <ExternalLink className='h-2.5 w-2.5' />
-                    </a>
-                  )}
-                </p>
+                {info.docUrl && (
+                  <a href={info.docUrl} target='_blank' rel='noopener noreferrer' title={info.guide} className='text-[11px] text-primary hover:underline inline-flex items-center gap-0.5'>
+                    {t('Docs', 'ডকস')} <ExternalLink className='h-2.5 w-2.5' />
+                  </a>
+                )}
 
                 <div className='bg-muted/50 rounded-md p-2 space-y-1'>
                   <Label className='text-[10px] text-muted-foreground flex items-center gap-1'><Webhook className='h-3 w-3' /> Webhook URL</Label>
                   <div className='flex items-center gap-1'>
                     <code className='text-[11px] bg-background rounded px-1.5 py-0.5 flex-1 truncate'>{webhookBase}/{courier}</code>
-                    <Button variant='ghost' size='icon' className='h-6 w-6 shrink-0' onClick={() => { navigator.clipboard.writeText(`${webhookBase}/${courier}`); toast.success('Copied') }}>
+                    <Button variant='ghost' size='icon' className='h-6 w-6 shrink-0' onClick={() => { navigator.clipboard.writeText(`${webhookBase}/${courier}`); toast.success(t('Copied', 'কপি হয়েছে')) }}>
                       <Copy className='h-3 w-3' />
                     </Button>
                   </div>
@@ -593,7 +606,7 @@ export function CourierSettings() {
 {(
                   <div className='bg-muted/50 rounded-md p-2 space-y-2'>
                     <div className='flex items-center justify-between'>
-                      <Label className='text-[10px] text-muted-foreground flex items-center gap-1'><Webhook className='h-3 w-3' /> {courier === 'pathao' ? 'Webhook Secret' : courier === 'redx' ? 'Webhook Secret (HMAC / ?token=)' : 'Bearer Token (Auth)'}</Label>
+                      <Label className='text-[10px] text-muted-foreground flex items-center gap-1'><Webhook className='h-3 w-3' /> {courier === 'pathao' ? 'Webhook Secret' : courier === 'redx' ? 'Webhook Secret (HMAC / ?token=)' : t('Bearer Token (Auth)', 'বেয়ারার টোকেন (অথ)')}</Label>
                       {form.webhookSecret ? (
                         <Button 
                           variant='ghost' 
@@ -602,7 +615,7 @@ export function CourierSettings() {
                           onClick={() => setShowSecret(prev => ({ ...prev, [courier]: !prev[courier] }))}
                         >
                           {showSecret[courier] ? <EyeOff className='h-3 w-3 mr-1' /> : <Eye className='h-3 w-3 mr-1' />}
-                          {showSecret[courier] ? 'Hide' : 'Show'}
+                          {showSecret[courier] ? t('Hide', 'লুকান') : t('Show', 'দেখান')}
                         </Button>
                       ) : null}
                     </div>
@@ -612,7 +625,7 @@ export function CourierSettings() {
                           <code className='text-[11px] bg-background rounded px-1.5 py-0.5 flex-1 truncate font-mono'>
                             {showSecret[courier] ? form.webhookSecret : '••••••••••••••••••••••••••••••••'}
                           </code>
-                          <Button variant='ghost' size='icon' className='h-6 w-6 shrink-0' onClick={() => { navigator.clipboard.writeText(form.webhookSecret || ''); toast.success('Token copied') }}>
+                          <Button variant='ghost' size='icon' className='h-6 w-6 shrink-0' onClick={() => { navigator.clipboard.writeText(form.webhookSecret || ''); toast.success(t('Token copied', 'টোকেন কপি হয়েছে')) }}>
                             <Copy className='h-3 w-3' />
                           </Button>
                         </div>
@@ -623,7 +636,7 @@ export function CourierSettings() {
                           onClick={() => setRegenDialog({ open: true, courier })}
                         >
                           <RefreshCw className='h-3 w-3 mr-1' />
-                          Regenerate Token
+                          {t('Regenerate Token', 'টোকেন আবার তৈরি করুন')}
                         </Button>
                       </>
                     ) : (
@@ -635,25 +648,8 @@ export function CourierSettings() {
                         disabled={generateWebhookMut.isPending}
                       >
                         {generateWebhookMut.isPending ? <EcoMateLoader size='sm' className='mr-1' /> : <RefreshCw className='h-3 w-3 mr-1' />}
-                        Generate Webhook Secret
+                        {t('Generate Webhook Secret', 'ওয়েবহুক সিক্রেট তৈরি করুন')}
                       </Button>
-                    )}
-                    {courier === 'pathao' ? (
-                      <p className='text-[10px] text-muted-foreground'>
-                        The exact Secret you entered in Pathao's Webhook Integration page. Pathao sends it in the <code className='text-[10px] bg-muted px-0.5 rounded'>X-PATHAO-Signature</code> header on every webhook.
-                      </p>
-                    ) : courier === 'redx' ? (
-                      <p className='text-[10px] text-muted-foreground'>
-                        Verified as HMAC-SHA256 of the raw body (<code className='text-[10px] bg-muted px-0.5 rounded'>X-RedX-Signature</code>) or the <code className='text-[10px] bg-muted px-0.5 rounded'>?token=</code> value in your RedX callback URL. Use the same value in both places.
-                      </p>
-                    ) : courier === 'steadfast' ? (
-                      <p className='text-[10px] text-muted-foreground'>
-                        Steadfast signs every webhook with HMAC-SHA256 of the raw body (<code className='text-[10px] bg-muted px-0.5 rounded'>X-Signature</code>) keyed by this token. Paste the token from your Steadfast webhook settings.
-                      </p>
-                    ) : (
-                      <p className='text-[10px] text-muted-foreground'>
-                        Carrybee sends it in <code className='text-[10px] bg-muted px-0.5 rounded'>X-Carrybee-Webhook-Signature</code> or <code className='text-[10px] bg-muted px-0.5 rounded'>X-CB-Webhook-Integration-Header</code> on every webhook.
-                      </p>
                     )}
                   </div>
                 )}
@@ -669,7 +665,7 @@ export function CourierSettings() {
                 )}
 
                 <Button size='sm' onClick={() => handleSave(courier)} disabled={updateMut.isPending} className='w-full'>
-                  <Save className='h-3.5 w-3.5 mr-1' /> Save Credentials
+                  <Save className='h-3.5 w-3.5 mr-1' /> {t('Save Credentials', 'ক্রেডেনশিয়াল সেভ করুন')}
                 </Button>
               </CardContent>
             </Card>
@@ -680,24 +676,24 @@ export function CourierSettings() {
       <Dialog open={regenDialog.open} onOpenChange={(open) => setRegenDialog(prev => ({ ...prev, open }))}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Regenerate Webhook Secret</DialogTitle>
+            <DialogTitle>{t('Regenerate Webhook Secret', 'ওয়েবহুক সিক্রেট আবার তৈরি করুন')}</DialogTitle>
             <DialogDescription asChild>
-              <div className='space-y-2 text-sm'>
-                <p>This will <strong>immediately invalidate</strong> the current token for <strong>{regenDialog.courier}</strong>.</p>
-                <p>After regeneration, you <strong>must update the webhook authentication token</strong> on the courier provider's dashboard (e.g., Steadfast Merchant Panel).</p>
-                <p className='text-destructive font-medium'>Any webhooks using the old token will fail until updated.</p>
-              </div>
+              <p className='text-sm text-destructive font-medium'>
+                {bn
+                  ? `${regenDialog.courier}-এর পুরোনো টোকেন এখনই বাতিল হবে — কুরিয়ারের ড্যাশবোর্ডে নতুনটা বসাতে হবে।`
+                  : `The current ${regenDialog.courier} token stops working immediately — update it on the courier dashboard.`}
+              </p>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant='outline' onClick={() => setRegenDialog({ open: false, courier: '' })}>Cancel</Button>
+            <Button variant='outline' onClick={() => setRegenDialog({ open: false, courier: '' })}>{t('Cancel', 'বাতিল')}</Button>
             <Button 
               variant='destructive' 
               onClick={() => generateWebhookMut.mutate(regenDialog.courier)}
               disabled={generateWebhookMut.isPending}
             >
               {generateWebhookMut.isPending ? <EcoMateLoader size='sm' className='mr-1 text-white dark:text-white' /> : <RefreshCw className='h-3.5 w-3.5 mr-1' />}
-              Regenerate
+              {t('Regenerate', 'আবার তৈরি করুন')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -707,6 +703,8 @@ export function CourierSettings() {
 }
 
 function WebhookDiagnosticsSection({ courier }: { courier: string }) {
+  const bn = useAdminLanguage().language === 'bn'
+  const t = (en: string, bnText: string) => (bn ? bnText : en)
   const [expanded, setExpanded] = useState(false)
 
   const { data: summary } = useQuery({
@@ -730,7 +728,7 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
         onClick={() => setExpanded(!expanded)}
       >
         <span className='flex items-center gap-1 font-medium'>
-          <Webhook className='h-3 w-3' /> Webhook Diagnostics
+          <Webhook className='h-3 w-3' /> {t('Webhook Diagnostics', 'ওয়েবহুক ডায়াগনস্টিক্স')}
         </span>
         {expanded ? <ChevronUp className='h-3 w-3' /> : <ChevronDown className='h-3 w-3' />}
       </button>
@@ -740,24 +738,24 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
           {summary && (
             <div className='grid grid-cols-2 gap-1 text-[10px]'>
               <div className='bg-muted/30 rounded p-1.5'>
-                <span className='text-muted-foreground block'>Last Received</span>
+                <span className='text-muted-foreground block'>{t('Last Received', 'শেষ এসেছে')}</span>
                 <span className='font-medium'>{formatDate(summary.lastReceivedAt)}</span>
               </div>
               <div className='bg-muted/30 rounded p-1.5'>
-                <span className='text-muted-foreground block'>Last Success</span>
+                <span className='text-muted-foreground block'>{t('Last Success', 'শেষ সফল')}</span>
                 <span className='font-medium text-green-600'>{formatDate(summary.lastSuccessAt)}</span>
               </div>
               <div className='bg-muted/30 rounded p-1.5'>
-                <span className='text-muted-foreground block'>Last Failure</span>
+                <span className='text-muted-foreground block'>{t('Last Failure', 'শেষ ব্যর্থ')}</span>
                 <span className='font-medium text-red-600'>{formatDate(summary.lastFailureAt)}</span>
               </div>
               <div className='bg-muted/30 rounded p-1.5'>
-                <span className='text-muted-foreground block'>Last HTTP</span>
+                <span className='text-muted-foreground block'>{t('Last HTTP', 'শেষ HTTP')}</span>
                 <span className='font-medium'>{summary.lastHttpStatus ?? '—'}</span>
               </div>
               {summary.lastFailureReason && (
                 <div className='col-span-2 bg-red-50 dark:bg-red-950/30 rounded p-1.5'>
-                  <span className='text-muted-foreground block'>Last Failure Reason</span>
+                  <span className='text-muted-foreground block'>{t('Last Failure Reason', 'ব্যর্থতার কারণ')}</span>
                   <span className='font-medium text-red-600 break-all'>{summary.lastFailureReason}</span>
                 </div>
               )}
@@ -797,7 +795,7 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
               </table>
             </div>
           ) : (
-            <p className='text-[10px] text-muted-foreground text-center py-2'>No webhook attempts recorded yet.</p>
+            <p className='text-[10px] text-muted-foreground text-center py-2'>{t('No webhook attempts yet.', 'এখনো কোনো ওয়েবহুক আসেনি।')}</p>
           )}
         </div>
       )}
