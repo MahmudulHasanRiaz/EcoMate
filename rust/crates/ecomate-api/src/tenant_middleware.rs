@@ -643,6 +643,7 @@ pub async fn tenant_middleware(
 /// - aggregate per (tenant, website): `WEBSITE_RATE_LIMIT_RPS`
 ///   (default 600) + `WEBSITE_RATE_LIMIT_BURST` (default 1200),
 ///   so rotating/spoofing client IPs cannot evade the ceiling.
+///
 /// A value of 0 disables that bucket. In-memory per replica
 /// (tenant-api replicas multiply the effective ceiling — tune
 /// env when scaling out, same caveat as the Phase 8 cert bucket).
@@ -658,7 +659,7 @@ struct RateLimitConfig {
 fn rate_limit_config(get: impl Fn(&str) -> Option<String>) -> RateLimitConfig {
     fn num(get: &impl Fn(&str) -> Option<String>, key: &str, default: f64) -> f64 {
         match get(key).and_then(|v| v.trim().parse::<f64>().ok()) {
-            Some(v) if v == 0.0 => 0.0,
+            Some(0.0) => 0.0,
             Some(v) if v > 0.0 => v.clamp(1.0, 100_000.0),
             _ => default,
         }

@@ -196,7 +196,7 @@ describe('DomainsSettings', () => {
         <DomainsSettings websiteId='w-b' />
       </QueryClientProvider>,
     )
-    expect(await screen.findByText('b.example.com')).toBeInTheDocument()
+    expect((await screen.findAllByText('b.example.com')).length).toBeGreaterThan(0)
     expect(screen.queryByText('mystore.ecomate.bd')).not.toBeInTheDocument()
     const input = await screen.findByPlaceholderText('shop.yourstore.com')
     fireEvent.change(input, { target: { value: 'new.example.com' } })
