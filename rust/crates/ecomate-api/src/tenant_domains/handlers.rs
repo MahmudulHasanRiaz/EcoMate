@@ -2,6 +2,7 @@
 //! .controller.ts/.service.ts proxy legs).
 use super::dto::*;
 use super::repo;
+use crate::guard::{AuthUser, UserRole};
 use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -35,15 +36,34 @@ pub async fn list(
 pub async fn add(
     State(_s): State<TenantDomainsState>,
     ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
     Json(body): Json<AddDomainBody>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let (host, purpose) = validate_add(&body)?;
+    // Phase 5: website-scoped domain add is Owner/Admin only.
+    let website_id = match &body.website_id {
+        Some(raw) => {
+            match user.as_ref().map(|Extension(u)| u.role) {
+                Some(UserRole::Superadmin | UserRole::Admin) => {}
+                _ => {
+                    return Err(ApiError::forbidden(
+                        "Only the owner or an admin may manage EcoMate Website domains",
+                    ));
+                }
+            }
+            Some(parse_uuid_param(raw)?)
+        }
+        None => None,
+    };
     // Node JSON.stringify drops undefined purpose.
-    let payload = match purpose {
+    let mut payload = match purpose {
         Some(p) => json!({"host": host, "purpose": p}),
         None => json!({"host": host}),
     };
+    if let Some(wid) = website_id {
+        payload["websiteId"] = json!(wid);
+    }
     Ok(Json(
         repo::platform_fetch(t, "", reqwest::Method::POST, Some(payload)).await?,
     ))

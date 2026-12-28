@@ -95,6 +95,16 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     component: lazySection(() => import('./organization-limit'), 'OrganizationLimitSection'),
   },
   {
+    id: 'website-lifecycle',
+    label: 'EcoMate Website',
+    icon: Globe,
+    group: 'Billing',
+    component: lazySection(
+      () => import('./website-lifecycle'),
+      'WebsiteLifecycleSection',
+    ),
+  },
+  {
     id: 'payment-methods',
     label: 'Payment methods',
     icon: CreditCard,

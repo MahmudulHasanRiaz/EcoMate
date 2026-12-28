@@ -36,6 +36,41 @@ export interface WebsiteSettings {
   general: Record<string, string>
 }
 
+/** Phase 5 lifecycle entitlement (platform-reconciled). */
+export interface WebsiteEntitlement {
+  enabled: boolean
+  hasWebsite?: boolean
+  trial?: boolean
+  paymentPending?: boolean
+  allowedActive?: number
+  activeCount?: number
+  liveCount?: number
+  sanityCap?: number
+  choiceRequired?: boolean
+  graceEndsAt?: string | null
+  billing?: {
+    quantity: number
+    chargeEnabled: boolean
+    priceConfigured: boolean
+    synced: boolean
+    price: string | null
+    currency: string | null
+  }
+}
+
+/** Owner/Admin only (superadmin = Owner). Staff never see
+ *  lifecycle controls; the API enforces the same rule. */
+export function canManageWebsites(role: string | null | undefined): boolean {
+  return role === 'superadmin' || role === 'admin'
+}
+
+/** DNS-label slug suggestion from a website name. */
+export function slugifyWebsiteName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-').slice(0, 63)
+    .replace(/-+$/g, '')
+}
+
 export const websitesApi = {
   list: () => apiClient.get<EcoMateWebsite[]>('/websites').then((r) => r.data),
   settings: (websiteId: string) =>
@@ -45,6 +80,22 @@ export const websitesApi = {
   /** Clearing an override deletes the website row: value falls back to General. */
   clear: (websiteId: string, key: string) =>
     apiClient.delete(`/websites/${websiteId}/settings/${key}`),
+  entitlement: () =>
+    apiClient.get<WebsiteEntitlement>('/websites/entitlement').then((r) => r.data),
+  create: (name: string, slug: string) =>
+    apiClient.post('/websites', { name, slug }).then((r) => r.data),
+  disable: (websiteId: string) =>
+    apiClient.post(`/websites/${websiteId}/disable`).then((r) => r.data),
+  enable: (websiteId: string) =>
+    apiClient.post(`/websites/${websiteId}/enable`).then((r) => r.data),
+  makeDefault: (websiteId: string) =>
+    apiClient.post(`/websites/${websiteId}/default`).then((r) => r.data),
+  /** Delete request: confirmed soft-delete, order history kept. */
+  remove: (websiteId: string, confirmSlug: string) =>
+    apiClient.delete(`/websites/${websiteId}`, { data: { confirmSlug } })
+      .then((r) => r.data),
+  chooseSurvivors: (websiteIds: string[]) =>
+    apiClient.post('/websites/choose-survivors', { websiteIds }).then((r) => r.data),
 }
 
 export type SettingClass = 'A' | 'B' | 'C'

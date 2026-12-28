@@ -53,6 +53,9 @@ pub type HandlerResult = Result<Json<Value>, ApiError>;
 pub struct AddDomainBody {
     pub host: Option<String>,
     pub purpose: Option<String>,
+    /// Phase 5: attach to one EcoMate Website (Owner/Admin).
+    #[serde(rename = "websiteId")]
+    pub website_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -121,11 +124,13 @@ mod tests {
         let b = AddDomainBody {
             host: Some("shop.example.com".into()),
             purpose: Some("MAIN".into()),
+            website_id: None,
         };
         assert!(validate_add(&b).is_ok());
         let b = AddDomainBody {
             host: Some("shop.example.com".into()),
             purpose: Some("ALIAS".into()),
+            website_id: None,
         };
         assert!(validate_add(&b).is_err());
         assert!(parse_uuid_param("not-a-uuid").is_err());

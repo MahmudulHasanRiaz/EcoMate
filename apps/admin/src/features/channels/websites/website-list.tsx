@@ -5,7 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Pill } from '../channel-pages'
-import { websitesApi, type WebsiteStatus } from './api'
+import { useAuthStore } from '@/stores/auth-store'
+import {
+  canManageWebsites, websitesApi, type WebsiteStatus,
+} from './api'
+import {
+  AddWebsiteButton, DowngradeChoice, WebsiteRowMenu,
+} from './website-lifecycle'
 
 const STATUS: Record<WebsiteStatus, { label: string; tone: 'g' | 'r' | 'a' | 'n' }> = {
   ACTIVE: { label: 'Active', tone: 'g' },
@@ -22,6 +28,14 @@ export function EcoMateWebsiteList() {
     queryFn: websitesApi.list,
   })
   const websites = (data ?? []).filter((w) => w.status !== 'DELETED')
+  const role = useAuthStore((st) => st.auth.user?.role)
+  const manager = canManageWebsites(role)
+  const { data: entitlement } = useQuery({
+    queryKey: ['website-entitlement'],
+    queryFn: websitesApi.entitlement,
+    enabled: manager,
+  })
+  const lifecycle = manager && entitlement?.enabled === true
 
   return (
     <Card className='mb-3 rounded-[4px] bg-gradient-to-br from-primary/10 via-background to-background shadow-none'>
@@ -32,7 +46,15 @@ export function EcoMateWebsiteList() {
           <span className='text-xs font-semibold text-muted-foreground'>
             {isLoading ? <Skeleton className='inline-block h-3 w-6 align-middle' /> : websites.length}
           </span>
+          {lifecycle && entitlement && (
+            <span className='ml-auto'>
+              <AddWebsiteButton entitlement={entitlement} />
+            </span>
+          )}
         </div>
+        {lifecycle && entitlement && (
+          <DowngradeChoice entitlement={entitlement} websites={websites} />
+        )}
         {isLoading && (
           <div className='space-y-2 p-4' aria-label='Loading'>
             <Skeleton className='h-9 w-full rounded-[4px]' />
@@ -77,6 +99,7 @@ export function EcoMateWebsiteList() {
                   <Settings className='h-4 w-4' />
                 </Link>
               </Button>
+              {lifecycle && <WebsiteRowMenu website={w} />}
             </div>
           )
         })}

@@ -252,3 +252,229 @@ pub async fn clear_website_setting(
     .await?;
     Ok(Json(json!({ "ok": true })))
 }
+
+// ---- Phase 5 lifecycle (dark behind platform flag) ----
+// Tenant-api enforces Owner/Admin here; platform re-checks the
+// forwarded actor role and audits every mutation. Staff never
+// see the controls (admin UI) and cannot call these routes.
+
+async fn platform_call(
+    tenant_id: Uuid,
+    suffix: &str,
+    method: reqwest::Method,
+    body: Option<Value>,
+    actor: Option<(&str, &str)>,
+) -> Result<Value, ApiError> {
+    let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
+    let secret = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+    if base.is_empty() || secret.is_empty() {
+        return Err(ApiError(ecomate_core::error::HttpError::new(
+            503,
+            "EcoMate Website is not configured for this workspace \
+             (PLATFORM_API_URL / INTERNAL_SERVICE_SECRET)",
+        )));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| {
+            ApiError(ecomate_core::error::HttpError::new(
+                502,
+                "Platform websites request failed",
+            ))
+        })?;
+    let mut req = client
+        .request(
+            method,
+            format!(
+                "{}/internal/tenants/{tenant_id}/websites{suffix}",
+                base.trim_end_matches('/')
+            ),
+        )
+        .header("x-platform-service-token", &secret);
+    if let Some((user_id, role)) = actor {
+        req = req
+            .header("x-actor-user-id", user_id)
+            .header("x-actor-role", role);
+    }
+    if let Some(body) = body {
+        req = req
+            .header("content-type", "application/json")
+            .body(body.to_string());
+    }
+    let res = req.send().await.map_err(|_| {
+        ApiError(ecomate_core::error::HttpError::new(
+            502,
+            "Platform websites request failed",
+        ))
+    })?;
+    let status = res.status().as_u16();
+    let parsed = res.json::<Value>().await.unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let message = parsed
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Platform websites request failed ({status})"));
+        return Err(ApiError(ecomate_core::error::HttpError::new(
+            status, message,
+        )));
+    }
+    Ok(parsed)
+}
+
+fn require_lifecycle_manager(
+    user: &Option<Extension<AuthUser>>,
+) -> Result<(String, &'static str), ApiError> {
+    match user
+        .as_ref()
+        .map(|Extension(u)| (u.user_id.clone(), u.role))
+    {
+        Some((id, UserRole::Superadmin)) => Ok((id, "superadmin")),
+        Some((id, UserRole::Admin)) => Ok((id, "admin")),
+        _ => Err(ApiError::forbidden(
+            "Only the owner or an admin may manage EcoMate Websites",
+        )),
+    }
+}
+
+/// GET /api/websites/entitlement — lifecycle state for the UI
+/// (enabled:false while dark; controls stay hidden).
+pub async fn website_entitlement(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    let actor = user
+        .as_ref()
+        .map(|Extension(u)| (u.user_id.clone(), u.role.as_str().to_string()));
+    let view = platform_call(
+        t,
+        "/entitlement",
+        reqwest::Method::GET,
+        None,
+        actor
+            .as_ref()
+            .map(|(id, role)| (id.as_str(), role.as_str())),
+    )
+    .await?;
+    Ok(Json(view))
+}
+
+/// POST /api/websites {name, slug} — add EcoMate Website.
+pub async fn create_website(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    let (id, role) = require_lifecycle_manager(&user)?;
+    let view = platform_call(t, "", reqwest::Method::POST, Some(body), Some((&id, role))).await?;
+    Ok(Json(view))
+}
+
+async fn website_action(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    website_id: String,
+    action: &str,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    let (id, role) = require_lifecycle_manager(&user)?;
+    let website_id = parse_website_id(&website_id)?;
+    let view = platform_call(
+        t,
+        &format!("/{website_id}/{action}"),
+        reqwest::Method::POST,
+        None,
+        Some((&id, role)),
+    )
+    .await?;
+    Ok(Json(view))
+}
+
+/// POST /api/websites/{id}/disable — public off, data kept.
+pub async fn disable_website(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    website_action(ctx, user, id, "disable").await
+}
+
+/// POST /api/websites/{id}/enable
+pub async fn enable_website(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    website_action(ctx, user, id, "enable").await
+}
+
+/// POST /api/websites/{id}/default
+pub async fn default_website(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    website_action(ctx, user, id, "default").await
+}
+
+/// DELETE /api/websites/{id} {confirmSlug} — delete request
+/// (confirmed soft-delete; order history kept).
+pub async fn delete_website(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    let (actor_id, role) = require_lifecycle_manager(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let view = platform_call(
+        t,
+        &format!("/{website_id}"),
+        reqwest::Method::DELETE,
+        Some(body),
+        Some((&actor_id, role)),
+    )
+    .await?;
+    Ok(Json(view))
+}
+
+/// POST /api/websites/choose-survivors {websiteIds}
+pub async fn choose_survivors(
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    let (id, role) = require_lifecycle_manager(&user)?;
+    let view = platform_call(
+        t,
+        "/choose-survivors",
+        reqwest::Method::POST,
+        Some(body),
+        Some((&id, role)),
+    )
+    .await?;
+    Ok(Json(view))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod lifecycle_permission_tests {
+    use super::*;
+
+    #[test]
+    fn staff_cannot_manage_websites() {
+        // No AuthUser (staff/customer session shapes are covered
+        // by role match): only Superadmin/Admin pass.
+        assert!(require_lifecycle_manager(&None).is_err());
+    }
+}

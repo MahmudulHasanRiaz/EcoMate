@@ -47,6 +47,7 @@ mod subscriptions;
 mod tenant_features;
 pub(crate) mod tenants;
 mod usage;
+mod websites;
 
 use axum::Router;
 
@@ -88,7 +89,8 @@ pub fn router(state: PlatformState) -> Router {
         .merge(own_tracking::router(state.clone()))
         .merge(audit::router(state.clone()))
         .merge(notifications::router(state.clone()))
-        .merge(ops::router(state))
+        .merge(ops::router(state.clone()))
+        .merge(websites::router(state))
 }
 
 #[cfg(test)]

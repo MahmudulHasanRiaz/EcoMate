@@ -2167,6 +2167,9 @@ services:
       # a boot requirement.
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      # Multiple EcoMate Website Phase 5 lifecycle/billing: dark
+      # unless true (staging first; production only on Boss go).
+      WEBSITE_LIFECYCLE_ENABLED: ${WEBSITE_LIFECYCLE_ENABLED:-false}
       TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
       # Production-edge TLS ask delegation: on production only, a
       # staging tenant hosts on configured staging bases

@@ -527,11 +527,33 @@ pub async fn internal_add(
         "STANDARD"
     };
     let make_primary = purpose == "MAIN";
+    // Phase 5: optional websiteId attaches the domain to one
+    // EcoMate Website (Owner/Admin enforced tenant-api side);
+    // quarantine + ownership pre-checked so a blocked host
+    // never creates a row.
+    let website_id = body
+        .get("websiteId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(wid) = &website_id {
+        parse_uuid(wid)?;
+        let (tid, wid, host_q) = (tenant_id.clone(), wid.clone(), host.clone());
+        actor
+            .read(&state, "domains.internal.add.website-guard", |conn| {
+                Box::pin(async move {
+                    crate::websites::repo::assert_domain_attachable(
+                        conn, &tid, &wid, &host_q,
+                    )
+                    .await
+                })
+            })
+            .await?;
+    }
     let (tid, host2, token2) = (tenant_id.clone(), host.clone(), token.clone());
     let domain = actor
         .write(&state, "domains.internal.add", |conn| {
             Box::pin(async move {
-                repo::insert_domain(
+                let domain = repo::insert_domain(
                     conn,
                     &tid,
                     &host2,
@@ -541,7 +563,19 @@ pub async fn internal_add(
                     is_apex,
                     make_primary,
                 )
-                .await
+                .await?;
+                if let Some(wid) = &website_id {
+                    let domain_id = domain
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    crate::websites::repo::attach_domain(
+                        conn, &tid, wid, &domain_id, &host2, make_primary,
+                    )
+                    .await?;
+                }
+                Ok::<_, ApiError>(domain)
             })
         })
         .await?;

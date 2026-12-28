@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   OVERRIDE_KEYS, WEBSITE_SECTIONS, isBooleanKey, isOverridden,
-  resolveWebsiteSetting, settingLabel, type WebsiteSettings,
+  canManageWebsites, resolveWebsiteSetting, settingLabel,
+  slugifyWebsiteName, type WebsiteSettings,
 } from './api'
 
 const data: WebsiteSettings = {
@@ -46,5 +47,21 @@ describe('classification', () => {
   it('boolean detection', () => {
     expect(isBooleanKey('checkout_email_enabled')).toBe(true)
     expect(isBooleanKey('store_name')).toBe(false)
+  })
+})
+
+describe('lifecycle (Phase 5)', () => {
+  it('only Owner/Admin manage websites', () => {
+    expect(canManageWebsites('superadmin')).toBe(true)
+    expect(canManageWebsites('admin')).toBe(true)
+    expect(canManageWebsites('employee')).toBe(false)
+    expect(canManageWebsites('cashier')).toBe(false)
+    expect(canManageWebsites(null)).toBe(false)
+    expect(canManageWebsites(undefined)).toBe(false)
+  })
+  it('slugify makes a DNS label', () => {
+    expect(slugifyWebsiteName('My Shop 2!')).toBe('my-shop-2')
+    expect(slugifyWebsiteName('  --A--B-- ')).toBe('a-b')
+    expect(slugifyWebsiteName('')).toBe('')
   })
 })
