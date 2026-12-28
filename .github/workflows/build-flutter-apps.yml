@@ -85,10 +85,10 @@ jobs:
 
           APPS = {
               'ecomate': ('EcoMate', 'EcoMate'),
-              'packing': ('EcoMate-Packing', 'EcoMate Packing'),
+              'packing': ('EcoMate-Packing', 'EcoPack'),
               'orders': ('EcoMate-Order-Management', 'EcoMate Order Management'),
-              'pos': ('EcoMate-POS', 'EcoMate POS'),
-              'inbox': ('EcoMate-Inbox', 'EcoMate Inbox'),
+              'pos': ('EcoMate-POS', 'EcoPOS'),
+              'inbox': ('EcoMate-Inbox', 'EcoChat'),
           }
           PLATFORMS = {
               'android': 'ubuntu-latest',
@@ -389,6 +389,7 @@ jobs:
           ECOMATE_BINARY_NAME: ${{ matrix.artifact }}
           ECOMATE_PRODUCT_NAME: ${{ matrix.display }}
         run: |
+          if (Test-Path "windows/runner/resources/app_icon_$env:APP.ico") { Copy-Item "windows/runner/resources/app_icon_$env:APP.ico" "windows/runner/resources/app_icon.ico" -Force }
           if ($env:APP -eq "inbox") {
             # Phase 4: obfuscate + split debug info (symbols outside
             # the shipped zip), explicit icon tree-shaking.
@@ -404,6 +405,7 @@ jobs:
         run: |
           # Per-app title/manifest in the disposable checkout.
           sed -i "s/EcoMate Packing/$DISPLAY/g" web/index.html web/manifest.json
+          if [ -d "web/icons/$APP" ]; then cp web/icons/$APP/*.png web/icons/; fi
           flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/" --dart-define=APP_ENV=$APP_ENV
           mkdir -p ../../mobile-builds
           (cd build/web && zip -r "../../../../mobile-builds/$ARTIFACT-Web.zip" .)
@@ -462,10 +464,10 @@ jobs:
           python3 - <<'PYEOF' > /tmp/publish-plan.txt
           import os, re
           APPS = {'EcoMate': ('ecomate', 'EcoMate'),
-                  'EcoMate-Inbox': ('inbox', 'EcoMate Inbox'),
-                  'EcoMate-Packing': ('packing', 'EcoMate Packing'),
+                  'EcoMate-Inbox': ('inbox', 'EcoChat'),
+                  'EcoMate-Packing': ('packing', 'EcoPack'),
                   'EcoMate-Order-Management': ('orders', 'EcoMate Order Management'),
-                  'EcoMate-POS': ('pos', 'EcoMate POS')}
+                  'EcoMate-POS': ('pos', 'EcoPOS')}
           for name in sorted(os.listdir('release-assets')):
               if not os.path.isfile(os.path.join('release-assets', name)):
                   continue

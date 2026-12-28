@@ -17,7 +17,7 @@ enum AppFlavor {
   ),
   packing(
     id: 'packing',
-    displayName: 'EcoMate Packing',
+    displayName: 'EcoPack',
     artifactName: 'EcoMate-Packing',
     // Existing installed identity — do not change.
     androidApplicationId: 'com.ecomate.ecomate_packing',
@@ -34,7 +34,7 @@ enum AppFlavor {
   ),
   inbox(
     id: 'inbox',
-    displayName: 'EcoMate Inbox',
+    displayName: 'EcoChat',
     artifactName: 'EcoMate-Inbox',
     androidApplicationId: 'com.ecomate.ecomate_inbox',
     appleBundleId: 'com.ecomate.ecomateInbox',
@@ -42,7 +42,7 @@ enum AppFlavor {
   ),
   pos(
     id: 'pos',
-    displayName: 'EcoMate POS',
+    displayName: 'EcoPOS',
     artifactName: 'EcoMate-POS',
     androidApplicationId: 'com.ecomate.ecomate_pos',
     appleBundleId: 'com.ecomate.ecomatePos',

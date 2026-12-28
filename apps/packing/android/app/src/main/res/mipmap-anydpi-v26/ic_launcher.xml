@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon (API 26+): full-bleed brand-blue background,
-     white mark foreground, monochrome layer for themed icons
-     (API 33+). Shared by all five flavours (ecomate/packing/
-     orders/inbox/pos) — one source set, no per-flavour icons. -->
+<!-- EcoMate adaptive icon (Boss-approved exact icon 2026-12-29). -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />

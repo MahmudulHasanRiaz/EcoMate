@@ -51,7 +51,7 @@ android {
         create("packing") {
             dimension = "app"
             applicationId = "com.ecomate.ecomate_packing"
-            resValue("string", "app_name", "EcoMate Packing")
+            resValue("string", "app_name", "EcoPack")
         }
         create("orders") {
             dimension = "app"
@@ -61,7 +61,7 @@ android {
         create("inbox") {
             dimension = "app"
             applicationId = "com.ecomate.ecomate_inbox"
-            resValue("string", "app_name", "EcoMate Inbox")
+            resValue("string", "app_name", "EcoChat")
             // ML Kit excluded below for size; R8 dontwarn for the
             // scanner plugin's dangling references (CI #63). Inbox
             // only — packing/ecomate keep full scanner rules.
@@ -70,7 +70,7 @@ android {
         create("pos") {
             dimension = "app"
             applicationId = "com.ecomate.ecomate_pos"
-            resValue("string", "app_name", "EcoMate POS")
+            resValue("string", "app_name", "EcoPOS")
         }
     }
 
