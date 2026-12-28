@@ -2908,6 +2908,7 @@ class _InboxPageState extends State<InboxPage> {
                                         : theme.colorScheme.onSurfaceVariant,
                                   ),
                               ),
+                              ),
                             if (c.unread > 0) ...<Widget>[
                               const SizedBox(width: 6),
                               Container(
@@ -3700,7 +3701,6 @@ class _InboxPageState extends State<InboxPage> {
           ),
         ),
       ),
-    ),
     );
   }
 
@@ -4743,6 +4743,7 @@ class _InboxPageState extends State<InboxPage> {
     final permanent =
         status != null &&
         (status.isPermanentlyDenied || status.isRestricted);
+    if (!mounted) return false;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
