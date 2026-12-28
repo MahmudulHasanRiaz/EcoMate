@@ -40,7 +40,7 @@ export default function Header({ variant = "classic-bar", settings }: {
   return (
     <>
       {(freeMin > 0 || codEnabled) && (
-        <div className={`w-full ${variant === "food-bar" ? "bg-[#fbbb14] text-[#1a0e04] font-bold" : "bg-brand-blue text-white"} text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
+        <div className={`w-full ${variant === "food-bar" ? "bg-[#fbbb14] text-[#1a0e04] font-bold" : "bg-brand-blue text-white"} text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance`}>
           {freeMin > 0 && codEnabled ? (
             <>Free delivery over ৳{freeMin.toLocaleString()}<span className="hidden sm:inline"> · Cash on Delivery across Bangladesh</span></>
           ) : freeMin > 0 ? (
