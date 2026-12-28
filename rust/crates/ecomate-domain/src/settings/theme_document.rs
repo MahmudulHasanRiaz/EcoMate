@@ -79,7 +79,13 @@ const HEADING: &[(&str, SettingKind)] = &[("heading", Text(120))];
 pub const SECTION_DEFS: &[SectionDef] = &[
     SectionDef {
         kind: "header",
-        variants: &["classic-bar", "search-first", "minimal-center", "mega-menu", "food-bar"],
+        variants: &[
+            "classic-bar",
+            "search-first",
+            "minimal-center",
+            "mega-menu",
+            "food-bar",
+        ],
         settings: &[
             ("showSearch", Bool),
             ("showCategories", Bool),
@@ -97,7 +103,14 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "hero",
-        variants: &["slideshow", "split", "search-hero", "banner-strip", "none", "timeline"],
+        variants: &[
+            "slideshow",
+            "split",
+            "search-hero",
+            "banner-strip",
+            "none",
+            "timeline",
+        ],
         settings: &[
             ("heading", Text(120)),
             ("subheading", Text(240)),
