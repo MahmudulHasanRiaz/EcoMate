@@ -27,13 +27,15 @@ const DISABLED_HOST_CACHE_TTL_MS = 15_000;
 // Phase 8: fleet-size cap (was 1,000 — a burst of distinct hosts
 // evicted warm verdicts and re-flooded /tenants/resolve). Entries
 // are small; env-tunable, clamped so a typo cannot unbound memory.
-const HOST_CACHE_MAX = Math.min(
-  1_000_000,
-  Math.max(
-    1_000,
-    Number.parseInt(process.env.HOST_VERDICT_CACHE_MAX ?? "", 10) || 100_000,
-  ),
-);
+function hostCacheMax(): number {
+  return Math.min(
+    1_000_000,
+    Math.max(
+      1_000,
+      Number.parseInt(process.env.HOST_VERDICT_CACHE_MAX ?? "", 10) || 100_000,
+    ),
+  );
+}
 
 interface TenantResolvePayload {
   tenantId: string;
@@ -102,12 +104,12 @@ function cacheHostResolution(
   result: TenantResolvePayload | null,
   ttlMs: number = HOST_CACHE_TTL_MS,
 ): void {
-  if (!hostCache.has(host) && hostCache.size >= HOST_CACHE_MAX) {
+  if (!hostCache.has(host) && hostCache.size >= hostCacheMax()) {
     const now = Date.now();
     for (const [key, entry] of hostCache) {
       if (entry.expiresAt <= now) hostCache.delete(key);
     }
-    if (hostCache.size >= HOST_CACHE_MAX) {
+    if (hostCache.size >= hostCacheMax()) {
       const oldest = hostCache.keys().next().value;
       if (oldest !== undefined) hostCache.delete(oldest);
     }

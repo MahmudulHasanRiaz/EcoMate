@@ -905,9 +905,9 @@ fn tls_cache_put(host: &str, allow: bool) {
 /// the CA rate limit for the fleet. Repeat approvals of the same
 /// host inside the window do not recount. 0 = unlimited (explicit
 /// operator opt-out only).
-fn cert_bucket() -> &'static Mutex<HashMap<String, Vec<(String, Instant)>>> {
-    static BUCKET: std::sync::OnceLock<Mutex<HashMap<String, Vec<(String, Instant)>>>> =
-        std::sync::OnceLock::new();
+type CertBucket = Mutex<HashMap<String, Vec<(String, Instant)>>>;
+fn cert_bucket() -> &'static CertBucket {
+    static BUCKET: std::sync::OnceLock<CertBucket> = std::sync::OnceLock::new();
     BUCKET.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

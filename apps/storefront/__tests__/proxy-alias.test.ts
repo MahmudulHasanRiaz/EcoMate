@@ -164,6 +164,8 @@ describe('storefront proxy unknown/custom hosts (production)', () => {
 
   it('evicts the oldest entry when the host cache fills — never clears it all', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 404 }));
+    // Phase 8: default cap is 100,000; pin the env floor for the test.
+    process.env.HOST_VERDICT_CACHE_MAX = '1000';
 
     // Fill the 1,000-entry cache with distinct unknown hosts.
     for (let i = 0; i < 1000; i++) {
