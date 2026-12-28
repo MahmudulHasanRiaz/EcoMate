@@ -14,7 +14,7 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
     const config = await getStorefrontConfigServer()
 
     let faviconUrl = config.branding?.storefrontFavicon || '/favicon.svg'
-    const primaryColor = config.branding?.colors?.primary || '#0089CD'
+    const primaryColor = config.branding?.colors?.primary || '#1446CB'
     const faviconPngUrl = faviconUrl.replace(/\.svg$/, '.png')
     return {
       name: config.store.name || 'EcoMate',
@@ -39,7 +39,7 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
       start_url: '/',
       display: 'browser',
       background_color: '#ffffff',
-      theme_color: '#0089CD',
+      theme_color: '#1446CB',
     }
   }
 }

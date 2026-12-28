@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { EcoMateLogo } from './ecomate-logo'
 import indexHtml from '../../index.html?raw'
+import faviconSvg from '../../public/images/favicon.svg?raw'
+import faviconLightSvg from '../../public/images/favicon_light.svg?raw'
 
 /**
  * Login round 4: the auth brand header used to render the shadcn
@@ -36,5 +38,14 @@ describe('EcoMateLogo (real EcoMate leaf mark)', () => {
     expect(indexHtml).toContain(
       '.dark .app-boot__logo { color: var(--brand-accent, #5b8cff); }'
     )
+  })
+
+  it('default favicon is the brand tile, never the old navy mark', () => {
+    for (const svg of [faviconSvg, faviconLightSvg]) {
+      expect(svg).toContain('#1446CB')
+      expect(svg).toContain('M 98.33 26.71')
+      expect(svg.toLowerCase()).not.toContain('#050a30')
+    }
+    expect(indexHtml).toContain('color="#1446cb"')
   })
 })

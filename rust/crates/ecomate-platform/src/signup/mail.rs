@@ -335,7 +335,7 @@ pub async fn send_verification(
         "\r\n--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
     ));
     message.push_str(&format!(
-        "<p>Hi,</p><p>Confirm your email to continue setting up <strong>{name}</strong>:</p><p><a href=\"{verification_url}\">Verify your email</a></p><p>This link expires in 24 hours. If you did not request this, ignore this email.</p>\r\n"
+        "<p style=\"font-size:20px;font-weight:700;letter-spacing:-.02em;margin:0 0 16px\"><span style=\"color:#1446CB\">Eco</span><span style=\"color:#031233\">Mate</span></p><p>Hi,</p><p>Confirm your email to continue setting up <strong>{name}</strong>:</p><p><a href=\"{verification_url}\">Verify your email</a></p><p>This link expires in 24 hours. If you did not request this, ignore this email.</p>\r\n"
     ));
     message.push_str(&format!("\r\n--{boundary}--\r\n"));
     let stuffed = message.replace("\r\n.", "\r\n..");

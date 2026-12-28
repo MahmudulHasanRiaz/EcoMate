@@ -817,6 +817,11 @@ fn contrast_fg(bg: [u8; 3]) -> [u8; 3] {
 /// Generated fallback: primary-colour field, up-to-2 initials
 /// in contrast colour (geometric diamond when initials have no
 /// glyph, e.g. Bangla), accent bar under the mark.
+/// EcoMate default app tile (brand/app-tile-and-favicon
+/// EcoMate_Icon_Final_White_on_Brand, 512px), embedded because the
+/// Rust Docker build context is rust/ only.
+const ECOMATE_TILE_PNG: &[u8] = include_bytes!("../../assets/ecomate-tile-512.png");
+#[allow(dead_code)]
 fn render_fallback_icon(
     name: &str,
     size: u32,
@@ -990,8 +995,12 @@ pub async fn pwa_icon(
                 }
             };
             let primary = parse_hex(&color(&branding.primary, "#1446CB"), [0x14, 0x46, 0xCB]);
+            // No tenant logo/favicon: the EcoMate default tile
+            // (brand/app-tile-and-favicon, white leaf on #1446CB),
+            // never generated initials. Tenant's own mark above wins.
+            let _ = &name;
             let job = tokio::task::spawn_blocking(move || {
-                render_fallback_icon(&name, size, maskable, primary)
+                render_logo_icon(ECOMATE_TILE_PNG, size, maskable, [0x14, 0x46, 0xCB])
             });
             match job.await {
                 Ok(Ok(p)) => p,
@@ -1281,6 +1290,17 @@ mod tests {
     fn decode(png: &[u8]) -> image::RgbaImage {
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         image::load_from_memory(png).unwrap().to_rgba8()
+    }
+    #[test]
+    fn default_icon_is_ecomate_brand_tile() {
+        // No tenant logo -> EcoMate tile (white leaf on #1446CB),
+        // not generated initials and not the old navy mark.
+        let img = decode(
+            &render_logo_icon(ECOMATE_TILE_PNG, 192, false, [0x14, 0x46, 0xCB]).unwrap(),
+        );
+        assert_eq!((img.width(), img.height()), (192, 192));
+        assert_eq!(img.get_pixel(96, 10).0, [0x14, 0x46, 0xCB, 255]);
+        assert!(img.pixels().any(|p| p.0 == [255, 255, 255, 255]));
     }
     #[test]
     fn fallback_icon_real_png_with_initials() {

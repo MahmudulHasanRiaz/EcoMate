@@ -14,8 +14,8 @@
  * 150ms single ease, active scale 0.98 (kept from the Button base).
  */
 .auth-widget {
-  --auth-brand: #0078b5;
-  --auth-brand-dark: #005a87;
+  --auth-brand: #1446cb;
+  --auth-brand-dark: #0f36a3;
   --auth-accent: #e77250;
   --auth-border: #e5e7eb;
   --auth-danger: #ef4444;
@@ -41,8 +41,7 @@
    Login round 4 (Boss: "mora mora lage... contrastless baje vibe"):
    the flat mid-blue read as washed-out, so the button gets depth —
    a soft brand shadow so it stands off the card — and a deeper hover.
-   The default brand itself is deeper too (#0078B5, white text 4.8:1,
-   up from #0089CD at 3.9:1); tenants with their own brand colour
+   The default brand itself is deeper too (#1446CB brand blue, white text 7.9:1); tenants with their own brand colour
    keep it, the chrome fixes below carry the contrast for them. ---- */
 .auth-widget .auth-btn-primary {
   background-color: var(--auth-brand);
