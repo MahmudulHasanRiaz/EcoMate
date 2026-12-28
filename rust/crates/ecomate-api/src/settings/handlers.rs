@@ -255,7 +255,9 @@ pub async fn set_key(
         let incoming: Value = serde_json::from_str(&value)
             .map_err(|_| ApiError::bad("tracking_groups must be a JSON object"))?;
         let masked =
-            crate::tracking::handlers_groups::save_groups(&s.db, t, &ctx, &incoming).await?;
+            crate::tracking::handlers_groups::save_groups(&s.db, t, &ctx, &incoming)
+                .await
+                .map_err(|e| ApiError(e.0))?;
         return Ok(Json(json!({"key": key, "value": masked.to_string()})));
     }
     // Legacy destinations: empty token keeps the stored token for
