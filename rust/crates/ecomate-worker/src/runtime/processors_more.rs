@@ -34,6 +34,14 @@ pub trait InboxSender: Send + Sync {
         message_id: &'a str,
         reason: &'a str,
     ) -> BoxFuture<'a, Result<(), ProcessError>>;
+    /// Stuck-QUEUED sweep heal (repeatable `stuck-sweep` job).
+    fn sweep_stuck<'a>(&'a self) -> BoxFuture<'a, Result<Value, ProcessError>> {
+        Box::pin(async {
+            Err(ProcessError::Retryable(
+                "inbox_sweep_not_wired: seam absent".into(),
+            ))
+        })
+    }
 }
 
 /// Order-SMS IO seam (Node OrderSmsProcessor body): log load,
@@ -165,6 +173,9 @@ impl Processors {
             .inbox_send
             .as_ref()
             .ok_or_else(|| ProcessError::Retryable("inbox_sender_not_wired: seam absent".into()))?;
+        if ctx.name == "stuck-sweep" {
+            return sender.sweep_stuck().await;
+        }
         JobEnvelope::parse(data).map_err(envelope_unrecoverable)?;
         let job: InboxSendJob = parse(data, "inbox_send")?;
         match sender.attempt_send(&job.tenant_id, &job.message_id).await {

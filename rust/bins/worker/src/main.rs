@@ -640,7 +640,15 @@ async fn main() -> anyhow::Result<()> {
             db: Arc::clone(&db),
             cipher: ecomate_integrations::seams::AppCipher::from_env().ok(),
             client: http.clone(),
-            public_base: env_string("PUBLIC_BASE_URL", ""),
+            public_base: {
+                let base = env_string("PUBLIC_BASE_URL", "");
+                if base.is_empty() {
+                    env_string("PUBLIC_API_BASE_URL", "")
+                } else {
+                    base
+                }
+            },
+            sweep: sweep.clone(),
         }));
     }
     if claim_enabled("WORKER_RUST_TRACKING", "dispatch", worker_mode) {

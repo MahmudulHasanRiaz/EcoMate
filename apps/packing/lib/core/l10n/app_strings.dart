@@ -410,6 +410,7 @@ abstract class AppStrings {
   String get inboxOfflineStale;
   String get inboxLoadFailed;
   String get inboxSendFailed;
+  String get inboxSendStuck;
   String get inboxLive;
   String get inboxAllPlatforms;
   String get attendanceTitle;

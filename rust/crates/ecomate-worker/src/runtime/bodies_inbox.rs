@@ -14,7 +14,7 @@ use ecomate_integrations::seams::AppCipher;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::bodies_common::{db_retry, tenant_tx, tenant_uuid};
+use super::bodies_common::{TenantSweep, db_retry, sweep_each, tenant_tx, tenant_uuid};
 use super::processors::{BoxFuture, ProcessError};
 use super::processors_more::InboxSender;
 
@@ -24,6 +24,8 @@ pub struct DbInboxSender {
     pub client: reqwest::Client,
     /// Public base for absolutizing relative attachment URLs.
     pub public_base: String,
+    /// Tenant enumeration for the stuck-QUEUED sweep heal.
+    pub sweep: TenantSweep,
 }
 
 struct Loaded {
@@ -42,7 +44,7 @@ impl DbInboxSender {
                        FROM "InboxMessage" m
                        JOIN "InboxConversation" c
                          ON c.tenant_id = $1::uuid AND c.id = m."conversationId"
-                       JOIN "InboxChannelConnection" conn
+                       LEFT JOIN "InboxChannelConnection" conn
                          ON conn.tenant_id = $1::uuid AND conn.id = c."connectionId"
                        WHERE m.tenant_id = $1::uuid AND m.id = $2 LIMIT 1"#,
                 )
@@ -136,6 +138,62 @@ impl DbInboxSender {
                 "inbox_provider_refused: HTTP {status} {msg}"
             )))
         }
+    }
+
+    /// Stuck-send sweep heal (Node D4, Boss round-6): QUEUED
+    /// outbound older than 90s whose enqueue was lost or whose
+    /// worker was down gets a real provider attempt here; a
+    /// refusal settles FAILED with the reason, a transient error
+    /// stays QUEUED for the next sweep, and anything older than
+    /// 15 minutes settles FAILED instead of clock-forever.
+    pub async fn sweep_stuck(&self) -> Result<Value, ProcessError> {
+        let tenants = self.sweep.tenants("inbox-stuck-sweep", None).await?;
+        let healed = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        let (ok, bad) = sweep_each(&tenants, "inbox-send", |tenant| async move {
+            let rows: Vec<(String, i64)> = tenant_tx(&self.db, tenant, |conn| {
+                Box::pin(async move {
+                    sqlx::query_as(
+                        r#"SELECT id, EXTRACT(EPOCH FROM (now() - "createdAt"))::bigint
+                           FROM "InboxMessage"
+                           WHERE tenant_id = $1::uuid AND direction = 'OUTBOUND'
+                             AND status = 'QUEUED'
+                             AND "createdAt" < now() - interval '90 seconds'
+                           ORDER BY "createdAt" ASC LIMIT 50"#,
+                    )
+                    .bind(tenant)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(db_retry)
+                })
+            })
+            .await?;
+            for (mid, age_secs) in rows {
+                match self.attempt_send(&tenant.to_string(), &mid).await {
+                    Ok(_) => {
+                        healed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Err(e) => {
+                        let settle = matches!(e, ProcessError::Unrecoverable(_))
+                            || age_secs > 900;
+                        if settle {
+                            let reason = if age_secs > 900 {
+                                format!("inbox_send_timeout: queued {age_secs}s; {}", e.message())
+                            } else {
+                                e.message().to_string()
+                            };
+                            self.mark_failed(&tenant.to_string(), &mid, &reason)
+                                .await?;
+                            failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(json!({"ok": true, "tenants": ok, "tenantErrors": bad,
+                  "healed": healed.load(std::sync::atomic::Ordering::SeqCst), "failed": failed.load(std::sync::atomic::Ordering::SeqCst)}))
     }
 
     async fn provider_send(
@@ -287,6 +345,11 @@ impl InboxSender for DbInboxSender {
                 // Website messages are SENT at insert; never queued.
                 return Ok(json!({"ok": true, "skipped": "website"}));
             }
+            if loaded.connection.is_null() {
+                return Err(ProcessError::Unrecoverable(
+                    "inbox_channel_connection_missing".into(),
+                ));
+            }
             if loaded.connection["status"].as_str() != Some("CONNECTED") {
                 return Err(ProcessError::Unrecoverable(
                     "inbox_channel_disconnected".into(),
@@ -318,6 +381,10 @@ impl InboxSender for DbInboxSender {
             .await?;
             Ok(json!({"ok": true, "sent": true, "externalMessageId": external_id}))
         })
+    }
+
+    fn sweep_stuck<'a>(&'a self) -> BoxFuture<'a, Result<Value, ProcessError>> {
+        Box::pin(async move { DbInboxSender::sweep_stuck(self).await })
     }
 
     fn mark_failed<'a>(
@@ -376,6 +443,7 @@ mod tests {
             cipher: None,
             client: reqwest::Client::new(),
             public_base: "https://shop.example.com/".into(),
+            sweep: TenantSweep { platform: None },
         };
         assert_eq!(
             s.absolutize("/api/files?key=x"),

@@ -814,9 +814,11 @@ class BnStrings extends AppStrings {
   @override
   String get inboxSendFailed => 'পাঠানো যায়নি — আবার পাঠাতে ট্যাপ করুন';
   @override
+  String get inboxSendStuck => 'এখনো পৌঁছায়নি — আবার পাঠাতে ট্যাপ করুন';
+  @override
   String get inboxLive => 'লাইভ';
   @override
-  String get inboxAllPlatforms => 'সব প্ল্যাটফর্ম';
+  String get inboxAllPlatforms => 'সব';
   @override
   String get attendanceTitle => 'অ্যাটেনডেন্স';
   @override

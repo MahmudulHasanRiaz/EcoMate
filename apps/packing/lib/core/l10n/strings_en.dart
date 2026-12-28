@@ -795,9 +795,11 @@ class EnStrings extends AppStrings {
   @override
   String get inboxSendFailed => 'Could not send — tap to retry';
   @override
+  String get inboxSendStuck => 'Still not delivered — tap to retry';
+  @override
   String get inboxLive => 'Live';
   @override
-  String get inboxAllPlatforms => 'All platforms';
+  String get inboxAllPlatforms => 'All';
   @override
   String get attendanceTitle => 'Attendance';
   @override

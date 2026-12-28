@@ -123,6 +123,7 @@ class _InboxPageState extends State<InboxPage> {
   StreamSubscription<bool>? _connectionSub;
   Timer? _searchDebounce;
   Timer? _typingStop;
+  Timer? _queuedPoll;
   bool _typingSent = false;
   final Map<String, Timer> _typingExpiry = <String, Timer>{};
   int _loadSeq = 0;
@@ -344,6 +345,7 @@ class _InboxPageState extends State<InboxPage> {
     _realtime?.release();
     _searchDebounce?.cancel();
     _typingStop?.cancel();
+    _queuedPoll?.cancel();
     for (final timer in _typingExpiry.values) {
       timer.cancel();
     }
@@ -581,6 +583,7 @@ class _InboxPageState extends State<InboxPage> {
         _stale = false;
       });
       _update(page.conversation.copyWith(unread: 0));
+      _armQueuedPoll();
     } on OfflineException {
       if (!mounted || _openId != c.id) return;
       setState(() {
@@ -595,6 +598,45 @@ class _InboxPageState extends State<InboxPage> {
         _threadError = (_messages[c.id] ?? const <InboxMessage>[]).isEmpty;
       });
     }
+  }
+
+  /// QUEUED heal (Boss round-6): the worker settles SENT/FAILED
+  /// in the DB with no realtime publish, so a clock bubble would
+  /// spin forever. While the open thread has a sending outbound,
+  /// refetch every 5s; after 90s surface stuck as failed+retry
+  /// (tap re-sends the same clientMessageId, server re-enqueues).
+  void _armQueuedPoll() {
+    _queuedPoll?.cancel();
+    if (!_real) return;
+    _queuedPoll = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted) return;
+      final open = _open;
+      if (open == null) return;
+      final thread = _messages[open.id] ?? const <InboxMessage>[];
+      final sending = thread
+          .where((m) => m.status == InboxMessageStatus.sending)
+          .toList();
+      if (sending.isEmpty) {
+        _queuedPoll?.cancel();
+        return;
+      }
+      final now = DateTime.now().toUtc();
+      var changed = false;
+      final next = thread.map((m) {
+        if (m.status == InboxMessageStatus.sending &&
+            m.createdAt != null &&
+            now.difference(m.createdAt!).inSeconds >= 90) {
+          changed = true;
+          return m.copyWith(
+            status: InboxMessageStatus.failed,
+            lastError: context.strings.inboxSendStuck,
+          );
+        }
+        return m;
+      }).toList();
+      if (changed) setState(() => _messages[open.id] = next);
+      unawaited(_loadThread(open));
+    });
   }
 
   Future<void> _loadOlder(InboxConversation c) async {
@@ -1011,6 +1053,7 @@ class _InboxPageState extends State<InboxPage> {
       );
       if (viaSocket != null) {
         settle(viaSocket);
+        _armQueuedPoll();
         return;
       }
       // Bounded: a stalled send must land in failed+retry, never
@@ -1026,6 +1069,7 @@ class _InboxPageState extends State<InboxPage> {
           )
           .timeout(const Duration(seconds: 25));
       settle(messageFromJson(json));
+      _armQueuedPoll();
     } catch (error) {
       // Failed bubble stays with its idempotency key; tap retries
       // the same key, so a retry can never double-send. The server
@@ -2962,8 +3006,6 @@ class _InboxPageState extends State<InboxPage> {
                         const SizedBox(height: 2),
                         Row(
                           children: <Widget>[
-                            PlatformIcon(c.channel, size: 11),
-                            const SizedBox(width: 4),
                             if (c.resolved) ...<Widget>[
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -3023,15 +3065,15 @@ class _InboxPageState extends State<InboxPage> {
     final detail = c.entityUsername.trim().isNotEmpty
         ? c.entityUsername.trim()
         : c.entityPhone.trim();
-    final label = _channelLabel(c.channel);
-    if (source.isEmpty) return label;
-    // Dedupe: entity name and username are often identical
-    // ("panjabiclub.bd · panjabiclub.bd" in Boss screenshot).
+    // Boss round-6: avatar badge already shows the platform, so
+    // the source line is the account name only (ZAMMAM,
+    // panjabiclub.bd) — no platform name/icon duplicate.
+    if (source.isEmpty) return detail;
     if (detail.isEmpty ||
         detail.toLowerCase() == source.toLowerCase()) {
-      return '$label · $source';
+      return source;
     }
-    return '$label · $source · $detail';
+    return '$source · $detail';
   }
 
   /// Row clock from real `lastMessageAt`: today HH:mm, older dd/MM.
@@ -4917,6 +4959,19 @@ class _InboxPageState extends State<InboxPage> {
     }
     try {
       if (!await _ensureMicPermission(strings)) return;
+      // Recorder's own gate as final authority: if the native
+      // check and the plugin disagree, the plugin decides and
+      // its system dialog is the one Android honours.
+      var recorderOk = false;
+      try {
+        recorderOk = await _recorder.hasPermission(request: true);
+      } catch (error) {
+        Logger.error('InboxVoice', 'recorder hasPermission failed', error);
+      }
+      if (!recorderOk) {
+        if (mounted) _snack(strings.inboxMicDenied);
+        return;
+      }
       final dir = await getTemporaryDirectory();
       final path =
           '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
@@ -4949,8 +5004,11 @@ class _InboxPageState extends State<InboxPage> {
         // Server voice cap is 120s (chat_upload.rs); stop at cap.
         if (_recordSeconds >= 120) unawaited(_stopAndSendVoice(c));
       });
-    } catch (_) {
-      if (mounted) _snack(strings.inboxMicDenied);
+    } catch (error) {
+      // Never mislabel a recorder failure as permission denied
+      // (Boss round-6: granted in settings, toast said denied).
+      Logger.error('InboxVoice', 'recorder start failed', error);
+      if (mounted) _snack(strings.inboxSendFailed);
     }
   }
 

@@ -259,6 +259,19 @@ pub fn node_repeatables() -> Vec<RepeatableSpec> {
             remove_on_complete: None,
             remove_on_fail: None,
         },
+        // Stuck-QUEUED inbox heal every 60s (Boss round-6).
+        RepeatableSpec {
+            queue: "inbox-send",
+            scheduler_id: "inbox-stuck-sweep",
+            job_name: "stuck-sweep",
+            pattern: None,
+            tz: None,
+            every_ms: Some(60_000),
+            data: json!({}),
+            attempts: Some(1),
+            remove_on_complete: Some(20),
+            remove_on_fail: Some(100),
+        },
         // backup.service.ts: lifecycle recovery every 60s.
         RepeatableSpec {
             queue: "backup",
