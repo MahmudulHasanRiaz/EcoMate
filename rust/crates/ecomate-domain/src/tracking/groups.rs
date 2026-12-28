@@ -339,14 +339,19 @@ fn derive_legacy(
             if mid.is_empty() {
                 return Vec::new();
             }
+            let api_secret = {
+                let s = setting(map, "tracking_ga4_api_secret");
+                if s.is_empty() {
+                    env_get("GA_API_SECRET")
+                } else {
+                    s
+                }
+            };
             normalize_list(
                 platform,
                 &[json!({
                     "id": "default", "name": "GA4", "measurementId": mid,
-                    "apiSecret": {
-                        let s = setting(map, "tracking_ga4_api_secret");
-                        if s.is_empty() { env_get("GA_API_SECRET") } else { s }
-                    },
+                    "apiSecret": api_secret,
                     "serverEventsEnabled":
                         setting(map, "tracking_ga4_server_events_enabled") == "true",
                 })],
