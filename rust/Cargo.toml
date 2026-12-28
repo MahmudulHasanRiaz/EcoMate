@@ -16,6 +16,7 @@ members = [
     "bins/auth",
     "bins/worker",
     "bins/downloads-sync",
+    "bins/shopify-app",
     "parity",
 ]
 
@@ -28,6 +29,10 @@ publish = false
 # Exact pins for 0.x / fast-moving crates (PLAN section 1, 15).
 # Bump = its own batch, never drive-by.
 [workspace.dependencies]
+# Shopify app server (Boss 2026-12-28): mature prebuilt Shopify protocol
+# crate — OAuth/session/webhook/app-proxy/expiring-token/GraphQL. Exact pin
+# per workspace policy; comparison in lane report.
+shopify_api = { version = "=1.0.0", features = ["oauth", "webhooks"] }
 # Batch 3 spike decision (PLAN section 7): socketioxide exact pin.
 socketioxide = "=0.19.1"
 # Webhook signature verification (Batch 3): HMAC-SHA256, constant-time

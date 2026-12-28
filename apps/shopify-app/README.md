@@ -25,16 +25,18 @@ EcoMate backend already ingests Shopify orders/products
 ## Layout
 
 ```
-app/server.mjs                 dependency-free Node >=20 app server
-app/lib/bridge.mjs             signed EcoMate store-bridge client (same API as Woo)
-app/lib/events.mjs             event map, SKU content_id, direct Meta/TikTok/GA4 payloads
-app/lib/{phone,attribution,guards,config,shopify}.mjs
+rust/bins/shopify-app/         Rust app server (axum + shopify_api crate:
+                               OAuth/session/webhook/app-proxy/expiring tokens)
+  src/auth_registry.rs         registry (AES-256-GCM, Node-format compatible),
+                               settings, bridge client, operator HMAC
+  src/domain.rs                config/events/guards/attribution/thank-you/districts
+  src/commerce.rs              COD, order tracking, embedded home
 extensions/web-pixel/          standard customer events -> platform beacons + server mirror
 extensions/checkout-ui/        phone validation, block/restriction verdict, incomplete capture
 extensions/checkout-validation/  Function: BD phone + synced hashed blocklist (non-Plus guard)
 extensions/payment-customization/ Function: hide COD above ceiling
 extensions/theme-app-extension/  attribution capture (cookies) + Clarity injection
-tests/app.test.mjs             node --test, pure logic + function runs
+cargo test -p shopify-app      Rust parity tests (59)
 ```
 
 ## Feature coverage vs Woo companion

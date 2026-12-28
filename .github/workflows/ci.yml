@@ -530,16 +530,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      - name: Syntax check + tests (dependency-free app)
-        working-directory: apps/shopify-app
+      - name: Install pinned toolchain
         run: |
-          npm run check
-          npm test
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Format + clippy + tests (Rust shopify-app)
+        working-directory: rust
+        run: |
+          cargo fmt --all --check
+          cargo clippy -p shopify-app --all-targets --locked -- -D warnings
+          cargo test -p shopify-app --locked
 
   build-shopify-app:
     # Separate small service (own encrypted shop registry); stack runs it
@@ -549,6 +552,10 @@ jobs:
     uses: ./.github/workflows/build-service-image.yml
     with:
       service: shopify-app
+      context: rust
+      dockerfile: rust/Dockerfile
+      build-args: |
+        BIN=shopify-app
       runners: ${{ (inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
 
   # Aggregate this run's per-service digest fragments into the release
