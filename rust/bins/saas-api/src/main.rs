@@ -329,6 +329,15 @@ async fn main() -> anyhow::Result<()> {
 
     ecomate_core::observability::init_tracing(Service::SaasApi.name());
 
+    // Migration boot gate (db-migrate Rust port): embedded platform
+    // migrations auto-apply on staging; production applies only
+    // with ECOMATE_MIGRATE_PROD_APPROVED=1 (Boss review), else
+    // pending migrations fail boot closed. Swarm ignores compose
+    // depends_on, so this in-process gate — not service ordering —
+    // is the fail-closed guarantee. Advisory lock serialises
+    // replicas; already-applied is a cheap no-op.
+    ecomate_migrate::boot_gate("platform-api").await?;
+
     let pool_config = PoolConfig::from_env(DbKind::Platform)?;
     PoolConfig::check_budget(std::slice::from_ref(&pool_config))?;
     let db = Arc::new(DbPool::connect_lazy(pool_config)?);

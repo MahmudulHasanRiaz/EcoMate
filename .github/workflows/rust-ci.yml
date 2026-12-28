@@ -33,6 +33,19 @@ jobs:
     env:
       SQLX_OFFLINE: "true"
       CARGO_TERM_COLOR: always
+      # Throwaway Postgres for ecomate-migrate real-DB proof
+      # (rollback/drift/lock contention/adoption). CI-only value.
+      ECOMATE_MIGRATE_TEST_DATABASE_URL: postgres://postgres:ci-migrate-only@localhost:55435/postgres
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-migrate-only
+        ports:
+          - 55435:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s --health-timeout=2s --health-retries=15
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned toolchain
@@ -48,6 +61,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Unit + golden tests
         run: cargo test --workspace --locked
+      - name: db-migrate real-Postgres proof (rollback/drift/lock/adoption)
+        run: cargo test -p ecomate-migrate --locked -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit
@@ -78,8 +93,10 @@ jobs:
           - bin: auth
             alias: saas-auth-service
           - bin: worker
-            alias: "" 
+            alias: ""
           - bin: downloads-sync
+            alias: ""
+          - bin: db-migrate
             alias: ""
     steps:
       - uses: actions/checkout@v7.0.1

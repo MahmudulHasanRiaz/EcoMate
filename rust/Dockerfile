@@ -7,7 +7,7 @@
 # the pin, never ship unpinned.
 #
 # Build one binary:  docker build --build-arg BIN=tenant-api -t ecomate-tenant-api:rust .
-# Binaries: tenant-api | saas-api | auth | worker | downloads-sync
+# Binaries: tenant-api | saas-api | auth | worker | downloads-sync | db-migrate | shopify-app
 
 ARG RUST_IMAGE=rust:1.100.1-bookworm
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot

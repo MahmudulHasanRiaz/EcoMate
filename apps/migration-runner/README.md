@@ -52,8 +52,8 @@ coordinator, not part of this app.
 
 Prerequisite (Phase 3 Step 4, before this image): `ecomate_auth` must exist
 with its tables (auth-service migrations applied against `AUTH_DB_URL`,
-e.g. `node packages/db-migrate/migrate.mjs up --app auth-service
---dir apps/auth-service/prisma/migrations`) — the scripts connect to an
+e.g. `db-migrate up --app auth-service --dir <migrations-dir>`
+with the Rust db-migrate binary/image) — the scripts connect to an
 empty database otherwise and fail.
 
 Dry-run first (the default — nothing is written):

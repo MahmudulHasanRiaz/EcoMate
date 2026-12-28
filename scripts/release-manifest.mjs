@@ -39,6 +39,7 @@ export const IMAGE_SERVICES = [
   'migration-runner',
   'shopify-app',
   'downloads-sync',
+  'db-migrate',
 ];
 
 // Compose service (Deploy SaaS `services` input / portainer-deploy.mjs
@@ -58,6 +59,7 @@ export const COMPOSE_TO_IMAGE_SUFFIX = {
   auth: 'auth-service',
   'shopify-app': 'shopify-app',
   'downloads-sync': 'downloads-sync',
+  'db-migrate': 'db-migrate',
 };
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -65,9 +67,10 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 export function expectedServices(inputs, event) {
   if (event === 'push' || inputs?.all === true) return [...IMAGE_SERVICES];
   const expected = IMAGE_SERVICES.filter((service) => inputs?.[service] === true);
-  // The backend toggle builds both Rust binaries: tenant-api (recorded
-  // as `backend`) and worker.
+  // The backend toggle builds the Rust binaries: tenant-api (recorded
+  // as `backend`), worker and the db-migrate one-shot.
   if (inputs?.backend === true && !expected.includes('worker')) expected.push('worker');
+  if (inputs?.backend === true && !expected.includes('db-migrate')) expected.push('db-migrate');
   return expected;
 }
 
@@ -80,6 +83,7 @@ const RUST_IMAGES = {
   'platform-api': 'ecomate-saas-api',
   'auth-service': 'ecomate-auth',
   'downloads-sync': 'ecomate-downloads-sync',
+  'db-migrate': 'ecomate-db-migrate',
 };
 
 export function aggregateManifest({

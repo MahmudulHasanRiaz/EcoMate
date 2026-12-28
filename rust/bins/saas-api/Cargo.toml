@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ecomate-migrate = { path = "../../crates/ecomate-migrate" }
 ecomate-core = { path = "../../crates/ecomate-core" }
 ecomate-db = { path = "../../crates/ecomate-db" }
 ecomate-api = { path = "../../crates/ecomate-api" }

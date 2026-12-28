@@ -1,0 +1,20 @@
+[package]
+name = "ecomate-migrate"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Thin runner on the workspace's existing mature crates only
+# (sqlx 0.9.1 / sha2 / tokio — all already locked, MIT OR Apache-2.0).
+# No migration-framework crate: sqlx-migrate / refinery / diesel each
+# own an incompatible tracking table + checksum format, which would
+# break the _ecomate_migrations contract (see README.md).
+[dependencies]
+sqlx.workspace = true
+sha2.workspace = true
+tokio.workspace = true

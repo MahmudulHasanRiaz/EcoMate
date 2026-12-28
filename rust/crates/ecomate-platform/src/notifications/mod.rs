@@ -30,14 +30,15 @@
 //! lane A — mechanism audit, not assumption):
 //! 1. rust/PLAN.md §4: "Rust runs no competing migration
 //!    system — `.sql` DDL is truth; existing migrator stays".
-//! 2. The existing migrator is `packages/db-migrate` (plain-SQL,
-//!    advisory-locked, `_ecomate_migrations` tracking) over
-//!    `apps/{backend,platform-api,auth-service}/prisma/
-//!    migrations/<name>/migration.sql`, run on boot by the Node
-//!    services' startup.sh. Those app dirs are ABSENT from this
-//!    branch tree, and no Rust binary/image/compose service
-//!    runs db-migrate — a migration file added here would
-//!    never execute on staging/production DBs.
+//! 2. RESOLVED by the db-migrate Rust port: `ecomate-migrate`
+//!    (plain-SQL, advisory-locked, `_ecomate_migrations` tracking,
+//!    embedded migrations under `rust/crates/ecomate-migrate/
+//!    migrations/<app>/`) auto-runs fail-closed via the compose
+//!    one-shot + in-process boot gates (staging auto, production
+//!    Boss-approval flag). A migration file added there now
+//!    executes on staging/production DBs; this module's DDL can
+//!    land through it (still needs its own migration + ddl_guard
+//!    entries, item 3).
 //! 3. No Rust prod code issues DDL today (zero CREATE/ALTER
 //!    TABLE outside tests/proof schemas in rust/staging).
 //!    Runtime `CREATE TABLE IF NOT EXISTS` from the app role

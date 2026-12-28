@@ -11,11 +11,13 @@ members = [
     "crates/ecomate-realtime",
     "crates/ecomate-worker",
     "crates/ecomate-integrations",
+    "crates/ecomate-migrate",
     "bins/tenant-api",
     "bins/saas-api",
     "bins/auth",
     "bins/worker",
     "bins/downloads-sync",
+    "bins/db-migrate",
     "bins/shopify-app",
     "parity",
 ]

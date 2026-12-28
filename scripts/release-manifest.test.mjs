@@ -23,11 +23,11 @@ function fragment(service, digest = DIGEST) {
 }
 
 test('expectedServices: all/push expect everything, toggles expect ticked', () => {
-  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 13);
-  assert.equal(expectedServices({}, 'push').length, 13);
+  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 14);
+  assert.equal(expectedServices({}, 'push').length, 14);
   assert.deepEqual(
     expectedServices({ all: false, backend: true, caddy: true }, 'workflow_dispatch'),
-    ['backend', 'caddy', 'worker'],
+    ['backend', 'caddy', 'worker', 'db-migrate'],
   );
   assert.deepEqual(
     expectedServices({ all: false, 'downloads-sync': true }, 'workflow_dispatch'),
@@ -114,9 +114,10 @@ test('aggregate accepts Rust backend/platform image names and rust- tags', () =>
       rust('platform-api', 'ecomate-saas-api'),
       rust('auth-service', 'ecomate-auth'),
       rust('downloads-sync', 'ecomate-downloads-sync'),
+      rust('db-migrate', 'ecomate-db-migrate'),
     ],
     sha: SHA,
-    expected: ['backend', 'worker', 'platform-api', 'auth-service', 'downloads-sync'],
+    expected: ['backend', 'worker', 'platform-api', 'auth-service', 'downloads-sync', 'db-migrate'],
   });
   assert.equal(manifest.complete, true);
   assert.equal(
@@ -128,7 +129,7 @@ test('aggregate accepts Rust backend/platform image names and rust- tags', () =>
 
 test('compose Rust image names match CI-published names (Deploy #337)', () => {
   const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
-  for (const image of ['ecomate-tenant-api', 'ecomate-worker', 'ecomate-saas-api', 'ecomate-auth', 'ecomate-downloads-sync']) {
+  for (const image of ['ecomate-tenant-api', 'ecomate-worker', 'ecomate-saas-api', 'ecomate-auth', 'ecomate-downloads-sync', 'ecomate-db-migrate']) {
     assert.ok(compose.includes(`/${image}:`), `compose missing ${image}`);
   }
   for (const stale of ['ecomate-saas-backend', 'ecomate-saas-platform-api', 'ecomate-saas-auth-service']) {

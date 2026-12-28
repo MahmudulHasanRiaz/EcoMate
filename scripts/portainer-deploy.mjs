@@ -77,6 +77,7 @@ export const SERVICE_TAG_VARS = {
   'auth': 'AUTH_SERVICE_IMAGE_TAG',
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
   'downloads-sync': 'DOWNLOADS_SYNC_IMAGE_TAG',
+  'db-migrate': 'DB_MIGRATE_IMAGE_TAG',
 };
 
 // Rust backend images are published as `rust-<sha>` (rust-ci), while
@@ -92,6 +93,7 @@ export const RUST_TAG_SERVICES = new Set([
   'saas-api',
   'auth',
   'downloads-sync',
+  'db-migrate',
 ]);
 
 export function normalizeServiceTag(service, tag) {

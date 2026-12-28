@@ -751,6 +751,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "db-migrate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ecomate-migrate",
+ "tokio",
+]
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -989,6 +998,15 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "webpki-roots",
+]
+
+[[package]]
+name = "ecomate-migrate"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -2948,6 +2966,7 @@ dependencies = [
  "ecomate-api",
  "ecomate-core",
  "ecomate-db",
+ "ecomate-migrate",
  "ecomate-platform",
  "serde_json",
  "sqlx",
@@ -3642,6 +3661,7 @@ dependencies = [
  "ecomate-db",
  "ecomate-domain",
  "ecomate-integrations",
+ "ecomate-migrate",
  "ecomate-realtime",
  "ecomate-worker",
  "reqwest",
@@ -4512,6 +4532,7 @@ dependencies = [
  "ecomate-core",
  "ecomate-db",
  "ecomate-integrations",
+ "ecomate-migrate",
  "ecomate-worker",
  "reqwest",
  "serde",

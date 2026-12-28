@@ -419,9 +419,24 @@
       "name": "RUN_SEED"
     },
     {
-      "default": "db-migrate",
-      "label": "Migration runner on boot: db-migrate only (SQL runner; Prisma removed)",
-      "name": "ECOMATE_MIGRATE_RUNNER"
+      "default": "auto",
+      "label": "Migration gate: auto (staging applies; production needs ECOMATE_MIGRATE_PROD_APPROVED=1)",
+      "name": "ECOMATE_MIGRATE_AUTO"
+    },
+    {
+      "default": "",
+      "label": "Production migration approval: set 1 ONLY after Boss reviews pending migrations for this deploy",
+      "name": "ECOMATE_MIGRATE_PROD_APPROVED"
+    },
+    {
+      "default": "latest",
+      "label": "db-migrate one-shot image tag (rust-<sha>)",
+      "name": "DB_MIGRATE_IMAGE_TAG"
+    },
+    {
+      "default": "latest",
+      "label": "downloads-sync image tag (rust-<sha>)",
+      "name": "DOWNLOADS_SYNC_IMAGE_TAG"
     },
     {
       "default": "false",

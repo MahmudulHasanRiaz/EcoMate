@@ -33,7 +33,7 @@ on:
         required: true
         type: string
       services:
-        description: 'Comma-separated services to deploy (e.g. tenant-api,tenant-storefront,tenant-admin)'
+        description: 'Comma-separated services to deploy (include db-migrate first when migrations changed, e.g. db-migrate,tenant-api,saas-api)'
         required: true
         type: string
       confirm:
