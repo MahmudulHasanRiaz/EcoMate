@@ -400,7 +400,7 @@ pub async fn react_to_message(
             let uid = user_id.clone().unwrap_or_default();
             repo_write::record_reaction(conn, tenant_id, message_id, &uid, emoji).await?;
             let reactions =
-                repo::reactions_for(conn, &tenant_id, std::slice::from_ref(message_id)).await?;
+                repo::reactions_for(conn, tenant_id, std::slice::from_ref(message_id)).await?;
             let reactions: Vec<Value> = reactions
                 .into_iter()
                 .map(|mut r| {

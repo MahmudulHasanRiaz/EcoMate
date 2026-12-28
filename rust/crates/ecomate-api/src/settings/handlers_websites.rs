@@ -1240,7 +1240,7 @@ pub async fn apply_template(
     let rows = load_theme_rows(&s, t, website_id).await?;
     let draft = parse_stored_doc(rows.get("theme_document_draft"));
     let published = parse_stored_doc(rows.get("theme_document"));
-    let current_revision = draft.as_ref().map(|d| doc_revision(d)).unwrap_or(0);
+    let current_revision = draft.as_ref().map(doc_revision).unwrap_or(0);
     if base_revision != current_revision {
         return Err(theme_error(
             409,
