@@ -14,7 +14,8 @@ use sqlx::PgConnection;
 
 use super::config::{
     CONFIG_KEY, CreateDecision, EntitlementFacts, LifecycleConfig, QUARANTINE_DAYS,
-    actor_may_manage, allowed_active, billing_quantity, create_decision, reserved_slug, valid_slug,
+    actor_may_manage, allowed_active, billing_quantity, create_decision, quarantine_blocks,
+    reserved_slug, valid_slug,
 };
 use crate::audit::record::{AuditEvent, record};
 use crate::error::ApiError;
@@ -390,13 +391,12 @@ pub async fn reconcile(
     // allowed count; extras stay pending until a slot frees.
     if !tenant.facts.payment_pending && tenant.facts.has_website {
         let rows = websites(conn, tenant_id).await?;
-        let mut active = count_status(&rows, "ACTIVE");
-        for w in rows.iter().filter(|w| w.status == "PENDING_PAYMENT") {
+        let active = count_status(&rows, "ACTIVE");
+        for (active, w) in (active..).zip(rows.iter().filter(|w| w.status == "PENDING_PAYMENT")) {
             if active >= allowed {
                 break;
             }
             set_status(conn, &w.id, "ACTIVE", None).await?;
-            active += 1;
             changed.push(format!("activated:{}", w.id));
         }
     }
@@ -475,15 +475,13 @@ pub async fn reconcile(
         if allowed > i64::from(stored_allowed) {
             // Re-upgrade: restore downgrade-disabled websites up
             // to the new allowance (manual disables stay off).
-            let mut active_now = active;
-            for w in rows.iter().filter(|w| {
+            for (active_now, w) in (active..).zip(rows.iter().filter(|w| {
                 w.status == "DISABLED" && w.disabled_reason.as_deref() == Some("DOWNGRADE")
-            }) {
+            })) {
                 if active_now >= allowed {
                     break;
                 }
                 set_status(conn, &w.id, "ACTIVE", None).await?;
-                active_now += 1;
                 changed.push(format!("restored:{}", w.id));
             }
             sqlx::query(r#"DELETE FROM "WebsiteEntitlementState" WHERE "tenantId" = $1"#)
@@ -578,17 +576,18 @@ async fn quarantine_check(
     tenant_id: &str,
     host: &str,
 ) -> Result<(), ApiError> {
-    let row: Option<(String, bool)> = sqlx::query_as(
-        r#"SELECT "tenantId", "quarantinedUntil" > now()
+    let row: Option<(String, i64, i64)> = sqlx::query_as(
+        r#"SELECT "tenantId",
+                  extract(epoch FROM "quarantinedUntil")::bigint,
+                  extract(epoch FROM now())::bigint
            FROM "WebsiteDomainQuarantine" WHERE host = $1"#,
     )
     .bind(host)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
-    if let Some((owner, unexpired)) = row
-        && unexpired
-        && owner != tenant_id
+    if let Some((owner, quarantined_until, now)) = row
+        && quarantine_blocks(&owner, tenant_id, quarantined_until, now)
     {
         return Err(conflict(
             "This domain was recently used by another EcoMate Website and is in quarantine",
