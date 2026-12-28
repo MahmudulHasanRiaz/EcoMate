@@ -132,8 +132,7 @@ mod tests {
         let cleared: AssignmentDto =
             serde_json::from_str(r#"{"separateStoreShopId":null}"#).unwrap();
         assert_eq!(cleared.separate_store_shop_id, Some(None));
-        let set: AssignmentDto =
-            serde_json::from_str(r#"{"separateStoreShopId":"42"}"#).unwrap();
+        let set: AssignmentDto = serde_json::from_str(r#"{"separateStoreShopId":"42"}"#).unwrap();
         assert_eq!(set.separate_store_shop_id, Some(Some("42".into())));
     }
 }

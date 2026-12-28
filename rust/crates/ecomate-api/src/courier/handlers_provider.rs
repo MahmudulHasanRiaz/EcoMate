@@ -257,9 +257,9 @@ impl AccountBook {
         manual: Option<uuid::Uuid>,
     ) -> Result<Resolved, ApiError> {
         if let Some(manual) = manual {
-            let account = self.account(&manual.to_string()).ok_or_else(|| {
-                ApiError::bad("Selected courier account was not found")
-            })?;
+            let account = self
+                .account(&manual.to_string())
+                .ok_or_else(|| ApiError::bad("Selected courier account was not found"))?;
             if account.get("courier").and_then(Value::as_str) != Some(courier) {
                 return Err(ApiError::bad(format!(
                     "Selected account does not belong to courier {courier}"
@@ -268,7 +268,10 @@ impl AccountBook {
             if account.get("enabled").and_then(Value::as_bool) == Some(false) {
                 return Err(ApiError::bad(format!(
                     "Selected {courier} account '{}' is disabled",
-                    account.get("label").and_then(Value::as_str).unwrap_or_default()
+                    account
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
                 )));
             }
             return account_resolved(s, courier, account, None);
@@ -278,8 +281,7 @@ impl AccountBook {
                 let assignment = self.assignments.iter().find(|a| {
                     a.get("channelKind").and_then(Value::as_str) == Some(kind)
                         && (a.get("channelRefId").and_then(Value::as_str) == Some(key.as_str())
-                            || a.get("channelName").and_then(Value::as_str)
-                                == Some(key.as_str()))
+                            || a.get("channelName").and_then(Value::as_str) == Some(key.as_str()))
                 });
                 if let Some(assignment) = assignment {
                     let account_id = assignment
@@ -288,8 +290,7 @@ impl AccountBook {
                         .unwrap_or_default();
                     match self.account(account_id) {
                         Some(account)
-                            if account.get("enabled").and_then(Value::as_bool)
-                                != Some(false) =>
+                            if account.get("enabled").and_then(Value::as_bool) != Some(false) =>
                         {
                             let separate = assignment
                                 .get("separateStoreShopId")
@@ -749,7 +750,7 @@ fn group_orders<'a>(
     courier: &str,
     orders: &'a [Value],
     manual: Option<uuid::Uuid>,
-) -> (Vec<(Resolved, Vec<&'a Value>)>, Vec<( &'a Value, String)>) {
+) -> (Vec<(Resolved, Vec<&'a Value>)>, Vec<(&'a Value, String)>) {
     let mut groups: Vec<(Resolved, Vec<&Value>)> = Vec::new();
     let mut failed = Vec::new();
     for order in orders {
@@ -763,10 +764,7 @@ fn group_orders<'a>(
                     None => groups.push((resolved, vec![order])),
                 }
             }
-            Err(e) => failed.push((
-                order,
-                e.0.message.as_str().unwrap_or_default().to_string(),
-            )),
+            Err(e) => failed.push((order, e.0.message.as_str().unwrap_or_default().to_string())),
         }
     }
     (groups, failed)
@@ -1134,9 +1132,6 @@ mod tests {
         let mut fields = HashMap::new();
         apply_store_shop("redx", &mut fields, &Some("42".into()));
         assert_eq!(fields.get("shopId").map(String::as_str), Some("42"));
-        assert_eq!(
-            fields.get("pickupStoreId").map(String::as_str),
-            Some("42")
-        );
+        assert_eq!(fields.get("pickupStoreId").map(String::as_str), Some("42"));
     }
 }

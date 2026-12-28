@@ -87,7 +87,11 @@ pub(super) fn decrypted_fields(
         ("secretKeyEnc", "secretKey"),
         ("webhookSecretEnc", "webhookSecret"),
     ] {
-        if let Some(blob) = row.get(col).and_then(Value::as_str).filter(|b| !b.is_empty()) {
+        if let Some(blob) = row
+            .get(col)
+            .and_then(Value::as_str)
+            .filter(|b| !b.is_empty())
+        {
             let cipher = s
                 .cipher
                 .as_ref()
@@ -108,11 +112,17 @@ pub(super) fn decrypted_fields(
 /// decryption is unavailable the per-field columns still name
 /// their fields, and hasStoreShopId stays honestly false.
 pub(super) fn account_meta(s: &CourierState, row: &Value) -> Value {
-    let courier = row.get("courier").and_then(Value::as_str).unwrap_or_default();
+    let courier = row
+        .get("courier")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let (fields, has_store_shop) = match decrypted_fields(s, row) {
         Ok(map) => {
-            let has = repo::store_shop_field(courier)
-                .is_some_and(|f| map.get(f).and_then(Value::as_str).is_some_and(|v| !v.is_empty()));
+            let has = repo::store_shop_field(courier).is_some_and(|f| {
+                map.get(f)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+            });
             (map.keys().cloned().collect::<Vec<_>>(), has)
         }
         Err(_) => {
@@ -732,7 +742,10 @@ async fn validate_assignment(
     if account.get("enabled").and_then(Value::as_bool) == Some(false) {
         return Err(ApiError::bad(format!(
             "Account '{}' is disabled — enable it before assigning channels.",
-            account.get("label").and_then(Value::as_str).unwrap_or_default()
+            account
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
         )));
     }
     channel_name_if_exists(conn, t, kind, channel_ref, websites)
@@ -899,7 +912,12 @@ pub async fn update_assignment(
             let courier = dto
                 .courier
                 .clone()
-                .or_else(|| current.get("courier").and_then(Value::as_str).map(str::to_string))
+                .or_else(|| {
+                    current
+                        .get("courier")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .unwrap_or_default();
             assert_courier(&courier)?;
             let account_id = match &dto.account_id {
