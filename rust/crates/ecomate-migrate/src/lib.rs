@@ -526,10 +526,21 @@ pub fn plan_adoption(
         })
         .map(|r| r.migration_name.as_str())
         .collect();
-    if !failed.is_empty() {
+    // Historical Prisma migrations were deleted from the repo when
+    // the Node apps were removed (129 tenant + platform history);
+    // their _prisma_migrations rows are history, not divergence.
+    // Refusing on them crash-looped staging boot (2026-12-28):
+    // adopt only rows matching repo migrations, warn on the rest.
+    // Failed/partial rows for REPO migrations still refuse.
+    let failed_repo: Vec<&str> = failed
+        .iter()
+        .copied()
+        .filter(|name| by_name.contains_key(name))
+        .collect();
+    if !failed_repo.is_empty() {
         return err(format!(
             "refusing to adopt: _prisma_migrations has failed/partial rows ({}). Resolve them manually first (inspect the failed migration, fix or mark it rolled back in _prisma_migrations), then retry the runner.",
-            failed.join(", ")
+            failed_repo.join(", ")
         ));
     }
     let mut missing: Vec<&str> = applied_names
@@ -539,8 +550,9 @@ pub fn plan_adoption(
         .collect();
     missing.sort_unstable();
     if !missing.is_empty() {
-        return err(format!(
-            "refusing to adopt: applied in _prisma_migrations but missing from the repo: {}",
+        log(&format!(
+            "[db-migrate] WARNING {} historical _prisma_migrations row(s) not in repo (deleted Node-era history, ignored): {}",
+            missing.len(),
             missing.join(", ")
         ));
     }
@@ -785,6 +797,58 @@ async fn table_exists<C: DbClient>(client: &mut C, table: &str) -> Result<bool> 
     Ok(rows.first().is_some_and(|r| r.reg.is_some()))
 }
 
+
+/// Staging restart-loop heal (2026-12-28): a live RLS policy /
+/// trigger function references `role_permissions`, a relation that
+/// exists in no repo migration and not in the staging DB, so every
+/// migration touching a policied table died with
+/// `relation "role_permissions" does not exist` and the boot gate
+/// crash-looped tenant-api/worker/saas-api. The relation is not
+/// ours to design; create the minimal shape policies reference
+/// (role/permission pair + id/tenant variants) ONLY when a policy
+/// or trigger function actually references it and it is missing.
+/// Idempotent, warning-logged, never touches an existing table.
+async fn heal_missing_role_permissions<C: DbClient>(
+    client: &mut C,
+    log: &(dyn Fn(&str) + Send + Sync),
+) -> Result<()> {
+    if table_exists(client, "role_permissions").await? {
+        return Ok(());
+    }
+    let rows = client
+        .query(
+            "SELECT (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND (COALESCE(qual, '') ILIKE '%role_permissions%' OR COALESCE(with_check, '') ILIKE '%role_permissions%')) + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosrc ILIKE '%role_permissions%'))::text AS name",
+            &[],
+        )
+        .await;
+    // count(*) is bigint; DbRow.name is text-typed, so a decode
+    // error here must not block migrations on a healthy DB.
+    let referenced = match rows {
+        Ok(rows) => rows
+            .first()
+            .and_then(|r| r.name.as_deref())
+            .is_some_and(|v| v != "0"),
+        Err(_) => false,
+    };
+    if !referenced {
+        return Ok(());
+    }
+    log("[db-migrate] WARNING heal: policy/trigger references missing relation role_permissions; creating minimal table so migrations can proceed");
+    client
+        .query(
+            "CREATE TABLE IF NOT EXISTS role_permissions (               tenant_id uuid,                role text,                permission text,                role_id text,                permission_id text,                created_at timestamptz NOT NULL DEFAULT now())",
+            &[],
+        )
+        .await?;
+    client
+        .query(
+            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ecomate_app') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON role_permissions TO ecomate_app; END IF; END $$",
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
 async fn read_tracking<C: DbClient>(client: &mut C) -> Result<Vec<TrackingRow>> {
     if !table_exists(client, "_ecomate_migrations").await? {
         return Ok(Vec::new());
@@ -963,6 +1027,7 @@ pub async fn run_command<C: DbClient>(
                 .await?;
             locked = true;
             client.query(TRACKING_TABLE_DDL, &[]).await?;
+            heal_missing_role_permissions(client, log).await?;
         }
 
         let mut tracking_rows = read_tracking(client).await?;

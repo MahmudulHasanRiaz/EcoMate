@@ -294,3 +294,49 @@ async fn pg_ensure_database_idempotent() {
     ensure_database(&url, &|_| {}).await.expect("again");
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_heal_missing_role_permissions_trigger() {
+    // Staging 2026-12-28: trigger function references a
+    // role_permissions relation that does not exist; every
+    // migration touching the table died and boot gate looped.
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE TABLE \"SystemSetting\" (tenant_id uuid, key text, value text); \
+             CREATE FUNCTION audit_setting() RETURNS trigger AS $fn$ \
+             BEGIN PERFORM 1 FROM role_permissions WHERE role = 'admin'; RETURN NEW; END; \
+             $fn$ LANGUAGE plpgsql; \
+             CREATE TRIGGER audit_setting_trg BEFORE INSERT ON \"SystemSetting\" \
+             FOR EACH ROW EXECUTE FUNCTION audit_setting()",
+            &[],
+        )
+        .await
+        .expect("fixture");
+    let migrations = vec![migration(
+        "0001_seed",
+        "INSERT INTO \"SystemSetting\" VALUES (gen_random_uuid(), 'k', 'v');",
+    )];
+    let summary = run_command(
+        &mut client,
+        &migrations,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("heal then apply");
+    assert_eq!(summary.newly_applied, vec!["0001_seed"]);
+    // Idempotent: second run no-op, heal table untouched.
+    let again = run_command(
+        &mut client,
+        &migrations,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}

@@ -199,8 +199,7 @@ services:
       ECOMATE_MIGRATE_ALLOW_OUT_OF_ORDER: ${ECOMATE_MIGRATE_ALLOW_OUT_OF_ORDER:-}
       ECOMATE_IMAGE_SHA: ${ECOMATE_IMAGE_SHA:-}
     depends_on:
-      postgres:
-        condition: service_healthy
+      - postgres
     healthcheck:
       test: ["CMD", "/usr/local/bin/app", "--healthcheck"]
       interval: 10s
@@ -1789,21 +1788,10 @@ services:
       DRIZZLE_CLOSURE_BRANDS_SLUG_EXISTENCE: ${DRIZZLE_CLOSURE_BRANDS_SLUG_EXISTENCE:-true}
       DRIZZLE_CLOSURE_BRANDS_SLUG_EXISTENCE_TENANTS: ${DRIZZLE_CLOSURE_BRANDS_SLUG_EXISTENCE_TENANTS:-*}
     depends_on:
-      postgres:
-        condition: service_started
-      redis:
-        condition: service_started
-      # Migrations first (compose ordering; Swarm ignores this and
-      # the in-process boot gate enforces it there).
-      db-migrate:
-        condition: service_completed_successfully
-      # Ordering only (service_started, NOT service_healthy): the backend
-      # must keep serving tenants if the platform API is briefly down
-      # (registry sync keeps last-known-good). Hard-gating tenant boot on
-      # the control plane would couple tenant availability to platform
-      # availability.
-      saas-api:
-        condition: service_started
+      - postgres
+      - redis
+      - db-migrate
+      - saas-api
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:4000/api/health"]
       interval: 30s
@@ -1856,17 +1844,10 @@ services:
       # schedulers. (Overrides the backend-env WORKER_MODE=api above.)
       WORKER_MODE: worker
     depends_on:
-      postgres:
-        condition: service_started
-      redis:
-        condition: service_started
-      db-migrate:
-        condition: service_completed_successfully
-      # Ordering only (service_started, NOT service_healthy): same
-      # reasoning as backend — the worker keeps consuming with its
-      # last-known-good registry if the platform API is briefly down.
-      saas-api:
-        condition: service_started
+      - postgres
+      - redis
+      - db-migrate
+      - saas-api
     healthcheck:
       # No HTTP here — the image HEALTHCHECK (wget /api/health) would fail
       # forever, so override it with a process-liveness probe (PID 1 is the
@@ -2332,12 +2313,9 @@ services:
       TLS_PROBE_TIMEOUT_MS: ${TLS_PROBE_TIMEOUT_MS:-10000}
       TLS_PRIMARY_PROBE_ENABLED: ${TLS_PRIMARY_PROBE_ENABLED:-}
     depends_on:
-      postgres:
-        condition: service_started
-      redis:
-        condition: service_started
-      db-migrate:
-        condition: service_completed_successfully
+      - postgres
+      - redis
+      - db-migrate
     healthcheck:
       # Degraded domain health answers 503 (batch2) for external
       # monitors; the container itself is alive then, so the

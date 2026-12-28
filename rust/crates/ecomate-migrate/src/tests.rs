@@ -358,7 +358,7 @@ async fn adoption_imports_prisma_history_newer_applies() {
 }
 
 #[tokio::test]
-async fn adoption_refuses_failed_and_missing() {
+async fn adoption_refuses_failed_ignores_historical_missing() {
     let m = migration("0001_a", "CREATE TABLE a (id int);");
     let mut failed = FakeClient {
         prisma: Some(vec![PrismaRow {
@@ -388,8 +388,12 @@ async fn adoption_refuses_failed_and_missing() {
         }]),
         ..FakeClient::default()
     };
-    let result = run_command(&mut missing, &[m], &opts(Command::Up), &quiet).await;
-    assert!(result.unwrap_err().0.contains("missing from the repo"));
+    // Historical Node-era rows deleted from repo: ignored with
+    // warning, repo migration still applies (staging 2026-12-28).
+    let summary = run_command(&mut missing, &[m], &opts(Command::Up), &quiet)
+        .await
+        .expect("historical missing ignored");
+    assert_eq!(summary.newly_applied, vec!["0001_a"]);
 }
 
 #[tokio::test]
