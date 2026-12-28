@@ -12,11 +12,18 @@ import ProductCard from "@/components/ProductCard";
 import { getCategoriesServer } from "@/lib/api/products-server";
 import type { ThemeSection } from "@/lib/design-templates/builder-schema";
 import styles from "./builder.module.css";
+import food from "./food.module.css";
+import FoodHero from "./FoodHero";
 
 type Settings = Record<string, any>;
 
 export function HeroVariant({ section, config }: { section: ThemeSection; config: any }) {
   const s = section.settings as Settings;
+  if (section.variant === "timeline") {
+    return <FoodHero slides={config?.hero?.slides || []}
+      heading={s.heading} subheading={s.subheading}
+      ctaLabel={s.ctaLabel || "Shop Now"} ctaHref={s.ctaHref || "/products"} />;
+  }
   const slide = config?.hero?.slides?.[0];
   const image = (s.imageRef as string) || slide?.image || "";
   const heading = (s.heading as string) || config?.store?.tagline || config?.store?.name || "";
@@ -77,6 +84,23 @@ export async function CategoryVariant({ section }: { section: ThemeSection }) {
     .filter((c) => c?.slug && c?.name)
     .slice(0, Math.min(Number(s.limit) || 12, 24));
   if (!visible.length) return null;
+  if (section.variant === "snap-row") {
+    return (
+      <section className={food.foodSection} aria-label="Categories">
+        <div className={food.foodWrap}>
+          {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2></div> : null}
+          <div className={food.snapRow}>
+            {visible.map((c: any) => (
+              <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={food.snapItem}>
+                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="96px" /> : null}</span>
+                <span className={food.snapName}>{c.name}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={styles.section} aria-label="Categories">
       <div className={styles.wrap}>
@@ -120,6 +144,24 @@ export function ProductRailVariant({
     : section.variant === "featured-large" ? styles.featured
     : undefined;
   const columns = Math.min(Math.max(Number(s.columns) || 4, 2), 5);
+  if (section.variant === "food-grid") {
+    return (
+      <section className={food.foodSection}>
+        <div className={food.foodWrap}>
+          <div className={food.foodHead}>
+            {s.heading ? <h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2> : <span />}
+            <Link href="/products" className={food.snapName}>View All</Link>
+          </div>
+          <div className={food.foodGrid} data-card-variant={cardVariant || "food"}>
+            {products.map((product, index) => (
+              <ProductCard key={product.id} product={product} index={index}
+                priority={false} variant={cardVariant || "food"} />
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={styles.section}>
       <div className={styles.wrap}>

@@ -47,6 +47,51 @@ interface SectionProps {
 }
 
 function HeroSection({ section }: SectionProps) {
+  if (section.variant === "gur" || section.variant === "food") {
+    const gur = section.variant === "gur";
+    const fan: string[] = (section.images || []).filter(Boolean).slice(0, 5);
+    return (
+      <section className={gur ? "bg-[#f4eee3] text-[#462615]" : "bg-[#2a1205] text-white"}>
+        <div className="max-w-[1080px] mx-auto px-5 pt-14 pb-16 text-center">
+          {section.badgeText ? (
+            <span className={gur
+              ? "inline-block bg-[#ffe066] text-[#462615] font-bold px-4 py-1.5 rounded-full text-sm -rotate-2"
+              : "inline-block bg-[#fbbb14] text-[#1a0e04] font-bold px-4 py-1.5 rounded-full text-sm"}>
+              {section.badgeText}
+            </span>
+          ) : null}
+          <h1 className="mt-6 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
+            {section.title || (gur ? "খেজুরের গুড়" : "Food Lover")}
+          </h1>
+          {section.subtitle ? <p className="mt-4 text-base md:text-lg opacity-80 max-w-2xl mx-auto">{section.subtitle}</p> : null}
+          {(fan.length || section.image) ? (
+            <div className="mt-10 flex justify-center items-end" aria-hidden="true">
+              {(fan.length ? fan : [section.image]).map((src: string, i: number, arr: string[]) => (
+                <div key={i} className="relative w-28 h-36 md:w-44 md:h-56 bg-[#fffdf6] p-2 pb-6 rounded-[3px] shadow-[0_10px_22px_-10px_rgba(88,43,19,.27)]"
+                  style={{ transform: `rotate(${(i - (arr.length - 1) / 2) * 7}deg)`, marginInline: i ? "-14px" : 0, zIndex: i }}>
+                  <Image src={src} alt="" fill className="object-cover p-2 pb-6" sizes="176px" priority={i === 2} />
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {section.offerEndsAt || section.stockCount ? (
+            <div className="flex flex-wrap justify-center gap-4 mt-8">
+              {section.offerEndsAt && <CountdownTimer targetDate={section.offerEndsAt} />}
+              {section.stockCount ? <StockIndicator count={section.stockCount} /> : null}
+            </div>
+          ) : null}
+          {section.ctaText ? (
+            <button onClick={() => document.getElementById('checkout')?.scrollIntoView({ behavior: 'smooth' })}
+              className={gur
+                ? "mt-9 inline-block bg-[#fbd772] text-[#18328a] font-extrabold px-10 py-4 rounded-full text-lg shadow-[0_6px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all"
+                : "mt-9 inline-block bg-[#fbbb14] text-[#1a0e04] font-extrabold px-10 py-4 rounded-full text-lg hover:bg-[#e5a80f] transition-colors"}>
+              {section.ctaText}
+            </button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="relative min-h-[70vh] flex items-center bg-gradient-to-br from-indigo-900 via-purple-900 to-slate-900 text-white overflow-hidden">
       {section.image && (
@@ -351,6 +396,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
 
 export function CheckoutFormSection({ section }: SectionProps) {
   const [step, setStep] = useState<"form" | "submitting" | "success" | "error">("form");
+  const [placed, setPlaced] = useState<any>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [phoneRaw, setPhoneRaw] = useState("");
   const [phoneError, setPhoneError] = useState("");
@@ -578,6 +624,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
 
       const order = await res.json();
       window.EcoMate?.track?.("InitiateCheckout", { orderId: order.id });
+      setPlaced({ order, lines: items.filter(i => i.quantity > 0), total });
       resetOrder();
       setStep("success");
     } catch (err: any) {
@@ -587,13 +634,39 @@ export function CheckoutFormSection({ section }: SectionProps) {
   };
 
   if (step === "success") {
+    const gur = section.variant === "gur";
+    const orderNo = placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "";
     return (
-      <section className="py-16 md:py-24 bg-white">
+      <section className={`py-16 md:py-24 ${gur ? "bg-[#f4eee3] text-[#462615]" : "bg-white"}`}>
         <div className="max-w-lg mx-auto px-6 text-center">
-          <div className="text-5xl mb-4">✅</div>
-          <h2 className="text-2xl font-bold text-gray-900 mb-2">Order Placed!</h2>
-          <p className="text-gray-500 mb-6">We will contact you shortly to confirm your order.</p>
-          <p className="text-xs text-gray-400">Check your order status using your phone number.</p>
+          <div className="text-5xl mb-4" aria-hidden="true">{gur ? "🧾" : "✅"}</div>
+          <h2 className="text-2xl font-bold mb-2">{gur ? "অর্ডার সম্পন্ন হয়েছে!" : "Order Placed!"}</h2>
+          {orderNo ? (
+            <p className="mb-4">
+              <span className="opacity-70">{gur ? "অর্ডার নম্বর" : "Order number"}: </span>
+              <strong className="select-all">{String(orderNo)}</strong>
+            </p>
+          ) : null}
+          {placed?.lines?.length ? (
+            <div className={`text-left rounded-2xl p-4 mb-4 space-y-2 ${gur ? "bg-[#fffdf6] shadow-[0_16px_48px_rgba(58,29,15,.05)]" : "bg-gray-50"}`}>
+              {placed.lines.map((item: any) => (
+                <div key={item.productId} className="flex justify-between text-sm">
+                  <span>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''} × {item.quantity}</span>
+                  <span className="font-medium">৳{(item.price * item.quantity).toLocaleString()}</span>
+                </div>
+              ))}
+              <div className="flex justify-between font-bold border-t pt-2">
+                <span>{gur ? "সর্বমোট" : "Total"}</span>
+                <span>৳{Number(placed.total || 0).toLocaleString()}</span>
+              </div>
+            </div>
+          ) : null}
+          <p className="opacity-70 mb-6">{gur ? "শীঘ্রই ফোনে নিশ্চিত করা হবে।" : "We will contact you shortly to confirm your order."}</p>
+          <a href="/" className={gur
+            ? "inline-block bg-[#ab3819] text-white font-bold px-8 py-3 rounded-full"
+            : "inline-block bg-[var(--brand-primary,#4f46e5)] text-white font-bold px-8 py-3 rounded-full"}>
+            {gur ? "হোমে ফিরুন" : "Back to home"}
+          </a>
         </div>
       </section>
     );
@@ -602,7 +675,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
   const inputCls = "w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal";
 
   return (
-    <section id="checkout" className="py-20 md:py-32 bg-gray-50 relative">
+    <section id="checkout" className={`py-20 md:py-32 relative ${section.variant === "gur" ? "bg-[#fcf6e6] text-[#462615]" : section.variant === "food" ? "bg-[#f6f6f6]" : "bg-gray-50"}`}>
       <div className="max-w-xl mx-auto px-6">
         <div className="bg-white rounded-[4px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden">
           <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>

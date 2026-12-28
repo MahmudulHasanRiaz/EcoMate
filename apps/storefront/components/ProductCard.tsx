@@ -206,7 +206,7 @@ const isVar = product.type === 'variable' && (
   const aspect = getAspectStyle(config.catalogImageRatio);
 
   return (
-    <div data-card-variant={variant || "fashion-large"} className={`bg-white rounded-[3px] overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none`}>
+    <div data-card-variant={variant || "fashion-large"} className={`bg-white ${variant === "food" ? "rounded-[8px]" : "rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none`}>
       {(product.saveAmount && product.originalPrice) && (
         <div className={`absolute top-2 right-2 bg-brand-success-dark text-white ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} rounded-sm z-10 font-bold shadow-sm`}>
           Save {Math.round((product.saveAmount / product.originalPrice) * 100)}%

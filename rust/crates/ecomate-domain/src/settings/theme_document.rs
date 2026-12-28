@@ -79,7 +79,7 @@ const HEADING: &[(&str, SettingKind)] = &[("heading", Text(120))];
 pub const SECTION_DEFS: &[SectionDef] = &[
     SectionDef {
         kind: "header",
-        variants: &["classic-bar", "search-first", "minimal-center", "mega-menu"],
+        variants: &["classic-bar", "search-first", "minimal-center", "mega-menu", "food-bar"],
         settings: &[
             ("showSearch", Bool),
             ("showCategories", Bool),
@@ -90,14 +90,14 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "footer",
-        variants: &["classic", "compact-contact", "mega-links"],
+        variants: &["classic", "compact-contact", "mega-links", "food"],
         settings: &[("showContact", Bool), ("showSocial", Bool)],
         block_settings: &[],
         landing: false,
     },
     SectionDef {
         kind: "hero",
-        variants: &["slideshow", "split", "search-hero", "banner-strip", "none"],
+        variants: &["slideshow", "split", "search-hero", "banner-strip", "none", "timeline"],
         settings: &[
             ("heading", Text(120)),
             ("subheading", Text(240)),
@@ -110,14 +110,14 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "category",
-        variants: &["image-row", "grid-icons", "chips-scroll", "mega-grid"],
+        variants: &["image-row", "grid-icons", "chips-scroll", "mega-grid", "snap-row"],
         settings: &[("heading", Text(120)), ("limit", Range(1, 24))],
         block_settings: &[],
         landing: true,
     },
     SectionDef {
         kind: "product-rail",
-        variants: &["carousel", "grid", "list-compact", "featured-large"],
+        variants: &["carousel", "grid", "list-compact", "featured-large", "food-grid"],
         settings: &[
             ("heading", Text(120)),
             (
@@ -133,7 +133,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     },
     SectionDef {
         kind: "product-card",
-        variants: &["fashion-large", "compact-price", "list-row", "badge-heavy"],
+        variants: &["fashion-large", "compact-price", "list-row", "badge-heavy", "food"],
         settings: &[("showBadge", Bool), ("showRating", Bool)],
         block_settings: &[],
         landing: false,
@@ -440,7 +440,7 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
     }
     let landing = doc_type == "landing";
     let template = obj.get("templateId").and_then(Value::as_str).unwrap_or("");
-    if !["classic", "essential"].contains(&template) {
+    if !["classic", "essential", "food", "gur"].contains(&template) {
         errors.push(format!("templateId: unknown template {template:?}"));
     }
     if let Some(v) = obj.get("templateVersion") {
@@ -536,7 +536,43 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
 /// zero visual change; Essential = category grid first).
 #[must_use]
 pub fn default_theme_document(template_id: &str) -> Value {
-    if template_id == "essential" {
+    if template_id == "food" || template_id == "gur" {
+        // Food Lover website / Gur Lover composition (Boss
+        // 2026-12-29): timeline hero, snap categories, food rails.
+        // Mirror of builder-schema.ts defaultThemeDocument.
+        json!({
+            "schema": 1, "docType": "theme",
+            "templateId": template_id, "templateVersion": "1.0.0",
+            "revision": 0,
+            "tokens": { "density": "comfortable", "fontFamily": "Anek Bangla" },
+            "header": { "variant": "food-bar",
+              "settings": { "showSearch": true, "showCategories": true, "sticky": true } },
+            "footer": { "variant": "food",
+              "settings": { "showContact": true, "showSocial": true } },
+            "productCard": { "variant": "food", "settings": { "showBadge": true } },
+            "sections": [
+                { "id": "hero", "type": "hero", "variant": "timeline",
+                  "enabled": true, "settings": {} },
+                { "id": "categories", "type": "category", "variant": "snap-row",
+                  "enabled": true, "settings": { "limit": 12 } },
+                { "id": "best-sellers", "type": "product-rail", "variant": "food-grid",
+                  "enabled": true,
+                  "settings": { "heading": "Best Sellers", "source": "popular", "limit": 8, "columns": 4 } },
+                { "id": "banner", "type": "banner", "variant": "full-bleed",
+                  "enabled": true, "settings": {} },
+                { "id": "new-arrivals", "type": "product-rail", "variant": "food-grid",
+                  "enabled": true,
+                  "settings": { "heading": "Newly Added", "source": "new_arrivals", "limit": 8, "columns": 4 } },
+                { "id": "featured", "type": "product-rail", "variant": "food-grid",
+                  "enabled": true,
+                  "settings": { "heading": "Featured Products", "source": "featured", "limit": 8, "columns": 4 } },
+                { "id": "reviews", "type": "testimonials", "variant": "cards",
+                  "enabled": true, "settings": {} },
+                { "id": "faq", "type": "faq", "variant": "accordion",
+                  "enabled": true, "settings": {} }
+            ]
+        })
+    } else if template_id == "essential" {
         json!({
             "schema": 1, "docType": "theme",
             "templateId": "essential", "templateVersion": "1.0.0",
@@ -683,6 +719,8 @@ mod tests {
     fn defaults_validate() {
         validate_theme_document(&default_theme_document("classic")).unwrap();
         validate_theme_document(&default_theme_document("essential")).unwrap();
+        validate_theme_document(&default_theme_document("food")).unwrap();
+        validate_theme_document(&default_theme_document("gur")).unwrap();
     }
 
     #[test]

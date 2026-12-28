@@ -60,6 +60,49 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
       { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' },
     ],
   },
+  {
+    // Gur Lover (Boss 2026-12-29): exact reference composition —
+    // cream fan hero, product story, album, notebook facts,
+    // memo order form. Sections carry variant:'gur'; the
+    // storefront renderer applies the Gur design. All copy,
+    // images and products are merchant config in the editor.
+    id: 'gur',
+    label: 'Gur Lover',
+    thumbnail: [
+      { kind: 'hero', tone: '#ab3819' },
+      { kind: 'grid', tone: '#fbd772' },
+      { kind: 'list', tone: '#495322' },
+      { kind: 'form', tone: '#462615' },
+    ],
+    sections: [
+      { type: 'hero', variant: 'gur', title: 'খেজুরের গুড়', subtitle: '', image: '', images: [], ctaText: 'অর্ডার করুন', badgeText: '', offerEndsAt: '', stockCount: 0 },
+      { type: 'product-info', variant: 'gur', title: 'কেন এই গুড়?', items: [{ title: 'খাঁটি খেজুরের রস', text: '' }, { title: 'কোনো চিনি মেশানো নয়', text: '' }] },
+      { type: 'featured-grid', variant: 'gur', title: 'গুড় বেছে নিন', productIds: [] },
+      { type: 'image-gallery', variant: 'gur', title: 'উঠোনের গল্প', images: [] },
+      { type: 'features', variant: 'gur', title: 'পুষ্টির কথা', items: [{ text: 'প্রাকৃতিক মিষ্টি', icon: '' }, { text: 'শীতে শক্তি', icon: '' }] },
+      { type: 'testimonials', variant: 'gur', title: 'ক্রেতাদের কথা', items: [] },
+      { type: 'faq', variant: 'gur', title: 'জিজ্ঞাসা', items: [{ question: 'ডেলিভারি কত দিনে?', answer: '' }] },
+      { type: 'trust-badges', variant: 'gur', title: '', items: [{ icon: '', label: 'ক্যাশ অন ডেলিভারি' }, { icon: '', label: 'সারাদেশে ডেলিভারি' }] },
+      { type: 'checkout-form', variant: 'gur', title: 'অর্ডার করুন', submitText: 'অর্ডার নিশ্চিত করুন', productId: '' },
+    ],
+  },
+  {
+    // Food Lover landing: same engine, amber/brown design.
+    id: 'food',
+    label: 'Food Lover',
+    thumbnail: [
+      { kind: 'hero', tone: '#fbbb14' },
+      { kind: 'grid', tone: '#f28c1b' },
+      { kind: 'form', tone: '#2a1205' },
+    ],
+    sections: [
+      { type: 'hero', variant: 'food', title: 'Food Lover', subtitle: '', image: '', images: [], ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 },
+      { type: 'featured-grid', variant: 'food', title: 'Best Sellers', productIds: [] },
+      { type: 'features', variant: 'food', title: 'Why Choose Us', items: [{ text: 'Cash on Delivery', icon: '' }, { text: 'Fresh & Pure', icon: '' }] },
+      { type: 'faq', variant: 'food', title: 'Questions', items: [{ question: 'Delivery time?', answer: '' }] },
+      { type: 'checkout-form', variant: 'food', title: 'Order Now', submitText: 'Place Order', productId: '' },
+    ],
+  },
 ]
 
 /** Deep copy: editing seeded sections must never mutate the preset. */

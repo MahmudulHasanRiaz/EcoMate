@@ -1,0 +1,59 @@
+/* Food Lover exact tokens (reference census 2026-12-29):
+   amber #FBBB14, brown hero #2A1205, bg #F6F6F6, radius 8,
+   wrap 1500 pad 16/32/48, breakpoints 640/768/1024/1280. */
+.hero { background: linear-gradient(160deg, #3d1c0c, #2a1205); color: #fff; overflow: hidden; }
+.heroInner { max-width: 1500px; margin: 0 auto; padding: 24px 16px 32px; display: grid; gap: 20px; }
+@media (min-width: 768px) { .heroInner { padding: 40px 32px 48px; grid-template-columns: 1fr 1.2fr; align-items: center; } }
+@media (min-width: 1280px) { .heroInner { padding-inline: 48px; } }
+.heroTitle { font-size: clamp(2rem, 6vw, 5rem); line-height: 1.05; font-weight: 800; letter-spacing: -0.01em; }
+.heroSub { margin-top: 12px; color: rgba(255,255,255,.82); font-size: 1rem; line-height: 1.6; max-width: 34rem; }
+.heroCta { display: inline-flex; align-items: center; min-height: 48px; margin-top: 20px; padding: 0 28px;
+  border-radius: 999px; background: #fbbb14; color: #1a0e04; font-weight: 800; }
+.heroCta:hover { background: #e5a80f; }
+.timeline { display: flex; gap: 8px; margin-top: 28px; }
+.timelineDot { flex: 1; background: none; border: 0; cursor: pointer; text-align: left; padding: 8px 0; min-height: 44px; }
+.timelineBar { display: block; height: 3px; border-radius: 999px; background: rgba(255,255,255,.28); overflow: hidden; }
+.timelineBar > span { display: block; height: 100%; width: 100%; background: #fbbb14; transform-origin: left; }
+.timelineFill { animation: foodFill 4.5s linear forwards; }
+@keyframes foodFill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.timelineLabel { display: block; margin-top: 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.65); }
+.timelineOn .timelineLabel { color: #fbbb14; }
+.panels { position: relative; display: flex; gap: 10px; height: min(125vw, 460px); }
+@media (min-width: 768px) { .panels { height: 460px; } }
+.panel { position: relative; flex: 1; border: 0; padding: 0; cursor: pointer; overflow: hidden;
+  border-radius: 4px; background: #e5e5e5; transition: flex-grow .6s cubic-bezier(.22,1,.36,1); }
+@media (min-width: 768px) { .panel { border-radius: 22px; } }
+.panelOn { flex-grow: 3.6; }
+.panel img { object-fit: cover; filter: brightness(.78) saturate(.75); transition: filter .6s; }
+.panelOn img { filter: none; }
+.panelLabel { position: absolute; left: 14px; bottom: 14px; color: #fff; font-weight: 800;
+  text-shadow: 0 2px 12px rgba(0,0,0,.55); font-size: .95rem; }
+.tapZone { position: absolute; top: 0; bottom: 0; width: 22%; background: none; border: 0; cursor: pointer; z-index: 2; }
+.tapPrev { left: 0; } .tapNext { right: 0; }
+@media (min-width: 768px) { .tapZone { display: none; } }
+@media (prefers-reduced-motion: reduce) { .timelineFill { animation: none; } .panel { transition: none; } }
+/* Snap category row: 96px items, horizontal snap. */
+.snapRow { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory;
+  padding-bottom: 8px; scrollbar-width: none; }
+.snapItem { flex: none; width: 96px; scroll-snap-align: start; text-align: center; }
+.snapImg { position: relative; width: 96px; height: 96px; border-radius: 8px; overflow: hidden; background: #e5e5e5; }
+.snapImg img { object-fit: cover; }
+.snapName { display: block; margin-top: 8px; font-size: .85rem; font-weight: 700; color: #1a0e04; }
+.hl { background: linear-gradient(transparent 62%, #fbbb14 62%); padding-inline: 2px; }
+.foodSection { background: #f6f6f6; padding: 40px 0; }
+.foodWrap { max-width: 1500px; margin: 0 auto; padding-inline: 16px; }
+@media (min-width: 768px) { .foodWrap { padding-inline: 32px; } }
+@media (min-width: 1280px) { .foodWrap { padding-inline: 48px; } }
+.foodHead { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.foodTitle { font-size: clamp(1.35rem, 3.6vw, 2.15rem); font-weight: 800; color: #1a0e04; }
+.foodGrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+@media (min-width: 768px) { .foodGrid { gap: 16px; } }
+@media (min-width: 1024px) { .foodGrid { grid-template-columns: repeat(4, 1fr); } }
+/* Mobile dock: fixed, blur, centre cart — food-bar header companion. */
+.dock { position: fixed; left: 12px; right: 12px; bottom: 12px; height: 64px; z-index: 40;
+  display: flex; align-items: stretch; justify-content: space-around; border-radius: 8px;
+  background: rgba(115,115,115,.6); backdrop-filter: blur(12px); color: #fff;
+  box-shadow: 0 25px 50px -12px rgba(0,0,0,.25); }
+@media (min-width: 768px) { .dock { display: none; } }
+.dock a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }

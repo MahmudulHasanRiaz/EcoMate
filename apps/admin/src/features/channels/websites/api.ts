@@ -279,6 +279,8 @@ export const OVERRIDE_SECTION: WebsiteSection = {
 export const TEMPLATES = [
   { id: 'classic', name: 'Classic' },
   { id: 'essential', name: 'Essential' },
+  { id: 'food', name: 'Food Lover' },
+  { id: 'gur', name: 'Gur Lover' },
 ] as const
 
 /** Effective value + where it came from. B: website, else General

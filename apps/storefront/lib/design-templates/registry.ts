@@ -46,5 +46,31 @@ export const essential: TemplateManifest = {
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
-export const TEMPLATES: readonly TemplateManifest[] = [classic, essential];
+/** Food Lover (Boss 2026-12-29): warm food-first design, exact tokens
+ * from the Food Lover reference — amber CTA, brown hero, snap
+ * categories, timeline hero slider, food cards, mobile dock. */
+export const food: TemplateManifest = {
+  id: "food", version: "1.0.0",
+  name: { en: "Food Lover", bn: "ফুড লাভার" }, niche: "food",
+  tokens: {
+    palette: { primary: "#FBBB14", primaryDark: "#E5A80F", accent: "#F28C1B", text: "#1A0E04", bg: "#F6F6F6", border: "#E7DDD0" },
+    radiusCardPx: 8, radiusButtonPx: 8, density: "comfortable",
+    sectionSpacing: "comfortable", cardImageRatio: "1/1",
+    banglaFont: "Anek Bangla", fontWeights: [400, 500, 600, 700, 800],
+    heroAspect: "4/5", heroMaxKiB: { mobile: 200, desktop: 350 },
+  },
+  composition: [
+    { type: "hero", variant: "timeline" },
+    { type: "category-grid", variant: "snap-row" },
+    { type: "product-rail", variant: "food-grid" },
+    { type: "banner", variant: "full-bleed" },
+    { type: "product-rail", variant: "food-grid" },
+    { type: "testimonials", variant: "cards" },
+  ],
+  variants: { hero: "timeline", "category-grid": "snap-row", "product-rail": "food-grid" },
+  checkoutVariant: null, previewRequired: true,
+  budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
+};
+
+export const TEMPLATES: readonly TemplateManifest[] = [classic, essential, food];
 export const DEFAULT_TEMPLATE = classic;

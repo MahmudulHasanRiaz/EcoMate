@@ -44,23 +44,23 @@ export const MAX_BLOCKS = 12;
 export const MAX_DOCUMENT_BYTES = 64 * 1024;
 
 export const SECTION_DEFS: readonly SectionDef[] = [
-  { type: "header", variants: ["classic-bar", "search-first", "minimal-center", "mega-menu"],
+  { type: "header", variants: ["classic-bar", "search-first", "minimal-center", "mega-menu", "food-bar"],
     settings: { showSearch: bool, showCategories: bool, sticky: bool }, landing: false,
     label: { en: "Header", bn: "হেডার" } },
-  { type: "footer", variants: ["classic", "compact-contact", "mega-links"],
+  { type: "footer", variants: ["classic", "compact-contact", "mega-links", "food"],
     settings: { showContact: bool, showSocial: bool }, landing: false,
     label: { en: "Footer", bn: "ফুটার" } },
-  { type: "hero", variants: ["slideshow", "split", "search-hero", "banner-strip", "none"],
+  { type: "hero", variants: ["slideshow", "split", "search-hero", "banner-strip", "none", "timeline"],
     settings: { heading: text(120), subheading: text(240), ctaLabel: text(60), ctaHref: href, imageRef },
     landing: true, label: { en: "Hero", bn: "হিরো" } },
-  { type: "category", variants: ["image-row", "grid-icons", "chips-scroll", "mega-grid"],
+  { type: "category", variants: ["image-row", "grid-icons", "chips-scroll", "mega-grid", "snap-row"],
     settings: { heading: text(120), limit: range(1, 24) }, landing: true,
     label: { en: "Categories", bn: "ক্যাটাগরি" } },
-  { type: "product-rail", variants: ["carousel", "grid", "list-compact", "featured-large"],
+  { type: "product-rail", variants: ["carousel", "grid", "list-compact", "featured-large", "food-grid"],
     settings: { heading: text(120), source: en(["featured", "new_arrivals", "popular", "category"]),
       categoryId: ref, limit: range(1, 24), columns: range(2, 5) }, landing: true,
     label: { en: "Products", bn: "পণ্য" } },
-  { type: "product-card", variants: ["fashion-large", "compact-price", "list-row", "badge-heavy"],
+  { type: "product-card", variants: ["fashion-large", "compact-price", "list-row", "badge-heavy", "food"],
     settings: { showBadge: bool, showRating: bool }, landing: false,
     label: { en: "Product card", bn: "পণ্যের কার্ড" } },
   { type: "banner", variants: ["full-bleed", "split-2", "strip"],
@@ -243,7 +243,7 @@ export function validateThemeDocument(doc: unknown): string[] {
   const docType = obj.docType ?? "theme";
   if (!["theme", "landing"].includes(docType)) errors.push("docType: must be theme or landing");
   const landing = docType === "landing";
-  if (!["classic", "essential"].includes(obj.templateId)) {
+  if (!["classic", "essential", "food", "gur"].includes(obj.templateId)) {
     errors.push(`templateId: unknown template ${JSON.stringify(obj.templateId)}`);
   }
   if (obj.tokens !== undefined) {
@@ -283,6 +283,32 @@ export function parseThemeDocument(doc: unknown): ThemeDocument | null {
 
 /** Default composition; Classic mirrors today's home exactly. */
 export function defaultThemeDocument(templateId: string): ThemeDocument {
+  if (templateId === "food" || templateId === "gur") {
+    // Food Lover website / Gur Lover landing composition (Boss
+    // 2026-12-29): timeline hero, snap categories, food rails.
+    // Content is tenant config (hero slides, catalogue, brand);
+    // absent config hides the section, never a placeholder.
+    return {
+      schema: 1, docType: "theme", templateId, templateVersion: "1.0.0",
+      revision: 0, tokens: { density: "comfortable", fontFamily: "Anek Bangla" },
+      header: { variant: "food-bar", settings: { showSearch: true, showCategories: true, sticky: true } },
+      footer: { variant: "food", settings: { showContact: true, showSocial: true } },
+      productCard: { variant: "food", settings: { showBadge: true } },
+      sections: [
+        { id: "hero", type: "hero", variant: "timeline", enabled: true, settings: {} },
+        { id: "categories", type: "category", variant: "snap-row", enabled: true, settings: { limit: 12 } },
+        { id: "best-sellers", type: "product-rail", variant: "food-grid", enabled: true,
+          settings: { heading: "Best Sellers", source: "popular", limit: 8, columns: 4 } },
+        { id: "banner", type: "banner", variant: "full-bleed", enabled: true, settings: {} },
+        { id: "new-arrivals", type: "product-rail", variant: "food-grid", enabled: true,
+          settings: { heading: "Newly Added", source: "new_arrivals", limit: 8, columns: 4 } },
+        { id: "featured", type: "product-rail", variant: "food-grid", enabled: true,
+          settings: { heading: "Featured Products", source: "featured", limit: 8, columns: 4 } },
+        { id: "reviews", type: "testimonials", variant: "cards", enabled: true, settings: {} },
+        { id: "faq", type: "faq", variant: "accordion", enabled: true, settings: {} },
+      ],
+    };
+  }
   if (templateId === "essential") {
     return {
       schema: 1, docType: "theme", templateId: "essential", templateVersion: "1.0.0",

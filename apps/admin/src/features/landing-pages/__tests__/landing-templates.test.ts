@@ -22,6 +22,21 @@ describe('landing template gallery presets', () => {
     expect(payload.sections).toHaveLength(3)
   })
 
+  it('Gur Lover seeds 9 gur-variant sections ending in checkout', () => {
+    const gur = LANDING_TEMPLATES.find((t) => t.id === 'gur')!
+    const sections = presetSections(gur)
+    expect(sections).toHaveLength(9)
+    expect(sections.every((s) => s.variant === 'gur')).toBe(true)
+    expect(sections[0].type).toBe('hero')
+    expect(sections.at(-1)!.type).toBe('checkout-form')
+  })
+
+  it('Food Lover seeds 5 food-variant sections', () => {
+    const food = LANDING_TEMPLATES.find((t) => t.id === 'food')!
+    expect(presetSections(food)).toHaveLength(5)
+    expect(food.sections.every((s) => s.variant === 'food')).toBe(true)
+  })
+
   it('seeded sections are a deep copy, preset stays pristine', () => {
     const eid = LANDING_TEMPLATES.find((t) => t.id === 'eid-sale')!
     const sections = presetSections(eid)

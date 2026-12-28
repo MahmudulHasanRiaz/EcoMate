@@ -8,6 +8,9 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
   it("Classic and Essential defaults validate", () => {
     expect(validateThemeDocument(defaultThemeDocument("classic"))).toEqual([]);
     expect(validateThemeDocument(defaultThemeDocument("essential"))).toEqual([]);
+    expect(validateThemeDocument(defaultThemeDocument("food"))).toEqual([]);
+    expect(validateThemeDocument(defaultThemeDocument("gur"))).toEqual([]);
+    expect(defaultThemeDocument("food").sections[0].variant).toBe("timeline");
   });
 
   it("rejects merchant code and unknown variant/setting", () => {

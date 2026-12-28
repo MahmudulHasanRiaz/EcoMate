@@ -77,6 +77,32 @@ pub const TEMPLATE_CATALOG: &[CatalogTemplate] = &[
         radius_px: 4,
         density: "compact",
     },
+    CatalogTemplate {
+        id: "food",
+        version: "1.0.0",
+        name_en: "Food Lover",
+        name_bn: "ফুড লাভার",
+        niche: "food",
+        primary: "#FBBB14",
+        accent: "#F28C1B",
+        text: "#1A0E04",
+        bg: "#F6F6F6",
+        radius_px: 8,
+        density: "comfortable",
+    },
+    CatalogTemplate {
+        id: "gur",
+        version: "1.0.0",
+        name_en: "Gur Lover",
+        name_bn: "গুড় লাভার",
+        niche: "food",
+        primary: "#AB3819",
+        accent: "#495322",
+        text: "#462615",
+        bg: "#F4EEE3",
+        radius_px: 8,
+        density: "comfortable",
+    },
 ];
 
 #[must_use]
