@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive-icon foreground: white EcoMate mark.
+     Brand mark: brand/logo/EcoMate_Icon_Final_White.svg (192 viewBox,
+     mark bbox centre 94.875,96.375). Scaled to 64dp tall inside the
+     108dp adaptive canvas: max mark radius 32.1dp < 33dp safe-zone
+     radius, so no mask (circle/squircle) clips it and no white
+     padding ring appears. Boss 2026-12-28: full-bleed like the PWA. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="-40.875"
+        android:translateY="-42.375"
+        android:pivotX="94.875"
+        android:pivotY="96.375"
+        android:scaleX="0.46"
+        android:scaleY="0.46">
+        <path android:fillColor="#FFFFFF" android:pathData="M 98.33 26.71 C 75.42 43.69 34.42 82.87 66.20 107.43 C 59.44 98.66 60.88 81.85 86.90 61.92 C 102.94 49.73 105.11 36.19 98.33 26.71 Z"/>
+        <path android:fillColor="#FFFFFF" android:pathData="M 115.08 56.21 C 92.17 73.19 51.17 112.37 82.95 136.93 C 76.19 128.16 77.63 111.35 103.65 91.42 C 119.69 79.23 121.86 65.69 115.08 56.21 Z"/>
+        <path android:fillColor="#FFFFFF" android:pathData="M 131.83 85.71 C 108.92 102.69 67.92 141.87 99.70 166.43 C 92.94 157.66 94.38 140.85 120.40 120.92 C 136.44 108.73 138.61 95.19 131.83 85.71 Z"/>
+    </group>
+</vector>

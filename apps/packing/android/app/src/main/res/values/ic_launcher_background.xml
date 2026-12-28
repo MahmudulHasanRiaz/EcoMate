@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand blue, brand/README.md + brand/tokens: #1446CB.
+         Adaptive-icon background: full-bleed, no white ring. -->
+    <color name="ic_launcher_background">#1446CB</color>
+</resources>
