@@ -797,7 +797,6 @@ async fn table_exists<C: DbClient>(client: &mut C, table: &str) -> Result<bool> 
     Ok(rows.first().is_some_and(|r| r.reg.is_some()))
 }
 
-
 /// Staging restart-loop heal (2026-12-28): a live RLS policy /
 /// trigger function references `role_permissions`, a relation that
 /// exists in no repo migration and not in the staging DB, so every
@@ -833,7 +832,9 @@ async fn heal_missing_role_permissions<C: DbClient>(
     if !referenced {
         return Ok(());
     }
-    log("[db-migrate] WARNING heal: policy/trigger references missing relation role_permissions; creating minimal table so migrations can proceed");
+    log(
+        "[db-migrate] WARNING heal: policy/trigger references missing relation role_permissions; creating minimal table so migrations can proceed",
+    );
     client
         .query(
             "CREATE TABLE IF NOT EXISTS role_permissions (               tenant_id uuid,                role text,                permission text,                role_id text,                permission_id text,                created_at timestamptz NOT NULL DEFAULT now())",

@@ -466,14 +466,6 @@ pub(crate) fn group_ref(platform: &str, g: &Value) -> Value {
     })
 }
 
-pub(super) async fn config_snapshot(
-    s: &TrackingState,
-    t: Uuid,
-    ctx: &Option<Extension<TenantContext>>,
-) -> Value {
-    config_snapshot_for(s, t, ctx, None).await
-}
-
 /// Snapshot for one target (kind, id); None = the resolved
 /// EcoMate Website from tenant context (legacy implicit website
 /// when the registry has none).
