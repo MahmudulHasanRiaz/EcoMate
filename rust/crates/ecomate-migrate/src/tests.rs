@@ -150,6 +150,7 @@ fn embedded_checksums_match_node_and_files() {
             "d1aa73a503f7795e50632e73ef1683998be24b2b1d51678b9c3e1754b20927ae", // 20261228110000_tracking_groups
             "9ab7b666cd4d79c7fa8088e5fbc27c122c4f2d643187cf2c4fd96d5ef15db34e", // 20261228160000_phase7 (Phase 7)
             "a645e9fc9abf1166d6251921173564b76d519f20ff028139aaba169bf96ce7c2", // 20261228220000_pageview (Phase 7 gap)
+            "3fc7a0bf45c6105382b1a91becc9a6f5d01fe27fbb01d4e2655f7721fb3b9811", // 20261229050000_order_edit_lock_heal
         ]
     );
     let platform = embedded_migrations("platform-api").unwrap();
@@ -738,3 +739,4 @@ async fn historical_tracking_missing_warns_and_applies_both_apps() {
         .expect("verify ignores historical missing");
     }
 }
+
