@@ -272,9 +272,18 @@ export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
   return { env, changes, seeded, envChanges };
 }
 
-export function buildRedeployPayload(env) {
+export const DEFAULT_GIT_REF = 'refs/heads/main';
+// One-shot services exit after doing their job (db-migrate applies
+// migrations then exits 0, restart_policy: none). Rollout proof for
+// them is a COMPLETED task with exit code 0 on the new image, never a
+// running task — requiring "running" made every db-migrate deploy
+// time out even when the migration succeeded.
+export const ONE_SHOT_SERVICES = new Set(['db-migrate']);
+
+export function buildRedeployPayload(env, gitRef = DEFAULT_GIT_REF) {
   return {
     Env: env,
+    RepositoryReferenceName: gitRef,
     Prune: false,
     // Belt and braces: the changed spec already forces the roll; this
     // also makes Portainer re-pull every referenced image.
@@ -401,10 +410,34 @@ export async function verifyRollout({
         pending.push(`${change.service}: spec image ${specImage ?? '?'} != :${change.next}`);
         continue;
       }
+      const oneShot = ONE_SHOT_SERVICES.has(change.service);
+      // One-shot tasks end desired-state=shutdown, so filtering
+      // desired-state=running hides the completed proof task.
+      const filters = oneShot
+        ? { service: [svc.ID] }
+        : { service: [svc.ID], 'desired-state': ['running'] };
       const tasksRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
-        `/api/endpoints/${endpointId}/docker/tasks?filters=${encodeURIComponent(JSON.stringify({ service: [svc.ID], 'desired-state': ['running'] }))}`,
+        `/api/endpoints/${endpointId}/docker/tasks?filters=${encodeURIComponent(JSON.stringify(filters))}`,
         {}, { log, sleep });
       const tasks = await tasksRes.json();
+      if (oneShot) {
+        const mine = (tasks ?? [])
+          .filter((t) => imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next))
+          .sort((a, b) => String(b?.CreatedAt ?? '').localeCompare(String(a?.CreatedAt ?? '')));
+        const latest = mine[0];
+        const state = latest?.Status?.State;
+        const exitCode = latest?.Status?.ContainerStatus?.ExitCode;
+        if (state === 'complete' && exitCode === 0) continue;
+        if (['failed', 'rejected', 'shutdown'].includes(state) ||
+            (state === 'complete' && exitCode !== 0)) {
+          throw new Error(
+            `${change.service} one-shot task ${state} with exit code ${exitCode ?? '?'} ` +
+            `on :${change.next} — check its logs in Portainer; deploy NOT live.`);
+        }
+        pending.push(
+          `${change.service}: one-shot :${change.next} not completed yet (${state ?? 'no task'})`);
+        continue;
+      }
       const runningNew = (tasks ?? []).some((t) =>
         t?.Status?.State === 'running' &&
         imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next));
@@ -434,6 +467,7 @@ export async function deploy({
   stackId,
   endpointId,
   expectedStackName = null,
+  expectedGitRef = DEFAULT_GIT_REF,
   updates = new Map(),
   envUpdates = new Map(),
   dryRun = false,
@@ -483,6 +517,55 @@ export async function deploy({
     log(`env ${c.name}: ${c.previous === null ? '(unset)' : '(set)'} -> ${show}`);
   }
 
+  // Stack git source is part of the deploy contract (Deploy #341):
+  // the stack still pointed at the deleted feat/rust-backend branch,
+  // so git/redeploy silently re-applied the CACHED old compose —
+  // env vars accepted, spec unchanged, db-migrate never created,
+  // downloads-sync stayed on python. Heal the reference to the
+  // expected ref BEFORE redeploying, preserving env, auto-update
+  // and stored git credentials (empty password = keep stored one;
+  // RepositoryAuthentication=false would CLEAR them).
+  const gitConfig = stack.GitConfig;
+  if (!gitConfig) {
+    throw new Error(
+      `Stack ${stackId} ("${stack.Name}") has no GitConfig — git/redeploy ` +
+      'cannot update its compose. Re-create it as a git stack from ' +
+      `${expectedGitRef}, then re-dispatch. Refusing to deploy.`);
+  }
+  log(`stack git: ${gitConfig.URL ?? '?'} @ ${gitConfig.ReferenceName ?? '?'} ` +
+    `(compose ${gitConfig.ConfigFilePath ?? 'docker-compose.yml'})`);
+  if (gitConfig.ReferenceName !== expectedGitRef && !dryRun) {
+    log(`stack git ref ${gitConfig.ReferenceName ?? '(none)'} != ${expectedGitRef} — updating stack git config first`);
+    const auth = gitConfig.Authentication;
+    const payload = {
+      RepositoryReferenceName: expectedGitRef,
+      Env: env,
+      AutoUpdate: stack.AutoUpdate ?? null,
+      RepositoryAuthentication: Boolean(auth?.Username),
+      RepositoryUsername: auth?.Username ?? '',
+      RepositoryPassword: '',
+    };
+    try {
+      await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/stacks/${stackId}/git?endpointId=${endpointId}`,
+        { method: 'POST', body: JSON.stringify(payload) }, { log, sleep });
+    } catch (e) {
+      if (!/HTTP (404|405)/.test(String(e.message))) throw e;
+      await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/stacks/${stackId}/git?endpointId=${endpointId}`,
+        { method: 'PUT', body: JSON.stringify(payload) }, { log, sleep });
+    }
+    const checkRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+      `/api/stacks/${stackId}`, {}, { log, sleep });
+    const checked = await checkRes.json();
+    if (checked.GitConfig?.ReferenceName !== expectedGitRef) {
+      throw new Error(
+        `Stack git ref still ${checked.GitConfig?.ReferenceName ?? '(none)'} after update, ` +
+        `expected ${expectedGitRef}. Refusing to redeploy stale compose.`);
+    }
+    log(`stack git ref updated to ${expectedGitRef}`);
+  }
+
   if (dryRun) {
     log('dry-run: no redeploy sent');
     return { changes, seeded, envChanges, dryRun: true };
@@ -495,7 +578,7 @@ export async function deploy({
         baseUrl,
         apiKey,
         `/api/stacks/${stackId}/git/redeploy?endpointId=${endpointId}`,
-        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
+        { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env, expectedGitRef)) },
         { log, sleep },
       );
       break;
@@ -546,6 +629,7 @@ async function main() {
     stackId: process.env.PORTAINER_STACK_ID,
     endpointId: process.env.PORTAINER_ENDPOINT_ID,
     expectedStackName: process.env.PORTAINER_STACK_NAME || null,
+    expectedGitRef: process.env.PORTAINER_GIT_REF || DEFAULT_GIT_REF,
     updates,
     envUpdates,
     dryRun,

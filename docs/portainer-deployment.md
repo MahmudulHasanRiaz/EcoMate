@@ -4,7 +4,7 @@
 > **CI builds images → GHCR; Portainer only pulls.** The per-client model
 > (one stack per client, EcoMate-Web repo, `deploy-client.yml`) is archived —
 > the SaaS product is ONE stack serving all tenants from the EcoMate repo,
-> branch `feat/saas-multitenant` (until it merges to `main`).
+> branch `main` (merged 2026-12-28; stack git ref must be `refs/heads/main` — portainer-deploy.mjs heals it, Deploy #341).
 > Point-in-time release notes under `docs/superpowers/reports/` are history —
 > this file is the live procedure.
 
@@ -74,8 +74,7 @@ ci.yml ──► Build Images ──► GHCR              Deploy SaaS ──► 
    - **Repository URL must be `https://github.com/MahmudulHasanRiaz/EcoMate`**
      — the EcoMate-Web repo is the archived single-tenant product and has no
      SaaS stack.
-   - Ref `refs/heads/feat/saas-multitenant` (until the branch merges to
-     `main`), compose path `docker-compose.yml`.
+   - Ref `refs/heads/main`, compose path `docker-compose.yml`.
    - Env vars from `.env.example` / `portainer-stack.json` (JWTs,
      `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, platform secrets,
      `PLATFORM_ADMIN_EMAIL`/`PLATFORM_ADMIN_PASSWORD`, `SAAS_*` domains,

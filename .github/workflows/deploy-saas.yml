@@ -128,6 +128,9 @@ jobs:
           PORTAINER_STACK_ID: ${{ inputs.target == 'production' && vars.PROD_STACK_ID || vars.STACK_ID }}
           PORTAINER_ENDPOINT_ID: ${{ inputs.target == 'production' && vars.PROD_ENDPOINT_ID || vars.ENDPOINT_ID }}
           PORTAINER_STACK_NAME: ${{ inputs.target == 'production' && vars.PROD_STACK_NAME || vars.STACK_NAME }}
+          # Stack compose must come from main (Deploy #341: stale feat-branch
+          # ref redeployed cached old compose). Script heals the stack ref.
+          PORTAINER_GIT_REF: ${{ vars.PORTAINER_GIT_REF || 'refs/heads/main' }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           SERVICES: ${{ inputs.services }}
           MANIFEST_RUN_ID: ${{ inputs.manifest_run_id }}

@@ -191,6 +191,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
       Name: 'ecomate-staging',
       EndpointId: 6,
       Env: [],
+      GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' },
     }),
   };
   const okPut = { ok: true, text: async () => '' };
@@ -263,6 +264,7 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
           Name: 'ecomate-staging',
           EndpointId: 6,
           Env: [{ name: 'CLIENT_DOMAIN', value: 'example.test' }],
+          GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' },
         }),
       };
     }
@@ -340,7 +342,7 @@ test('generic env-set: --env/--env-file parse, merge preserves, env-only deploy'
   let calls = 0;
   const fetchImpl = async (url, init = {}) => {
     calls += 1;
-    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [] }) };
+    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [], GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main' } }) };
     const body = JSON.parse(init.body);
     assert.equal(body.Env.find((i) => i.name === 'DRIZZLE_X').value, 'new');
     return { ok: true, text: async () => '' };
@@ -396,3 +398,74 @@ test('legacy IMAGE_TAG digest is never seeded across services', () => {
   assert.equal(env.find((i) => i.name === 'PLATFORM_API_IMAGE_TAG').value, 'rust-abc1234');
 });
 
+
+test('deploy heals stale stack git ref to main before redeploy (Deploy #341)', async () => {
+  const calls = [];
+  let stackGets = 0;
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/docker/tasks')) {
+      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+    }
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    if (roll) return roll;
+    if ((init.method ?? 'GET') === 'GET') {
+      stackGets += 1;
+      return { ok: true, json: async () => ({
+        Name: 'ecomate-staging', EndpointId: 6,
+        Env: [{ name: 'JWT_SECRET', value: 'keep' }],
+        AutoUpdate: { Interval: '5m', Webhook: 'wh' },
+        GitConfig: {
+          URL: 'https://github.com/MahmudulHasanRiaz/EcoMate',
+          ReferenceName: stackGets === 1 ? 'refs/heads/feat/rust-backend' : 'refs/heads/main',
+          Authentication: { Username: 'git-user', Password: '' },
+        },
+      }) };
+    }
+    return { ok: true, json: async () => ({}), text: async () => '' };
+  };
+  await deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    updates: new Map([['db-migrate', '2774e17']]),
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  });
+  const gitUpdate = calls.find((c) => /\/api\/stacks\/51\/git\?endpointId=6$/.test(c.url));
+  assert.ok(gitUpdate, 'git config update call sent');
+  const body = JSON.parse(gitUpdate.init.body);
+  assert.equal(body.RepositoryReferenceName, 'refs/heads/main');
+  assert.equal(body.Env.find((i) => i.name === 'JWT_SECRET').value, 'keep');
+  assert.equal(body.Env.find((i) => i.name === 'DB_MIGRATE_IMAGE_TAG').value, 'rust-2774e17');
+  assert.deepEqual(body.AutoUpdate, { Interval: '5m', Webhook: 'wh' });
+  // Existing git auth preserved: username sent, empty password = keep stored.
+  assert.equal(body.RepositoryAuthentication, true);
+  assert.equal(body.RepositoryUsername, 'git-user');
+  assert.equal(body.RepositoryPassword, '');
+  const redeploy = calls.find((c) => c.url.includes('/git/redeploy'));
+  assert.equal(JSON.parse(redeploy.init.body).RepositoryReferenceName, 'refs/heads/main');
+});
+
+test('verifyRollout accepts completed one-shot db-migrate task, rejects failed', async () => {
+  const mk = (state, exitCode) => async (url) => {
+    if (String(url).includes('/docker/services')) {
+      return { ok: true, json: async () => [{ ID: 's1', Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } } }] };
+    }
+    assert.ok(!decodeURIComponent(String(url)).includes('desired-state'),
+      'one-shot task query must not filter desired-state=running');
+    return { ok: true, json: async () => [{
+      CreatedAt: '2026-12-28T09:00:00Z',
+      Status: { State: state, ContainerStatus: { ExitCode: exitCode } },
+      Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } },
+    }] };
+  };
+  const base = {
+    baseUrl: 'https://p.test', apiKey: 'k', endpointId: '6',
+    stackName: 'ecomate-staging',
+    changes: [{ service: 'db-migrate', next: 'rust-2774e17' }],
+    sleep: () => Promise.resolve(), timeoutMs: 1000, intervalMs: 1,
+  };
+  assert.equal(await verifyRollout({ ...base, fetchImpl: mk('complete', 0) }), true);
+  await assert.rejects(
+    verifyRollout({ ...base, fetchImpl: mk('failed', 1) }),
+    /db-migrate.*exit code 1/,
+  );
+});
