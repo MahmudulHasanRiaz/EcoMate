@@ -443,59 +443,46 @@ jobs:
           gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
             || echo "::warning::Could not move the app-latest tag; assets were still updated."
 
-      - name: Publish downloads to public repo (skips if not configured)
+      # Public binaries-only repo (Boss, 2026-12-28): one rolling
+      # release per app (ecomate-latest, inbox-latest, packing-latest,
+      # orders-latest, pos-latest), assets grouped by platform/variant
+      # on the Pages landing page, which reads the releases API.
+      # Needs repo secret RELEASES_REPO_TOKEN: fine-grained PAT scoped
+      # ONLY to MahmudulHasanRiaz/EcoMate-Releases, Contents RW.
+      - name: Publish to EcoMate-Releases (skips if not configured)
         env:
-          COMMIT_SHA: ${{ github.sha }}
-          DOWNLOADS_TOKEN: ${{ secrets.DOWNLOADS_REPO_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
-          if [ -z "$DOWNLOADS_TOKEN" ]; then
-            echo "DOWNLOADS_REPO_TOKEN not configured; skipping."
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "RELEASES_REPO_TOKEN not configured; skipping."
             exit 0
           fi
-          curl -fsSL https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json -o existing-downloads.json || true
-          python3 - <<'PY'
-          import hashlib, json, os, re
-          from datetime import datetime, timezone
-          # Orders/POS are unimplemented — never listed as downloadable apps.
-          APPS = {'EcoMate': ('ecomate', 'EcoMate'), 'EcoMate-Packing': ('packing', 'EcoMate Packing')}
-          PLATFORMS = {'iOS': 'ios', 'macOS': 'macos', 'Windows': 'windows', 'Web': 'web'}
-          version = ''
-          for line in open('apps/packing/pubspec.yaml'):
-              if line.startswith('version:'):
-                  version = line.split(':', 1)[1].strip()
-          now = datetime.now(timezone.utc).isoformat()
-          builds = {}
-          if os.path.exists('existing-downloads.json'):
-              try:
-                  for b in json.load(open('existing-downloads.json')).get('builds', []):
-                      # Drop stale Orders/POS entries from older manifests.
-                      if b.get('app') in ('ecomate', 'packing'):
-                          builds[(b['app'], b['platform'])] = b
-              except Exception:
-                  pass
+          export GH_TOKEN="$RELEASES_TOKEN"
+          REPO=MahmudulHasanRiaz/EcoMate-Releases
+          python3 - <<'PYEOF' > /tmp/publish-plan.txt
+          import os, re
+          APPS = {'EcoMate': ('ecomate', 'EcoMate'),
+                  'EcoMate-Inbox': ('inbox', 'EcoMate Inbox'),
+                  'EcoMate-Packing': ('packing', 'EcoMate Packing'),
+                  'EcoMate-Order-Management': ('orders', 'EcoMate Order Management'),
+                  'EcoMate-POS': ('pos', 'EcoMate POS')}
           for name in sorted(os.listdir('release-assets')):
-              path = os.path.join('release-assets', name)
-              if not os.path.isfile(path):
+              if not os.path.isfile(os.path.join('release-assets', name)):
                   continue
-              if name.endswith('.apk'):
-                  artifact, platform = name[:-4], 'android'
-              else:
-                  m = re.match(r'(.+)-(iOS|macOS|Windows|Web)\.zip$', name)
-                  if not m:
-                      continue
-                  artifact, platform = m.group(1), PLATFORMS[m.group(2)]
-              if artifact not in APPS:
-                  continue
-              app, display = APPS[artifact]
-              builds[(app, platform)] = {'app': app, 'display': display, 'platform': platform, 'file': name, 'url': f'https://github.com/MahmudulHasanRiaz/EcoMate-Downloads/releases/download/app-latest/{name}', 'size': os.path.getsize(path), 'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(), 'builtAt': now}
-          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'environment': 'prod', 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
-          json.dump(manifest, open('downloads.json', 'w'), indent=2)
-          print(f"manifest: {len(manifest['builds'])} builds, version {version}")
-          PY
-          export GH_TOKEN="$DOWNLOADS_TOKEN"
-          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest, production)" --notes "Latest EcoMate PRODUCTION app builds (production hosts). Updated automatically by CI."
-          gh release upload app-latest release-assets/* --repo MahmudulHasanRiaz/EcoMate-Downloads --clobber
-          export SHA=$(gh api repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --jq .sha 2>/dev/null || true)
-          python3 -c "import base64,json,os; d={'message':'ci: update downloads manifest','content':base64.b64encode(open('downloads.json','rb').read()).decode()}; s=os.environ.get('SHA',''); d.update({'sha':s} if s else {}); json.dump(d, open('manifest-put.json','w'))"
-          gh api -X PUT repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --input manifest-put.json >/dev/null
-          echo "Downloads published."
+              stem = re.sub(r'(-arm64|-armeabi-v7a|-x86_64)?\.apk$', '', name)
+              stem = re.sub(r'-(iOS|macOS|Windows|Web)\.zip$', '', stem)
+              if stem in APPS:
+                  key, display = APPS[stem]
+                  print(f"{key}\t{display}\t{name}")
+          PYEOF
+          cut -f1,2 /tmp/publish-plan.txt | sort -u | while IFS="$(printf '\t')" read -r key display; do
+            tag="$key-latest"
+            gh release view "$tag" --repo "$REPO" >/dev/null 2>&1 || \
+              gh release create "$tag" --repo "$REPO" \
+                --title "$display — Latest (production)" \
+                --notes "Latest production build of $display. Android: arm64 APK for most phones. Updated automatically by CI."
+          done
+          while IFS="$(printf '\t')" read -r key display file; do
+            gh release upload "$key-latest" "release-assets/$file" --repo "$REPO" --clobber
+          done < /tmp/publish-plan.txt
+          echo "Published to EcoMate-Releases."
