@@ -249,10 +249,7 @@ mod alias_tests {
         let h = held(&["admin-unified-inbox", "storefront"]);
         assert!(can_use(&h, "inbox_website_chat"));
         assert!(can_use(&h, "storefront_live_chat"));
-        let out = expand_aliases(&[
-            "admin-unified-inbox".to_string(),
-            "storefront".to_string(),
-        ]);
+        let out = expand_aliases(&["admin-unified-inbox".to_string(), "storefront".to_string()]);
         assert!(out.iter().any(|f| f == "storefront_live_chat"));
         // No EcoMate Website: deps fail closed, widget stays hidden.
         let h = held(&["admin-unified-inbox"]);
