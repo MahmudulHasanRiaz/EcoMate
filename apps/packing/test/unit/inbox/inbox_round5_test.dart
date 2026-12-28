@@ -10,7 +10,7 @@ InboxMessage _msg(String status, {String? external}) =>
       'direction': 'OUTBOUND',
       'body': 'hi',
       'status': status,
-      if (external != null) 'externalMessageId': external,
+      if (external != null) 'externalMessageId': external!,
     });
 
 void main() {
@@ -132,7 +132,7 @@ void main() {
         fallbackMimeType: 'application/pdf',
         fallbackName: 'a.pdf',
         fallbackSize: 123,
-      );
+      )!;
       expect(a.kind, 'file');
       expect(a.mediaId, 'media-1');
       expect(a.toJson()['url'], '/api/files?key=a.pdf');
