@@ -595,7 +595,7 @@ pub async fn customer_summary(
                AT TIME ZONE 'UTC', {TS}) FROM matched),
              'lastOrderAt', (SELECT to_char(max("createdAt")
                AT TIME ZONE 'UTC', {TS}) FROM matched),
-             'recentOrders', COALESCE((SELECT jsonb_agg(r ORDER BY r."createdAt" DESC)
+             'recentOrders', COALESCE((SELECT jsonb_agg(r ORDER BY "createdAt" DESC)
                FROM (SELECT jsonb_build_object(
                        'id', id, 'displayId', "displayId",
                        'status', NULLIF(status_name, ''),
@@ -743,5 +743,58 @@ mod seam_tests {
         assert_eq!(cleaned.len(), 20);
         assert_eq!(cleaned[0], "p0");
         assert_eq!(cleaned[19], "p19");
+    }
+
+    #[test]
+    fn customer_summary_orders_by_subquery_column_not_jsonb_field() {
+        // Live 500 root: r is the jsonb column of subquery s, not
+        // a table alias, so r."createdAt" is invalid in Postgres
+        // (missing FROM-clause entry for table "r"). The subquery
+        // exposes "createdAt" as its own column (hr precedent).
+        let src = include_str!("repo.rs");
+        let bad = ["jsonb_agg(r ORDER BY r.", "\\\"createdAt\\\""].concat();
+        let good = ["jsonb_agg(r ORDER BY ", "\\\"createdAt\\\" DESC)"].concat();
+        assert!(!src.contains(&bad));
+        assert_eq!(src.matches(&good).count(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_inbox_customer_summary_recent_orders() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        // Minimal temp schema shadowing the real tables: the
+        // conversation-detail customer_summary leg must run
+        // against real Postgres, not just parse.
+        for stmt in [
+            "CREATE TYPE pg_temp.\"OrderKind\" AS ENUM ('SALE', 'RETURN')",
+            "CREATE TEMP TABLE \"OrderStatus\" (tenant_id uuid, id text, name text)",
+            "CREATE TEMP TABLE \"Order\" (tenant_id uuid, id text, \"displayId\" text, \
+             total numeric, \"createdAt\" timestamp, \"statusId\" text, \
+             \"trashedAt\" timestamp, kind \"OrderKind\", \"customerId\" text, \
+             \"customerPhone\" text, \"guestPhone\" text)",
+            "INSERT INTO \"OrderStatus\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'st1', 'Delivered')",
+            "INSERT INTO \"Order\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o1', '1001', 500, \
+              '2026-12-20 10:00:00', 'st1', NULL, 'SALE', 'cust1', NULL, NULL), \
+             ('11111111-1111-1111-1111-111111111111', 'o2', '1002', 700, \
+              '2026-12-25 10:00:00', 'st1', NULL, 'SALE', 'cust1', NULL, NULL)",
+        ] {
+            sqlx::query(stmt).execute(&mut conn).await.expect("setup");
+        }
+        let out = super::customer_summary(
+            &mut conn,
+            "11111111-1111-1111-1111-111111111111",
+            Some("cust1"),
+            None,
+        )
+        .await
+        .expect("customer_summary must not 500 on real Postgres");
+        assert_eq!(out["totalOrders"], 2);
+        assert_eq!(out["recentOrders"][0]["id"], "o2");
+        assert_eq!(out["recentOrders"][1]["id"], "o1");
     }
 }

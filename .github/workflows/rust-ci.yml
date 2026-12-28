@@ -63,6 +63,8 @@ jobs:
         run: cargo test --workspace --locked
       - name: db-migrate real-Postgres proof (rollback/drift/lock/adoption)
         run: cargo test -p ecomate-migrate --locked -- --ignored
+      - name: inbox detail real-Postgres proof (customer_summary)
+        run: cargo test -p ecomate-api --locked pg_inbox_customer_summary -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit
