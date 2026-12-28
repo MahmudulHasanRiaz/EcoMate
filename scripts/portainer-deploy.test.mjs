@@ -20,15 +20,15 @@ import {
 
 const EXPECTED_SHA = '2774e17' + 'a'.repeat(33);
 const composeFor = (...services) =>
-  'services:\n' + services.map((svc) => `  ${svc}:\n    image: x\n`).join('');
+  'services:\n' + services.map((svc) => `  ${svc}:\n    image: ghcr.io/x/${svc === 'db-migrate' ? 'ecomate-db-migrate' : 'backend'}:rust-2774e17\n`).join('');
 
 // Rollout-verify mock: services + tasks already running the new tag.
-function rolloutMock(url, service, tag) {
+function rolloutMock(url, service, tag, repo = 'backend') {
   if (String(url).includes('/docker/services')) {
-    return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: `ecomate-staging_${service}`, TaskTemplate: { ContainerSpec: { Image: `ghcr.io/x/backend:${tag}` } } } }] };
+    return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: `ecomate-staging_${service}`, TaskTemplate: { ContainerSpec: { Image: `ghcr.io/x/${repo}:${tag}` } } } }] };
   }
   if (String(url).includes('/docker/tasks')) {
-    return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: `ghcr.io/x/backend:${tag}@sha256:abc` } } }] };
+    return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: `ghcr.io/x/${repo}:${tag}@sha256:abc` } } }] };
   }
   return null;
 }
@@ -431,9 +431,9 @@ test('deploy heals stale stack git ref to main before redeploy (Deploy #341)', a
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), init });
     if (String(url).includes('/docker/tasks')) {
-      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+      return { ok: true, json: async () => [{ CreatedAt: new Date().toISOString(), Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
     }
-    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17', 'ecomate-db-migrate');
     if (roll) return roll;
     if (String(url).endsWith('/api/stacks/51/file')) {
       return { ok: true, json: async () => ({ StackFileContent: composeFor('db-migrate') }) };
@@ -483,7 +483,7 @@ test('verifyRollout accepts completed one-shot db-migrate task, rejects failed',
     assert.ok(!decodeURIComponent(String(url)).includes('desired-state'),
       'one-shot task query must not filter desired-state=running');
     return { ok: true, json: async () => [{
-      CreatedAt: '2026-12-28T09:00:00Z',
+      CreatedAt: new Date().toISOString(),
       Status: { State: state, ContainerStatus: { ExitCode: exitCode } },
       Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } },
     }] };
@@ -512,7 +512,7 @@ test('redeploy payload carries stored git auth (Deploy #342 anonymous clone)', (
 });
 
 test('composeDefinesService matches service-level keys only', () => {
-  const compose = 'services:\n  db-migrate:\n    image: x\n  tenant-api:\n    depends_on:\n      db-migrate:\n        condition: service_completed_successfully\n';
+  const compose = 'services:\n  db-migrate:\n    image: ghcr.io/x/backend:rust-2774e17\n  tenant-api:\n    depends_on:\n      db-migrate:\n        condition: service_completed_successfully\n';
   assert.equal(composeDefinesService(compose, 'db-migrate'), true);
   assert.equal(composeDefinesService(compose, 'downloads-sync'), false);
   assert.equal(composeDefinesService(null, 'db-migrate'), false);
@@ -525,13 +525,13 @@ test('deploy falls back to direct stack-file update when git pull unproven (#342
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), init });
     if (String(url).includes('/docker/tasks')) {
-      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+      return { ok: true, json: async () => [{ CreatedAt: new Date().toISOString(), Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
     }
-    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17', 'ecomate-db-migrate');
     if (roll) return roll;
     if (String(url).endsWith('/api/stacks/51/file')) {
       // Cached OLD compose: no db-migrate service.
-      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: x\n' }) };
+      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: ghcr.io/x/backend:rust-2774e17\n' }) };
     }
     if ((init.method ?? 'GET') === 'GET') {
       return { ok: true, json: async () => ({
@@ -561,7 +561,7 @@ test('deploy falls back to direct stack-file update when git pull unproven (#342
 test('deploy refuses when git pull unproven and no compose fallback given', async () => {
   const fetchImpl = async (url, init = {}) => {
     if (String(url).endsWith('/api/stacks/51/file')) {
-      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: x\n' }) };
+      return { ok: true, json: async () => ({ StackFileContent: 'services:\n  tenant-api:\n    image: ghcr.io/x/backend:rust-2774e17\n' }) };
     }
     if ((init.method ?? 'GET') === 'GET') {
       return { ok: true, json: async () => ({
@@ -586,9 +586,9 @@ async function deploy343Scenario({ pulledHash, expectedSha, fileContent, compose
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), init });
     if (String(url).includes('/docker/tasks')) {
-      return { ok: true, json: async () => [{ CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
+      return { ok: true, json: async () => [{ CreatedAt: new Date().toISOString(), Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] };
     }
-    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17');
+    const roll = rolloutMock(url, 'db-migrate', 'rust-2774e17', 'ecomate-db-migrate');
     if (roll) return roll;
     if (String(url).endsWith('/api/stacks/51/file')) {
       return { ok: true, json: async () => ({ StackFileContent: fileContent }) };
@@ -709,13 +709,13 @@ test('PUT accepted but specs unchanged escalates via Docker API (#344)', async (
     calls.push({ url: u, init });
     if (u.includes('/docker/tasks')) {
       return { ok: true, json: async () => [
-        { CreatedAt: '2026-12-28T11:44:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e' } } },
+        { CreatedAt: new Date().toISOString(), Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e' } } },
         { Status: { State: 'running' }, Spec: { ContainerSpec: { Image: tenantImage } } },
       ] };
     }
     if (u.endsWith('/docker/services') && method === 'GET') {
       const list = [{ ID: 'svc-api', Version: { Index: 7 }, Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ContainerSpec: { Image: tenantImage } } } }];
-      if (migrateCreated) list.push({ ID: 'svc-mig', Version: { Index: 1 }, Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e' } } } });
+      if (migrateCreated) list.push({ ID: 'svc-mig', Version: { Index: 1 }, Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e', Args: ['all'], Env: ['DEPLOYMENT_ENV=staging'] } } } });
       return { ok: true, json: async () => list };
     }
     if (u.includes('/docker/services/svc-api/update')) {
@@ -761,7 +761,8 @@ test('PUT accepted but specs unchanged escalates via Docker API (#344)', async (
   const spec = JSON.parse(create.init.body);
   assert.equal(spec.Name, 'ecomate-staging_db-migrate');
   assert.equal(spec.TaskTemplate.ContainerSpec.Image, 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e');
-  assert.deepEqual(spec.TaskTemplate.ContainerSpec.Command, ['all']);
+  assert.deepEqual(spec.TaskTemplate.ContainerSpec.Args, ['all']); // #346: command=Args, Command is entrypoint
+  assert.equal(spec.TaskTemplate.ContainerSpec.Command, undefined);
   assert.ok(spec.TaskTemplate.ContainerSpec.Env.includes('DEPLOYMENT_ENV=staging'));
   assert.equal(spec.TaskTemplate.RestartPolicy.Condition, 'none');
 });
@@ -807,10 +808,10 @@ test('deploy resolves wrong configured id by name+endpoint and file-stack (no Gi
       ] };
     }
     if (u.includes('/docker/tasks')) {
-      return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-tenant-api:rust-2774e17' } } }] };
+      return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/backend:rust-2774e17' } } }] };
     }
     if (u.endsWith('/docker/services')) {
-      return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-tenant-api:rust-2774e17' } } } }] };
+      return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/backend:rust-2774e17' } } } }] };
     }
     if (u.endsWith('/api/stacks/51/file')) {
       return { ok: true, json: async () => ({ StackFileContent: compose }) };
@@ -846,4 +847,87 @@ test('deploy with no GitConfig and no compose content still refuses', async () =
     updates: new Map([['tenant-api', 'rust-2774e17']]),
     fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
   }), /no GitConfig/);
+});
+
+test('Deploy #346: compose repo wins, command is Args not entrypoint', async () => {
+  const { escalateSpecs, composeServiceBlock, desiredImage } = await import('./portainer-deploy.mjs');
+  const compose = [
+    'services:',
+    '  db-migrate:',
+    '    image: ghcr.io/owner/ecomate-db-migrate:${DB_MIGRATE_IMAGE_TAG:-latest}',
+    '    command: ["all"]',
+    '    environment:',
+    '      DEPLOYMENT_ENV: staging',
+    '  downloads-sync:',
+    '    image: ghcr.io/owner/ecomate-downloads-sync:${DOWNLOADS_SYNC_IMAGE_TAG:-latest}',
+    '    environment:',
+    '      DOWNLOADS_SYNC_INTERVAL_SECONDS: "300"',
+    '',
+  ].join('\n');
+  const env = [
+    { name: 'DB_MIGRATE_IMAGE_TAG', value: 'rust-2774e17' },
+    { name: 'DOWNLOADS_SYNC_IMAGE_TAG', value: 'rust-2774e17' },
+  ];
+  assert.equal(
+    desiredImage({ service: 'downloads-sync', next: 'rust-2774e17' },
+      composeServiceBlock(compose, 'downloads-sync'), env, 'python:3.12-alpine'),
+    'ghcr.io/owner/ecomate-downloads-sync:rust-2774e17');
+  const updates = []; const creates = [];
+  const services = [{
+    ID: 'dl1',
+    Spec: { Name: 'ecomate-staging_downloads-sync', TaskTemplate: { ContainerSpec: {
+      Image: 'python:3.12-alpine', Command: ['python', '-c', 'sync'], Env: ['OLD=1'],
+    } } },
+  }];
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/docker/services') && !init.method) return { ok: true, json: async () => services };
+    if (u.endsWith('/docker/services/dl1')) return { ok: true, json: async () => ({ ID: 'dl1', Version: { Index: 7 }, Spec: services[0].Spec }) };
+    if (u.includes('/docker/services/dl1/update')) { updates.push(JSON.parse(init.body)); return { ok: true, json: async () => ({}) }; }
+    if (u.endsWith('/docker/networks')) return { ok: true, json: async () => [{ Name: 'ecomate-staging_ecomate-network', Id: 'net1' }] };
+    if (u.endsWith('/docker/services/create')) { creates.push(JSON.parse(init.body)); return { ok: true, json: async () => ({}) }; }
+    throw new Error(`unexpected ${u}`);
+  };
+  await escalateSpecs({
+    fetchImpl, baseUrl: 'https://p.test', apiKey: 'k', endpointId: '6',
+    stackName: 'ecomate-staging',
+    changes: [
+      { service: 'db-migrate', next: 'rust-2774e17' },
+      { service: 'downloads-sync', next: 'rust-2774e17' },
+    ],
+    env, composeContent: compose, graceMs: 0, sleep: () => Promise.resolve(),
+  });
+  // downloads: repo from compose (never python:rust-…), stale python
+  // entrypoint cleared, compose env merged.
+  const dl = updates[0].TaskTemplate.ContainerSpec;
+  assert.equal(dl.Image, 'ghcr.io/owner/ecomate-downloads-sync:rust-2774e17');
+  assert.equal(dl.Command, undefined);
+  assert.ok(dl.Env.includes('DOWNLOADS_SYNC_INTERVAL_SECONDS=300'));
+  // db-migrate create: ["all"] is Args; Command (entrypoint) untouched.
+  const mig = creates[0].TaskTemplate.ContainerSpec;
+  assert.equal(mig.Image, 'ghcr.io/owner/ecomate-db-migrate:rust-2774e17');
+  assert.deepEqual(mig.Args, ['all']);
+  assert.equal(mig.Command, undefined);
+  assert.ok(mig.Env.includes('DEPLOYMENT_ENV=staging'));
+});
+
+test('verifyRollout ignores stale failed one-shot task from previous deploy (#346)', async () => {
+  let polls = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/docker/services')) {
+      return { ok: true, json: async () => [{ ID: 's1', Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17', Args: ['all'] } } } }] };
+    }
+    polls += 1;
+    const fresh = polls > 1;
+    return { ok: true, json: async () => [
+      { CreatedAt: '2026-12-28T09:00:00Z', Status: { State: 'failed', ContainerStatus: { ExitCode: 127 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } },
+      ...(fresh ? [{ CreatedAt: new Date().toISOString(), Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-2774e17' } } }] : []),
+    ] };
+  };
+  assert.equal(await verifyRollout({
+    fetchImpl, baseUrl: 'https://p.test', apiKey: 'k', endpointId: '6',
+    stackName: 'ecomate-staging',
+    changes: [{ service: 'db-migrate', next: 'rust-2774e17' }],
+    sleep: () => Promise.resolve(), timeoutMs: 5000, intervalMs: 1,
+  }), true);
 });

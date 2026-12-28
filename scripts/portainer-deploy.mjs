@@ -358,7 +358,7 @@ export function composeServiceBlock(content, service) {
   const lines = String(content).split(/\r?\n/);
   const start = lines.findIndex((l) => l === `  ${service}:`);
   if (start < 0) return null;
-  const block = { image: null, command: null, environment: {} };
+  const block = { image: null, command: null, entrypoint: null, environment: {} };
   let section = null;
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i];
@@ -367,15 +367,15 @@ export function composeServiceBlock(content, service) {
     if (key) {
       section = key[1];
       if (section === 'image') block.image = key[2].trim();
-      if (section === 'command' && key[2].trim().startsWith('[')) {
-        block.command = [...key[2].matchAll(/"([^"]*)"|'([^']*)'/g)]
+      if ((section === 'command' || section === 'entrypoint') && key[2].trim().startsWith('[')) {
+        block[section] = [...key[2].matchAll(/"([^"]*)"|'([^']*)'/g)]
           .map((m) => m[1] ?? m[2]);
       }
       continue;
     }
     if (section === 'environment') {
       const kv = line.match(/^      ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
-      if (kv) block.environment[kv[1]] = kv[2].trim();
+      if (kv) block.environment[kv[1]] = kv[2].trim().replace(/^(["'])(.*)\1$/, '$2');
     }
   }
   return block;
@@ -502,6 +502,53 @@ export function imageHasTag(image, tag) {
   return ref.endsWith(`:${tag}`);
 }
 
+
+// Deploy #346: the compose block is the desired state, NOT the live
+// spec. downloads-sync still ran python:3.12-alpine, so deriving the
+// repo from the live spec produced the nonexistent python:rust-<sha>;
+// db-migrate was created with compose `command: ["all"]` in Docker
+// ContainerSpec.Command — that field is the ENTRYPOINT, so the task
+// exec'd "all" and exited 127. Compose command -> Args, compose
+// entrypoint -> Command, image repo from compose.
+export function desiredImage(change, block, env, liveImage) {
+  const composeImage = block?.image ? resolveEnvTemplate(block.image, env) : null;
+  const repo = composeImage ? imageRepo(composeImage) : imageRepo(liveImage);
+  return repo ? `${repo}:${change.next}` : null;
+}
+const sameList = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+export function specDrifted(containerSpec, change, block, env) {
+  if (!containerSpec) return true;
+  const want = desiredImage(change, block, env, containerSpec.Image);
+  // Swarm task specs may append @sha256:… to the desired repo:tag.
+  if (want && containerSpec.Image !== want
+    && !String(containerSpec.Image).startsWith(`${want}@`)) return true;
+  if (!block) return false;
+  if (!sameList(containerSpec.Command, block.entrypoint)) return true;
+  if (!sameList(containerSpec.Args, block.command)) return true;
+  const liveEnv = new Map((containerSpec.Env ?? []).map((e) => {
+    const i = e.indexOf('='); return [e.slice(0, i), e.slice(i + 1)];
+  }));
+  return Object.entries(block.environment)
+    .some(([k, v]) => liveEnv.get(k) !== resolveEnvTemplate(v, env));
+}
+export function applyComposeSpec(containerSpec, change, block, env) {
+  containerSpec.Image = desiredImage(change, block, env, containerSpec.Image);
+  if (block) {
+    if (block.entrypoint) containerSpec.Command = block.entrypoint;
+    else delete containerSpec.Command;
+    if (block.command) containerSpec.Args = block.command;
+    else delete containerSpec.Args;
+    const merged = new Map((containerSpec.Env ?? []).map((e) => {
+      const i = e.indexOf('='); return [e.slice(0, i), e];
+    }));
+    for (const [k, v] of Object.entries(block.environment)) {
+      merged.set(k, `${k}=${resolveEnvTemplate(v, env)}`);
+    }
+    containerSpec.Env = [...merged.values()];
+  }
+  return containerSpec;
+}
+
 // Deploy #344 escalation: Portainer accepted BOTH the git redeploy and
 // the direct stack-file PUT (200 in ~1.4s) yet every spec stayed on
 // rust-01efe6e and db-migrate was never created for the full 300s
@@ -526,7 +573,9 @@ export async function escalateSpecs({
   };
   const pendingOf = (services) => changes.filter((change) => {
     const svc = services.find((x) => x?.Spec?.Name === `${stackName}_${change.service}`);
-    return !svc || !imageHasTag(svc.Spec?.TaskTemplate?.ContainerSpec?.Image, change.next);
+    if (!svc) return true;
+    const block = composeServiceBlock(composeContent, change.service);
+    return specDrifted(svc.Spec?.TaskTemplate?.ContainerSpec, change, block, env);
   });
   let services = await listServices();
   let pending = pendingOf(services);
@@ -549,8 +598,9 @@ export async function escalateSpecs({
         `/api/endpoints/${endpointId}/docker/services/${svc.ID}`, {}, { log, sleep });
       const current = await res.json();
       const spec = current.Spec;
+      const block = composeServiceBlock(composeContent, change.service);
+      applyComposeSpec(spec.TaskTemplate.ContainerSpec, change, block, env);
       const repo = imageRepo(spec.TaskTemplate.ContainerSpec.Image);
-      spec.TaskTemplate.ContainerSpec.Image = `${repo}:${change.next}`;
       spec.TaskTemplate.ForceUpdate = (spec.TaskTemplate.ForceUpdate ?? 0) + 1;
       await portainerFetch(fetchImpl, baseUrl, apiKey,
         `/api/endpoints/${endpointId}/docker/services/${svc.ID}/update?version=${current.Version.Index}`,
@@ -580,7 +630,8 @@ export async function escalateSpecs({
       TaskTemplate: {
         ContainerSpec: {
           Image: image,
-          ...(block.command ? { Command: block.command } : {}),
+          ...(block.entrypoint ? { Command: block.entrypoint } : {}),
+          ...(block.command ? { Args: block.command } : {}),
           Env: Object.entries(block.environment)
             .map(([k, v]) => `${k}=${resolveEnvTemplate(v, env)}`),
         },
@@ -601,10 +652,18 @@ export async function escalateSpecs({
 
 export async function verifyRollout({
   fetchImpl, baseUrl, apiKey, endpointId, stackName, changes,
+  env = [], composeContent = null,
   log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   timeoutMs = 300000, intervalMs = 10000, now = Date.now,
 }) {
   const deadline = now() + timeoutMs;
+  // #346 follow-on: a one-shot service being re-deployed still has its
+  // PREVIOUS failed task (same image tag) in the task list. Judging
+  // that stale task throws before the new task is even created; an old
+  // complete task would equally false-pass a spec-drift fix. Only
+  // tasks created around/after this verify started count (60s clock
+  // skew grace between runner and Portainer host).
+  const taskFloor = new Date(now() - 60000).toISOString();
   let lastState = 'no poll yet';
   for (;;) {
     const servicesRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
@@ -616,7 +675,10 @@ export async function verifyRollout({
         (x) => x?.Spec?.Name === `${stackName}_${change.service}`);
       if (!svc) { pending.push(`${change.service}: service not found`); continue; }
       const specImage = svc.Spec?.TaskTemplate?.ContainerSpec?.Image;
-      if (!imageHasTag(specImage, change.next)) {
+      const wantImage = desiredImage(change,
+        composeServiceBlock(composeContent, change.service), env, specImage);
+      if (!imageHasTag(specImage, change.next)
+        || (composeContent && wantImage && specImage !== wantImage)) {
         pending.push(`${change.service}: spec image ${specImage ?? '?'} != :${change.next}`);
         continue;
       }
@@ -632,7 +694,8 @@ export async function verifyRollout({
       const tasks = await tasksRes.json();
       if (oneShot) {
         const mine = (tasks ?? [])
-          .filter((t) => imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next))
+          .filter((t) => imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next)
+            && String(t?.CreatedAt ?? '') >= taskFloor)
           .sort((a, b) => String(b?.CreatedAt ?? '').localeCompare(String(a?.CreatedAt ?? '')));
         const latest = mine[0];
         const state = latest?.Status?.State;
@@ -650,7 +713,9 @@ export async function verifyRollout({
       }
       const runningNew = (tasks ?? []).some((t) =>
         t?.Status?.State === 'running' &&
-        imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next));
+        imageHasTag(t?.Spec?.ContainerSpec?.Image, change.next) &&
+        !specDrifted(t?.Spec?.ContainerSpec, change,
+          composeServiceBlock(composeContent, change.service), env));
       if (!runningNew) {
         const states = (tasks ?? []).map((t) =>
           `${t?.Status?.State ?? '?'}:${t?.Spec?.ContainerSpec?.Image ?? '?'}`).join(', ');
@@ -933,7 +998,7 @@ export async function deploy({
   });
   await verifyRollout({
     fetchImpl, baseUrl, apiKey, endpointId,
-    stackName: stack.Name, changes, log, sleep,
+    stackName: stack.Name, changes, env, composeContent, log, sleep,
     timeoutMs: rolloutTimeoutMs, intervalMs: rolloutIntervalMs,
   });
   return { changes, seeded, envChanges, dryRun: false };
