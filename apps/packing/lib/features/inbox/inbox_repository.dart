@@ -485,7 +485,11 @@ String _customerName(Map<String, dynamic> json) {
 
 InboxMessage messageFromJson(Map<String, dynamic> json) {
   final direction = (_string(json['direction']) ?? '').toUpperCase();
-  final attachment = _map(json['attachment']);
+  // Rich content: top-level on realtime, inside metadata on REST
+  // (web normalizeMessage parity) — reading only top-level made
+  // voice duration 0s and dropped REST attachments.
+  final metadata = _map(json['metadata']);
+  final attachment = _map(json['attachment'] ?? metadata['attachment']);
   final attachmentKind = _string(attachment['kind']);
   final quoted = _map(json['quoted']);
   final reactionsRaw = json['reactions'];
@@ -500,14 +504,21 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
     isNote: direction == 'INTERNAL_NOTE',
     timeLabel: createdAt == null ? '' : formatMessageTime(createdAt.toLocal()),
     createdAt: createdAt,
+    // Truthful (web parity): QUEUED = provider has NOT accepted
+    // yet -> sending clock, never a tick. Only SENT (or a provider
+    // id) is sent; DELIVERED/READ get their own states. Unknown
+    // status stays sending, never fake success (Boss round-5).
     status: switch (status) {
       'SEEN' || 'READ' => InboxMessageStatus.seen,
+      'DELIVERED' => InboxMessageStatus.delivered,
       'FAILED' => InboxMessageStatus.failed,
-      // QUEUED = server accepted, channel worker delivering:
-      // a sent tick, never a pending clock forever.
-      'QUEUED' => InboxMessageStatus.sent,
-      '' => InboxMessageStatus.sending,
-      _ => InboxMessageStatus.sent,
+      'SENT' => InboxMessageStatus.sent,
+      _ =>
+        (_string(json['externalMessageId']) ??
+                    _string(metadata['externalMessageId'])) !=
+                null
+            ? InboxMessageStatus.sent
+            : InboxMessageStatus.sending,
     },
     quote: _string(quoted['body']),
     replyToMessageId: _string(json['replyToMessageId']),
@@ -526,8 +537,10 @@ InboxMessage messageFromJson(Map<String, dynamic> json) {
     attachmentMimeType: _string(attachment['mimeType']),
     attachmentSizeBytes: _int(attachment['sizeBytes']),
     catalogProducts: _catalogProducts(json),
-    clientMessageId: _string(json['clientMessageId']),
+    clientMessageId:
+        _string(json['clientMessageId']) ?? _string(metadata['clientMessageId']),
     deleted: deleted,
+    lastError: _string(json['lastError']) ?? _string(metadata['lastError']),
   );
 }
 
@@ -555,7 +568,22 @@ List<InboxMessage> applyMessageDelta(
   );
   if (index == -1) return <InboxMessage>[...messages, incoming];
   final next = List<InboxMessage>.of(messages);
-  next[index] = incoming;
+  // Status precedence: a stale QUEUED copy must never shadow
+  // SENT/DELIVERED/SEEN/FAILED (web merge parity).
+  int rank(InboxMessageStatus s) => switch (s) {
+    InboxMessageStatus.sending => 0,
+    InboxMessageStatus.sent => 1,
+    InboxMessageStatus.delivered => 2,
+    InboxMessageStatus.seen => 3,
+    InboxMessageStatus.failed => 4,
+  };
+  final existing = next[index];
+  next[index] = rank(incoming.status) >= rank(existing.status)
+      ? incoming
+      : incoming.copyWith(
+          status: existing.status,
+          lastError: existing.lastError,
+        );
   return next;
 }
 
@@ -571,7 +599,8 @@ List<InboxMessage> applyReadWatermark(
     for (final m in messages)
       if (!m.fromCustomer &&
           !m.isNote &&
-          m.status != InboxMessageStatus.failed &&
+          (m.status == InboxMessageStatus.sent ||
+              m.status == InboxMessageStatus.delivered) &&
           m.createdAt != null &&
           !m.createdAt!.isAfter(at))
         m.copyWith(status: InboxMessageStatus.seen)
@@ -587,6 +616,8 @@ List<InboxMessage> applyMessagePatch(
   List<String>? reactions,
   String? body,
   bool? deleted,
+  InboxMessageStatus? status,
+  String? lastError,
 }) {
   return <InboxMessage>[
     for (final m in messages)
@@ -595,6 +626,8 @@ List<InboxMessage> applyMessagePatch(
           reactions: reactions ?? m.reactions,
           body: body ?? m.body,
           deleted: deleted ?? m.deleted,
+          status: status ?? m.status,
+          lastError: lastError ?? m.lastError,
         )
       else
         m,

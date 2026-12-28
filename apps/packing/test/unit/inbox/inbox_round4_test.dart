@@ -65,7 +65,7 @@ void main() {
   });
 
   group('round4 send status', () {
-    test('QUEUED is sent, never a pending clock forever', () {
+    test('QUEUED is sending, never a fake sent tick (round-5)', () {
       final message = messageFromJson(<String, dynamic>{
         'id': 'm1',
         'conversationId': 'c1',
@@ -77,7 +77,7 @@ void main() {
           'url': '/api/files?key=x',
         },
       });
-      expect(message.status, InboxMessageStatus.sent);
+      expect(message.status, InboxMessageStatus.sending);
       expect(message.isImage, isTrue);
     });
 

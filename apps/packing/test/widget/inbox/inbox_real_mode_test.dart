@@ -209,12 +209,8 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
-      const MethodChannel('flutter.baseflow.com/permissions/methods'),
-      (call) async => switch (call.method) {
-        'checkPermissionStatus' => 1, // granted
-        'requestPermissions' => <int, int>{0: 1},
-        _ => null,
-      },
+      const MethodChannel('com.ecomate.ecomate_packing/permissions'),
+      (call) async => 'granted',
     );
     messenger.setMockMethodCallHandler(
       const MethodChannel('com.fluttercandies/photo_manager'),

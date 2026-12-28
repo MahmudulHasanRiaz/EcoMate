@@ -77,7 +77,11 @@ class InboxQueueToggles {
   int get hashCode => Object.hash(unread, mine, unassigned, waiting);
 }
 
-enum InboxMessageStatus { sending, sent, seen, failed }
+/// Truthful delivery state (web messageStatusLabel parity, Boss
+/// 2026-12-16/28): sending = QUEUED/not yet provider-accepted
+/// (clock), sent = provider accepted (single tick), delivered =
+/// double tick, seen = blue double tick, failed = retry.
+enum InboxMessageStatus { sending, sent, delivered, seen, failed }
 
 class InboxConversation {
   const InboxConversation({
@@ -260,6 +264,7 @@ class InboxMessage {
     this.attachmentMimeType,
     this.attachmentSizeBytes,
     this.catalogProducts = const <InboxCatalogProduct>[],
+    this.lastError,
   });
 
   final String id;
@@ -302,6 +307,9 @@ class InboxMessage {
   /// Catalog snapshot cards on this message (server `catalog.products`).
   final List<InboxCatalogProduct> catalogProducts;
 
+  /// Server failure reason when status is FAILED (e.g. 24h window).
+  final String? lastError;
+
   bool get isFile => attachmentKind == 'file' || attachmentKind == 'document';
   bool get isVideo => attachmentKind == 'video';
 
@@ -312,6 +320,7 @@ class InboxMessage {
     List<String>? reactions,
     String? quote,
     bool? deleted,
+    String? lastError,
     DateTime? createdAt,
   }) {
     return InboxMessage(
@@ -337,6 +346,7 @@ class InboxMessage {
       attachmentMimeType: attachmentMimeType,
       attachmentSizeBytes: attachmentSizeBytes,
       catalogProducts: catalogProducts,
+      lastError: lastError ?? this.lastError,
     );
   }
 }

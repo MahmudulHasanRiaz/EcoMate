@@ -37,6 +37,8 @@ class InboxRealtimeEvent {
     this.typing,
     this.readThrough,
     this.actor,
+    this.status,
+    this.lastError,
   });
 
   final String name;
@@ -51,6 +53,10 @@ class InboxRealtimeEvent {
 
   /// 'admin' | 'visitor' when reported.
   final String? actor;
+
+  /// Delivery status from a thin message-updated patch.
+  final InboxMessageStatus? status;
+  final String? lastError;
 }
 
 const List<String> inboxRealtimeEventNames = <String>[
@@ -106,6 +112,10 @@ InboxRealtimeEvent normalizeInboxEvent(String name, Object? payload) {
         ? data['readThrough'] as String
         : null,
     actor: data['actor'] is String ? data['actor'] as String : null,
+    status: message?.status,
+    lastError:
+        message?.lastError ??
+        (data['lastError'] is String ? data['lastError'] as String : null),
   );
 }
 

@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:record/record.dart';
 
@@ -22,10 +21,12 @@ import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/l10n/locale_controller.dart';
 import '../../core/theme/theme_controller.dart';
+import '../../core/utils/logger.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
 import 'inbox_cache.dart';
 import 'inbox_models.dart';
+import 'inbox_permissions.dart';
 import 'platform_icon.dart';
 import 'staff_avatar.dart';
 import 'inbox_realtime.dart';
@@ -686,16 +687,27 @@ class _InboxPageState extends State<InboxPage> {
           ];
         });
       case 'inbox.reaction' || 'inbox.message-updated':
-        if (conversationId == null || event.messageId == null) return;
+        if (conversationId == null) return;
         setState(() {
           final thread = _messages[conversationId];
-          if (thread != null) {
+          if (thread == null) return;
+          // Delivery status updates (QUEUED -> SENT/FAILED) arrive
+          // here carrying the full message; ignoring its status
+          // left fake ticks on undelivered replies (round-5).
+          if (event.message != null) {
+            _messages[conversationId] = applyMessageDelta(
+              thread,
+              event.message!,
+            );
+          } else if (event.messageId != null) {
             _messages[conversationId] = applyMessagePatch(
               thread,
               messageId: event.messageId!,
               reactions: event.reactions,
               body: event.body,
               deleted: event.deleted,
+              status: event.status,
+              lastError: event.lastError,
             );
           }
         });
@@ -1014,11 +1026,24 @@ class _InboxPageState extends State<InboxPage> {
           )
           .timeout(const Duration(seconds: 25));
       settle(messageFromJson(json));
-    } catch (_) {
+    } catch (error) {
       // Failed bubble stays with its idempotency key; tap retries
-      // the same key, so a retry can never double-send.
-      settle(optimistic.copyWith(status: InboxMessageStatus.failed));
-      if (mounted) _snack(context.strings.inboxSendFailed);
+      // the same key, so a retry can never double-send. The server
+      // reason is shown, never swallowed (round-5).
+      Logger.error('InboxSend', 'send failed', error);
+      settle(
+        optimistic.copyWith(
+          status: InboxMessageStatus.failed,
+          lastError: error is ApiException ? error.localizedMessage : null,
+        ),
+      );
+      if (mounted) {
+        _snack(
+          error is ApiException
+              ? error.localizedMessage
+              : context.strings.inboxSendFailed,
+        );
+      }
     }
   }
 
@@ -3439,7 +3464,14 @@ class _InboxPageState extends State<InboxPage> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        m.quote!,
+                        switch (m.quote!.trim().toLowerCase()) {
+                          '[image]' || '[photo]' => strings.inboxPhoto,
+                          '[voice]' || '[audio]' =>
+                            strings.inboxVoiceMessage,
+                          '[video]' => strings.inboxVideo,
+                          '[file]' || '[document]' => strings.inboxFile,
+                          _ => m.quote!,
+                        },
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -3655,46 +3687,66 @@ class _InboxPageState extends State<InboxPage> {
                       m.body,
                       style: TextStyle(fontSize: 15.5, color: textColor),
                     ),
-                      const SizedBox(height: 13),
-                    ],
-                  ),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        for (final reaction in m.reactions)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: Text(reaction),
-                          ),
-                        Text(
-                          strings.digits(m.timeLabel),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: textColor.withValues(alpha: 0.75),
-                            fontSize: 11,
+                      // Footer in flow (round-5: the overlay row
+                      // overlapped text/reactions on short bubbles,
+                      // e.g. an emoji bubble showed only "PM").
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2, left: 24),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            for (final reaction in m.reactions)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: Text(reaction),
+                              ),
+                            Text(
+                              strings.digits(m.timeLabel),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: textColor.withValues(alpha: 0.75),
+                                fontSize: 11,
+                              ),
+                            ),
+                            if (mine && !m.isNote) ...<Widget>[
+                              const SizedBox(width: 4),
+                              Icon(
+                                // Truthful ticks: clock = queued,
+                                // single = provider accepted,
+                                // double = delivered/seen.
+                                switch (m.status) {
+                                  InboxMessageStatus.sending =>
+                                    Icons.schedule,
+                                  InboxMessageStatus.failed =>
+                                    Icons.error_outline,
+                                  InboxMessageStatus.sent => Icons.done,
+                                  InboxMessageStatus.delivered ||
+                                  InboxMessageStatus.seen =>
+                                    Icons.done_all,
+                                },
+                                size: 14,
+                                color: m.status == InboxMessageStatus.seen
+                                    ? Colors.lightBlueAccent
+                                    : m.status == InboxMessageStatus.failed
+                                    ? theme.colorScheme.error
+                                    : textColor.withValues(alpha: 0.75),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (m.status == InboxMessageStatus.failed &&
+                          (m.lastError?.isNotEmpty ?? false))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            m.lastError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.error,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
-                        if (mine && !m.isNote) ...<Widget>[
-                          const SizedBox(width: 4),
-                          Icon(
-                            m.status == InboxMessageStatus.sending
-                                ? Icons.schedule
-                                : m.status == InboxMessageStatus.failed
-                                ? Icons.error_outline
-                                : Icons.done_all,
-                            size: 14,
-                            color: m.status == InboxMessageStatus.seen
-                                ? Colors.lightBlueAccent
-                                : m.status == InboxMessageStatus.failed
-                                ? theme.colorScheme.error
-                                : textColor.withValues(alpha: 0.75),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -4210,8 +4262,14 @@ class _InboxPageState extends State<InboxPage> {
             _snack(strings.inboxCamera);
             return;
           }
+          // Shrink like web prepareChatImage: server image cap is
+          // 5 MB, raw phone photos routinely exceed it (round-5
+          // "Upload failed" on most gallery picks).
           final picked = await ImagePicker().pickImage(
             source: ImageSource.camera,
+            maxWidth: 1600,
+            maxHeight: 1600,
+            imageQuality: 85,
           );
           if (picked == null || !mounted) return;
           final bytes = await picked.readAsBytes();
@@ -4263,15 +4321,18 @@ class _InboxPageState extends State<InboxPage> {
           }
           var first = true;
           for (final asset in assets) {
-            final file = await asset.file;
-            if (file == null || !mounted) continue;
-            final bytes = await file.readAsBytes();
-            if (!mounted) return;
+            // 1600px JPEG (web parity) instead of the multi-MB
+            // original that the 5 MB server cap rejects.
+            final bytes = await asset.thumbnailDataWithSize(
+              const ThumbnailSize(1600, 1600),
+              quality: 85,
+            );
+            if (bytes == null || !mounted) continue;
             await _uploadAndSend(
               c,
               bytes: bytes,
-              filename: asset.title ?? file.path.split('/').last,
-              mimeType: mimeForFilename(file.path),
+              filename: 'photo-${asset.id}.jpg',
+              mimeType: 'image/jpeg',
               caption: first ? caption : '',
             );
             first = false;
@@ -4287,6 +4348,24 @@ class _InboxPageState extends State<InboxPage> {
     InboxConversation c, {
     required bool imagesOnly,
   }) async {
+    if (imagesOnly) {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      await _uploadAndSend(
+        c,
+        bytes: bytes,
+        filename: picked.name,
+        mimeType: picked.mimeType ?? mimeForFilename(picked.name),
+      );
+      return;
+    }
     final picked = await openFile(
       acceptedTypeGroups: <XTypeGroup>[
         XTypeGroup(
@@ -4339,6 +4418,18 @@ class _InboxPageState extends State<InboxPage> {
     String caption = '',
   }) async {
     final strings = context.strings;
+    // Server caps (chat_upload.rs): image/voice 5 MB, video
+    // 10 MB, file 16 MB. Fail fast with the real reason instead
+    // of a generic upload error after a long transfer.
+    final capMb = mimeType.startsWith('video/')
+        ? 10
+        : mimeType.startsWith('image/') || mimeType.startsWith('audio/')
+        ? 5
+        : 16;
+    if (bytes.length > capMb * 1024 * 1024) {
+      _snack('${strings.inboxUploadFailed} (${capMb}MB)');
+      return;
+    }
     setState(() => _uploading = true);
     _snack(strings.inboxUploading);
     try {
@@ -4386,8 +4477,15 @@ class _InboxPageState extends State<InboxPage> {
         _messages[c.id] = <InboxMessage>[...?_messages[c.id], optimistic];
       });
       await _deliver(optimistic);
-    } catch (_) {
-      if (mounted) _snack(strings.inboxUploadFailed);
+    } catch (error) {
+      Logger.error('InboxUpload', 'upload failed', error);
+      if (mounted) {
+        _snack(
+          error is ApiException
+              ? error.localizedMessage
+              : strings.inboxUploadFailed,
+        );
+      }
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -4717,32 +4815,32 @@ class _InboxPageState extends State<InboxPage> {
   /// Granted -> record; not asked/denied -> rationale sheet with
   /// Allow (system dialog); permanently denied -> one-tap Open
   /// settings + recheck on return.
+  static const InboxPermissions _permissions = InboxPermissions();
+
   Future<bool> _micGranted() async {
+    if (await _permissions.ensure(InboxPermission.microphone)) return true;
+    // Recorder's own check as a second opinion (non-Android).
     try {
-      final status = await Permission.microphone.status;
-      if (status.isGranted || status.isLimited) return true;
-    } catch (_) {
-      // Fall through to the recorder's own check.
-    }
-    try {
-      return await _recorder.hasPermission();
+      return await _recorder.hasPermission(request: false);
     } catch (_) {
       return false;
     }
   }
 
   Future<bool> _ensureMicPermission(AppStrings strings) async {
-    if (await _micGranted()) return true;
-    if (!mounted) return false;
-    PermissionStatus? status;
-    try {
-      status = await Permission.microphone.status;
-    } catch (_) {
-      status = null;
+    // Native Android state (round-5): granted proceeds at once,
+    // denied shows the system dialog once, permanently denied
+    // offers settings and rechecks on return. No plugin loop.
+    var state = await _permissions.check(InboxPermission.microphone);
+    if (permissionAction(state) == InboxPermissionAction.proceed) {
+      return true;
     }
-    final permanent =
-        status != null &&
-        (status.isPermanentlyDenied || status.isRestricted);
+    if (permissionAction(state) == InboxPermissionAction.request) {
+      state = await _permissions.request(InboxPermission.microphone);
+      if (permissionAction(state) == InboxPermissionAction.proceed) {
+        return true;
+      }
+    }
     if (!mounted) return false;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -4766,21 +4864,10 @@ class _InboxPageState extends State<InboxPage> {
               ),
               const SizedBox(height: 16),
               FilledButton(
-                onPressed: () => Navigator.of(
-                  sheetContext,
-                ).pop(permanent ? 'settings' : 'allow'),
-                child: Text(
-                  permanent
-                      ? strings.inboxMicOpenSettings
-                      : strings.inboxMicAllow,
-                ),
+                onPressed: () =>
+                    Navigator.of(sheetContext).pop('settings'),
+                child: Text(strings.inboxMicOpenSettings),
               ),
-              if (!permanent)
-                TextButton(
-                  onPressed: () =>
-                      Navigator.of(sheetContext).pop('settings'),
-                  child: Text(strings.inboxMicOpenSettings),
-                ),
               TextButton(
                 onPressed: () => Navigator.of(sheetContext).pop('cancel'),
                 child: Text(strings.cancel),
@@ -4790,18 +4877,10 @@ class _InboxPageState extends State<InboxPage> {
         ),
       ),
     );
-    if (action == 'allow') {
-      try {
-        await Permission.microphone.request();
-      } catch (_) {}
-      if (await _micGranted()) return true;
-      // Just became permanently denied: offer settings at once.
-      return mounted ? _ensureMicPermission(strings) : false;
-    }
     if (action == 'settings') {
-      try {
-        await openAppSettings();
-      } catch (_) {}
+      await _permissions.openSettings();
+      // Recheck after returning from settings (the sheet closing
+      // does not guarantee the user granted anything).
       return _micGranted();
     }
     return false;
@@ -6005,7 +6084,8 @@ class _AttachSheet extends StatefulWidget {
   State<_AttachSheet> createState() => _AttachSheetState();
 }
 
-class _AttachSheetState extends State<_AttachSheet> {
+class _AttachSheetState extends State<_AttachSheet>
+    with WidgetsBindingObserver {
   List<AssetEntity>? _assets;
   final Set<String> _selected = <String>{};
   final TextEditingController _caption = TextEditingController();
@@ -6015,42 +6095,44 @@ class _AttachSheetState extends State<_AttachSheet> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.mobile) unawaited(_load());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _caption.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    // Two independent checks (Boss round-4: granted in Android
-    // settings, sheet still said no permission and Allow did
-    // nothing): permission_handler AND photo_manager's own
-    // requestPermissionExtend — either authorized/limited loads
-    // the grid. A plugin exception never dead-ends the button.
-    var granted = false;
-    var permanent = false;
-    try {
-      var status = await Permission.photos.status;
-      if (!status.isGranted && !status.isLimited) {
-        status = await Permission.photos.request();
-      }
-      granted = status.isGranted || status.isLimited;
-      permanent = status.isPermanentlyDenied || status.isRestricted;
-    } catch (_) {}
-    if (!granted) {
-      try {
-        final state = await PhotoManager.requestPermissionExtend();
-        granted = state.isAuth || state.hasAccess;
-      } catch (_) {}
+  static const InboxPermissions _permissions = InboxPermissions();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from Android settings: recheck at once instead of
+    // leaving a stale denied sheet (round-5 loop).
+    if (state == AppLifecycleState.resumed && _denied) {
+      unawaited(_load(requestIfDenied: false));
+    }
+  }
+
+  Future<void> _load({bool requestIfDenied = true}) async {
+    // Native Android permission state only (round-5): granted or
+    // limited loads the grid, denied asks once via the system
+    // dialog, permanently denied shows Open settings. photo_manager
+    // is used only to list assets after access is confirmed.
+    var state = await _permissions.check(InboxPermission.photos);
+    if (requestIfDenied &&
+        permissionAction(state) == InboxPermissionAction.request) {
+      state = await _permissions.request(InboxPermission.photos);
     }
     if (!mounted) return;
-    if (!granted) {
+    if (permissionAction(state) != InboxPermissionAction.proceed) {
       setState(() {
         _denied = true;
-        _permanent = permanent;
+        _permanent =
+            state == InboxPermissionState.permanentlyDenied;
         _assets = const <AssetEntity>[];
       });
       return;
@@ -6076,7 +6158,11 @@ class _AttachSheetState extends State<_AttachSheet> {
           _assets = assets;
         });
       }
-    } catch (_) {
+    } catch (error) {
+      // Grid listing failed but access is granted: keep the sheet
+      // usable (Gallery picker below still works), never claim
+      // permission is missing.
+      Logger.error('InboxAttach', 'gallery list failed', error);
       if (mounted) {
         setState(() {
           _denied = false;
@@ -6086,23 +6172,14 @@ class _AttachSheetState extends State<_AttachSheet> {
     }
   }
 
-  /// Allow button: always visibly acts. First tap requests in-app
-  /// (system dialog); if still denied the button becomes Open
-  /// settings, and returning rechecks. Never a dead button.
+  /// Allow / Open settings button: one clear action per state.
   Future<void> _allowPhotos() async {
     if (_permanent) {
-      try {
-        await openAppSettings();
-      } catch (_) {}
-      await _load();
+      await _permissions.openSettings();
+      await _load(requestIfDenied: false);
       return;
     }
     await _load();
-    if (mounted && _denied && !_permanent) {
-      // Request was refused without a dialog (or plugin failed):
-      // next tap goes straight to settings.
-      setState(() => _permanent = true);
-    }
   }
 
   Widget _option(IconData icon, String label, VoidCallback onTap) {

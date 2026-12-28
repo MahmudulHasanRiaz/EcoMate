@@ -283,6 +283,18 @@ jobs:
           restore-keys: pods-${{ matrix.platform }}-
       - run: flutter pub get
 
+      # Round-5: a stale checked-in registrant/lockfile hid missing
+      # plugins until device review. After pub get the generated
+      # registrant MUST contain the inbox media plugins; fail loud.
+      - name: Verify Android plugin registration (inbox media)
+        if: matrix.platform == 'android'
+        run: |
+          REG=android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+          for cls in PhotoManagerPlugin ImagePickerPlugin RecordPlugin; do
+            grep -q "$cls" "$REG" || { echo "::error::$cls not registered in $REG"; cat "$REG"; exit 1; }
+          done
+          echo "plugin registration verified"
+
       - name: Configure Android release signing (if secrets present)
         if: matrix.platform == 'android'
         env:
