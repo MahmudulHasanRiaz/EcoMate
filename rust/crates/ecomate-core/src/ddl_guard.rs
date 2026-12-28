@@ -350,6 +350,11 @@ pub const KNOWN_TABLES: &[&str] = &[
     "user",
     "user_permission_overrides",
     "verification",
+    // Migration-runner tracking tables (db-migrate Rust port):
+    // created by ecomate-migrate itself; _prisma_migrations is the
+    // legacy Prisma history read for adoption.
+    "_ecomate_migrations",
+    "_prisma_migrations",
 ];
 
 #[cfg(test)]
@@ -418,6 +423,9 @@ mod tests {
                             "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "k" | "customer"
                             // "STDIN" = COPY ... FROM STDIN, not a table.
                             | "STDIN"
+                            // Deliberately nonexistent table in the
+                            // ecomate-migrate rollback proof fixture.
+                            | "missing_table"
                         )
                         || name.starts_with("pg_")
                         || name == "information_schema"
