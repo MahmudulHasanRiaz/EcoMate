@@ -107,11 +107,12 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
 test('rust services map plain image_tag to rust-<sha>, others unchanged', () => {
   const { updates } = parseArgs([
     '--tag', '8a39284',
-    '--services', 'tenant-api,saas-api,tenant-admin,auth',
+    '--services', 'tenant-api,saas-api,tenant-admin,auth,downloads-sync',
   ]);
   assert.equal(updates.get('tenant-api'), 'rust-8a39284');
   assert.equal(updates.get('saas-api'), 'rust-8a39284');
   assert.equal(updates.get('auth'), 'rust-8a39284');
+  assert.equal(updates.get('downloads-sync'), 'rust-8a39284');
   assert.equal(updates.get('tenant-admin'), '8a39284');
   // Idempotent: already-prefixed and --set forms stay single-prefixed.
   const again = parseArgs(['--set', 'tenant-api=rust-8a39284', '--set', 'saas-api=8a39284']);
@@ -122,6 +123,7 @@ test('rust services map plain image_tag to rust-<sha>, others unchanged', () => 
   assert.equal(env.find((i) => i.name === 'BACKEND_IMAGE_TAG').value, 'rust-8a39284');
   assert.equal(env.find((i) => i.name === 'PLATFORM_API_IMAGE_TAG').value, 'rust-8a39284');
   assert.equal(env.find((i) => i.name === 'ADMIN_IMAGE_TAG').value, '8a39284');
+  assert.equal(env.find((i) => i.name === 'DOWNLOADS_SYNC_IMAGE_TAG').value, 'rust-8a39284');
 });
 
 test('merge preserves unrelated env and records previous tags', () => {

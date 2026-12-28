@@ -2629,10 +2629,12 @@ services:
   # (/downloads/*), never from GitHub. No secrets: the source repo is
   # public. Each file is sha256-verified against the manifest before
   # an atomic rename; the manifest is written last, so /download never
-  # lists a file that is not fully on disk. Inline script (same
-  # no-bind-mount rule as media-static).
+  # lists a file that is not fully on disk. Rust binary
+  # (rust/bins/downloads-sync, BIN=downloads-sync) — replaced the
+  # inline Python script (Boss order: backend Rust-only). Image
+  # ENTRYPOINT is the binary; do NOT override command/entrypoint.
   downloads-sync:
-    image: python:3.12-alpine
+    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-downloads-sync:${DOWNLOADS_SYNC_IMAGE_TAG:-latest}
     restart: unless-stopped
     networks:
       - ecomate-network
@@ -2641,52 +2643,6 @@ services:
     environment:
       DOWNLOADS_MANIFEST_SOURCE: ${DOWNLOADS_MANIFEST_SOURCE:-https://raw.githubusercontent.com/MahmudulHasanRiaz/EcoMate-Downloads/main/downloads.json}
       DOWNLOADS_SYNC_INTERVAL_SECONDS: ${DOWNLOADS_SYNC_INTERVAL_SECONDS:-300}
-      DOWNLOADS_SYNC_SCRIPT: |
-        import hashlib, json, os, time, urllib.request
-        SRC = os.environ["DOWNLOADS_MANIFEST_SOURCE"]
-        INTERVAL = int(os.environ.get("DOWNLOADS_SYNC_INTERVAL_SECONDS", "300"))
-        DEST = "/srv/downloads"
-        def sha256(path):
-            h = hashlib.sha256()
-            with open(path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    h.update(chunk)
-            return h.hexdigest()
-        def sync():
-            with urllib.request.urlopen(SRC, timeout=30) as r:
-                manifest = json.loads(r.read().decode())
-            os.makedirs(DEST, exist_ok=True)
-            for b in manifest.get("builds", []):
-                name, url, want = b["file"], b.get("url", ""), b.get("sha256", "")
-                if not url or "/" in name:
-                    continue
-                target = os.path.join(DEST, name)
-                if os.path.exists(target) and want and sha256(target) == want:
-                    continue
-                tmp = target + ".tmp"
-                with urllib.request.urlopen(url, timeout=300) as r, open(tmp, "wb") as f:
-                    while True:
-                        chunk = r.read(1 << 20)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                if want and sha256(tmp) != want:
-                    os.remove(tmp)
-                    print(f"sha256 mismatch, skipped {name}", flush=True)
-                    continue
-                os.replace(tmp, target)
-                print(f"synced {name}", flush=True)
-            tmp = os.path.join(DEST, "downloads.json.tmp")
-            with open(tmp, "w") as f:
-                json.dump(manifest, f, indent=2)
-            os.replace(tmp, os.path.join(DEST, "downloads.json"))
-        while True:
-            try:
-                sync()
-            except Exception as e:
-                print(f"downloads sync failed: {e}", flush=True)
-            time.sleep(INTERVAL)
-    entrypoint: ["sh", "-c", "printf '%s' \"$$DOWNLOADS_SYNC_SCRIPT\" > /tmp/sync.py && exec python3 /tmp/sync.py"]
     deploy:
       resources:
         limits:

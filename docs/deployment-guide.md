@@ -428,9 +428,9 @@ Build rules:
   skips cleanly if `DOWNLOADS_REPO_TOKEN` is absent — builds never fail
   on it. Token scope: that one public repo, Contents read/write only.
 - **Downloads are served from OUR server, never GitHub** (Boss rule
-  2026-12-03): the stack's `downloads-sync` service (python:3.12-alpine,
-  inline script, no secrets — source repo is public) polls the public
-  manifest every 5 min (`DOWNLOADS_SYNC_INTERVAL_SECONDS`), downloads
+  2026-12-03): the stack's `downloads-sync` service (Rust binary
+  `rust/bins/downloads-sync`, no secrets — source repo is public)
+  polls the public manifest every 5 min (`DOWNLOADS_SYNC_INTERVAL_SECONDS`), downloads
   changed assets into the `downloads-data` volume with sha256
   verification + atomic rename (manifest written last), and
   `media` + the Caddy landing-host `/downloads/*` route serve

@@ -15,6 +15,7 @@ members = [
     "bins/saas-api",
     "bins/auth",
     "bins/worker",
+    "bins/downloads-sync",
     "parity",
 ]
 
@@ -33,6 +34,8 @@ socketioxide = "=0.19.1"
 # compare, base64 for Woo/Shopify. Versions already in lockfile.
 hmac = "=0.13.0"
 sha2 = "=0.11.3"
+# downloads-sync digest hex encoding (already in lockfile transitively).
+hex = "=0.4.3"
 subtle = "=2.6.1"
 base64 = "=0.22.1"
 # Auth format compatibility (Batch 6 spike, AUTH-FORMATS.md): Better Auth

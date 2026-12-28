@@ -23,11 +23,15 @@ function fragment(service, digest = DIGEST) {
 }
 
 test('expectedServices: all/push expect everything, toggles expect ticked', () => {
-  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 12);
-  assert.equal(expectedServices({}, 'push').length, 12);
+  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 13);
+  assert.equal(expectedServices({}, 'push').length, 13);
   assert.deepEqual(
     expectedServices({ all: false, backend: true, caddy: true }, 'workflow_dispatch'),
     ['backend', 'caddy', 'worker'],
+  );
+  assert.deepEqual(
+    expectedServices({ all: false, 'downloads-sync': true }, 'workflow_dispatch'),
+    ['downloads-sync'],
   );
 });
 
@@ -109,9 +113,10 @@ test('aggregate accepts Rust backend/platform image names and rust- tags', () =>
       rust('worker', 'ecomate-worker'),
       rust('platform-api', 'ecomate-saas-api'),
       rust('auth-service', 'ecomate-auth'),
+      rust('downloads-sync', 'ecomate-downloads-sync'),
     ],
     sha: SHA,
-    expected: ['backend', 'worker', 'platform-api', 'auth-service'],
+    expected: ['backend', 'worker', 'platform-api', 'auth-service', 'downloads-sync'],
   });
   assert.equal(manifest.complete, true);
   assert.equal(
@@ -123,7 +128,7 @@ test('aggregate accepts Rust backend/platform image names and rust- tags', () =>
 
 test('compose Rust image names match CI-published names (Deploy #337)', () => {
   const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
-  for (const image of ['ecomate-tenant-api', 'ecomate-worker', 'ecomate-saas-api', 'ecomate-auth']) {
+  for (const image of ['ecomate-tenant-api', 'ecomate-worker', 'ecomate-saas-api', 'ecomate-auth', 'ecomate-downloads-sync']) {
     assert.ok(compose.includes(`/${image}:`), `compose missing ${image}`);
   }
   for (const stale of ['ecomate-saas-backend', 'ecomate-saas-platform-api', 'ecomate-saas-auth-service']) {

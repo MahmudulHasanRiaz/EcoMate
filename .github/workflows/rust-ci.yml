@@ -79,6 +79,8 @@ jobs:
             alias: saas-auth-service
           - bin: worker
             alias: "" 
+          - bin: downloads-sync
+            alias: ""
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Log in to ghcr

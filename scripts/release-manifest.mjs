@@ -38,6 +38,7 @@ export const IMAGE_SERVICES = [
   'auth-service',
   'migration-runner',
   'shopify-app',
+  'downloads-sync',
 ];
 
 // Compose service (Deploy SaaS `services` input / portainer-deploy.mjs
@@ -56,6 +57,7 @@ export const COMPOSE_TO_IMAGE_SUFFIX = {
   caddy: 'caddy',
   auth: 'auth-service',
   'shopify-app': 'shopify-app',
+  'downloads-sync': 'downloads-sync',
 };
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -77,6 +79,7 @@ const RUST_IMAGES = {
   worker: 'ecomate-worker',
   'platform-api': 'ecomate-saas-api',
   'auth-service': 'ecomate-auth',
+  'downloads-sync': 'ecomate-downloads-sync',
 };
 
 export function aggregateManifest({

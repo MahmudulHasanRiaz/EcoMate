@@ -76,6 +76,7 @@ export const SERVICE_TAG_VARS = {
   caddy: 'CADDY_IMAGE_TAG',
   'auth': 'AUTH_SERVICE_IMAGE_TAG',
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
+  'downloads-sync': 'DOWNLOADS_SYNC_IMAGE_TAG',
 };
 
 // Rust backend images are published as `rust-<sha>` (rust-ci), while
@@ -90,6 +91,7 @@ export const RUST_TAG_SERVICES = new Set([
   'tenant-worker',
   'saas-api',
   'auth',
+  'downloads-sync',
 ]);
 
 export function normalizeServiceTag(service, tag) {

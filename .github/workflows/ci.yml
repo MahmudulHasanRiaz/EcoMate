@@ -15,7 +15,7 @@ name: Build Images
 #            github (ubuntu-latest, native amd64 = no emulation, but cold
 #            cache on first run and shared-IP Docker Hub limits can bite)
 #   all + backend/storefront/admin/pos/platform-api/platform-admin/landing/
-#   caddy/auth-service/migration-runner/shopify-app: images.
+#   caddy/auth-service/migration-runner/shopify-app/downloads-sync: images.
 # Deployment stays manual too (Deploy SaaS workflow pulls these images).
 # Build-once: each built service records its pushed digest in a
 # release-manifest fragment artifact; the release-manifest job below
@@ -99,6 +99,11 @@ on:
         required: false
         default: false
         type: boolean
+      downloads-sync:
+        description: 'Build Rust downloads-sync image?'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -127,7 +132,7 @@ jobs:
   # ships no migrations of its own.
   guards:
     name: static guards
-    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.migration-runner == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.downloads-sync == true || inputs.migration-runner == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 10
     steps:
@@ -138,7 +143,7 @@ jobs:
       # backend/platform/auth gate; this job only proves the Rust image
       # inputs exist so a missing tree fails before any build starts.
       - name: Rust backend inputs present
-        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
+        if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.downloads-sync == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
         run: |
           test -f rust/Dockerfile
           test -f rust/Cargo.toml
@@ -330,7 +335,7 @@ jobs:
   # check job: fmt + clippy -D warnings + workspace tests + sqlx cache.
   rust-backend-quality:
     name: rust backend quality
-    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true || inputs.platform-api == true || inputs.auth-service == true || inputs.downloads-sync == true || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     runs-on: ${{ fromJSON((inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-24.04"]' || '["self-hosted", "macos", "arm64"]') }}
     timeout-minutes: 60
     defaults:
@@ -387,6 +392,21 @@ jobs:
       tag-prefix: rust-
       build-args: |
         BIN=worker
+      timeout-minutes: 360
+      runners: ${{ (inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  build-downloads-sync:
+    needs: [guards, rust-backend-quality]
+    if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.downloads-sync == true
+    uses: ./.github/workflows/build-service-image.yml
+    with:
+      service: downloads-sync
+      image: ghcr.io/${{ github.repository_owner }}/ecomate-downloads-sync
+      context: rust
+      dockerfile: rust/Dockerfile
+      tag-prefix: rust-
+      build-args: |
+        BIN=downloads-sync
       timeout-minutes: 360
       runners: ${{ (inputs.runner == 'github' || github.event_name == 'push') && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
 
@@ -551,6 +571,7 @@ jobs:
       - build-auth-service
       - build-migration-runner
       - build-shopify-app
+      - build-downloads-sync
     if: ${{ always() && !cancelled() && contains(needs.*.result, 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
