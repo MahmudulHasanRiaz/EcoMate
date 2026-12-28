@@ -21,7 +21,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { themeApi } from './api'
 import {
-  MAX_BLOCKS, MAX_SECTIONS, SECTION_DEFS, defaultThemeDocument,
+  MAX_BLOCKS, MAX_SECTIONS, SECTION_DEFS,
   sectionDef, validateThemeDocument,
   type SettingKind, type ThemeDocument, type ThemeSection,
 } from './theme-schema'
@@ -313,15 +313,18 @@ export function ThemeEditor({ websiteId, domain }: {
 
         <div className='grid gap-3 p-3 lg:grid-cols-[300px_1fr_280px]'>
           <div className='space-y-2'>
-            <div className='flex flex-wrap gap-1'>
-              {['classic', 'essential'].map((t) => (
-                <Button key={t} size='sm' type='button'
-                  variant={doc.templateId === t ? 'default' : 'outline'}
-                  className='h-8 rounded-[4px] capitalize'
-                  onClick={() => update({
-                    ...defaultThemeDocument(t), revision: doc.revision,
-                  })}>{t}</Button>
-              ))}
+            {/* Template switching lives in the gallery above:
+                preview mandatory, apply to draft only. No instant
+                switch here (it bypassed preview + confirm). */}
+            <div className='flex flex-wrap items-center gap-1'>
+              <span className='text-[13px] font-bold capitalize'>{doc.templateId}</span>
+              <span className='text-xs text-muted-foreground'>{doc.templateVersion}</span>
+              <Button size='sm' type='button' variant='outline'
+                className='ml-auto h-8 rounded-[4px]'
+                onClick={() => document.getElementById('website-section-template')
+                  ?.scrollIntoView({ block: 'start' })}>
+                Template
+              </Button>
             </div>
             {groupSelect('header', 'header')}
             {groupSelect('footer', 'footer')}

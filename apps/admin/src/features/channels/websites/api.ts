@@ -122,6 +122,22 @@ export const themeApi = {
   previewToken: (websiteId: string) =>
     apiClient.get<{ token: string; expiresAt: number }>(
       `/websites/${websiteId}/theme/preview-token`).then((r) => r.data),
+  /** Template gallery (T3/S6): published releases only;
+   *  enabled=false hides the gallery entirely. */
+  templates: (websiteId: string) =>
+    apiClient.get<import('./template-gallery-logic').GalleryState>(
+      `/websites/${websiteId}/templates`).then((r) => r.data),
+  /** Signed candidate preview; mandatory before apply. */
+  templatePreview: (websiteId: string, templateId: string, version: string) =>
+    apiClient.post(`/websites/${websiteId}/theme/template-preview`,
+      { templateId, version })
+      .then((r) => r.data as { token: string; expiresAt: number; baseRevision: number }),
+  /** Apply to the DRAFT only — never direct publish. */
+  applyTemplate: (websiteId: string, body: {
+    templateId: string; version: string; previewToken: string; confirm: boolean
+  }) =>
+    apiClient.post(`/websites/${websiteId}/theme/apply-template`, body)
+      .then((r) => r.data as { ok: boolean; appliedTo: 'draft'; revision: number }),
 }
 
 export type SettingClass = 'A' | 'B' | 'C'
@@ -192,9 +208,9 @@ export const OVERRIDE_SECTION: WebsiteSection = {
   id: 'override', title: 'Contact, Checkout & Delivery', keys: [...OVERRIDE_KEYS],
 }
 
-/** Templates (Boss-approved names). Preview/apply stays dark until
- *  the template engine + preview API land (template plan T2/T3);
- *  the current template is read from the Website entity. */
+/** Legacy name list; the gallery reads published TemplateRelease
+ *  versions from the API (template-gallery.tsx). Kept for any
+ *  surface that only needs the current template name. */
 export const TEMPLATES = [
   { id: 'classic', name: 'Classic' },
   { id: 'essential', name: 'Essential' },

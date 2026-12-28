@@ -78,8 +78,8 @@ const grepTree = (dir, pattern) => {
     }
   }
 };
-grepTree(join(root, "components"), /theme-editor|ThemeEditor/);
-grepTree(join(root, "app"), /theme-editor|ThemeEditor/);
+grepTree(join(root, "components"), /theme-editor|ThemeEditor|template-gallery|TemplateGallery|template-releases/);
+grepTree(join(root, "app"), /theme-editor|ThemeEditor|template-gallery|TemplateGallery|template-releases/);
 
 // ── Build checks (route JS/CSS caps) ──────────────────────────
 const nextDir = argValue("--next-dir");

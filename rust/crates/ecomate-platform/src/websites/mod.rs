@@ -8,6 +8,7 @@
 pub(crate) mod config;
 mod handlers;
 pub(crate) mod repo;
+mod template_releases;
 
 use axum::Router;
 use axum::routing::{delete, get, post};
@@ -19,6 +20,22 @@ pub fn router(state: PlatformState) -> Router {
         .route(
             "/api/website-lifecycle/config",
             get(handlers::get_config).put(handlers::put_config),
+        )
+        .route(
+            "/api/template-releases",
+            get(template_releases::list_releases),
+        )
+        .route(
+            "/api/template-releases/publish",
+            post(template_releases::publish_release),
+        )
+        .route(
+            "/api/template-releases/deprecate",
+            post(template_releases::deprecate_release),
+        )
+        .route(
+            "/api/internal/tenants/{tenantId}/template-releases",
+            get(template_releases::internal_published),
         )
         .route(
             "/api/internal/tenants/{tenantId}/websites",

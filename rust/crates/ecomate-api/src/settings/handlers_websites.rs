@@ -947,21 +947,339 @@ pub async fn theme_preview(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if secret.is_empty()
-        || ecomate_domain::settings::verify_preview_token(
-            &secret,
-            &website_id.to_string(),
-            &token,
-            now,
-        )
-        .is_none()
+    // Candidate gallery tokens verify in their own branch below.
+    if !token.starts_with("tpl:")
+        && (secret.is_empty()
+            || ecomate_domain::settings::verify_preview_token(
+                &secret,
+                &website_id.to_string(),
+                &token,
+                now,
+            )
+            .is_none())
     {
         return Err(theme_error(403, "invalid or expired preview token"));
     }
     let rows = load_theme_rows(&s, t, website_id).await?;
+    // Candidate template preview (gallery): token binds template
+    // + version; the candidate document is computed, never
+    // stored, so previewing cannot disturb the merchant draft.
+    if let Some((template_id, version)) = ecomate_domain::settings::candidate_preview_target(&token)
+    {
+        if secret.is_empty()
+            || ecomate_domain::settings::verify_candidate_preview_token(
+                &secret,
+                &website_id.to_string(),
+                &template_id,
+                &version,
+                &token,
+                now,
+            )
+            .is_none()
+        {
+            return Err(theme_error(403, "invalid or expired preview token"));
+        }
+        let current = parse_stored_doc(rows.get("theme_document_draft"))
+            .or_else(|| parse_stored_doc(rows.get("theme_document")));
+        let candidate =
+            ecomate_domain::settings::candidate_document(current.as_ref(), &template_id, &version);
+        return Ok(Json(json!({ "document": candidate })));
+    }
     let draft = parse_stored_doc(rows.get("theme_document_draft"))
         .ok_or_else(|| theme_error(404, "no draft to preview"))?;
     Ok(Json(json!({ "document": draft })))
+}
+
+// ── Template gallery (T3/S6, same dark gate as the builder) ──
+// Gallery lists PUBLISHED TemplateRelease versions only
+// (platform state; draft/deprecated hidden, never locked).
+// Preview is mandatory before apply and enforced here: apply
+// requires the signed candidate-preview token issued for that
+// exact template + version + draft revision. Apply writes the
+// DRAFT only — never the published document, never the Website
+// template column; the merchant publishes the draft themselves
+// through the existing publish flow (preview gate included).
+
+/// Published template versions from the platform release state.
+async fn published_templates(t: Uuid) -> Result<Vec<Value>, ApiError> {
+    let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
+    let secret = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+    if base.is_empty() || secret.is_empty() {
+        return Err(ApiError(ecomate_core::error::HttpError::new(
+            503,
+            "EcoMate Website is not configured for this workspace \
+             (PLATFORM_API_URL / INTERNAL_SERVICE_SECRET)",
+        )));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| theme_error(502, "Platform templates request failed"))?;
+    let res = client
+        .get(format!(
+            "{}/internal/tenants/{t}/template-releases",
+            base.trim_end_matches('/')
+        ))
+        .header("x-platform-service-token", &secret)
+        .send()
+        .await
+        .map_err(|_| theme_error(502, "Platform templates request failed"))?;
+    if !res.status().is_success() {
+        return Err(theme_error(502, "Platform templates request failed"));
+    }
+    let parsed = res.json::<Value>().await.unwrap_or(Value::Null);
+    Ok(parsed
+        .get("templates")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn doc_template(doc: &Option<Value>) -> Value {
+    match doc {
+        Some(d) => json!({
+            "templateId": d.get("templateId"),
+            "templateVersion": d.get("templateVersion"),
+            "revision": doc_revision(d),
+        }),
+        None => Value::Null,
+    }
+}
+
+/// Relation of a gallery entry to the published document:
+/// current / update (same template, version policy applies) /
+/// switch (different template; confirm like a major).
+fn template_relation(
+    published: &Option<Value>,
+    template_id: &str,
+    version: &str,
+) -> (&'static str, ecomate_domain::settings::UpdatePolicy) {
+    use ecomate_domain::settings::{UpdatePolicy, update_policy};
+    let Some(doc) = published else {
+        return ("switch", UpdatePolicy::ManualMajor);
+    };
+    let current_id = doc.get("templateId").and_then(Value::as_str).unwrap_or("");
+    let current_version = doc
+        .get("templateVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("1.0.0");
+    if current_id != template_id {
+        ("switch", UpdatePolicy::ManualMajor)
+    } else if current_version == version {
+        ("current", UpdatePolicy::None)
+    } else {
+        ("update", update_policy(current_version, version))
+    }
+}
+
+/// GET /api/websites/{id}/templates — gallery state. Gate off
+/// returns `{enabled:false}` so the admin hides the gallery.
+pub async fn list_templates(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    if !theme_builder_enabled() {
+        return Ok(Json(json!({ "enabled": false })));
+    }
+    let website_id = parse_website_id(&id)?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let published = parse_stored_doc(rows.get("theme_document"));
+    let draft = parse_stored_doc(rows.get("theme_document_draft"));
+    let templates: Vec<Value> = published_templates(t)
+        .await?
+        .into_iter()
+        .map(|mut entry| {
+            let template_id = entry
+                .get("templateId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let version = entry
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (relation, policy) = template_relation(&published, &template_id, &version);
+            entry["relation"] = json!(relation);
+            entry["updatePolicy"] = json!(policy.as_str());
+            entry["needsConfirm"] = json!(policy.needs_confirm());
+            entry
+        })
+        .collect();
+    Ok(Json(json!({
+        "enabled": true,
+        "templates": templates,
+        "published": doc_template(&published),
+        "draft": doc_template(&draft),
+    })))
+}
+
+fn require_published(
+    templates: &[Value],
+    template_id: &str,
+    version: &str,
+) -> Result<(), ApiError> {
+    let published = templates.iter().any(|entry| {
+        entry.get("templateId").and_then(Value::as_str) == Some(template_id)
+            && entry.get("version").and_then(Value::as_str) == Some(version)
+    });
+    if published {
+        Ok(())
+    } else {
+        Err(theme_error(
+            403,
+            "template version is not published for tenants",
+        ))
+    }
+}
+
+/// POST /api/websites/{id}/theme/template-preview — signed
+/// candidate preview (real storefront, candidate document,
+/// existing draft untouched). Preview before apply is mandatory.
+pub async fn template_preview_token(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let template_id = body
+        .get("templateId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    require_published(&published_templates(t).await?, &template_id, &version)?;
+    let secret = preview_secret();
+    if secret.is_empty() {
+        return Err(theme_error(
+            503,
+            "preview is not configured (THEME_PREVIEW_SECRET)",
+        ));
+    }
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let base_revision = parse_stored_doc(rows.get("theme_document_draft"))
+        .map(|d| doc_revision(&d))
+        .unwrap_or(0);
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() + 3600)
+        .unwrap_or(0);
+    let token = ecomate_domain::settings::sign_candidate_preview_token(
+        &secret,
+        &website_id.to_string(),
+        &template_id,
+        &version,
+        base_revision,
+        expires_at,
+    );
+    Ok(Json(json!({
+        "token": token,
+        "expiresAt": expires_at,
+        "baseRevision": base_revision,
+    })))
+}
+
+/// POST /api/websites/{id}/theme/apply-template — apply a
+/// previewed template to the DRAFT only. Never publishes, never
+/// touches the live website. Patch updates apply straight from
+/// preview; minor/major/switch need `confirm: true`.
+pub async fn apply_template(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let template_id = body
+        .get("templateId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    require_published(&published_templates(t).await?, &template_id, &version)?;
+    let secret = preview_secret();
+    let token = body
+        .get("previewToken")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base_revision = ecomate_domain::settings::verify_candidate_preview_token(
+        &secret,
+        &website_id.to_string(),
+        &template_id,
+        &version,
+        token,
+        now,
+    )
+    .ok_or_else(|| theme_error(403, "preview this template before applying it"))?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let draft = parse_stored_doc(rows.get("theme_document_draft"));
+    let published = parse_stored_doc(rows.get("theme_document"));
+    let current_revision = draft.as_ref().map(|d| doc_revision(d)).unwrap_or(0);
+    if base_revision != current_revision {
+        return Err(theme_error(
+            409,
+            "draft changed since preview; preview again before applying",
+        ));
+    }
+    let (_, policy) = template_relation(&published, &template_id, &version);
+    if policy.needs_confirm() && body.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return Err(theme_error(
+            400,
+            "confirm the template change before applying",
+        ));
+    }
+    let mut candidate = ecomate_domain::settings::candidate_document(
+        draft.as_ref().or(published.as_ref()),
+        &template_id,
+        &version,
+    );
+    candidate["revision"] = json!(current_revision + 1);
+    ecomate_domain::settings::validate_theme_document(&candidate)
+        .map_err(|errors| ApiError::bad(errors.join("; ")))?;
+    store_theme_rows(
+        &s,
+        t,
+        website_id,
+        vec![(
+            ecomate_domain::settings::THEME_DOCUMENT_DRAFT_KEY,
+            Some(candidate.to_string()),
+        )],
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "appliedTo": "draft",
+        "templateId": template_id,
+        "templateVersion": version,
+        "revision": current_revision + 1,
+        "updatePolicy": policy.as_str(),
+    })))
 }
 
 #[cfg(test)]

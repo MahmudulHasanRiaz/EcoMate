@@ -7,6 +7,7 @@ pub mod errors;
 pub mod model;
 pub mod registry;
 pub mod rules;
+pub mod template_release;
 #[cfg(test)]
 mod tests;
 pub mod theme_document;
@@ -28,6 +29,12 @@ pub use rules::{
     sanitize_smtp_error, should_persist_setting, smtp_byo_complete, social_providers,
     strip_unentitled_families, validate_block_minimum, validate_landing_create,
     validate_landing_slug, validate_wp_mode,
+};
+pub use template_release::{
+    CatalogTemplate, MAX_DELTA_CSS_KIB_GZIP, MAX_DELTA_JS_KIB_GZIP, ReleaseStatus,
+    TEMPLATE_CATALOG, UpdatePolicy, candidate_document, candidate_preview_target, catalog_json,
+    catalog_template, catalog_template_by_id, parse_semver, sign_candidate_preview_token,
+    update_policy, validate_publish, verify_candidate_preview_token,
 };
 pub use theme_document::{
     MAX_BLOCKS, MAX_DOCUMENT_BYTES, MAX_REVISIONS, MAX_SECTIONS, SECTION_DEFS, SettingKind,

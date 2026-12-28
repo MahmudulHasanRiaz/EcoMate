@@ -24,6 +24,7 @@ import {
   HardDrive,
   KeyRound,
   Layers,
+  LayoutTemplate,
   Mail,
   Megaphone,
   MessageSquare,
@@ -224,6 +225,17 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: Activity,
     group: 'Website',
     component: lazySection(() => import('./tracking'), 'TrackingSection'),
+  },
+  {
+    id: 'template-releases',
+    label: 'Template releases',
+    icon: LayoutTemplate,
+    group: 'Website',
+    superadminOnly: true,
+    component: lazySection(
+      () => import('./template-releases'),
+      'TemplateReleasesSection',
+    ),
   },
 ];
 

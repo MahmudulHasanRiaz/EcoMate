@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowLeft, Eye, Globe, ImageIcon, RotateCcw, Settings } from 'lucide-react'
+import { ArrowLeft, Globe, ImageIcon, RotateCcw, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -21,10 +21,11 @@ import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { ThemeEditor } from './theme-editor'
+import { TemplateGallery } from './template-gallery'
 import {
-  COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS, OVERRIDE_SECTION, TEMPLATES,
+  COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS, OVERRIDE_SECTION,
   WEBSITE_SECTIONS, isBooleanKey, isOverridden, resolveWebsiteSetting,
-  settingLabel, websitesApi, type EcoMateWebsite, type WebsiteSection,
+  settingLabel, websitesApi, type WebsiteSection,
   type WebsiteSettings,
 } from './api'
 
@@ -146,52 +147,6 @@ function SectionCard({ websiteId, section, data, override }: {
   )
 }
 
-/** Template slot: current template from the Website entity.
- *  Preview-before-apply is dark (no preview API yet) — cards are
- *  selectable for preview state only, nothing applies. */
-function TemplateCard({ website }: { website: EcoMateWebsite }) {
-  const [preview, setPreview] = useState<string | null>(null)
-  return (
-    <Card id='website-section-template' className={`rounded-[4px] shadow-none ${gradient}`}>
-      <CardContent className='p-0'>
-        <div className='border-b px-3 py-2'>
-          <h2 className='text-[13px] font-extrabold'>Template</h2>
-        </div>
-        <div className='grid gap-3 p-3 sm:grid-cols-2'>
-          {TEMPLATES.map((t) => {
-            const current = website.templateId === t.id
-            const selected = (preview ?? website.templateId) === t.id
-            return (
-              <button key={t.id} type='button' onClick={() => setPreview(t.id)}
-                aria-pressed={selected}
-                className={`rounded-[4px] border p-3 text-left ${selected ? 'border-primary-ink' : ''} ${gradient}`}>
-                <span className='flex items-center gap-2'>
-                  <span className='font-bold'>{t.name}</span>
-                  {current && <Pill tone='g'>Current</Pill>}
-                </span>
-                <span className='mt-3 block h-16 rounded-[4px] border bg-background/60 p-2'>
-                  <span className='block h-2 w-1/3 rounded-[4px] bg-primary/40' />
-                  <span className='mt-2 block h-2 w-2/3 rounded-[4px] bg-muted' />
-                  <span className='mt-2 block h-2 w-1/2 rounded-[4px] bg-muted' />
-                </span>
-              </button>
-            )
-          })}
-        </div>
-        {preview && preview !== website.templateId && (
-          <div className='flex items-center gap-2 border-t px-3 py-2'>
-            <Eye className='h-4 w-4 text-muted-foreground' />
-            <span className='text-[13px] font-semibold'>
-              {TEMPLATES.find((t) => t.id === preview)?.name}
-            </span>
-            {/* Dark: preview/apply API not landed — no apply control. */}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
 export function WebsiteSettingsPage({ websiteId, section }: {
   websiteId: string
   section?: string
@@ -251,7 +206,7 @@ export function WebsiteSettingsPage({ websiteId, section }: {
           )}
           {website && settings.data && (
             <>
-              <TemplateCard website={website} />
+              <TemplateGallery website={website} />
               <ThemeEditor websiteId={websiteId} domain={website.domain} />
               {visibleSections.map((s) => (
                 <SectionCard key={s.id} websiteId={websiteId} section={s} data={settings.data} />

@@ -103,6 +103,17 @@ pub fn routes(state: SettingsState) -> Router {
             get(ws::theme_preview_token),
         )
         .route("/api/websites/{id}/theme-preview", get(ws::theme_preview))
+        // Template gallery (T3/S6, same dark gate): published
+        // releases only, preview mandatory, apply = draft only.
+        .route("/api/websites/{id}/templates", get(ws::list_templates))
+        .route(
+            "/api/websites/{id}/theme/template-preview",
+            post(ws::template_preview_token),
+        )
+        .route(
+            "/api/websites/{id}/theme/apply-template",
+            post(ws::apply_template),
+        )
         .route("/api/settings", get(h::get_user_settings))
         .route(
             "/api/settings/mfa-policy",
