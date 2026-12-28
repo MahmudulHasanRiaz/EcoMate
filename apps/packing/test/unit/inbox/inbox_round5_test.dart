@@ -133,9 +133,9 @@ void main() {
         fallbackName: 'a.pdf',
         fallbackSize: 123,
       );
-      expect(a?.kind, 'file');
-      expect(a?.mediaId, 'media-1');
-      expect(a?.toJson()['url'], '/api/files?key=a.pdf');
+      expect(a.kind, 'file');
+      expect(a.mediaId, 'media-1');
+      expect(a.toJson()['url'], '/api/files?key=a.pdf');
     });
   });
 }

@@ -3749,6 +3749,8 @@ class _InboxPageState extends State<InboxPage> {
                         ),
                 ],
               ),
+                ],
+              ),
             ),
           ),
         ),
