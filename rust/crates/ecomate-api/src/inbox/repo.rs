@@ -752,8 +752,8 @@ mod seam_tests {
         // (missing FROM-clause entry for table "r"). The subquery
         // exposes "createdAt" as its own column (hr precedent).
         let src = include_str!("repo.rs");
-        let bad = ["jsonb_agg(r ORDER BY r.", "\\\"createdAt\\\""].concat();
-        let good = ["jsonb_agg(r ORDER BY ", "\\\"createdAt\\\" DESC)"].concat();
+        let bad = ["jsonb_agg(r ORDER BY r.", "\"createdAt\""].concat();
+        let good = ["jsonb_agg(r ORDER BY ", "\"createdAt\" DESC)"].concat();
         assert!(!src.contains(&bad));
         assert_eq!(src.matches(&good).count(), 1);
     }
