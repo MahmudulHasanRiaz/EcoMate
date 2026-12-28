@@ -99,7 +99,7 @@ jobs:
           }
 
           if os.environ['EVENT'] == 'workflow_dispatch':
-              apps = list(APPS) if os.environ['INPUT_APP'] == 'all' else [os.environ['INPUT_APP']]
+              apps = list(APPS) if os.environ['INPUT_APP'] == 'all' else [os.environ['INPUT_APP']]  # all = every app incl. inbox/EcoChat
               platforms = list(PLATFORMS) if os.environ['INPUT_PLATFORM'] == 'all' else [os.environ['INPUT_PLATFORM']]
           else:
               before = os.environ.get('BEFORE', '')
@@ -471,6 +471,7 @@ jobs:
       # ONLY to MahmudulHasanRiaz/EcoMate-Releases, Contents RW.
       - name: Publish to EcoMate-Releases (skips if not configured)
         env:
+          INPUT_APP: ${{ inputs.app }}
           RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
           if [ -z "$RELEASES_TOKEN" ]; then
@@ -499,12 +500,24 @@ jobs:
                   key, display = APPS[stem]
                   print(f"{key}\t{display}\t{name}")
           PYEOF
+          # app=all must publish EcoChat too: fail loud instead of
+          # silently leaving inbox-latest stale (Build #91).
+          if [ "$INPUT_APP" = "all" ] && ! grep -q '^inbox' /tmp/publish-plan.txt; then
+            echo "::error::app=all but no inbox/EcoChat artifacts to publish"
+            ls -la release-assets; exit 1
+          fi
           cut -f1,2 /tmp/publish-plan.txt | sort -u | while IFS="$(printf '\t')" read -r key display; do
             tag="$key-latest"
-            gh release view "$tag" --repo "$REPO" >/dev/null 2>&1 || \
+            if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+              # Refresh title/notes so renames (EcoMate Inbox -> EcoChat) show.
+              gh release edit "$tag" --repo "$REPO" \
+                --title "$display — Latest (production)" \
+                --notes "Latest production build of $display. Android: arm64 APK for most phones. Updated automatically by CI."
+            else
               gh release create "$tag" --repo "$REPO" \
                 --title "$display — Latest (production)" \
                 --notes "Latest production build of $display. Android: arm64 APK for most phones. Updated automatically by CI."
+            fi
           done
           while IFS="$(printf '\t')" read -r key display file; do
             gh release upload "$key-latest" "release-assets/$file" --repo "$REPO" --clobber
