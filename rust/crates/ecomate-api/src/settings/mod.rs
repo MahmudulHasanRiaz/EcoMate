@@ -86,6 +86,23 @@ pub fn routes(state: SettingsState) -> Router {
             "/api/websites/{id}/settings/{key}",
             put(ws::set_website_setting).delete(ws::clear_website_setting),
         )
+        // Theme/section builder (dark: THEME_BUILDER_ENABLED).
+        .route("/api/websites/{id}/theme", get(ws::get_theme))
+        .route("/api/websites/{id}/theme/draft", put(ws::put_theme_draft))
+        .route("/api/websites/{id}/theme/publish", post(ws::publish_theme))
+        .route(
+            "/api/websites/{id}/theme/discard",
+            post(ws::discard_theme_draft),
+        )
+        .route(
+            "/api/websites/{id}/theme/rollback",
+            post(ws::rollback_theme),
+        )
+        .route(
+            "/api/websites/{id}/theme/preview-token",
+            get(ws::theme_preview_token),
+        )
+        .route("/api/websites/{id}/theme-preview", get(ws::theme_preview))
         .route("/api/settings", get(h::get_user_settings))
         .route(
             "/api/settings/mfa-policy",

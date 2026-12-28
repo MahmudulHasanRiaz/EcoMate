@@ -1,0 +1,58 @@
+/* Builder variant styles (S2). Loaded only with the builder
+   renderer chunk; Classic pages download zero builder CSS.
+   Tokens come from CSS vars set by the document (radius etc). */
+.wrap { max-width: 80rem; margin: 0 auto; padding: 0 1rem; }
+.section { padding: 2.5rem 0; background: #fff; }
+.heading { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.01em; margin-bottom: 1.25rem; }
+.heroSplit { display: grid; gap: 1.5rem; align-items: center; }
+@media (min-width: 768px) { .heroSplit { grid-template-columns: 1fr 1fr; } }
+.heroTitle { font-size: clamp(1.75rem, 4vw, 3rem); font-weight: 800; line-height: 1.1; }
+.heroSub { margin-top: 0.75rem; color: #4b5563; font-size: 1rem; line-height: 1.6; }
+.cta { display: inline-block; margin-top: 1.25rem; min-height: 44px; padding: 0.75rem 1.5rem;
+  border-radius: var(--tpl-radius-button, 4px); background: var(--brand-blue, #1446cb);
+  color: #fff; font-weight: 700; }
+.heroImg { position: relative; aspect-ratio: 5 / 2; overflow: hidden;
+  border-radius: var(--tpl-radius-card, 4px); background: #f3f4f6; }
+.heroImg img { object-fit: cover; }
+.bannerStrip { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center;
+  justify-content: space-between; padding: 1rem 1.25rem;
+  border-radius: var(--tpl-radius-card, 4px); background: #eff6ff; }
+.searchHero { text-align: center; padding: 3rem 1rem; }
+.searchForm { display: flex; gap: 0.5rem; max-width: 36rem; margin: 1.5rem auto 0; }
+.searchInput { flex: 1; min-height: 48px; padding: 0 1rem; border: 1px solid #e5e7eb;
+  border-radius: var(--tpl-radius-button, 4px); font-size: 1rem; }
+.chips { display: flex; gap: 0.5rem; overflow-x: auto; padding-bottom: 0.5rem;
+  scrollbar-width: none; }
+.chip { flex: none; min-height: 44px; display: inline-flex; align-items: center;
+  padding: 0.5rem 1rem; border: 1px solid #e5e7eb; border-radius: 999px;
+  font-weight: 600; font-size: 0.875rem; background: #fff; }
+.megaGrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.75rem; }
+@media (min-width: 768px) { .megaGrid { grid-template-columns: repeat(4, 1fr); } }
+.megaCell { position: relative; aspect-ratio: 4 / 3; overflow: hidden;
+  border-radius: var(--tpl-radius-card, 4px); background: #f3f4f6; display: block; }
+.megaCell img { object-fit: cover; }
+.megaName { position: absolute; inset-inline: 0; bottom: 0; padding: 0.75rem;
+  font-weight: 800; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,0.65)); }
+.carousel { display: flex; gap: 1rem; overflow-x: auto; scroll-snap-type: x mandatory;
+  padding-bottom: 0.5rem; scrollbar-width: none; }
+.carousel > * { flex: 0 0 44%; scroll-snap-align: start; }
+@media (min-width: 768px) { .carousel > * { flex-basis: 23%; } }
+.list { display: grid; gap: 0.75rem; }
+.featured { display: grid; gap: 1rem; grid-template-columns: repeat(2, 1fr); }
+@media (min-width: 1024px) {
+  .featured { grid-template-columns: repeat(4, 1fr); }
+  .featured > :first-child { grid-column: span 2; grid-row: span 2; }
+}
+.banner { position: relative; overflow: hidden; border-radius: var(--tpl-radius-card, 4px);
+  aspect-ratio: 21 / 9; background: #f3f4f6; display: block; }
+.banner img { object-fit: cover; }
+.split2 { display: grid; gap: 1rem; }
+@media (min-width: 768px) { .split2 { grid-template-columns: 1fr 1fr; } }
+.strip { display: block; padding: 0.875rem 1rem; text-align: center; font-weight: 700;
+  background: #eff6ff; border-radius: var(--tpl-radius-card, 4px); }
+.faqItem { border-bottom: 1px solid #e5e7eb; }
+.faqQ { min-height: 44px; display: flex; align-items: center; font-weight: 700;
+  cursor: pointer; padding: 0.75rem 0; }
+.faqA { padding: 0 0 1rem; color: #4b5563; line-height: 1.7; white-space: pre-line; }
+.richText { max-width: 48rem; line-height: 1.8; color: #374151; white-space: pre-line; }
+.centered { margin-inline: auto; text-align: center; }

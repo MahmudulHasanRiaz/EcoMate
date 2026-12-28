@@ -9,6 +9,7 @@ pub mod registry;
 pub mod rules;
 #[cfg(test)]
 mod tests;
+pub mod theme_document;
 
 pub use errors::SettingsError;
 pub use model::{
@@ -27,4 +28,10 @@ pub use rules::{
     sanitize_smtp_error, should_persist_setting, smtp_byo_complete, social_providers,
     strip_unentitled_families, validate_block_minimum, validate_landing_create,
     validate_landing_slug, validate_wp_mode,
+};
+pub use theme_document::{
+    MAX_BLOCKS, MAX_DOCUMENT_BYTES, MAX_REVISIONS, MAX_SECTIONS, SECTION_DEFS, SettingKind,
+    THEME_DOCUMENT_DRAFT_KEY, THEME_DOCUMENT_KEY, THEME_DOCUMENT_REVISIONS_KEY,
+    contrast_ratio as theme_contrast_ratio, default_theme_document, migrate_homepage_sections,
+    section_def, sign_preview_token, validate_theme_document, verify_preview_token,
 };

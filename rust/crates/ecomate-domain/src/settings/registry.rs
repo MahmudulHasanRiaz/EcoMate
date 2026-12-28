@@ -62,7 +62,7 @@ pub const GENERAL_ONLY_KEYS: &[&str] = &[
     "webhook_updated_at",
     "webhook_url",
 ];
-/// Class B keys (89): website scope only. Sorted for binary search.
+/// Class B keys (92): website scope only. Sorted for binary search.
 pub const WEBSITE_ONLY_KEYS: &[&str] = &[
     "about_us_text",
     "app_store_url",
@@ -118,6 +118,9 @@ pub const WEBSITE_ONLY_KEYS: &[&str] = &[
     "thanks_page_description",
     "thanks_page_subtitle",
     "thanks_page_title",
+    "theme_document",
+    "theme_document_draft",
+    "theme_document_revisions",
     "tiktok_pixel_enabled",
     "tracking_clarity_enabled",
     "tracking_clarity_project_id",

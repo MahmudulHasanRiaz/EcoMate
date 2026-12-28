@@ -54,12 +54,14 @@ interface ProductCardProps {
    * cards by index get priority (archive grids).
    */
   priority?: boolean;
+  /** Builder product-card variant (S2); default fashion-large. */
+  variant?: string;
 }
 
 const MAX_RETRIES = 2;
 const RETRY_DELAY = 3000;
 
-export default function ProductCard({ product, index = 99, priority }: ProductCardProps) {
+export default function ProductCard({ product, index = 99, priority, variant }: ProductCardProps) {
   const { items, addToCart, updateQuantity } = useCart();
   const { config } = useStorefrontConfig();
   const { isWishlisted, toggle } = useWishlist();
@@ -204,9 +206,9 @@ const isVar = product.type === 'variable' && (
   const aspect = getAspectStyle(config.catalogImageRatio);
 
   return (
-    <div className="bg-white rounded-[3px] overflow-hidden flex flex-col h-full border border-gray-200 relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none">
+    <div data-card-variant={variant || "fashion-large"} className={`bg-white rounded-[3px] overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none`}>
       {(product.saveAmount && product.originalPrice) && (
-        <div className="absolute top-2 right-2 bg-brand-success-dark text-white text-[10px] md:text-[11px] px-2 py-0.5 rounded-sm z-10 font-bold shadow-sm">
+        <div className={`absolute top-2 right-2 bg-brand-success-dark text-white ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} rounded-sm z-10 font-bold shadow-sm`}>
           Save {Math.round((product.saveAmount / product.originalPrice) * 100)}%
         </div>
       )}

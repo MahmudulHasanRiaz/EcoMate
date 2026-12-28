@@ -128,7 +128,12 @@ pub async fn get_website_settings(
             })
         })
         .await?;
-    let mut website: BTreeMap<String, String> = website_rows.into_iter().collect();
+    // Theme documents have their own editor endpoint; never dump
+    // draft/revision blobs through the generic settings surface.
+    let mut website: BTreeMap<String, String> = website_rows
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("theme_document"))
+        .collect();
     let mut general: BTreeMap<String, String> = general_rows.into_iter().collect();
     for map in [&mut website, &mut general] {
         redact_secret_settings(map);
@@ -179,6 +184,11 @@ pub async fn set_website_setting(
     let website_id = parse_website_id(&id)?;
     validate_setting_write(&key, SettingScope::Website)
         .map_err(|e| ApiError::bad(e.to_string()))?;
+    if key.starts_with("theme_document") {
+        return Err(ApiError::bad(
+            "theme documents are written through the builder endpoints",
+        ));
+    }
     if let Some(f) = gated_feature_for_key(&key)
         && !can_use(&held(&ctx), f)
     {
@@ -464,6 +474,494 @@ pub async fn choose_survivors(
     )
     .await?;
     Ok(Json(view))
+}
+
+// ── Theme/section builder (S1/S3/S4, dark/gated) ─────────────
+// Draft/published/revisions are whole-blob WebsiteSetting rows
+// (class B keys). Every write is validated by the Rust schema
+// allowlist (ecomate-domain theme_document); unknown section /
+// variant / setting / merchant code is rejected, never stored.
+// Dark until THEME_BUILDER_ENABLED=1 on the tenant API
+// (staging first, Boss review, then production).
+
+fn theme_builder_enabled() -> bool {
+    matches!(
+        std::env::var("THEME_BUILDER_ENABLED")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+fn require_theme_builder() -> Result<(), ApiError> {
+    if theme_builder_enabled() {
+        Ok(())
+    } else {
+        Err(ApiError(ecomate_core::error::HttpError::new(
+            403,
+            "EcoMate Website builder is not enabled yet",
+        )))
+    }
+}
+
+fn theme_error(status: u16, message: impl Into<String>) -> ApiError {
+    ApiError(ecomate_core::error::HttpError::new(status, message.into()))
+}
+
+fn doc_revision(doc: &Value) -> u64 {
+    doc.get("revision").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn parse_stored_doc(raw: Option<&String>) -> Option<Value> {
+    raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|d| ecomate_domain::settings::validate_theme_document(d).is_ok())
+}
+
+/// Read the three theme rows (+ legacy homepage_sections for the
+/// S1 migration default) for one website.
+async fn load_theme_rows(
+    s: &SettingsState,
+    t: Uuid,
+    website_id: Uuid,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    with_tenant(&s.db, t, ro(), |conn| {
+        Box::pin(async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                r#"SELECT key, value FROM "WebsiteSetting"
+                   WHERE tenant_id = $1::uuid AND website_id = $2::uuid
+                     AND key IN ('theme_document', 'theme_document_draft',
+                                 'theme_document_revisions', 'homepage_sections')"#,
+            )
+            .bind(t)
+            .bind(website_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            Ok::<_, ApiError>(rows.into_iter().collect())
+        })
+    })
+    .await
+}
+
+/// Write theme rows in one tenant transaction (publish atomicity:
+/// published + revisions + draft move together or not at all).
+async fn store_theme_rows(
+    s: &SettingsState,
+    t: Uuid,
+    website_id: Uuid,
+    writes: Vec<(&'static str, Option<String>)>,
+) -> Result<(), ApiError> {
+    with_tenant(&s.db, t, rw(), |conn| {
+        Box::pin(async move {
+            for (key, value) in &writes {
+                match value {
+                    Some(value) => {
+                        sqlx::query(
+                            r#"INSERT INTO "WebsiteSetting" (tenant_id, website_id, key, value, updated_at)
+                               VALUES ($1::uuid, $2::uuid, $3, $4, now())
+                               ON CONFLICT (tenant_id, website_id, key)
+                               DO UPDATE SET value = EXCLUDED.value, updated_at = now()"#,
+                        )
+                        .bind(t)
+                        .bind(website_id)
+                        .bind(key)
+                        .bind(value)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?;
+                    }
+                    None => {
+                        sqlx::query(
+                            r#"DELETE FROM "WebsiteSetting"
+                               WHERE tenant_id = $1::uuid AND website_id = $2::uuid AND key = $3"#,
+                        )
+                        .bind(t)
+                        .bind(website_id)
+                        .bind(key)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(repo::db_err)?;
+                    }
+                }
+            }
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await
+}
+
+fn revisions_of(rows: &BTreeMap<String, String>) -> Vec<Value> {
+    rows.get(ecomate_domain::settings::THEME_DOCUMENT_REVISIONS_KEY)
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| ecomate_domain::settings::validate_theme_document(d).is_ok())
+        .collect()
+}
+
+/// Push the outgoing published doc onto the revision stack (cap 5).
+fn push_revision(rows: &BTreeMap<String, String>, outgoing: Option<Value>) -> String {
+    let mut revisions = revisions_of(rows);
+    if let Some(doc) = outgoing {
+        revisions.insert(0, doc);
+    }
+    revisions.truncate(ecomate_domain::settings::MAX_REVISIONS);
+    Value::Array(revisions).to_string()
+}
+
+/// Best-effort website-scoped cache purge after publish/rollback.
+/// The storefront revalidate endpoint scopes tags per tenant +
+/// website, so other websites are untouched. Unconfigured =
+/// config's 60s revalidate bounds staleness; reported honestly.
+async fn purge_theme_cache(t: Uuid, website_id: Uuid) -> &'static str {
+    let url = std::env::var("STOREFRONT_REVALIDATE_URL").unwrap_or_default();
+    let secret = std::env::var("REVALIDATION_SECRET").unwrap_or_default();
+    if url.is_empty() || secret.is_empty() {
+        return "not-configured";
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return "failed",
+    };
+    let sent = client
+        .post(url.trim_end_matches('/'))
+        .header("x-revalidation-secret", &secret)
+        .json(&json!({
+            "tenantId": t.to_string(),
+            "websiteId": website_id.to_string(),
+            "tags": ["config"],
+        }))
+        .send()
+        .await;
+    match sent {
+        Ok(res) if res.status().is_success() => "sent",
+        _ => "failed",
+    }
+}
+
+/// GET /api/websites/{id}/theme — editor state. Disabled gate
+/// returns `{enabled:false}` so the admin hides the editor
+/// entirely (config truth: absent = hidden, never locked).
+pub async fn get_theme(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    if !theme_builder_enabled() {
+        return Ok(Json(json!({ "enabled": false })));
+    }
+    let website_id = parse_website_id(&id)?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let published = parse_stored_doc(rows.get("theme_document"));
+    let draft = parse_stored_doc(rows.get("theme_document_draft")).or_else(|| {
+        // S1 dual-read migration: no draft yet -> derive one from
+        // legacy homepage_sections (or the Classic default).
+        let legacy = rows
+            .get("homepage_sections")
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or_else(|| json!([]));
+        Some(ecomate_domain::settings::migrate_homepage_sections(
+            &legacy, "classic",
+        ))
+    });
+    let revisions: Vec<Value> = revisions_of(&rows)
+        .iter()
+        .map(|d| {
+            json!({
+                "revision": doc_revision(d),
+                "publishedAt": d.get("publishedAt"),
+                "publishedBy": d.get("publishedBy"),
+                "templateId": d.get("templateId"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "enabled": true,
+        "draft": draft,
+        "published": published,
+        "revisions": revisions,
+    })))
+}
+
+/// PUT /api/websites/{id}/theme/draft — autosave. Optimistic
+/// concurrency: `baseRevision` must match the stored draft
+/// revision (etag), else 409 and the editor warns + reloads.
+pub async fn put_theme_draft(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let mut document = body
+        .get("document")
+        .cloned()
+        .ok_or_else(|| ApiError::bad("document is required"))?;
+    let base = body
+        .get("baseRevision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let current = parse_stored_doc(rows.get("theme_document_draft"))
+        .map(|d| doc_revision(&d))
+        .unwrap_or(0);
+    if base != current {
+        return Err(theme_error(
+            409,
+            format!("draft changed elsewhere (revision {current}); reload before saving"),
+        ));
+    }
+    document["revision"] = json!(current + 1);
+    ecomate_domain::settings::validate_theme_document(&document)
+        .map_err(|errors| ApiError::bad(errors.join("; ")))?;
+    store_theme_rows(
+        &s,
+        t,
+        website_id,
+        vec![(
+            ecomate_domain::settings::THEME_DOCUMENT_DRAFT_KEY,
+            Some(document.to_string()),
+        )],
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true, "revision": current + 1 })))
+}
+
+/// POST /api/websites/{id}/theme/publish — atomic draft ->
+/// published, outgoing published kept for rollback (5), then a
+/// website-scoped cache purge. Owner/Admin only (writer gate).
+pub async fn publish_theme(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let draft = parse_stored_doc(rows.get("theme_document_draft"))
+        .ok_or_else(|| ApiError::bad("no valid draft to publish"))?;
+    let base = body.get("baseRevision").and_then(Value::as_u64);
+    if base.is_some_and(|b| b != doc_revision(&draft)) {
+        return Err(theme_error(
+            409,
+            "draft changed elsewhere; reload before publishing",
+        ));
+    }
+    ecomate_domain::settings::validate_theme_document(&draft)
+        .map_err(|errors| ApiError::bad(errors.join("; ")))?;
+    let mut published = draft.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    published["publishedAt"] = json!(now.to_string());
+    published["publishedBy"] = json!(
+        user.as_ref()
+            .map(|Extension(u)| u.user_id.clone())
+            .unwrap_or_default()
+    );
+    let outgoing = parse_stored_doc(rows.get("theme_document"));
+    store_theme_rows(
+        &s,
+        t,
+        website_id,
+        vec![
+            (
+                ecomate_domain::settings::THEME_DOCUMENT_KEY,
+                Some(published.to_string()),
+            ),
+            (
+                ecomate_domain::settings::THEME_DOCUMENT_REVISIONS_KEY,
+                Some(push_revision(&rows, outgoing)),
+            ),
+        ],
+    )
+    .await?;
+    let purge = purge_theme_cache(t, website_id).await;
+    Ok(Json(json!({
+        "ok": true,
+        "revision": doc_revision(&published),
+        "cacheTag": format!("t:{t}:w:{website_id}:config"),
+        "purge": purge,
+    })))
+}
+
+/// POST /api/websites/{id}/theme/discard — draft resets to the
+/// published document (or clears when nothing is published).
+pub async fn discard_theme_draft(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let published = parse_stored_doc(rows.get("theme_document"));
+    store_theme_rows(
+        &s,
+        t,
+        website_id,
+        vec![(
+            ecomate_domain::settings::THEME_DOCUMENT_DRAFT_KEY,
+            published.map(|d| d.to_string()),
+        )],
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/websites/{id}/theme/rollback — one-click restore
+/// of a kept revision; the current published joins the stack,
+/// so rollback itself is reversible.
+pub async fn rollback_theme(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let target_revision = body
+        .get("revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ApiError::bad("revision is required"))?;
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let target = revisions_of(&rows)
+        .into_iter()
+        .find(|d| doc_revision(d) == target_revision)
+        .ok_or_else(|| theme_error(404, "revision not found"))?;
+    let outgoing = parse_stored_doc(rows.get("theme_document"));
+    store_theme_rows(
+        &s,
+        t,
+        website_id,
+        vec![
+            (
+                ecomate_domain::settings::THEME_DOCUMENT_KEY,
+                Some(target.to_string()),
+            ),
+            (
+                ecomate_domain::settings::THEME_DOCUMENT_DRAFT_KEY,
+                Some(target.to_string()),
+            ),
+            (
+                ecomate_domain::settings::THEME_DOCUMENT_REVISIONS_KEY,
+                Some(push_revision(&rows, outgoing)),
+            ),
+        ],
+    )
+    .await?;
+    let purge = purge_theme_cache(t, website_id).await;
+    Ok(Json(
+        json!({ "ok": true, "revision": target_revision, "purge": purge }),
+    ))
+}
+
+fn preview_secret() -> String {
+    let dedicated = std::env::var("THEME_PREVIEW_SECRET").unwrap_or_default();
+    if dedicated.is_empty() {
+        std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default()
+    } else {
+        dedicated
+    }
+}
+
+/// GET /api/websites/{id}/theme/preview-token — signed, 1h,
+/// bound to this website + draft revision. Preview is mandatory
+/// before publish in the editor flow (Boss rule).
+pub async fn theme_preview_token(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_website_feature(&ctx)?;
+    require_theme_builder()?;
+    require_settings_writer(&user)?;
+    let website_id = parse_website_id(&id)?;
+    let secret = preview_secret();
+    if secret.is_empty() {
+        return Err(theme_error(
+            503,
+            "preview is not configured (THEME_PREVIEW_SECRET)",
+        ));
+    }
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let revision = parse_stored_doc(rows.get("theme_document_draft"))
+        .map(|d| doc_revision(&d))
+        .unwrap_or(0);
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() + 3600)
+        .unwrap_or(0);
+    let token = ecomate_domain::settings::sign_preview_token(
+        &secret,
+        &website_id.to_string(),
+        revision,
+        expires_at,
+    );
+    Ok(Json(json!({ "token": token, "expiresAt": expires_at })))
+}
+
+/// GET /api/websites/{id}/theme-preview?token= — public but
+/// token-gated draft read for the storefront preview iframe
+/// (same renderer, draft document, noindex at the page).
+pub async fn theme_preview(
+    State(s): State<SettingsState>,
+    ctx: Option<Extension<TenantContext>>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> HandlerResult {
+    let t = tenant(&ctx)?;
+    require_theme_builder()?;
+    let website_id = parse_website_id(&id)?;
+    let secret = preview_secret();
+    let token = query.get("token").cloned().unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if secret.is_empty()
+        || ecomate_domain::settings::verify_preview_token(
+            &secret,
+            &website_id.to_string(),
+            &token,
+            now,
+        )
+        .is_none()
+    {
+        return Err(theme_error(403, "invalid or expired preview token"));
+    }
+    let rows = load_theme_rows(&s, t, website_id).await?;
+    let draft = parse_stored_doc(rows.get("theme_document_draft"))
+        .ok_or_else(|| theme_error(404, "no draft to preview"))?;
+    Ok(Json(json!({ "document": draft })))
 }
 
 #[cfg(test)]

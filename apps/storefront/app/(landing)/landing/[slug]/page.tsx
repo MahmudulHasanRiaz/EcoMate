@@ -6,6 +6,13 @@ import LandingTemplateRenderer from "@/components/landing/TemplateRenderer";
 import LandingCustomRenderer from "@/components/landing/CustomRenderer";
 import LandingPrimaryProductView from "@/components/landing/LandingPrimaryProductView";
 import type { Metadata } from "next";
+import nextDynamic from "next/dynamic";
+import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
+// Same section registry as the EcoMate Website builder (S5);
+// chunk loads only for landings carrying a builder document.
+const SectionRenderer = nextDynamic(
+  () => import("@/components/design-templates/builder/SectionRenderer"),
+);
 
 
 interface LandingData {
@@ -109,6 +116,7 @@ export default async function LandingPage(props: {
   // included — those fire no ViewContent on render.
   const primaryIds = new Set(page.productIds || []);
   const primaryProducts = products.filter((p: any) => p?.id && primaryIds.has(p.id));
+  const builderDoc = parseThemeDocument((page.trackingJson as any)?.builderDocument);
 
 
   return (
@@ -127,8 +135,25 @@ export default async function LandingPage(props: {
         <LandingPrimaryProductView primaryProducts={primaryProducts} />
       )}
 
+      {/* Builder mode (S5): declarative composition on the same
+          registry; the COD order form stays the engine component
+          (checkout-form section), payment logic untouched. */}
+      {page.pageType === "template" && builderDoc && (
+        <SectionRenderer
+          doc={builderDoc}
+          config={storefrontConfig}
+          orderForm={
+            <LandingTemplateRenderer
+              sections={(page.sections || []).filter((s: any) => s?.type === "checkout-form")}
+              products={products}
+              primaryColor={(page.trackingJson as any)?.primaryColor}
+            />
+          }
+        />
+      )}
+
       {/* Template mode */}
-      {page.pageType === "template" && (
+      {page.pageType === "template" && !builderDoc && (
         <LandingTemplateRenderer
           sections={page.sections || []}
           products={products}

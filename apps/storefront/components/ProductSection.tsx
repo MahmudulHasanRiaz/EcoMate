@@ -15,6 +15,7 @@ interface ProductSectionProps {
   prioritizeFirstCards?: boolean;
   /** Essential template: compact rail. Classic default unchanged. */
   density?: "comfortable" | "compact";
+  cardVariant?: string;
 }
 
 export default function ProductSection({
@@ -23,6 +24,7 @@ export default function ProductSection({
   href = "/products",
   prioritizeFirstCards = false,
   density = "comfortable",
+  cardVariant,
 }: ProductSectionProps) {
   // An empty section (e.g. Featured Gadgets with no featured products)
   // renders nothing — never a bare heading over an empty grid.
@@ -53,6 +55,7 @@ export default function ProductSection({
               product={product}
               index={index}
               priority={prioritizeFirstCards ? index < 2 : false}
+              variant={cardVariant}
             />
           ))}
         </div>

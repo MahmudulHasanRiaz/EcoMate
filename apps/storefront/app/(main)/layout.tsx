@@ -10,6 +10,7 @@ import {
 import HideOnCheckout from "@/components/HideOnCheckout";
 import FlyCartLayer from "@/components/FlyCartLayer";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
+import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
 
 /**
  * D7 — when search-engine indexing is OFF, every page under (main)
@@ -31,15 +32,22 @@ export default async function MainLayout({
   // as a prop. getStorefrontConfigServer is React-cached and the root layout
   // already fetched it for this request, so this costs no extra fetch.
   const config = await getStorefrontConfigServer();
+  // Builder S2: header/footer variants from the published
+  // document; absent/invalid document = classic (unchanged).
+  const themeDoc = parseThemeDocument(config.themeDocument);
 
+  const radius = themeDoc?.tokens?.radiusCardPx;
   return (
     <>
-      <Header />
+      {typeof radius === "number" && (
+        <style>{`:root{--tpl-radius-card:${radius}px;--tpl-radius-button:${radius}px}`}</style>
+      )}
+      <Header variant={themeDoc?.header?.variant} settings={themeDoc?.header?.settings as any} />
       <LazyCartDrawer />
       <LazyMobileMenu />
       <main className="flex-1 pb-24 md:pb-0">{children}</main>
       <HideOnCheckout>
-        <Footer config={config} />
+        <Footer config={config} variant={themeDoc?.footer?.variant} settings={themeDoc?.footer?.settings as any} />
       </HideOnCheckout>
       <BottomNav />
       <LazyFloatingWidgets />

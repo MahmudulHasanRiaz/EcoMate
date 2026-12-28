@@ -12,7 +12,11 @@ import { StoreBrand } from "./StoreBrand";
 import Link from 'next/link';
 import { HeaderSearch } from "./HeaderSearch";
 
-export default function Header({}: {}) {
+export default function Header({ variant = "classic-bar", settings }: {
+  /** Builder header variant (S2); classic-bar = today's header. */
+  variant?: string;
+  settings?: { showSearch?: boolean; showCategories?: boolean; sticky?: boolean };
+} = {}) {
   const pathname = usePathname();
   const { cartCount } = useCart();
   const { user } = useAuth();
@@ -46,7 +50,7 @@ export default function Header({}: {}) {
           )}
         </div>
       )}
-      <header className="sticky top-0 z-50 w-full bg-white border-b border-gray-100">
+      <header className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full bg-white border-b border-gray-100`} data-header-variant={variant}>
       {/* Top Brand Accent Bar */}
       <div className="h-[3px] w-full bg-gradient-to-r from-brand-blue/40 via-brand-blue to-brand-blue/40" />
 
@@ -68,8 +72,8 @@ export default function Header({}: {}) {
           </div>
 
           {/* Logo - Centered on mobile, left on desktop */}
-          <div className="flex items-center md:flex-none">
-            <Link href="/" className="mx-auto md:mx-0">
+          <div className={`flex items-center ${variant === "minimal-center" ? "md:flex-1 md:justify-center" : "md:flex-none"}`}>
+            <Link href="/" className={variant === "minimal-center" ? "mx-auto" : "mx-auto md:mx-0"}>
               <motion.div
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
@@ -81,9 +85,11 @@ export default function Header({}: {}) {
           </div>
 
           {/* Search Bar - Desktop Centered */}
-          <div className="hidden md:flex flex-1 max-w-lg mx-auto">
+          {settings?.showSearch !== false && variant !== "minimal-center" && (
+          <div className={`hidden md:flex flex-1 mx-auto ${variant === "search-first" ? "max-w-2xl" : "max-w-lg"}`}>
             <HeaderSearch />
           </div>
+          )}
 
           {/* Action Icons - Right */}
           <div className="flex items-center gap-1 md:gap-5">
@@ -121,8 +127,8 @@ export default function Header({}: {}) {
           </div>
         </div>
 
-        {/* Mobile Search */}
-        {isMobileSearchOpen && (
+        {/* Mobile Search: search-first keeps it always visible */}
+        {(isMobileSearchOpen || variant === "search-first") && settings?.showSearch !== false && (
           <div className="mt-3 md:hidden">
             <HeaderSearch onCloseMobile={() => setIsMobileSearchOpen(false)} autoFocus />
           </div>
@@ -130,8 +136,8 @@ export default function Header({}: {}) {
       </div>
 
       {/* Desktop Navigation - Modern Auto-Sliding */}
-      {navItems.length > 0 && (
-        <div className="hidden md:block bg-brand-blue/[0.03] border-t border-brand-blue/10">
+      {navItems.length > 0 && settings?.showCategories !== false && (
+        <div className={`${variant === "mega-menu" ? "block overflow-x-auto" : "hidden md:block"} bg-brand-blue/[0.03] border-t border-brand-blue/10`}>
           <div className="max-w-screen-xl mx-auto px-4">
             <NavSlider>
               {navItems.map((item: any) => (

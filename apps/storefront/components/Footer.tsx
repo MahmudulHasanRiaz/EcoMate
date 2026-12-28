@@ -48,7 +48,12 @@ function FooterBrand({ config }: { config: StorefrontConfig }) {
   );
 }
 
-export default function Footer({ config }: { config: StorefrontConfig }) {
+export default function Footer({ config, variant = "classic", settings }: {
+  config: StorefrontConfig;
+  /** Builder footer variant (S2); classic = today's footer. */
+  variant?: string;
+  settings?: { showContact?: boolean; showSocial?: boolean };
+}) {
   const { store, social, footer: footerConfig } = config;
   const playStoreUrl = (config as any).playStoreUrl || '';
   const appStoreUrl = (config as any).appStoreUrl || '';
@@ -70,7 +75,7 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
     : 'xl:grid-cols-6';
 
   return (
-    <footer className="bg-white pt-16 pb-24 md:pb-0 border-t border-gray-100">
+    <footer className={`bg-white ${variant === "compact-contact" ? "pt-8" : "pt-16"} pb-24 md:pb-0 border-t border-gray-100`} data-footer-variant={variant}>
       <div className="max-w-7xl mx-auto px-4">
         {/* Top Grid */}
         <div className="grid grid-cols-1 md:grid-cols-5 gap-10 md:gap-8 mb-12">
@@ -85,6 +90,7 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
                 {footerConfig.description}
               </p>
             )}
+            {settings?.showContact !== false && (
             <div className="space-y-4">
               {store.address && (
                 <div className="flex items-start gap-3">
@@ -105,8 +111,10 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
                 </div>
               )}
             </div>
+            )}
 
             {/* Social Icons */}
+            {settings?.showSocial !== false && (
             <div className="flex items-center gap-4 mt-8">
               {social.facebook && (
                 <a href={social.facebook} target="_blank" rel="noreferrer" aria-label="Facebook" className="w-8 h-8 rounded-full border border-gray-100 flex items-center justify-center text-gray-400 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all">
@@ -139,10 +147,11 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
                 </a>
               )}
             </div>
+            )}
           </div>
 
-          {/* Tenant-configured link groups */}
-          {colCount > 0 && (
+          {/* Tenant-configured link groups: compact-contact hides them */}
+          {colCount > 0 && variant !== "compact-contact" && (
             <div className={`grid grid-cols-2 md:col-span-3 md:grid-cols-3 gap-8 md:gap-4 ${colClass}`}>
               {groups.map((group: any) => (
                 <FooterColumn key={group.id} title={group.title} items={group.items} />

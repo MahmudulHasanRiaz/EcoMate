@@ -20,6 +20,7 @@ import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { ThemeEditor } from './theme-editor'
 import {
   COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS, OVERRIDE_SECTION, TEMPLATES,
   WEBSITE_SECTIONS, isBooleanKey, isOverridden, resolveWebsiteSetting,
@@ -251,6 +252,7 @@ export function WebsiteSettingsPage({ websiteId, section }: {
           {website && settings.data && (
             <>
               <TemplateCard website={website} />
+              <ThemeEditor websiteId={websiteId} domain={website.domain} />
               {visibleSections.map((s) => (
                 <SectionCard key={s.id} websiteId={websiteId} section={s} data={settings.data} />
               ))}

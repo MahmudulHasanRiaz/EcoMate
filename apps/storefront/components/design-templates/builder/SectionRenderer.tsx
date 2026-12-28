@@ -1,0 +1,145 @@
+/**
+ * Builder composition renderer (S2/S5): one engine, document =
+ * data. Classic variants render the existing engine components
+ * (zero visual change); non-Classic variants are dynamic-imported
+ * so only used variants ship JS/CSS. Unknown/invalid sections
+ * render nothing here — the document was already validated by
+ * Rust on publish and re-validated by parseThemeDocument.
+ *
+ * Used for the EcoMate Website home (theme doc) and, with an
+ * order-form slot, landing compositions (same registry, S5).
+ */
+import { Fragment, Suspense, type ReactNode } from "react";
+import nextDynamic from "next/dynamic";
+import Hero from "@/components/Hero";
+import CategoryList from "@/components/CategoryList";
+import ProductSection from "@/components/ProductSection";
+import ProductSectionSkeleton from "@/components/ProductSectionSkeleton";
+import BrandSection from "@/components/BrandSection";
+import ComboDeals from "@/components/ComboDeals";
+import Testimonials from "@/components/Testimonials";
+import {
+  getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer,
+  getBrandsServer, fetchProductCardsServer, getCategoriesServer,
+} from "@/lib/api/products-server";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
+import {
+  enabledSections, type ThemeDocument, type ThemeSection,
+} from "@/lib/design-templates/builder-schema";
+
+// Variant chunk: only downloaded when a published/preview
+// document actually uses a non-Classic variant.
+const Variants = nextDynamic(() => import("./Variants"));
+const EssentialCategoryGrid = nextDynamic(
+  () => import("@/components/design-templates/essential/EssentialCategoryGrid"),
+);
+
+async function railProducts(section: ThemeSection, config: any) {
+  const s = section.settings as Record<string, any>;
+  const limit = Math.min(Math.max(Number(s.limit) || 4, 1), 24);
+  try {
+    if (s.source === "new_arrivals") return await getNewArrivalsServer(limit);
+    if (s.source === "popular") return await getPopularItemsServer(limit);
+    if (s.source === "category" && s.categoryId) {
+      const res = await fetchProductCardsServer({
+        categoryId: s.categoryId, isActive: true, perPage: limit,
+        hasStock: config?.features?.hideOosFromArchive === true || undefined,
+      });
+      return res.data;
+    }
+    return await getFeaturedProductsServer(limit);
+  } catch (e) {
+    console.error(`Builder rail "${section.id}" fetch failed:`, e);
+    return [];
+  }
+}
+
+async function Rail({ section, config, cardVariant, density }: {
+  section: ThemeSection; config: any; cardVariant?: string;
+  density: "comfortable" | "compact";
+}) {
+  const products = await railProducts(section, config);
+  const s = section.settings as Record<string, any>;
+  // Classic grid = the existing engine section, byte-identical.
+  if (section.variant === "grid" && (!cardVariant || cardVariant === "fashion-large")) {
+    return (
+      <ProductSection title={s.heading || "Products"} products={products}
+        href="/products" density={density} />
+    );
+  }
+  const { ProductRailVariant } = await import("./Variants");
+  return <ProductRailVariant section={section} products={products} cardVariant={cardVariant} />;
+}
+
+async function Brands() {
+  const brands = await getBrandsServer().catch(() => []);
+  return <BrandSection brands={brands} />;
+}
+
+export default function SectionRenderer({
+  doc, config, orderForm,
+}: {
+  doc: ThemeDocument;
+  config: any;
+  /** Landing S5: engine COD order form slot (never document code). */
+  orderForm?: ReactNode;
+}) {
+  const density = doc.tokens?.density === "compact" ? "compact" : "comfortable";
+  const cardVariant = doc.productCard?.variant;
+  const sections = enabledSections(doc);
+  return (
+    <>
+      {sections.map((section) => {
+        const key = section.id;
+        switch (section.type) {
+          case "hero":
+            return section.variant === "slideshow" ? (
+              <Hero key={key} slides={config?.hero?.slides || []}
+                secondaryBanner={config?.hero?.secondaryBanner}
+                secondaryBannerAlt={config?.hero?.secondaryBannerAlt}
+                mediaMeta={config?._mediaMeta} />
+            ) : (
+              <Variants key={key} section={section} config={config} />
+            );
+          case "category":
+            if (section.variant === "image-row") return <CategoryList key={key} />;
+            if (section.variant === "grid-icons") return <EssentialCategoryGrid key={key} />;
+            return <Variants key={key} section={section} config={config} />;
+          case "product-rail":
+            return (
+              <Suspense key={key} fallback={
+                <ProductSectionSkeleton cards={Number((section.settings as any).limit) || 4} />
+              }>
+                <Rail section={section} config={config}
+                  cardVariant={cardVariant} density={density} />
+              </Suspense>
+            );
+          case "brand-row":
+            return (
+              <Suspense key={key} fallback={null}><Brands /></Suspense>
+            );
+          case "combo-deals":
+            return <ComboDeals key={key} />;
+          case "testimonials":
+            return config?.features?.showReviews !== false
+              && hasPlanFeature(config, "storefront_reviews") ? (
+                <Suspense key={key} fallback={null}><Testimonials /></Suspense>
+              ) : null;
+          case "order-form":
+            // Engine slot only; absent slot = hidden (config truth).
+            return orderForm ? <Fragment key={key}>{orderForm}</Fragment> : null;
+          case "banner":
+          case "faq":
+          case "rich-text":
+            return <Variants key={key} section={section} config={config} />;
+          default:
+            // newsletter (no subscribe endpoint yet) and anything
+            // unknown: hidden, never a fake form. Logged so the
+            // gap is visible, not silent.
+            console.error(`Builder section "${section.id}" type "${section.type}" has no renderer yet`);
+            return null;
+        }
+      })}
+    </>
+  );
+}

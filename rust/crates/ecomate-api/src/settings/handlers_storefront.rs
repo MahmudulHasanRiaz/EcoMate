@@ -310,6 +310,18 @@ pub async fn storefront(
         result.insert("searchIndexingEnabled".into(), json!(v == "true"));
     }
     result.insert("homepageSections".into(), homepage);
+    // Builder S2: published theme document for this website
+    // (whole-blob overlay above already resolved it per-website).
+    // Only a schema-valid document is exposed; absent/invalid =
+    // key omitted and the storefront renders the Classic path
+    // unchanged (dark/gated, zero visual change).
+    if let Some(doc) = map
+        .get("theme_document")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|d| ecomate_domain::settings::validate_theme_document(d).is_ok())
+    {
+        result.insert("themeDocument".into(), doc);
+    }
     result.insert(
         "store".into(),
         json!({

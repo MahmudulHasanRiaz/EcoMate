@@ -98,6 +98,32 @@ export const websitesApi = {
     apiClient.post('/websites/choose-survivors', { websiteIds }).then((r) => r.data),
 }
 
+export interface ThemeState {
+  enabled: boolean
+  draft?: any
+  published?: any
+  revisions?: { revision: number; publishedAt?: string; publishedBy?: string; templateId?: string }[]
+}
+
+/** Builder S3/S4: draft/preview/publish/rollback (dark-gated
+ *  server-side; enabled=false hides the editor entirely). */
+export const themeApi = {
+  get: (websiteId: string) =>
+    apiClient.get<ThemeState>(`/websites/${websiteId}/theme`).then((r) => r.data),
+  saveDraft: (websiteId: string, document: unknown, baseRevision: number) =>
+    apiClient.put(`/websites/${websiteId}/theme/draft`, { document, baseRevision })
+      .then((r) => r.data as { ok: boolean; revision: number }),
+  publish: (websiteId: string, baseRevision: number) =>
+    apiClient.post(`/websites/${websiteId}/theme/publish`, { baseRevision }).then((r) => r.data),
+  discard: (websiteId: string) =>
+    apiClient.post(`/websites/${websiteId}/theme/discard`, {}).then((r) => r.data),
+  rollback: (websiteId: string, revision: number) =>
+    apiClient.post(`/websites/${websiteId}/theme/rollback`, { revision }).then((r) => r.data),
+  previewToken: (websiteId: string) =>
+    apiClient.get<{ token: string; expiresAt: number }>(
+      `/websites/${websiteId}/theme/preview-token`).then((r) => r.data),
+}
+
 export type SettingClass = 'A' | 'B' | 'C'
 
 /** C-class: General default + per-website override (26 kv keys). */

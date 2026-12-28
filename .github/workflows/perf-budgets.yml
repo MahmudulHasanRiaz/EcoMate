@@ -28,6 +28,7 @@ on:
         options:
           - staging-url
           - local-build
+          - builder-staging
       lhci_url:
         description: 'URL for staging-url mode'
         required: false
@@ -70,6 +71,11 @@ jobs:
       - name: Check perf budgets
         run: node apps/storefront/scripts/check-perf-budget.mjs
 
+      # Builder S4 blocking gate: variant chunk caps + home/PLP/
+      # category route JS <=200KB, CSS <=50KB on this PR's build.
+      - name: Check builder budgets
+        run: node apps/storefront/scripts/check-builder-budget.mjs --next-dir apps/storefront/.next
+
   # Manual only. Audits deployed staging (default) or, in local-build mode,
   # this branch's own build served by `next start` (no backend in CI — see
   # the caveat in .lighthouserc.js). Never triggered by pull_request.
@@ -104,9 +110,15 @@ jobs:
           LHCI_URL: ${{ inputs.lhci_mode == 'local-build' && 'http://127.0.0.1:3000/' || inputs.lhci_url }}
           LHCI_START_SERVER: ${{ inputs.lhci_mode == 'local-build' && 'npm run start --workspace=storefront' || '' }}
         run: |
-          if [ "${{ inputs.lhci_mode }}" = "staging-url" ] && [ -z "${{ inputs.lhci_url }}" ]; then
-            echo "lhci_url is required in staging-url mode (no hardcoded default host)"; exit 2
+          if [ "${{ inputs.lhci_mode }}" != "local-build" ] && [ -z "${{ inputs.lhci_url }}" ]; then
+            echo "lhci_url is required in staging-url/builder-staging mode (no hardcoded default host)"; exit 2
           fi
           npm install -g @lhci/cli@0.16.0
-          lhci collect --config=.lighthouserc.js
-          lhci assert --config=.lighthouserc.js
+          # builder-staging: S4 gate (perf>=80, a11y>=95, JS<=200KB,
+          # CSS<=50KB) against a staging builder website.
+          CONFIG=.lighthouserc.js
+          if [ "${{ inputs.lhci_mode }}" = "builder-staging" ]; then
+            CONFIG=.lighthouserc.builder.js
+          fi
+          lhci collect --config=$CONFIG
+          lhci assert --config=$CONFIG

@@ -1,0 +1,243 @@
+/**
+ * Builder section variants (S2): hero / category / product-rail /
+ * banner / faq / rich-text looks beyond Classic. Server
+ * components only — zero client JS; interactive leaves stay in
+ * the engine components (HeroSlideshow, HeaderSearch, cards).
+ * This file is reached only through the builder renderer chunk,
+ * so Classic pages download none of it. Empty data = hidden.
+ */
+import Image from "next/image";
+import Link from "next/link";
+import ProductCard from "@/components/ProductCard";
+import { getCategoriesServer } from "@/lib/api/products-server";
+import type { ThemeSection } from "@/lib/design-templates/builder-schema";
+import styles from "./builder.module.css";
+
+type Settings = Record<string, any>;
+
+export function HeroVariant({ section, config }: { section: ThemeSection; config: any }) {
+  const s = section.settings as Settings;
+  const slide = config?.hero?.slides?.[0];
+  const image = (s.imageRef as string) || slide?.image || "";
+  const heading = (s.heading as string) || config?.store?.tagline || config?.store?.name || "";
+  if (!heading && !image) return null;
+  const cta = s.ctaLabel && s.ctaHref ? (
+    <Link href={s.ctaHref} className={styles.cta}>{s.ctaLabel}</Link>
+  ) : null;
+
+  if (section.variant === "banner-strip") {
+    return (
+      <section className={styles.section}>
+        <div className={styles.wrap}>
+          <div className={styles.bannerStrip}>
+            <strong>{heading}</strong>
+            {cta}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (section.variant === "search-hero") {
+    // Native GET form to the engine search route: no client JS.
+    return (
+      <section className={`${styles.section} ${styles.searchHero}`}>
+        <h2 className={styles.heroTitle}>{heading}</h2>
+        {s.subheading ? <p className={styles.heroSub}>{s.subheading}</p> : null}
+        <form action="/products" method="get" className={styles.searchForm} role="search">
+          <input name="search" type="search" className={styles.searchInput}
+            placeholder="Search products" aria-label="Search products" />
+          <button type="submit" className={styles.cta} style={{ marginTop: 0 }}>Search</button>
+        </form>
+      </section>
+    );
+  }
+  // split (default for this file)
+  return (
+    <section className={styles.section}>
+      <div className={`${styles.wrap} ${styles.heroSplit}`}>
+        <div>
+          <h2 className={styles.heroTitle}>{heading}</h2>
+          {s.subheading ? <p className={styles.heroSub}>{s.subheading}</p> : null}
+          {cta}
+        </div>
+        {image ? (
+          <div className={styles.heroImg}>
+            <Image src={image} alt={slide?.alt || ""} fill sizes="(max-width: 768px) 100vw, 50vw" priority />
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export async function CategoryVariant({ section }: { section: ThemeSection }) {
+  const s = section.settings as Settings;
+  const categories = await getCategoriesServer().catch(() => []);
+  const visible = (categories as any[])
+    .filter((c) => c?.slug && c?.name)
+    .slice(0, Math.min(Number(s.limit) || 12, 24));
+  if (!visible.length) return null;
+  return (
+    <section className={styles.section} aria-label="Categories">
+      <div className={styles.wrap}>
+        {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
+        {section.variant === "mega-grid" ? (
+          <div className={styles.megaGrid}>
+            {visible.map((c: any) => (
+              <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={styles.megaCell}>
+                {c.image ? <Image src={c.image} alt="" fill sizes="(max-width: 768px) 50vw, 25vw" /> : null}
+                <span className={styles.megaName}>{c.name}</span>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          // chips-scroll
+          <div className={styles.chips}>
+            {visible.map((c: any) => (
+              <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={styles.chip}>
+                {c.name}
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ProductRailVariant({
+  section, products, cardVariant,
+}: {
+  section: ThemeSection;
+  products: any[];
+  cardVariant?: string;
+}) {
+  const s = section.settings as Settings;
+  if (!products?.length) return null;
+  const layout =
+    section.variant === "carousel" ? styles.carousel
+    : section.variant === "list-compact" ? styles.list
+    : section.variant === "featured-large" ? styles.featured
+    : undefined;
+  const columns = Math.min(Math.max(Number(s.columns) || 4, 2), 5);
+  return (
+    <section className={styles.section}>
+      <div className={styles.wrap}>
+        {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
+        <div
+          className={layout}
+          style={layout ? undefined : {
+            display: "grid", gap: "1rem",
+            gridTemplateColumns: `repeat(auto-fill, minmax(min(160px, 100%), 1fr))`,
+            // columns setting caps the desktop track count via max width
+            maxWidth: columns >= 5 ? undefined : `${columns * 20}rem`,
+          }}
+          data-card-variant={cardVariant || "fashion-large"}
+        >
+          {products.map((product, index) => (
+            <ProductCard key={product.id} product={product} index={index}
+              priority={false} variant={cardVariant} />
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function BannerVariant({ section }: { section: ThemeSection }) {
+  const s = section.settings as Settings;
+  if (section.variant === "strip") {
+    if (!s.heading) return null;
+    const inner = <span>{s.heading}</span>;
+    return (
+      <section className={styles.section}>
+        <div className={styles.wrap}>
+          {s.href ? <Link href={s.href} className={styles.strip}>{inner}</Link>
+            : <div className={styles.strip}>{inner}</div>}
+        </div>
+      </section>
+    );
+  }
+  const blocks = section.variant === "split-2" && section.blocks?.length
+    ? section.blocks.slice(0, 2)
+    : [{ heading: s.heading, imageRef: s.imageRef, href: s.href }];
+  const visible = blocks.filter((b: any) => b?.imageRef || b?.heading);
+  if (!visible.length) return null;
+  return (
+    <section className={styles.section}>
+      <div className={`${styles.wrap} ${section.variant === "split-2" ? styles.split2 : ""}`}>
+        {visible.map((b: any, i: number) => {
+          const body = (
+            <>
+              {b.imageRef ? (
+                <Image src={b.imageRef} alt={b.heading || ""} fill
+                  sizes="(max-width: 768px) 100vw, 50vw" />
+              ) : null}
+              {b.heading ? <span className={styles.megaName}>{b.heading}</span> : null}
+            </>
+          );
+          return b.href ? (
+            <Link key={i} href={b.href} className={styles.banner}>{body}</Link>
+          ) : (
+            <div key={i} className={styles.banner}>{body}</div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export function FaqVariant({ section }: { section: ThemeSection }) {
+  const s = section.settings as Settings;
+  const blocks = (section.blocks ?? []).filter((b: any) => b?.question && b?.answer);
+  if (!blocks.length) return null;
+  return (
+    <section className={styles.section}>
+      <div className={styles.wrap}>
+        {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
+        {blocks.map((b: any, i: number) =>
+          section.variant === "list" ? (
+            <div key={i} className={styles.faqItem}>
+              <p className={styles.faqQ}>{b.question}</p>
+              <p className={styles.faqA}>{b.answer}</p>
+            </div>
+          ) : (
+            // Native details/summary accordion: zero client JS.
+            <details key={i} className={styles.faqItem}>
+              <summary className={styles.faqQ}>{b.question}</summary>
+              <p className={styles.faqA}>{b.answer}</p>
+            </details>
+          ),
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function RichTextVariant({ section }: { section: ThemeSection }) {
+  const s = section.settings as Settings;
+  if (!s.heading && !s.body) return null;
+  const centered = section.variant === "centered" ? styles.centered : "";
+  return (
+    <section className={styles.section}>
+      <div className={styles.wrap}>
+        <div className={`${styles.richText} ${centered}`}>
+          {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
+          {s.body ? <p>{s.body}</p> : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Default export for next/dynamic: dispatch by section type. */
+export default function VariantSection({ section, config }: { section: ThemeSection; config: any }) {
+  switch (section.type) {
+    case "hero": return <HeroVariant section={section} config={config} />;
+    case "category": return <CategoryVariant section={section} />;
+    case "banner": return <BannerVariant section={section} />;
+    case "faq": return <FaqVariant section={section} />;
+    case "rich-text": return <RichTextVariant section={section} />;
+    default: return null;
+  }
+}

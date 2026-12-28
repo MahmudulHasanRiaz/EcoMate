@@ -16,6 +16,13 @@ import { resolveTemplate } from "@/lib/design-templates/resolve";
 // Essential variant chunk (JS+CSS) loads only for Essential websites.
 const EssentialCategoryGrid = nextDynamic(() => import("@/components/design-templates/essential/EssentialCategoryGrid"));
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
+import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
+import { serverFetch } from "@/lib/api-server";
+// Builder renderer chunk loads only for websites with a published
+// document (or signed draft preview); Classic downloads none of it.
+const SectionRenderer = nextDynamic(
+  () => import("@/components/design-templates/builder/SectionRenderer"),
+);
 
 // Tenant-scoped render: the root layout forces dynamic (one pooled storefront
 // process serves every host, and Next's Full Route Cache is keyed by path
@@ -89,7 +96,17 @@ async function HomeBrands() {
   return <BrandSection brands={brands} />;
 }
 
-export default async function HomePage() {
+/** Draft preview is never indexed (signed token, S3). */
+export async function generateMetadata({ searchParams }: {
+  searchParams: Promise<{ theme_preview?: string }>;
+}) {
+  const sp = await searchParams.catch(() => null);
+  return sp?.theme_preview ? { robots: { index: false, follow: false } } : {};
+}
+
+export default async function HomePage({ searchParams }: {
+  searchParams: Promise<{ theme_preview?: string }>;
+}) {
   const template = resolveTemplate((await headers().catch(() => null))?.get("x-template-id"));
   const isEssential = template.id === "essential";
   const config = await getStorefrontConfigServer().catch((err) => {
@@ -105,6 +122,33 @@ export default async function HomePage() {
         <p className="mt-3 text-sm text-gray-500">Something went wrong on our side. Please try again in a moment.</p>
         <Link href="/" className="mt-6 inline-block rounded-[4px] bg-brand-blue px-6 py-3 text-sm font-bold text-white">Try again</Link>
       </section>
+    );
+  }
+  // Builder S2/S3: published document composition, or the draft
+  // behind a signed preview token (same renderer, noindex above).
+  // Absent/invalid document falls through to the Classic path
+  // below, unchanged.
+  const previewToken = (await searchParams.catch(() => null))?.theme_preview;
+  let themeDoc = parseThemeDocument(config.themeDocument);
+  if (previewToken) {
+    const websiteId = (await headers().catch(() => null))?.get("x-website-id");
+    if (websiteId) {
+      const draft = await serverFetch<{ document: unknown }>(
+        `/websites/${websiteId}/theme-preview?token=${encodeURIComponent(previewToken)}`,
+        { timeout: 10000 },
+      ).catch(() => null);
+      themeDoc = parseThemeDocument(draft?.document) ?? themeDoc;
+    }
+  }
+  if (themeDoc) {
+    return (
+      <>
+        <h1 className="sr-only">
+          {config?.store?.name || 'EcoMate'}
+          {config?.store?.tagline ? ` — ${config.store.tagline}` : ''}
+        </h1>
+        <SectionRenderer doc={themeDoc} config={config} />
+      </>
     );
   }
   const defaultSections = [
