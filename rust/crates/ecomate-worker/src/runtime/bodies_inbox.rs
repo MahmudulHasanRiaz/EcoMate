@@ -174,16 +174,14 @@ impl DbInboxSender {
                         healed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     Err(e) => {
-                        let settle = matches!(e, ProcessError::Unrecoverable(_))
-                            || age_secs > 900;
+                        let settle = matches!(e, ProcessError::Unrecoverable(_)) || age_secs > 900;
                         if settle {
                             let reason = if age_secs > 900 {
                                 format!("inbox_send_timeout: queued {age_secs}s; {}", e.message())
                             } else {
                                 e.message().to_string()
                             };
-                            self.mark_failed(&tenant.to_string(), &mid, &reason)
-                                .await?;
+                            self.mark_failed(&tenant.to_string(), &mid, &reason).await?;
                             failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
