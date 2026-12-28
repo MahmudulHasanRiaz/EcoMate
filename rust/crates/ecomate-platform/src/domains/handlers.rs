@@ -1167,7 +1167,6 @@ async fn tls_host_allowed(
     Ok((status.is_some_and(|s| s != "DELETED"), None))
 }
 
-
 /// Suffixes whose TLS ask delegates to staging. Explicit list wins;
 /// empty/whitespace (compose-set-but-empty) falls back to suffixes
 /// derived from the configured staging tenant wildcard hosts
@@ -1220,7 +1219,9 @@ async fn delegate_ask(host: &str) -> bool {
     // fail TLS (ERR_SSL_PROTOCOL_ERROR, 2026-12-29). Fall back to
     // the configured staging tenant wildcard hosts, then default.
     let suffixes = delegate_suffixes(
-        std::env::var("EDGE_TLS_ASK_DELEGATE_SUFFIXES").ok().as_deref(),
+        std::env::var("EDGE_TLS_ASK_DELEGATE_SUFFIXES")
+            .ok()
+            .as_deref(),
         std::env::var("EDGE_STAGING_TENANT_HOST").ok().as_deref(),
         std::env::var("EDGE_STAGING_TENANT_HOST_2").ok().as_deref(),
     );
