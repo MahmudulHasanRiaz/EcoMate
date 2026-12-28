@@ -255,7 +255,9 @@ fn push_revision(tracking: &mut Value, snapshot: Value) {
     if !tracking.is_object() {
         *tracking = json!({});
     }
-    let obj = tracking.as_object_mut().expect("object");
+    let Some(obj) = tracking.as_object_mut() else {
+        return;
+    };
     let mut revisions: Vec<Value> = obj
         .get("__revisions")
         .and_then(Value::as_array)
@@ -283,7 +285,7 @@ fn validate_landing_arrays(d: &LandingPageDto) -> Result<(), ApiError> {
         if let Some(v) = v
             && !v.is_array()
         {
-            return Err(ApiError::bad(&format!("{name} must be an array")));
+            return Err(ApiError::bad(format!("{name} must be an array")));
         }
     }
     if let Some(t) = &d.tracking_json
@@ -829,11 +831,11 @@ mod revision_tests {
     fn snapshot_keeps_three_sections_and_push_caps_and_dedupes() {
         let three = json!([{"type":"hero"},{"type":"featured-grid"},{"type":"checkout-form"}]);
         let snap = revision_snapshot(&row("Eid Sale", three), "2026-12-29T00:00:00Z");
-        assert_eq!(snap["sections"].as_array().unwrap().len(), 3);
+        assert_eq!(snap["sections"].as_array().map(|a| a.len()), Some(3));
         let mut tracking = json!({"primaryColor": "#047857"});
         push_revision(&mut tracking, snap.clone());
         push_revision(&mut tracking, snap); // dedupe
-        assert_eq!(tracking["__revisions"].as_array().unwrap().len(), 1);
+        assert_eq!(tracking["__revisions"].as_array().map(|a| a.len()), Some(1));
         for i in 0..6 {
             push_revision(
                 &mut tracking,
@@ -841,8 +843,8 @@ mod revision_tests {
             );
         }
         assert_eq!(
-            tracking["__revisions"].as_array().unwrap().len(),
-            REVISION_CAP
+            tracking["__revisions"].as_array().map(|a| a.len()),
+            Some(REVISION_CAP)
         );
     }
 
@@ -851,7 +853,7 @@ mod revision_tests {
         let existing = json!({"__revisions": [{"savedAt": "a"}], "primaryColor": "#111111"});
         let incoming = json!({"__revisions": [], "primaryColor": "#222222"});
         let merged = merge_tracking(&existing, Some(&incoming));
-        assert_eq!(merged["__revisions"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["__revisions"].as_array().map(|a| a.len()), Some(1));
         assert_eq!(merged["primaryColor"], "#222222");
     }
 }
