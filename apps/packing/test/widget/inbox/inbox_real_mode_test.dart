@@ -42,6 +42,9 @@ class _FakeApi implements InboxApi {
   Future<List<dynamic>> staffCandidates() async => const <dynamic>[];
 
   @override
+  Future<String> tenantOrigin() async => 'https://shop.faah.net';
+
+  @override
   Future<Map<String, dynamic>> overview() async => <String, dynamic>{
     'queues': <String, dynamic>{
       'all': 1,
