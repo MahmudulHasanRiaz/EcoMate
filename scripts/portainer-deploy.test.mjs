@@ -233,7 +233,7 @@ test('deploy retries network failures and does not retry HTTP errors', async () 
     log: () => {},
     sleep: () => Promise.resolve(),
   });
-  assert.equal(calls, 7); // GET retry + PUT + post-redeploy stack/file proof reads + services/tasks verify
+  assert.equal(calls, 8); // GET retry + PUT + post-redeploy stack/file proof reads + spec-grace services + services/tasks verify (#344)
 
   // HTTP 401 is not retried: exactly one fetch call, error names the status.
   let httpCalls = 0;
@@ -510,7 +510,7 @@ test('composeDefinesService matches service-level keys only', () => {
   assert.equal(composeDefinesService(compose, 'db-migrate'), true);
   assert.equal(composeDefinesService(compose, 'downloads-sync'), false);
   assert.equal(composeDefinesService(null, 'db-migrate'), false);
-  assert.equal(buildStackFilePayload([], compose).Prune, false);
+  assert.equal(buildStackFilePayload([], compose).Prune, true, 'full compose is authoritative (#344)');
 });
 
 test('deploy falls back to direct stack-file update when git pull unproven (#342)', async () => {
@@ -548,7 +548,7 @@ test('deploy falls back to direct stack-file update when git pull unproven (#342
   assert.ok(filePut, 'direct stack-file update sent');
   const body = JSON.parse(filePut.init.body);
   assert.equal(body.StackFileContent, compose);
-  assert.equal(body.Prune, false);
+  assert.equal(body.Prune, true);
   assert.equal(body.Env.find((i) => i.name === 'DB_MIGRATE_IMAGE_TAG').value, 'rust-2774e17');
 });
 
@@ -669,4 +669,93 @@ test('unknown expected without compose fallback refuses, never bypasses (#343)',
     fileContent: composeFor('db-migrate'),
     composeContent: null,
   }), /did not apply the new compose/);
+});
+
+test('mergeStackEnv collapses duplicate env names, last wins (#344)', () => {
+  const { env } = mergeStackEnv(
+    [{ name: 'BACKEND_IMAGE_TAG', value: 'rust-01efe6e' },
+     { name: 'BACKEND_IMAGE_TAG', value: 'rust-c2050c6' },
+     { name: 'OTHER', value: 'x' }],
+    new Map([['tenant-api', 'b999b7e']]),
+  );
+  const tags = env.filter((i) => i.name === 'BACKEND_IMAGE_TAG');
+  assert.equal(tags.length, 1, 'exactly one BACKEND_IMAGE_TAG sent');
+  assert.equal(tags[0].value, 'rust-b999b7e');
+});
+
+test('PUT accepted but specs unchanged escalates via Docker API (#344)', async () => {
+  const calls = [];
+  let tenantImage = 'ghcr.io/x/ecomate-tenant-api:rust-01efe6e';
+  let migrateCreated = false;
+  const compose = [
+    'services:',
+    '  db-migrate:',
+    '    image: ghcr.io/x/ecomate-db-migrate:${DB_MIGRATE_IMAGE_TAG:-latest}',
+    '    command: ["all"]',
+    '    environment:',
+    '      DEPLOYMENT_ENV: ${DEPLOYMENT_ENV:-staging}',
+    '  tenant-api:',
+    '    image: ghcr.io/x/ecomate-tenant-api:${BACKEND_IMAGE_TAG:-latest}',
+    '',
+  ].join('\n');
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url); const method = init.method ?? 'GET';
+    calls.push({ url: u, init });
+    if (u.includes('/docker/tasks')) {
+      return { ok: true, json: async () => [
+        { CreatedAt: '2026-12-28T11:44:00Z', Status: { State: 'complete', ContainerStatus: { ExitCode: 0 } }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e' } } },
+        { Status: { State: 'running' }, Spec: { ContainerSpec: { Image: tenantImage } } },
+      ] };
+    }
+    if (u.endsWith('/docker/services') && method === 'GET') {
+      const list = [{ ID: 'svc-api', Version: { Index: 7 }, Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ContainerSpec: { Image: tenantImage } } } }];
+      if (migrateCreated) list.push({ ID: 'svc-mig', Version: { Index: 1 }, Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e' } } } });
+      return { ok: true, json: async () => list };
+    }
+    if (u.includes('/docker/services/svc-api/update')) {
+      tenantImage = JSON.parse(init.body).TaskTemplate.ContainerSpec.Image;
+      return { ok: true, json: async () => ({}), text: async () => '' };
+    }
+    if (u.endsWith('/docker/services/svc-api')) {
+      return { ok: true, json: async () => ({ ID: 'svc-api', Version: { Index: 7 }, Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ForceUpdate: 3, ContainerSpec: { Image: tenantImage, Env: ['A=1'] } } } }) };
+    }
+    if (u.endsWith('/docker/services/create')) {
+      migrateCreated = true;
+      return { ok: true, json: async () => ({ ID: 'svc-mig' }), text: async () => '' };
+    }
+    if (u.endsWith('/docker/networks')) {
+      return { ok: true, json: async () => [{ Id: 'net1', Name: 'ecomate-staging_ecomate-network' }] };
+    }
+    if (u.endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: compose }) };
+    }
+    if (method === 'GET') {
+      return { ok: true, json: async () => ({
+        Name: 'ecomate-staging', EndpointId: 6,
+        Env: [{ name: 'DEPLOYMENT_ENV', value: 'staging' }],
+        GitConfig: { URL: 'https://github.com/MahmudulHasanRiaz/EcoMate', ReferenceName: 'refs/heads/main', ConfigHash: '598227b3a58b65f726dd8970f83956746b31a7f4', Authentication: { Username: 'git-user', Password: '' } },
+      }) };
+    }
+    return { ok: true, json: async () => ({ Status: 1, Env: [] }), text: async () => '' };
+  };
+  await deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    updates: new Map([['db-migrate', 'b999b7e'], ['tenant-api', 'b999b7e']]),
+    composeContent: compose,
+    expectedSha: '3597663c26b5e03e879fd413d0a773bf147a1d12',
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(), specGraceMs: 0,
+  });
+  const update = calls.find((c) => c.url.includes('/docker/services/svc-api/update?version=7'));
+  assert.ok(update, 'existing service spec updated via Docker API');
+  assert.equal(JSON.parse(update.init.body).TaskTemplate.ContainerSpec.Image,
+    'ghcr.io/x/ecomate-tenant-api:rust-b999b7e');
+  assert.deepEqual(JSON.parse(update.init.body).TaskTemplate.ContainerSpec.Env, ['A=1'], 'spec preserved');
+  const create = calls.find((c) => c.url.endsWith('/docker/services/create'));
+  assert.ok(create, 'missing db-migrate created via Docker API');
+  const spec = JSON.parse(create.init.body);
+  assert.equal(spec.Name, 'ecomate-staging_db-migrate');
+  assert.equal(spec.TaskTemplate.ContainerSpec.Image, 'ghcr.io/x/ecomate-db-migrate:rust-b999b7e');
+  assert.deepEqual(spec.TaskTemplate.ContainerSpec.Command, ['all']);
+  assert.ok(spec.TaskTemplate.ContainerSpec.Env.includes('DEPLOYMENT_ENV=staging'));
+  assert.equal(spec.TaskTemplate.RestartPolicy.Condition, 'none');
 });

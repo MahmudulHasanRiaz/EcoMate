@@ -224,10 +224,17 @@ export function parseArgs(argv) {
 // per-service var from it so switching compose files never silently
 // moves a service back to :latest.
 export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
-  const env = (existingEnv ?? []).map((item) => ({
-    name: item.name ?? item.Name,
-    value: item.value ?? item.Value ?? '',
-  }));
+  // Deploy #344: duplicate env names in the stored stack env can make
+  // compose interpolation resolve the FIRST (stale) value while the
+  // updated duplicate sits later — specs then never move even though
+  // the stack env shows the new tag. Collapse duplicates, last wins
+  // (the value Portainer's UI last saved), before applying updates.
+  const deduped = new Map();
+  for (const item of existingEnv ?? []) {
+    const name = item.name ?? item.Name;
+    if (name) deduped.set(name, { name, value: item.value ?? item.Value ?? '' });
+  }
+  const env = [...deduped.values()];
   const byName = new Map(env.map((item) => [item.name, item]));
   const setVar = (name, value) => {
     const existing = byName.get(name);
@@ -308,15 +315,70 @@ export function buildRedeployPayload(env, gitRef = DEFAULT_GIT_REF, gitConfig = 
 
 // Direct stack-file update payload (PUT /api/stacks/{id}): applies the
 // exact compose content from the CI checkout, bypassing Portainer's
-// git clone/cache entirely. Prune stays false so services absent from
-// a partial deploy are never deleted.
+// git clone/cache entirely. NOTE (Portainer API): this endpoint is
+// documented "only for file based stacks" and its swarm payload is
+// {StackFileContent, Env, Prune} — RepullImageAndRedeploy is a
+// git-redeploy field, ignored here. Deploy #344 proved the PUT can
+// return 200 on a Git stack yet leave every spec unchanged and never
+// create db-migrate, so acceptance is never proof: deploy() re-reads
+// the stored file/env after the PUT and escalates to the Docker API
+// if specs still do not move. Prune is TRUE: the content sent is the
+// FULL compose file from the checkout (the authoritative desired
+// state), so services removed from compose (go-api, realtime-fanout)
+// must actually be removed, not left running forever.
 export function buildStackFilePayload(env, stackFileContent) {
   return {
     StackFileContent: stackFileContent,
     Env: env,
-    Prune: false,
+    Prune: true,
     RepullImageAndRedeploy: true,
   };
+}
+
+// Image repo (without tag/digest) from a spec image string.
+export function imageRepo(image) {
+  const ref = String(image ?? '').split('@')[0];
+  const slash = ref.lastIndexOf('/');
+  const colon = ref.lastIndexOf(':');
+  return colon > slash ? ref.slice(0, colon) : ref;
+}
+
+// Resolve ${VAR} / ${VAR:-default} against the merged stack env.
+export function resolveEnvTemplate(template, env) {
+  const byName = new Map((env ?? []).map((i) => [i.name, i.value]));
+  return String(template).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g,
+    (_, name, dflt) => byName.get(name) ?? dflt ?? '');
+}
+
+// Minimal compose service block extraction for the Docker-API
+// escalation create path (db-migrate missing entirely): image,
+// command list and environment map of one service, templates intact.
+export function composeServiceBlock(content, service) {
+  if (!content) return null;
+  const lines = String(content).split(/\r?\n/);
+  const start = lines.findIndex((l) => l === `  ${service}:`);
+  if (start < 0) return null;
+  const block = { image: null, command: null, environment: {} };
+  let section = null;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^  \S/.test(line) || /^\S/.test(line)) break;
+    const key = line.match(/^    ([A-Za-z_]+):\s*(.*)$/);
+    if (key) {
+      section = key[1];
+      if (section === 'image') block.image = key[2].trim();
+      if (section === 'command' && key[2].trim().startsWith('[')) {
+        block.command = [...key[2].matchAll(/"([^"]*)"|'([^']*)'/g)]
+          .map((m) => m[1] ?? m[2]);
+      }
+      continue;
+    }
+    if (section === 'environment') {
+      const kv = line.match(/^      ([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+      if (kv) block.environment[kv[1]] = kv[2].trim();
+    }
+  }
+  return block;
 }
 
 // Does compose content define `service:` at service level (2-space
@@ -440,6 +502,103 @@ export function imageHasTag(image, tag) {
   return ref.endsWith(`:${tag}`);
 }
 
+// Deploy #344 escalation: Portainer accepted BOTH the git redeploy and
+// the direct stack-file PUT (200 in ~1.4s) yet every spec stayed on
+// rust-01efe6e and db-migrate was never created for the full 300s
+// rollout window. Stack-level acceptance is therefore not a deploy
+// mechanism we can trust on this Portainer. After a short grace for
+// Swarm to move specs itself, force the desired state through
+// Portainer's Docker API proxy (same API key, same endpoint):
+// existing services get a spec update with the new image (full spec
+// preserved, ForceUpdate bumped); a missing service (db-migrate) is
+// created from its compose block with stack env resolved. Rollout
+// verification afterwards remains the proof.
+export async function escalateSpecs({
+  fetchImpl, baseUrl, apiKey, endpointId, stackName, changes,
+  env = [], composeContent = null, log = () => {},
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  graceMs = 60000, intervalMs = 10000, now = Date.now,
+}) {
+  const listServices = async () => {
+    const res = await portainerFetch(fetchImpl, baseUrl, apiKey,
+      `/api/endpoints/${endpointId}/docker/services`, {}, { log, sleep });
+    return (await res.json()) ?? [];
+  };
+  const pendingOf = (services) => changes.filter((change) => {
+    const svc = services.find((x) => x?.Spec?.Name === `${stackName}_${change.service}`);
+    return !svc || !imageHasTag(svc.Spec?.TaskTemplate?.ContainerSpec?.Image, change.next);
+  });
+  let services = await listServices();
+  let pending = pendingOf(services);
+  if (!pending.length) return { escalated: [] };
+  const deadline = now() + graceMs;
+  while (pending.length && now() < deadline) {
+    log(`spec grace: waiting for Swarm to move ${pending.map((c) => c.service).join(',')} before Docker-API escalation`);
+    await sleep(intervalMs);
+    services = await listServices();
+    pending = pendingOf(services);
+  }
+  if (!pending.length) return { escalated: [] };
+  log(`specs still not moved (${pending.map((c) => c.service).join(',')}) — escalating via Docker API proxy`);
+  const escalated = [];
+  for (const change of pending) {
+    const name = `${stackName}_${change.service}`;
+    const svc = services.find((x) => x?.Spec?.Name === name);
+    if (svc) {
+      const res = await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/endpoints/${endpointId}/docker/services/${svc.ID}`, {}, { log, sleep });
+      const current = await res.json();
+      const spec = current.Spec;
+      const repo = imageRepo(spec.TaskTemplate.ContainerSpec.Image);
+      spec.TaskTemplate.ContainerSpec.Image = `${repo}:${change.next}`;
+      spec.TaskTemplate.ForceUpdate = (spec.TaskTemplate.ForceUpdate ?? 0) + 1;
+      await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/endpoints/${endpointId}/docker/services/${svc.ID}/update?version=${current.Version.Index}`,
+        { method: 'POST', body: JSON.stringify(spec) }, { log, sleep });
+      log(`docker-api update: ${name} image -> ${repo}:${change.next}`);
+      escalated.push(change.service);
+      continue;
+    }
+    const block = composeServiceBlock(composeContent, change.service);
+    if (!block?.image) {
+      throw new Error(
+        `${change.service}: service missing and no compose block to create it from — refusing to call this deployed.`);
+    }
+    const image = resolveEnvTemplate(block.image, env);
+    let networks = [];
+    try {
+      const netRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+        `/api/endpoints/${endpointId}/docker/networks`, {}, { log, sleep });
+      const all = (await netRes.json()) ?? [];
+      const net = all.find((n) => n.Name === `${stackName}_ecomate-network`)
+        ?? all.find((n) => String(n.Name ?? '').endsWith('_ecomate-network'));
+      if (net) networks = [{ Target: net.Id }];
+    } catch (e) { log(`network lookup failed (${e.message}); creating without explicit network`); }
+    const spec = {
+      Name: name,
+      Labels: { 'com.docker.stack.namespace': stackName },
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: image,
+          ...(block.command ? { Command: block.command } : {}),
+          Env: Object.entries(block.environment)
+            .map(([k, v]) => `${k}=${resolveEnvTemplate(v, env)}`),
+        },
+        RestartPolicy: { Condition: ONE_SHOT_SERVICES.has(change.service) ? 'none' : 'any' },
+        ...(networks.length ? { Networks: networks } : {}),
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+      ...(networks.length ? { Networks: networks } : {}),
+    };
+    await portainerFetch(fetchImpl, baseUrl, apiKey,
+      `/api/endpoints/${endpointId}/docker/services/create`,
+      { method: 'POST', body: JSON.stringify(spec) }, { log, sleep });
+    log(`docker-api create: ${name} image ${image}`);
+    escalated.push(change.service);
+  }
+  return { escalated };
+}
+
 export async function verifyRollout({
   fetchImpl, baseUrl, apiKey, endpointId, stackName, changes,
   log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -528,6 +687,7 @@ export async function deploy({
   log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   rolloutTimeoutMs = Number(process.env.PORTAINER_ROLLOUT_TIMEOUT_MS ?? 300000),
+  specGraceMs = Number(process.env.PORTAINER_SPEC_GRACE_MS ?? 60000),
   rolloutIntervalMs = 10000,
 }) {
   await preflight(baseUrl, log);
@@ -691,11 +851,29 @@ export async function deploy({
       }
       log('git redeploy did not prove the new compose — applying compose ' +
         'content directly via stack file update (PUT /api/stacks/{id})');
-      await portainerFetch(fetchImpl, baseUrl, apiKey,
+      const putRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
         `/api/stacks/${stackId}?endpointId=${endpointId}`,
         { method: 'PUT', body: JSON.stringify(buildStackFilePayload(env, composeContent)) },
         { log, sleep });
-      log('stack file update accepted; verifying rollout');
+      const putStack = await putRes.json().catch(() => ({}));
+      const putEnv = new Map((putStack?.Env ?? []).map((i) => [i.name ?? i.Name, i.value ?? i.Value]));
+      log(`stack file update accepted: status ${putStack?.Status ?? '?'} ` +
+        `updateDate ${putStack?.UpdateDate ?? '?'} env ` +
+        `${changes.map((c) => `${c.varName}=${putEnv.get(c.varName) ?? '(absent)'}`).join(' ')}`);
+      // #344: acceptance proved nothing. Re-read the stored file: if
+      // Portainer did not even persist the sent compose, say so now
+      // with evidence instead of timing out on stale specs.
+      try {
+        const verifyRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+          `/api/stacks/${stackId}/file`, {}, { log, sleep });
+        const stored = (await verifyRes.json().catch(() => ({})))?.StackFileContent ?? null;
+        const storedMissing = changes.map((c) => c.service)
+          .filter((svc) => !composeDefinesService(stored, svc));
+        log(`post-PUT stored stack file: ${stored ? `${stored.length} bytes` : 'unreadable'}` +
+          `${storedMissing.length ? `, missing services: ${storedMissing.join(',')}` : ', all requested services present'}`);
+      } catch (e) {
+        log(`post-PUT stack file re-read failed (${e.message})`);
+      }
     }
   }
   if (changes.length === 0) {
@@ -703,6 +881,11 @@ export async function deploy({
     return { changes, seeded, envChanges, dryRun: false };
   }
   log('redeploy accepted; verifying rollout (accepted is not live)…');
+  await escalateSpecs({
+    fetchImpl, baseUrl, apiKey, endpointId, stackName: stack.Name,
+    changes, env, composeContent, log, sleep, graceMs: specGraceMs,
+    intervalMs: rolloutIntervalMs,
+  });
   await verifyRollout({
     fetchImpl, baseUrl, apiKey, endpointId,
     stackName: stack.Name, changes, log, sleep,
