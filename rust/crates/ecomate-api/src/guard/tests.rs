@@ -328,7 +328,7 @@ fn error_body_shapes() {
 fn route_meta_table_lookup() {
     use super::metadata::lookup_route_meta;
     // Generated table: every tenant-api route, decorator-merged.
-    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1206);
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1208);
     // Guest checkout: public + revenue write, deliberately NO
     // billing area / limit (never-pause; the CSV captured the
     // comment mentioning them, the decorators are absent).
