@@ -97,7 +97,7 @@ pub async fn create_credential_set(
     );
     let t = tenant(&ctx)?;
     let entitled = multiple_entitled(&ctx);
-    let limit = courier_account_limit(&ctx);
+    let limit = courier_account_limit(&ctx, "steadfast");
     let row = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let count: (i64,) = sqlx::query_as(
