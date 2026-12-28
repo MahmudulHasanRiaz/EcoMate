@@ -33,7 +33,7 @@ on:
         required: true
         type: string
       services:
-        description: 'Comma-separated services to deploy (include db-migrate first when migrations changed, e.g. db-migrate,tenant-api,saas-api)'
+        description: 'Comma-separated services to deploy (db-migrate auto-included with any backend service)'
         required: true
         type: string
       confirm:
@@ -137,6 +137,14 @@ jobs:
           DIGEST_PINS: ${{ inputs.digest_pins }}
         run: |
           set -euo pipefail
+          # Deploy #353: backend without db-migrate crash-looped prod on
+          # a pending migration. Force-include BEFORE manifest pins so
+          # db-migrate is digest-pinned too; script re-checks (fail-closed).
+          if echo ",$SERVICES," | grep -Eq ',(tenant-api|tenant-worker|saas-api|auth|downloads-sync),' \
+             && ! echo ",$SERVICES," | grep -q ',db-migrate,'; then
+            SERVICES="db-migrate,$SERVICES"
+            echo "db-migrate force-included with backend deploy: $SERVICES"
+          fi
           args=(--tag "$IMAGE_TAG" --services "$SERVICES")
           if [ -n "$MANIFEST_RUN_ID" ]; then
             # Fail closed: pinsForServices refuses a manifest for another

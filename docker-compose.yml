@@ -2545,7 +2545,7 @@ services:
       # Let's Encrypt account email (expiry notices). Caddy rejects an empty
       # email at config load, so the default is baked in here and in the
       # Caddyfile placeholder itself.
-      ACME_EMAIL: ${ACME_EMAIL:-}
+      ACME_EMAIL: ${ACME_EMAIL:-commerciansbd@gmail.com}
       # Own-environment upstream alias prefix for the Caddyfile
       # (production- / staging-). Bare service names collide across
       # stacks on the shared ecomate-edge overlay; see Caddyfile.

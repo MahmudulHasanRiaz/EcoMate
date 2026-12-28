@@ -96,6 +96,14 @@ export const RUST_TAG_SERVICES = new Set([
   'db-migrate',
 ]);
 
+// Backend services boot-gate on embedded migrations: deploying any of
+// them without db-migrate crash-loops prod when a migration is pending
+// (Deploy #353: tenant-api,tenant-worker only -> 0/1). Force-include.
+export const BACKEND_SERVICES = new Set([
+  'tenant-api', 'tenant-worker', 'saas-api', 'auth', 'downloads-sync',
+]);
+export const DEFAULT_ACME_EMAIL = 'commerciansbd@gmail.com';
+
 export function normalizeServiceTag(service, tag) {
   if (!RUST_TAG_SERVICES.has(service)) return tag;
   if (tag === 'latest' || tag.startsWith('rust-')) return tag;
@@ -189,6 +197,23 @@ export function parseArgs(argv) {
     }
     for (const service of services) updates.set(service, tag);
   }
+  // Force-include db-migrate with any backend deploy (Deploy #353).
+  if (!updates.has('db-migrate') &&
+      [...updates.keys()].some((svc) => BACKEND_SERVICES.has(svc))) {
+    let migrateTag = tag;
+    if (!migrateTag) {
+      const tags = new Set([...updates.entries()]
+        .filter(([svc]) => BACKEND_SERVICES.has(svc))
+        .map(([, v]) => v.split('@')[0].replace(/^rust-/, '')));
+      if (tags.size !== 1) {
+        throw new Error(
+          'Backend services deploy at differing tags without db-migrate: ' +
+          'include db-migrate=<tag> explicitly so migrations run first.');
+      }
+      [migrateTag] = tags;
+    }
+    updates.set('db-migrate', migrateTag);
+  }
   for (const [service, digest] of pins) {
     if (!updates.has(service)) {
       throw new Error(
@@ -280,6 +305,14 @@ export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
     setVar(name, value);
     envChanges.push({ name, previous, next: value });
   }
+  // Caddy crash-loops on empty email (prod incident 2026-12-28):
+  // an empty ACME_EMAIL in stack env overrides every default, so heal
+  // it to the ops default instead of redeploying a dead edge.
+  const acme = byName.get('ACME_EMAIL');
+  if (acme && !acme.value.trim()) {
+    acme.value = DEFAULT_ACME_EMAIL;
+    envChanges.push({ name: 'ACME_EMAIL', previous: '', next: DEFAULT_ACME_EMAIL });
+  }
   return { env, changes, seeded, envChanges };
 }
 
@@ -347,7 +380,9 @@ export function imageRepo(image) {
 export function resolveEnvTemplate(template, env) {
   const byName = new Map((env ?? []).map((i) => [i.name, i.value]));
   return String(template).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g,
-    (_, name, dflt) => byName.get(name) ?? dflt ?? '');
+    // ${VAR:-default}: empty counts as unset (compose semantics) —
+    // empty ACME_EMAIL must fall back, never expand to ''.
+    (_, name, dflt) => byName.get(name) || dflt || '');
 }
 
 // Minimal compose service block extraction for the Docker-API

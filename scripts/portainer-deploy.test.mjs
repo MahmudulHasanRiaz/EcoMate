@@ -14,6 +14,7 @@ import {
   preflight,
   validateTag,
   verifyRollout,
+  resolveEnvTemplate,
   imageHasTag,
 } from './portainer-deploy.mjs';
 
@@ -55,6 +56,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['caddy', '957e35c'],
       ['tenant-api', 'rust-2774e17'],
       ['tenant-storefront', '2774e17'],
+      ['db-migrate', 'rust-2774e17'],
     ],
   );
   // tenant-worker has its OWN image/tag var (WORKER_IMAGE_TAG): separate
@@ -70,6 +72,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     [
       ['tenant-api', 'rust-2774e17'],
       ['tenant-worker', 'rust-2774e17'],
+      ['db-migrate', 'rust-2774e17'],
     ],
   );
   const pinned = mergeStackEnv(
@@ -930,4 +933,24 @@ test('verifyRollout ignores stale failed one-shot task from previous deploy (#34
     changes: [{ service: 'db-migrate', next: 'rust-2774e17' }],
     sleep: () => Promise.resolve(), timeoutMs: 5000, intervalMs: 1,
   }), true);
+});
+
+test('backend deploy force-includes db-migrate (#353), frontend/env do not', () => {
+  assert.equal(parseArgs(['--tag','2774e17','--services','tenant-api,tenant-worker']).updates.get('db-migrate'),'rust-2774e17');
+  assert.equal(parseArgs(['--set','saas-api=2774e17']).updates.get('db-migrate'),'rust-2774e17');
+  assert.equal(parseArgs(['--tag','2774e17','--services','tenant-admin,tenant-storefront']).updates.has('db-migrate'),false);
+  assert.equal(parseArgs(['--env','X=1']).updates.size,0);
+  assert.throws(()=>parseArgs(['--set','tenant-api=2774e17','--set','saas-api=957e35c']),/include db-migrate/);
+  const digest='sha256:'+'c'.repeat(64);
+  assert.equal(parseArgs(['--tag','2774e17','--services','tenant-api','--pin',`db-migrate=${digest}`]).updates.get('db-migrate'),`rust-2774e17@${digest}`);
+});
+
+test('empty ACME_EMAIL heals to ops default, never expands empty', () => {
+  const { env } = mergeStackEnv([{name:'ACME_EMAIL',value:''}], new Map());
+  assert.equal(env.find((i)=>i.name==='ACME_EMAIL').value,'commerciansbd@gmail.com');
+  const set = mergeStackEnv([], new Map(), new Map([['ACME_EMAIL','']]));
+  assert.equal(set.env.find((i)=>i.name==='ACME_EMAIL').value,'commerciansbd@gmail.com');
+  const keep = mergeStackEnv([{name:'ACME_EMAIL',value:'ops@example.com'}], new Map());
+  assert.equal(keep.env.find((i)=>i.name==='ACME_EMAIL').value,'ops@example.com');
+  assert.equal(resolveEnvTemplate('${ACME_EMAIL:-commerciansbd@gmail.com}',[{name:'ACME_EMAIL',value:''}]),'commerciansbd@gmail.com');
 });
