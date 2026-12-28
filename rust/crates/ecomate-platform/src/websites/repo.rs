@@ -563,13 +563,12 @@ pub async fn reconcile(
 /// base every website subdomain fallback is created under. Empty
 /// config = None (website created without a subdomain host).
 pub async fn primary_domain(conn: &mut PgConnection) -> Option<String> {
-    let stored: Option<(Value,)> = sqlx::query_as(
-        r#"SELECT value FROM "PlatformSetting" WHERE key = 'domains' LIMIT 1"#,
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .ok()
-    .flatten();
+    let stored: Option<(Value,)> =
+        sqlx::query_as(r#"SELECT value FROM "PlatformSetting" WHERE key = 'domains' LIMIT 1"#)
+            .fetch_optional(&mut *conn)
+            .await
+            .ok()
+            .flatten();
     let stored = stored.map(|(v,)| match v {
         Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
         other => other,

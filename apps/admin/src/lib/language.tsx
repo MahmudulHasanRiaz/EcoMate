@@ -230,8 +230,6 @@ const PHRASES: Record<string, string> = {
   'Choose EcoMate Website to keep public': 'কোন EcoMate Website চালু থাকবে বেছে নিন',
   'Make default': 'ডিফল্ট করুন',
   Subdomain: 'সাবডোমেইন',
-  Branding: 'ব্র্যান্ডিং',
-  Domains: 'ডোমেইন',
   'Domain pending': 'ডোমেইন অপেক্ষমাণ',
   'External stores': 'বাইরের স্টোর',
   'No websites yet': 'এখনো কোনো ওয়েবসাইট নেই',
