@@ -236,9 +236,15 @@ pub fn validate_publish(
             "deltaCssKiBGzip must be within the {MAX_DELTA_CSS_KIB_GZIP} KiB cap"
         ));
     }
-    match (errors.is_empty(), template) {
-        (true, Some(template)) => Ok(template),
-        _ => Err(errors),
+    if errors.is_empty() {
+        template.ok_or_else(|| {
+            vec![format!(
+                "template {template_id}@{version} is not in the deployed catalog; \
+                 deploy it before publishing"
+            )]
+        })
+    } else {
+        Err(errors)
     }
 }
 
