@@ -674,11 +674,7 @@ async fn historical_tracking_missing_warns_and_applies_both_apps() {
     // warn+ignore on any old DB, for platform-api and backend.
     for app in ["platform-api", "backend"] {
         let m = migration("20261227193000_repo", "CREATE TABLE repo_t (id int);");
-        let historical = [
-            "20260101000000_old_a",
-            "20261221010000",
-            "20261221140000",
-        ];
+        let historical = ["20260101000000_old_a", "20261221010000", "20261221140000"];
         let mut client = FakeClient {
             tracking: historical
                 .iter()

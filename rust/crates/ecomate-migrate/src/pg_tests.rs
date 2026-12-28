@@ -357,7 +357,10 @@ async fn pg_historical_missing_both_tables_both_apps() {
             )
             .await
             .expect("prisma table");
-        client.query(TRACKING_TABLE_DDL, &[]).await.expect("tracking");
+        client
+            .query(TRACKING_TABLE_DDL, &[])
+            .await
+            .expect("tracking");
         for name in ["20260101000000_old_a", "20261221010000", "20261221140000"] {
             client
                 .query(
