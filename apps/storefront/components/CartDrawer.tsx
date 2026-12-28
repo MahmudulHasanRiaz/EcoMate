@@ -187,7 +187,7 @@ export default function CartDrawer() {
           subtree that still contains focusable controls is the
           Lighthouse "accessibility tree is not well-formed" failure. */}
       <div
-        className={`fixed top-0 right-0 h-full supports-[height:100dvh]:h-dvh w-full sm:w-[400px] bg-[#fcfcfc] z-[70] shadow-2xl flex flex-col transform transition-transform duration-300 ease-out will-change-transform ${isCartOpen ? 'translate-x-0' : 'translate-x-full pointer-events-none'}`}
+        data-cart-drawer="" className={`fixed top-0 right-0 h-full supports-[height:100dvh]:h-dvh w-full sm:w-[400px] bg-[#fcfcfc] z-[70] shadow-2xl flex flex-col transform transition-transform duration-300 ease-out will-change-transform ${isCartOpen ? 'translate-x-0' : 'translate-x-full pointer-events-none'}`}
         role="dialog"
         aria-modal="true"
         aria-label="Shopping cart"

@@ -67,10 +67,28 @@ export const food: TemplateManifest = {
     { type: "product-rail", variant: "food-grid" },
     { type: "testimonials", variant: "cards" },
   ],
-  variants: { hero: "timeline", "category-grid": "snap-row", "product-rail": "food-grid" },
+  variants: { header: "food-bar", footer: "food", hero: "timeline", "category-grid": "snap-row", "product-rail": "food-grid", "product-card": "food" },
   checkoutVariant: null, previewRequired: true,
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
-export const TEMPLATES: readonly TemplateManifest[] = [classic, essential, food];
+/** Gur Lover website form of the Gur landing design: cream/ink/
+ * terracotta, same food engine variants, tenant assets only. */
+export const gur: TemplateManifest = {
+  id: "gur", version: "1.0.0",
+  name: { en: "Gur Lover", bn: "গুড় লাভার" }, niche: "food",
+  tokens: {
+    palette: { primary: "#AB3819", primaryDark: "#8C2D13", accent: "#495322", text: "#462615", bg: "#F4EEE3", border: "#E3D5BE" },
+    radiusCardPx: 8, radiusButtonPx: 8, density: "comfortable",
+    sectionSpacing: "comfortable", cardImageRatio: "1/1",
+    banglaFont: "Anek Bangla", fontWeights: [400, 500, 600, 700, 800],
+    heroAspect: "4/5", heroMaxKiB: { mobile: 200, desktop: 350 },
+  },
+  composition: food.composition,
+  variants: food.variants,
+  checkoutVariant: null, previewRequired: true,
+  budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
+};
+
+export const TEMPLATES: readonly TemplateManifest[] = [classic, essential, food, gur];
 export const DEFAULT_TEMPLATE = classic;

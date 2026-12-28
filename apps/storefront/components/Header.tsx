@@ -40,7 +40,7 @@ export default function Header({ variant = "classic-bar", settings }: {
   return (
     <>
       {(freeMin > 0 || codEnabled) && (
-        <div className="w-full bg-brand-blue text-white text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
+        <div className={`w-full ${variant === "food-bar" ? "bg-[#fbbb14] text-[#1a0e04] font-bold" : "bg-brand-blue text-white"} text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
           {freeMin > 0 && codEnabled ? (
             <>Free delivery over ৳{freeMin.toLocaleString()}<span className="hidden sm:inline"> · Cash on Delivery across Bangladesh</span></>
           ) : freeMin > 0 ? (
@@ -50,9 +50,9 @@ export default function Header({ variant = "classic-bar", settings }: {
           )}
         </div>
       )}
-      <header className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full bg-white border-b border-gray-100`} data-header-variant={variant}>
+      <header className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full ${variant === "food-bar" ? "bg-[#fffdf6] border-b border-[#e7ddd0]" : "bg-white border-b border-gray-100"}`} data-header-variant={variant}>
       {/* Top Brand Accent Bar */}
-      <div className="h-[3px] w-full bg-gradient-to-r from-brand-blue/40 via-brand-blue to-brand-blue/40" />
+      <div className={`h-[3px] w-full ${variant === "food-bar" ? "bg-gradient-to-r from-[#f28c1b] via-[#fbbb14] to-[#f28c1b]" : "bg-gradient-to-r from-brand-blue/40 via-brand-blue to-brand-blue/40"}`} />
 
       {/* Main Header Row */}
       <div className="max-w-screen-xl mx-auto px-3 py-1 md:px-4 md:py-3">
@@ -128,7 +128,7 @@ export default function Header({ variant = "classic-bar", settings }: {
         </div>
 
         {/* Mobile Search: search-first keeps it always visible */}
-        {(isMobileSearchOpen || variant === "search-first") && settings?.showSearch !== false && (
+        {(isMobileSearchOpen || variant === "search-first" || variant === "food-bar") && settings?.showSearch !== false && (
           <div className="mt-3 md:hidden">
             <HeaderSearch onCloseMobile={() => setIsMobileSearchOpen(false)} autoFocus />
           </div>
@@ -137,7 +137,7 @@ export default function Header({ variant = "classic-bar", settings }: {
 
       {/* Desktop Navigation - Modern Auto-Sliding */}
       {navItems.length > 0 && settings?.showCategories !== false && (
-        <div className={`${variant === "mega-menu" ? "block overflow-x-auto" : "hidden md:block"} bg-brand-blue/[0.03] border-t border-brand-blue/10`}>
+        <div className={`${variant === "mega-menu" || variant === "food-bar" ? "block overflow-x-auto" : "hidden md:block"} ${variant === "food-bar" ? "bg-[#fbbb14]/10 border-t border-[#fbbb14]/30" : "bg-brand-blue/[0.03] border-t border-brand-blue/10"}`}>
           <div className="max-w-screen-xl mx-auto px-4">
             <NavSlider>
               {navItems.map((item: any) => (

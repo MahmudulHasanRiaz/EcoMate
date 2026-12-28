@@ -139,6 +139,25 @@ function FeaturesSection({ section }: SectionProps) {
     { text: "২৪/৭ গ্রাহক সাপোর্ট", icon: "🎧" },
     { text: "নিরাপদ পেমেন্ট", icon: "🛡️" },
   ];
+  if (section.variant === "gur") {
+    // Notebook facts: ruled paper, red margin, hand-list rows.
+    return (
+      <section className="py-16 md:py-24 bg-[#f4eee3] text-[#462615]">
+        <div className="max-w-2xl mx-auto px-5">
+          <h2 className="text-3xl md:text-4xl font-extrabold text-center mb-10">{section.title || "পুষ্টির কথা"}</h2>
+          <div className="rounded-[3px] bg-[#fffdf6] shadow-[0_16px_48px_rgba(58,29,15,.08)] px-8 py-6"
+            style={{ backgroundImage: "repeating-linear-gradient(transparent, transparent 35px, rgba(171,56,25,.14) 36px)", borderLeft: "3px solid rgba(171,56,25,.45)" }}>
+            {items.map((item: any, i: number) => (
+              <p key={i} className="flex items-baseline gap-3 leading-9 text-base md:text-lg font-semibold">
+                <span aria-hidden="true" className="text-[#495322]">✓</span>
+                <span>{item.text || item.title || "Feature"}</span>
+              </p>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="py-20 md:py-32 bg-gradient-to-b from-gray-50 to-white relative">
       <div className="max-w-6xl mx-auto px-6">
@@ -897,9 +916,65 @@ function CTASection({ section }: SectionProps) {
 // ── New section types (§8) ──────────────────────────────────
 
 function ImageGallerySection({ section }: SectionProps) {
-  const [active, setActive] = useState(0);
+  const gur = section.variant === "gur";
+  const [active, setActive] = useState(gur ? 2 : 0);
+  const [lightbox, setLightbox] = useState(false);
+  const trackRef = useRef<HTMLDivElement>(null);
   const images = section.images || [];
+  useEffect(() => {
+    if (!gur || !trackRef.current || images.length < 3) return;
+    const el = trackRef.current.children[2] as HTMLElement | undefined;
+    el?.scrollIntoView({ behavior: "auto", inline: "center", block: "nearest" });
+    // start-index 2 only, once
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gur]);
   if (images.length === 0) return null;
+  if (gur) {
+    const go = (i: number) => {
+      const next = (i + images.length) % images.length;
+      setActive(next);
+      (trackRef.current?.children[next] as HTMLElement | undefined)
+        ?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    };
+    return (
+      <section className="py-16 bg-[#f4eee3] text-[#462615] overflow-hidden">
+        {section.title && <h2 className="text-3xl font-extrabold text-center mb-10 px-5">{section.title}</h2>}
+        <div ref={trackRef} data-gur-album=""
+          className="flex gap-4 overflow-x-auto snap-x snap-mandatory px-[12vw] pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {images.map((src: string, i: number) => (
+            <button key={i} onClick={() => { setActive(i); setLightbox(true); }}
+              aria-label={`ছবি ${i + 1}`}
+              className="relative flex-none w-[76vw] max-w-[420px] aspect-[4/5] snap-center bg-[#fffdf6] p-2.5 pb-10 rounded-[3px] shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)]"
+              style={{ transform: `rotate(${i % 2 ? 1.2 : -1.2}deg)` }}>
+              <span className="relative block h-full w-full overflow-hidden">
+                <Image src={src} alt="" fill className="object-cover" sizes="420px" />
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center justify-center gap-3 mt-2">
+          <button onClick={() => go(active - 1)} aria-label="আগের ছবি" className="h-11 w-11 rounded-full bg-[#fffdf6] font-bold shadow">‹</button>
+          {images.map((_: string, i: number) => (
+            <button key={i} onClick={() => go(i)} aria-label={`ছবি ${i + 1}-এ যান`}
+              className={`h-2.5 rounded-full transition-all ${i === active ? "w-7 bg-[#ab3819]" : "w-2.5 bg-[#462615]/25"}`} />
+          ))}
+          <button onClick={() => go(active + 1)} aria-label="পরের ছবি" className="h-11 w-11 rounded-full bg-[#fffdf6] font-bold shadow">›</button>
+        </div>
+        {lightbox && (
+          <div role="dialog" aria-modal="true" aria-label="ছবি" onClick={() => setLightbox(false)}
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4">
+            <div className="relative h-[82dvh] w-full max-w-3xl" onClick={(e) => e.stopPropagation()}>
+              <Image src={images[active]} alt="" fill className="object-contain" sizes="100vw" />
+              <button onClick={() => setLightbox(false)} aria-label="বন্ধ করুন"
+                className="absolute -top-2 right-0 h-11 w-11 rounded-full bg-white text-xl font-bold">×</button>
+              <button onClick={() => go(active - 1)} aria-label="আগের ছবি" className="absolute left-0 top-1/2 h-11 w-11 -translate-y-1/2 rounded-full bg-white font-bold">‹</button>
+              <button onClick={() => go(active + 1)} aria-label="পরের ছবি" className="absolute right-0 top-1/2 h-11 w-11 -translate-y-1/2 rounded-full bg-white font-bold">›</button>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
   return (
     <section className="py-16 bg-white">
       <div className="max-w-4xl mx-auto px-6">
@@ -1112,16 +1187,47 @@ export default function LandingTemplateRenderer({
         {sections.map(renderSection)}
 
         {/* Mobile Sticky Order Button */}
-        <MobileOrderBar />
+        <MobileOrderBar gur={sections.some((s: any) => s.variant === "gur")} />
       </div>
     </LandingOrderProvider>
   );
 }
 
-function MobileOrderBar() {
+function MobileOrderBar({ gur = false }: { gur?: boolean }) {
   const { items, subtotal } = useOrder();
+  const { config } = useStorefrontConfig();
   const count = items.filter(i => i.quantity > 0).length;
-  if (count === 0) return null;
+  if (count === 0 && !gur) return null;
+  const freeMin = config?.delivery?.freeDeliveryMin || 0;
+  if (gur) {
+    const pct = freeMin > 0 ? Math.min(100, Math.round((subtotal / freeMin) * 100)) : 0;
+    return (
+      <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#fffdf6]/95 backdrop-blur border-t border-[#462615]/10 shadow-[0_-4px_16px_rgba(58,29,15,0.10)] text-[#462615]">
+        {freeMin > 0 && (
+          <div className="mx-auto max-w-screen-xl px-4 pt-2">
+            <p className="text-[11px] font-bold">
+              {subtotal >= freeMin
+                ? "🎁 ফ্রি ডেলিভারি পেয়ে গেছেন!"
+                : `🎁 আরও ৳${(freeMin - subtotal).toLocaleString()} হলেই ফ্রি ডেলিভারি`}
+            </p>
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[#462615]/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full bg-[#495322] transition-all" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        )}
+        <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">
+          <div>
+            <p className="text-xs opacity-70">{count > 0 ? `${count}টি নির্বাচিত` : "ক্যাশ অন ডেলিভারি"}</p>
+            {subtotal > 0 && <p className="text-lg font-extrabold">৳{subtotal.toLocaleString()}</p>}
+          </div>
+          <a href="#checkout"
+            className="bg-[#fbd772] text-[#18328a] font-extrabold px-7 py-3 rounded-full text-sm shadow-[0_5px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all">
+            অর্ডার করুন
+          </a>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-gray-200 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] md:hidden">
       <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">

@@ -75,7 +75,7 @@ export default function Footer({ config, variant = "classic", settings }: {
     : 'xl:grid-cols-6';
 
   return (
-    <footer className={`bg-white ${variant === "compact-contact" ? "pt-8" : "pt-16"} pb-24 md:pb-0 border-t border-gray-100`} data-footer-variant={variant}>
+    <footer className={`${variant === "food" ? "bg-[#2a1205] text-[#f4eee3] pt-16" : `bg-white ${variant === "compact-contact" ? "pt-8" : "pt-16"}`} pb-24 md:pb-0 border-t border-gray-100 overflow-hidden`} data-footer-variant={variant}>
       <div className="max-w-7xl mx-auto px-4">
         {/* Top Grid */}
         <div className="grid grid-cols-1 md:grid-cols-5 gap-10 md:gap-8 mb-12">
@@ -163,6 +163,11 @@ export default function Footer({ config, variant = "classic", settings }: {
 
         <FooterAppLinks playStoreUrl={playStoreUrl} appStoreUrl={appStoreUrl} />
 
+        {variant === "food" && (
+          <div aria-hidden="true" className="mt-10 -mb-2 text-center font-extrabold leading-none tracking-tight text-[#fbbb14]/25 select-none text-[clamp(3rem,12vw,10rem)]">
+            {store.name}
+          </div>
+        )}
         <EcoMateAttribution storeName={store.name} />
       </div>
     </footer>

@@ -49,7 +49,7 @@ export default async function MainLayout({
       <HideOnCheckout>
         <Footer config={config} variant={themeDoc?.footer?.variant} settings={themeDoc?.footer?.settings as any} />
       </HideOnCheckout>
-      <BottomNav />
+      <BottomNav variant={themeDoc?.header?.variant} />
       <LazyFloatingWidgets />
       <FlyCartLayer />
     </>

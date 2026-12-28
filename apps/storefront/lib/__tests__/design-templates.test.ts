@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TEMPLATES, classic, essential, food } from "../design-templates/registry";
+import { TEMPLATES, classic, essential, food, gur } from "../design-templates/registry";
 import { passesAA, resolveTemplate, tokenCssVars, updatePolicy, variantFor } from "../design-templates/resolve";
 
 describe("design templates", () => {
@@ -14,7 +14,7 @@ describe("design templates", () => {
       expect(t.checkoutVariant).toBeNull();
       expect(t.previewRequired).toBe(true);
       expect(passesAA(t)).toBe(true);
-      expect(t.tokens.radiusCardPx).toBeLessThanOrEqual(t.id === "food" ? 8 : 4);
+      expect(t.tokens.radiusCardPx).toBeLessThanOrEqual(t.id === "food" || t.id === "gur" ? 8 : 4);
     }
   });
   it("essential composition puts category grid first, classic hero first", () => {
@@ -28,6 +28,10 @@ describe("design templates", () => {
     expect(food.tokens.palette.primary).toBe("#FBBB14");
     expect(variantFor(food, "category-grid")).toBe("snap-row");
     expect(resolveTemplate("food")).toBe(food);
+    expect(resolveTemplate("gur")).toBe(gur);
+    expect(variantFor(food, "header")).toBe("food-bar");
+    expect(variantFor(gur, "footer")).toBe("food");
+    expect(variantFor(gur, "product-card")).toBe("food");
   });
   it("version policy: patch auto, minor notice, major never auto", () => {
     expect(updatePolicy("1.0.0", "1.0.1")).toBe("auto-patch");

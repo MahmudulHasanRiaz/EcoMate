@@ -430,3 +430,11 @@ body {
   .oauth-btn--pending .oauth-mark, .oauth-status {
     animation: none !important; transition: none !important; }
 }
+
+/* Food Lover template (Boss 2026-12-29): footer + cart/checkout
+   token-only styling. Checkout structure stays engine-shared. */
+footer[data-footer-variant="food"] :is(p, span, a, h4) { color: #e8dcc8; }
+footer[data-footer-variant="food"] a:hover { color: #fbbb14; }
+html[data-template="food"] [data-cart-drawer] { background: #f6f6f6; }
+html[data-template="food"] [data-cart-drawer] .bg-brand-blue { background-color: #fbbb14; color: #1a0e04; }
+html[data-template="food"] [data-cart-drawer] .text-brand-blue { color: #b45309; }

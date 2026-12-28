@@ -208,8 +208,8 @@ const isVar = product.type === 'variable' && (
   return (
     <div data-card-variant={variant || "fashion-large"} className={`bg-white ${variant === "food" ? "rounded-[8px]" : "rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none`}>
       {(product.saveAmount && product.originalPrice) && (
-        <div className={`absolute top-2 right-2 bg-brand-success-dark text-white ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} rounded-sm z-10 font-bold shadow-sm`}>
-          Save {Math.round((product.saveAmount / product.originalPrice) * 100)}%
+        <div className={`absolute top-2 right-2 ${variant === "food" ? "bg-[#ab3819]" : "bg-brand-success-dark"} text-white ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} rounded-sm z-10 font-bold shadow-sm`}>
+          {variant === "food" ? `Save ${config.currency.symbol}${Math.round(product.saveAmount).toLocaleString()}` : `Save ${Math.round((product.saveAmount / product.originalPrice) * 100)}%`}
         </div>
       )}
       {isOos && (
@@ -271,6 +271,9 @@ const isVar = product.type === 'variable' && (
           {product.name}
         </Link>
 
+        {variant === "food" && (fullVariants?.[0]?.attributeValues?.length || (product as any).variantLabel) ? (
+          <span className="mb-2 inline-block w-fit rounded-full bg-[#fbbb14]/20 px-2 py-0.5 text-[11px] font-bold text-[#7a4a00]">{fullVariants?.[0]?.attributeValues?.map((av: any) => av.attributeValue?.value).filter(Boolean).join(" / ") || (product as any).variantLabel}</span>
+        ) : null}
         <div className="mt-auto space-y-3">
           <div className="flex items-center gap-1.5 flex-wrap">
             {product.priceRange ? (
@@ -301,7 +304,7 @@ const isVar = product.type === 'variable' && (
             </button>
           ) : (
             <button onClick={handleAddToCart}
-              className="w-full h-[34px] md:h-[40px] bg-white text-brand-blue-text font-bold text-[12px] md:text-[13px] border-2 border-brand-blue/20 rounded-lg flex items-center justify-center gap-2 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all group/btn">
+              className={`w-full ${variant === "food" ? "h-11 bg-[#fbbb14] text-[#1a0e04] border-2 border-[#fbbb14] rounded-[8px] hover:bg-[#e5a80f] hover:border-[#e5a80f]" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue"} font-bold text-[12px] md:text-[13px] flex items-center justify-center gap-2 transition-all group/btn`}>
               <ShoppingCart size={16} strokeWidth={2.5} className="group-hover/btn:scale-110 transition-transform" />
               {isVar ? 'ADD TO CART' : 'ADD TO CART'}
             </button>
