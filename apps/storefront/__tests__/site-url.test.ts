@@ -145,6 +145,44 @@ describe('canonicalSiteUrl', () => {
   });
 });
 
+describe('canonicalSiteUrl per-website (Phase 8)', () => {
+  beforeEach(() => {
+    mockConfigValue = { canonicalDomain: 'https://tenant-main.example.com' };
+  });
+
+  it('non-default website: website canonical wins, tenant canonical never leaks', async () => {
+    mockHeadersValue = new Headers({
+      host: 'b.example.com',
+      'x-website-id': 'w-b',
+      'x-website-is-default': '0',
+      'x-website-canonical-host': 'b.example.com',
+    });
+    await expect(canonicalSiteUrl()).resolves.toBe('https://b.example.com');
+  });
+
+  it('default website: saved tenant canonical still wins', async () => {
+    mockHeadersValue = new Headers({
+      host: 'a.example.com',
+      'x-website-id': 'w-a',
+      'x-website-is-default': '1',
+      'x-website-canonical-host': 'a.example.com',
+    });
+    await expect(canonicalSiteUrl()).resolves.toBe(
+      'https://tenant-main.example.com',
+    );
+  });
+
+  it('non-default website without canonical host falls through, never tenant canonical via header', async () => {
+    mockConfigValue = { store: { name: 'Test Store' } };
+    mockHeadersValue = new Headers({
+      host: 'b.example.com',
+      'x-website-id': 'w-b',
+      'x-website-is-default': '0',
+    });
+    await expect(canonicalSiteUrl()).resolves.toBe('https://b.example.com');
+  });
+});
+
 describe('canonicalDomainFromConfig', () => {
   it('accepts a valid domain, trailing slash stripped', () => {
     expect(

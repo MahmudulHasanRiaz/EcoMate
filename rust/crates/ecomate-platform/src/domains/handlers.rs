@@ -828,7 +828,43 @@ fn edge_token() -> Option<String> {
         })
 }
 
-/// Redirect cache (Node: 15s, cap 1000).
+/// Edge verdict cache cap (Phase 8): fleet-size, small entries.
+/// Was 1,000 (Node parity) — at thousands of tenants x websites a
+/// burst of distinct hosts evicted every warm verdict. Env-tunable
+/// for memory-constrained edges; clamped so a typo cannot unbound it.
+fn edge_cache_cap() -> usize {
+    std::env::var("EDGE_VERDICT_CACHE_MAX")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(100_000)
+        .clamp(1_000, 1_000_000)
+}
+
+/// Insert into a capped verdict cache: expired entries first, then
+/// oldest-inserted (HashMap order is arbitrary, so eviction is
+/// approximate — the cap, not the victim, is the invariant).
+fn insert_capped<V>(
+    cache: &mut HashMap<String, (V, Instant)>,
+    host: String,
+    value: V,
+    expires: Instant,
+    cap: usize,
+) {
+    if !cache.contains_key(&host) && cache.len() >= cap {
+        let now = Instant::now();
+        cache.retain(|_, (_, exp)| *exp > now);
+        while cache.len() >= cap {
+            let Some(victim) = cache.keys().next().cloned() else {
+                break;
+            };
+            cache.remove(&victim);
+        }
+    }
+    cache.insert(host, (value, expires));
+}
+
+/// Redirect cache (15s TTL; negative verdicts cached too, so an
+/// unknown host costs one DB read per TTL, not one per page view).
 #[allow(clippy::type_complexity)]
 fn redirect_cache() -> &'static Mutex<HashMap<String, (Option<String>, Instant)>> {
     static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (Option<String>, Instant)>>> =
@@ -836,9 +872,129 @@ fn redirect_cache() -> &'static Mutex<HashMap<String, (Option<String>, Instant)>
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// TLS-ask verdict cache: allow 60s, deny 15s (negative cache bounds
+/// cert-issuance probing of unknown hosts to one DB read per TTL).
+fn tls_cache() -> &'static Mutex<HashMap<String, (bool, Instant)>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (bool, Instant)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn tls_cache_get(host: &str) -> Option<bool> {
+    let cache = tls_cache().lock().ok()?;
+    let (allow, expires) = cache.get(host)?;
+    (*expires > Instant::now()).then_some(*allow)
+}
+
+fn tls_cache_put(host: &str, allow: bool) {
+    if let Ok(mut cache) = tls_cache().lock() {
+        let ttl = if allow { 60_000 } else { 15_000 };
+        insert_capped(
+            &mut cache,
+            host.to_string(),
+            allow,
+            Instant::now() + Duration::from_millis(ttl),
+            edge_cache_cap(),
+        );
+    }
+}
+
+/// Per-tenant new-host cert-approval bucket (Phase 8): bounds
+/// on-demand issuance to N distinct newly-approved hosts per tenant
+/// per hour, so one tenant (or a prober with its hosts) cannot burn
+/// the CA rate limit for the fleet. Repeat approvals of the same
+/// host inside the window do not recount. 0 = unlimited (explicit
+/// operator opt-out only).
+fn cert_bucket() -> &'static Mutex<HashMap<String, Vec<(String, Instant)>>> {
+    static BUCKET: std::sync::OnceLock<Mutex<HashMap<String, Vec<(String, Instant)>>>> =
+        std::sync::OnceLock::new();
+    BUCKET.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cert_bucket_allows(
+    bucket: &mut HashMap<String, Vec<(String, Instant)>>,
+    tenant_id: &str,
+    host: &str,
+    limit: usize,
+    now: Instant,
+) -> bool {
+    if limit == 0 {
+        return true;
+    }
+    let window = Duration::from_secs(3_600);
+    let entries = bucket.entry(tenant_id.to_string()).or_default();
+    entries.retain(|(_, at)| now.duration_since(*at) < window);
+    if entries.iter().any(|(h, _)| h == host) {
+        return true;
+    }
+    if entries.len() >= limit {
+        return false;
+    }
+    entries.push((host.to_string(), now));
+    true
+}
+
+fn cert_new_host_limit() -> usize {
+    std::env::var("EDGE_CERT_NEW_HOSTS_PER_TENANT_PER_HOUR")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(20)
+}
+
+/// Domains config cache for the edge paths (forward_auth + TLS ask):
+/// before Phase 8 every page view paid a platform-DB config read
+/// before the redirect cache was even consulted. 15s TTL,
+/// single-flight load, cleared on every domain/config mutation
+/// (clear_redirect_cache sites). Cache hit = zero DB reads.
+fn config_cache() -> &'static Mutex<Option<(Value, Instant)>> {
+    static CACHE: std::sync::OnceLock<Mutex<Option<(Value, Instant)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn config_load_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn load_config_cached(state: &PlatformState) -> Result<Value, ApiError> {
+    let ttl_ms = std::env::var("EDGE_CONFIG_CACHE_TTL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(15_000);
+    if ttl_ms > 0
+        && let Ok(cache) = config_cache().lock()
+        && let Some((cfg, expires)) = cache.as_ref()
+        && *expires > Instant::now()
+    {
+        return Ok(cfg.clone());
+    }
+    // Single-flight: one loader, waiters re-check the cache.
+    let _guard = config_load_lock().lock().await;
+    if ttl_ms > 0
+        && let Ok(cache) = config_cache().lock()
+        && let Some((cfg, expires)) = cache.as_ref()
+        && *expires > Instant::now()
+    {
+        return Ok(cfg.clone());
+    }
+    let cfg = load_config(state, &Actor::System).await?;
+    if ttl_ms > 0
+        && let Ok(mut cache) = config_cache().lock()
+    {
+        *cache = Some((cfg.clone(), Instant::now() + Duration::from_millis(ttl_ms)));
+    }
+    Ok(cfg)
+}
+
 fn clear_redirect_cache() {
     if let Ok(mut cache) = redirect_cache().lock() {
         cache.clear();
+    }
+    if let Ok(mut cache) = tls_cache().lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = config_cache().lock() {
+        *cache = None;
     }
 }
 
@@ -888,9 +1044,17 @@ async fn resolve_redirect_target(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        // Website-aware (Phase 8): a redirect alias of website B
+        // lands on B's main host, never the tenant/default main.
+        let website_id = d
+            .get("websiteId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let main = Actor::System
             .read(state, "domains.edge-redirect.main", |conn| {
-                Box::pin(async move { repo::main_host(conn, &tid).await })
+                Box::pin(async move {
+                    repo::main_host_for_website(conn, &tid, website_id.as_deref()).await
+                })
             })
             .await?;
         if let Some(main) = main
@@ -900,21 +1064,12 @@ async fn resolve_redirect_target(
         }
     }
     if let Ok(mut cache) = redirect_cache().lock() {
-        if !cache.contains_key(&host) && cache.len() >= 1000 {
-            let now = Instant::now();
-            cache.retain(|_, (_, expires)| *expires > now);
-            if cache.len() >= 1000
-                && let Some(oldest) = cache.keys().next().cloned()
-            {
-                cache.remove(&oldest);
-            }
-        }
-        cache.insert(
+        insert_capped(
+            &mut cache,
             host,
-            (
-                target.clone(),
-                Instant::now() + Duration::from_millis(15_000),
-            ),
+            target.clone(),
+            Instant::now() + Duration::from_millis(15_000),
+            edge_cache_cap(),
         );
     }
     Ok(target)
@@ -937,7 +1092,7 @@ pub async fn domain_redirect(
         .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()))
         .unwrap_or_default()
         .to_string();
-    let cfg = load_config(&state, &Actor::System).await?;
+    let cfg = load_config_cached(&state).await?;
     let target = resolve_redirect_target(&state, &cfg, &host).await?;
     let Some(target) = target else {
         return Ok(Json(json!({"redirect": false})).into_response());
@@ -959,14 +1114,17 @@ pub struct TlsQuery {
 }
 
 /// Node isTlsHostAllowed.
+/// (allowed, tenant_id when a tenant domain row decided it —
+/// feeds the per-tenant cert bucket; platform/slug hosts carry
+/// the slug tenant only when resolved below).
 async fn tls_host_allowed(
     state: &PlatformState,
     cfg: &Value,
     raw_host: &str,
-) -> Result<bool, ApiError> {
+) -> Result<(bool, Option<String>), ApiError> {
     let host = normalise_host(raw_host);
     if host.is_empty() {
-        return Ok(false);
+        return Ok((false, None));
     }
     let primary = normalise_host(
         cfg.get("primaryDomain")
@@ -974,7 +1132,7 @@ async fn tls_host_allowed(
             .unwrap_or_default(),
     );
     if !primary.is_empty() && host == primary {
-        return Ok(true);
+        return Ok((true, None));
     }
     let host2 = host.clone();
     let domain = Actor::System
@@ -982,18 +1140,18 @@ async fn tls_host_allowed(
             Box::pin(async move { repo::tls_domain(conn, &host2).await })
         })
         .await?;
-    if let Some((ty, status, tenant_status)) = domain {
+    if let Some((ty, status, tenant_status, tenant_id)) = domain {
         if tenant_status == "DELETED" {
-            return Ok(false);
+            return Ok((false, None));
         }
         if ty == "SUBDOMAIN" {
-            return Ok(true);
+            return Ok((true, Some(tenant_id)));
         }
-        return Ok(status == "VERIFIED" || status == "ACTIVE");
+        return Ok((status == "VERIFIED" || status == "ACTIVE", Some(tenant_id)));
     }
     let resolution = resolve_kind(cfg, &host);
     let Some(slug) = resolution.strip_prefix("tenant:") else {
-        return Ok(false);
+        return Ok((false, None));
     };
     let slug = slug.to_string();
     let status = Actor::System
@@ -1001,7 +1159,7 @@ async fn tls_host_allowed(
             Box::pin(async move { repo::tenant_status_by_slug(conn, &slug).await })
         })
         .await?;
-    Ok(status.is_some_and(|s| s != "DELETED"))
+    Ok((status.is_some_and(|s| s != "DELETED"), None))
 }
 
 /// Production staging delegate (Node delegateAsk): fail closed.
@@ -1086,18 +1244,43 @@ pub async fn tls_allow(
         tracing::info!(host, "tls-ask allow reason=exact-allowlist");
         return Ok(Json(json!({"allow": true, "domain": host})));
     }
+    // Verdict cache (allow 60s / deny 15s): repeat asks and
+    // unknown-host probing cost no DB read inside the TTL.
+    if let Some(allow) = tls_cache_get(&host) {
+        if allow {
+            return Ok(Json(json!({"allow": true, "domain": host})));
+        }
+        return Err(ApiError(HttpError::not_found("Host is not allowed")));
+    }
     // Local lookup failure must not block delegation (Node catch).
-    let cfg = load_config(&state, &Actor::System).await;
+    let cfg = load_config_cached(&state).await;
     if let Ok(cfg) = cfg
-        && tls_host_allowed(&state, &cfg, &host).await.unwrap_or(false)
+        && let Ok((true, tenant_id)) = tls_host_allowed(&state, &cfg, &host).await
     {
+        // Per-tenant new-host issuance bucket (fail-closed).
+        if let Some(tid) = tenant_id.as_deref()
+            && let Ok(mut bucket) = cert_bucket().lock()
+            && !cert_bucket_allows(
+                &mut bucket,
+                tid,
+                &host,
+                cert_new_host_limit(),
+                Instant::now(),
+            )
+        {
+            tracing::warn!(host, tenant_id = tid, "tls-ask deny reason=cert-bucket");
+            return Err(ApiError(HttpError::not_found("Host is not allowed")));
+        }
+        tls_cache_put(&host, true);
         tracing::info!(host, "tls-ask allow reason=tenant-domain");
         return Ok(Json(json!({"allow": true, "domain": host})));
     }
     if delegate_ask(&host).await {
+        tls_cache_put(&host, true);
         tracing::info!(host, "tls-ask allow reason=staging-delegate");
         return Ok(Json(json!({"allow": true, "domain": host})));
     }
+    tls_cache_put(&host, false);
     tracing::warn!(
         host,
         allowlist = ?exact_allow,
@@ -1105,4 +1288,41 @@ pub async fn tls_allow(
         "tls-ask deny reason=no-match"
     );
     Err(ApiError(HttpError::not_found("Host is not allowed")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod edge_cache_tests {
+    use super::*;
+
+    #[test]
+    fn insert_capped_never_exceeds_cap_and_keeps_fresh() {
+        let mut cache: HashMap<String, (bool, Instant)> = HashMap::new();
+        let exp = Instant::now() + Duration::from_secs(60);
+        for i in 0..50 {
+            insert_capped(&mut cache, format!("h{i}.example"), true, exp, 10);
+        }
+        assert_eq!(cache.len(), 10);
+        // Updating an existing host never evicts.
+        let existing = cache.keys().next().unwrap().clone();
+        insert_capped(&mut cache, existing, false, exp, 10);
+        assert_eq!(cache.len(), 10);
+    }
+
+    #[test]
+    fn cert_bucket_limits_distinct_new_hosts_per_tenant() {
+        let mut bucket: HashMap<String, Vec<(String, Instant)>> = HashMap::new();
+        let now = Instant::now();
+        assert!(cert_bucket_allows(&mut bucket, "t1", "a.example", 2, now));
+        assert!(cert_bucket_allows(&mut bucket, "t1", "b.example", 2, now));
+        // Repeat host does not recount; third distinct host denied.
+        assert!(cert_bucket_allows(&mut bucket, "t1", "a.example", 2, now));
+        assert!(!cert_bucket_allows(&mut bucket, "t1", "c.example", 2, now));
+        // Other tenant unaffected; window expiry frees the bucket.
+        assert!(cert_bucket_allows(&mut bucket, "t2", "c.example", 2, now));
+        let later = now + Duration::from_secs(3_601);
+        assert!(cert_bucket_allows(&mut bucket, "t1", "c.example", 2, later));
+        // 0 = explicit unlimited.
+        assert!(cert_bucket_allows(&mut bucket, "t1", "d.example", 0, now));
+    }
 }

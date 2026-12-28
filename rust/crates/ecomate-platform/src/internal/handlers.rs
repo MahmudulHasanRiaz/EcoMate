@@ -2,7 +2,8 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use serde::Deserialize;
 use serde_json::json;
@@ -33,8 +34,29 @@ pub(crate) fn guard(state: &PlatformState, headers: &HeaderMap) -> Result<(), Ap
     }
 }
 
+/// Strong ETag over the registry payload (domains + tenants;
+/// generatedAt excluded or it would never match). DefaultHasher
+/// with fixed keys is deterministic for a given payload; the tag
+/// is opaque to pollers, who only echo it back.
+fn registry_etag(domains: &serde_json::Value, tenants: &[serde_json::Value]) -> String {
+    use std::hash::{Hash, Hasher};
+    let body =
+        serde_json::to_string(&json!({"domains": domains, "tenants": tenants})).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hasher);
+    format!("\"{:016x}-{}\"", hasher.finish(), body.len())
+}
+
 /// GET /api/internal/tenants/registry
-pub async fn registry(State(state): State<PlatformState>, headers: HeaderMap) -> HandlerResult {
+/// Phase 8: ETag/If-None-Match — an unchanged registry answers
+/// 304 with no body, so the 60s poll per replica stops shipping
+/// the full O(tenants x websites) JSON when nothing changed.
+/// (The payload is still computed to hash it; delta/DB-side
+/// versioning is the next step, not claimed here.)
+pub async fn registry(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     guard(&state, &headers)?;
     let now = time::OffsetDateTime::now_utc();
     let generated_at = now
@@ -47,11 +69,40 @@ pub async fn registry(State(state): State<PlatformState>, headers: HeaderMap) ->
             Box::pin(async move { repo::registry_payload(conn, &wall, now_ms).await })
         })
         .await?;
-    Ok(Json(json!({
-        "generatedAt": generated_at,
-        "domains": domains,
-        "tenants": tenants,
-    })))
+    let etag = registry_etag(&domains, &tenants);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag || v.trim() == "*")
+    {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+    }
+    Ok((
+        [(header::ETAG, etag)],
+        Json(json!({
+            "generatedAt": generated_at,
+            "domains": domains,
+            "tenants": tenants,
+        })),
+    )
+        .into_response())
+}
+
+#[cfg(test)]
+mod registry_etag_tests {
+    use super::registry_etag;
+    use serde_json::json;
+
+    #[test]
+    fn etag_stable_for_same_payload_and_changes_with_content() {
+        let d = json!({"primaryDomain": "primary.example"});
+        let t = vec![json!({"id": "1", "slug": "a"})];
+        assert_eq!(registry_etag(&d, &t), registry_etag(&d, &t));
+        let t2 = vec![json!({"id": "1", "slug": "b"})];
+        assert_ne!(registry_etag(&d, &t), registry_etag(&d, &t2));
+        let d2 = json!({"primaryDomain": "renamed.example"});
+        assert_ne!(registry_etag(&d, &t), registry_etag(&d2, &t));
+    }
 }
 
 /// Resolve-host query.

@@ -133,6 +133,26 @@ export async function settingsCanonicalDomain(): Promise<string> {
 // envSiteUrl() instead — same chain minus the request-host tier, which a
 // static prerender could not see anyway.
 export async function canonicalSiteUrl(): Promise<string> {
+  // Phase 8 per-website canonical: on a NON-default EcoMate Website
+  // the registry's website canonical host is the truth — the tenant
+  // canonical_domain setting belongs to the default website and
+  // must never leak into website B's sitemap/robots/canonicals.
+  // (Default website / no website identity: existing chain below,
+  // saved canonical_domain still wins over the main host.)
+  try {
+    const hdrs = await headers();
+    if (
+      hdrs.get('x-website-id') &&
+      hdrs.get('x-website-is-default') === '0'
+    ) {
+      const origin = hostOrigin(
+        hdrs.get('x-website-canonical-host')?.trim() ?? '',
+      );
+      if (origin) return origin;
+    }
+  } catch {
+    // No request context — fall through to the existing chain.
+  }
   const settings = await settingsCanonicalDomain();
   if (settings) return settings;
   try {

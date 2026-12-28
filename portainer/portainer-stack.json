@@ -7216,6 +7216,26 @@
     {
       "name": "DRIZZLE_CLOSURE_INBOX_LIST_CHANNELS_PRESENCE_TENANTS",
       "value": ""
+    },
+    {
+      "default": "",
+      "label": "Phase 8 edge verdict cache cap (empty = 100000)",
+      "name": "EDGE_VERDICT_CACHE_MAX"
+    },
+    {
+      "default": "",
+      "label": "Phase 8 edge domains-config cache TTL ms (empty = 15000)",
+      "name": "EDGE_CONFIG_CACHE_TTL_MS"
+    },
+    {
+      "default": "",
+      "label": "Phase 8 cert new-host approvals per tenant per hour (empty = 20, 0 = unlimited)",
+      "name": "EDGE_CERT_NEW_HOSTS_PER_TENANT_PER_HOUR"
+    },
+    {
+      "default": "",
+      "label": "Phase 8 storefront host verdict cache cap (empty = 100000)",
+      "name": "HOST_VERDICT_CACHE_MAX"
     }
   ]
 }

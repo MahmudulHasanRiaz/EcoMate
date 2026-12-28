@@ -1891,6 +1891,7 @@ services:
       SAAS_PRIMARY_UNHEALTHY: ${SAAS_PRIMARY_UNHEALTHY:-false}
       API_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-api:4000/api
       INTERNAL_SHARED_SECRET: ${INTERNAL_SHARED_SECRET:-}
+      HOST_VERDICT_CACHE_MAX: ${HOST_VERDICT_CACHE_MAX:-}
       # Guards POST /api/revalidate (on-demand cache invalidation, P4).
       # Leave empty to keep the endpoint disabled (401 for every call).
       REVALIDATION_SECRET: ${REVALIDATION_SECRET:-}
@@ -2169,6 +2170,10 @@ services:
       # Caddyfile reads; empty on staging (localhost defaults are
       # internal-TLS and never asked). Exact hosts only, no suffix.
       EDGE_TLS_ASK_ALLOW_HOSTS: ${EDGE_STAGING_LANDING_HOST:-},${EDGE_STAGING_APEX_HOST:-}
+      # Phase 8 edge scalability (defaults in code; empty = default)
+      EDGE_VERDICT_CACHE_MAX: ${EDGE_VERDICT_CACHE_MAX:-}
+      EDGE_CONFIG_CACHE_TTL_MS: ${EDGE_CONFIG_CACHE_TTL_MS:-}
+      EDGE_CERT_NEW_HOSTS_PER_TENANT_PER_HOUR: ${EDGE_CERT_NEW_HOSTS_PER_TENANT_PER_HOUR:-}
       # Same hosts passed directly too: the ask controller reads
       # these as a second allowlist source, so one interpolation
       # miss cannot empty the exact-host allowlist (2026-12-18).

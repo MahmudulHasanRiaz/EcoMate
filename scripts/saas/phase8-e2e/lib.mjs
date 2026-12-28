@@ -34,7 +34,9 @@ export const config = {
   backendUrl: process.env.BACKEND_URL || 'http://localhost:4000',
   storefrontUrl: process.env.STOREFRONT_URL || 'http://localhost:3000',
   adminUrl: process.env.ADMIN_URL || 'http://localhost:5173',
-  primaryDomain: process.env.PRIMARY_DOMAIN || 'ecomate.bd',
+  // Configured primary base domain: env-only, no literal fallback
+  // (domain principle — a renamed secondary/primary is config).
+  primaryDomain: process.env.PRIMARY_DOMAIN || '',
   smtpPort: Number(process.env.SMTP_CATCHER_PORT || 1025),
   /** Host the platform-api container uses to reach the catcher. */
   smtpHostForPlatform:

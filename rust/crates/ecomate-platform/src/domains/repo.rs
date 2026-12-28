@@ -68,6 +68,39 @@ pub async fn upsert_domains_setting(
     Ok(())
 }
 
+/// Main host for one website of a tenant (Phase 8): the website's
+/// PRIMARY-role host, else its isPrimary host, else its
+/// SUBDOMAIN_FALLBACK host — never another website's main host.
+/// websiteId/websiteRole read via to_jsonb so pre-Phase-1-DDL
+/// production (website_id None) keeps the legacy tenant main host.
+pub async fn main_host_for_website(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    website_id: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let Some(website_id) = website_id.filter(|w| !w.is_empty()) else {
+        return main_host(conn, tenant_id).await;
+    };
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"SELECT host FROM "TenantDomain"
+           WHERE "tenantId"::text = $1::text
+             AND to_jsonb("TenantDomain")->>'websiteId' = $2::text
+           ORDER BY CASE
+                      WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'PRIMARY' THEN 0
+                      WHEN "isPrimary" = true THEN 1
+                      WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'SUBDOMAIN_FALLBACK' THEN 2
+                      ELSE 3 END,
+                    "createdAt" ASC, id ASC
+           LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(website_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.map(|r| r.0))
+}
+
 /// Main host for tenant (Node mainHostForTenant).
 pub async fn main_host(
     conn: &mut PgConnection,
@@ -749,7 +782,8 @@ pub async fn redirect_domain(
 ) -> Result<Option<Value>, ApiError> {
     let row: Option<(Value,)> = sqlx::query_as(
         r#"SELECT jsonb_build_object(
-             'tenantId', d."tenantId"::text, 'type', d.type::text,
+             'tenantId', d."tenantId"::text,
+             'websiteId', to_jsonb(d)->>'websiteId', 'type', d.type::text,
              'role', d.role::text, 'isPrimary', d."isPrimary",
              'status', d.status::text, 'tenantStatus', t.status::text) AS j
            FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
@@ -766,9 +800,9 @@ pub async fn redirect_domain(
 pub async fn tls_domain(
     conn: &mut PgConnection,
     host: &str,
-) -> Result<Option<(String, String, String)>, ApiError> {
+) -> Result<Option<(String, String, String, String)>, ApiError> {
     sqlx::query_as(
-        r#"SELECT d.type::text, d.status::text, t.status::text
+        r#"SELECT d.type::text, d.status::text, t.status::text, d."tenantId"::text
            FROM "TenantDomain" d JOIN "Tenant" t ON t.id::text = d."tenantId"::text
            WHERE d.host = $1 LIMIT 1"#,
     )

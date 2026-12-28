@@ -198,6 +198,34 @@ describe('sitemap (P0-5)', () => {
     ).toBe(false);
   });
 
+  it('catalog fetches are Data-Cache revalidated + tag-purged per website (Phase 8)', async () => {
+    const fetchMock = mockServerFetchRouter({
+      '/system-settings/storefront': configOn,
+      '/categories': { data: [] },
+      '/products': { data: [], meta: { hasMore: false, nextCursor: null } },
+      '/combos': { data: [] },
+      '/cms-pages/public': { data: [] },
+    });
+    await sitemap();
+    const byPath = (frag: string) =>
+      fetchMock.mock.calls.find(([p]) => String(p).includes(frag));
+    // serverFetch namespaces URL+tags by tenant+website+template;
+    // sitemap must opt into that cache instead of regenerating the
+    // full catalog on every crawler hit.
+    expect(byPath('/products')?.[1]).toMatchObject({
+      revalidate: 3600,
+      tags: ['products'],
+    });
+    expect(byPath('/categories')?.[1]).toMatchObject({
+      revalidate: 3600,
+      tags: ['products'],
+    });
+    expect(byPath('/cms-pages/public')?.[1]).toMatchObject({
+      revalidate: 3600,
+      tags: ['config'],
+    });
+  });
+
   it('a non-2xx backend response is loud (serverFetch throws on !ok, no silent [])', async () => {
     mockServerFetchRouter({
       '/system-settings/storefront': configOn,

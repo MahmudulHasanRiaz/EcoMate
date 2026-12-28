@@ -64,10 +64,17 @@ fn spawn_poller_at(
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let mut fingerprint: u64 = 0;
+        let mut etag: Option<String> = None;
         loop {
             let seq = registry.begin_refresh();
-            match poll_once(&client, &url, &secret).await {
-                Ok((records, domain_config, fp)) => {
+            match poll_once(&client, &url, &secret, etag.as_deref()).await {
+                // 304: registry unchanged — snapshot, fingerprint
+                // and domain config stay exactly as they are.
+                Ok(None) => {
+                    registry.complete_refresh(seq, false, None);
+                }
+                Ok(Some((records, domain_config, fp, new_etag))) => {
+                    etag = new_etag;
                     let count = records.len();
                     let changed = fp != fingerprint;
                     // Registry `domains` is authoritative when
@@ -108,20 +115,38 @@ fn spawn_poller_at(
     });
 }
 
+/// One poll. Ok(None) = 304 Not Modified (ETag matched; caller
+/// keeps the current snapshot untouched).
 async fn poll_once(
     client: &reqwest::Client,
     url: &str,
     secret: &str,
-) -> anyhow::Result<(Vec<TenantRecord>, Option<TenantDomainConfig>, u64)> {
-    let resp = client
-        .get(url)
-        .header("x-platform-service-token", secret)
-        .send()
-        .await?;
+    etag: Option<&str>,
+) -> anyhow::Result<
+    Option<(
+        Vec<TenantRecord>,
+        Option<TenantDomainConfig>,
+        u64,
+        Option<String>,
+    )>,
+> {
+    let mut req = client.get(url).header("x-platform-service-token", secret);
+    if let Some(tag) = etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+    }
+    let resp = req.send().await?;
     let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
     if !status.is_success() {
         anyhow::bail!("registry poll HTTP {status}");
     }
+    let new_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let body: Value = resp.json().await?;
     let tenants = body
         .get("tenants")
@@ -136,7 +161,12 @@ async fn poll_once(
         .unwrap_or_default()
         .hash(&mut hasher);
     let records = tenants.iter().filter_map(parse_record).collect();
-    Ok((records, parse_domain_config(&domains), hasher.finish()))
+    Ok(Some((
+        records,
+        parse_domain_config(&domains),
+        hasher.finish(),
+        new_etag,
+    )))
 }
 
 /// Registry `domains` payload -> tenant domain config. Returns
@@ -459,6 +489,16 @@ mod tests {
                     "poller must send the platform token: {req}"
                 );
                 let (features, status) = stub_state.lock().expect("lock").clone();
+                // ETag stub (Phase 8): tag derives from the served
+                // feature set; a matching If-None-Match gets 304.
+                let stub_etag = format!("\"{}\"", features.join("+"));
+                if status == 200 && req.contains(&format!("if-none-match: {stub_etag}")) {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 304 X\r\netag: {stub_etag}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    continue;
+                }
                 let body = json!({
                     "domains": {
                         "primaryDomain": "primary.example",
@@ -486,7 +526,7 @@ mod tests {
                 .to_string();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\netag: {stub_etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -537,6 +577,17 @@ mod tests {
             .refresh_now(Duration::from_secs(5))
             .await
             .expect("toggle refresh");
+        assert_eq!(
+            registry.snapshot().by_slug["zammam"].features.as_deref(),
+            Some(&["storefront".to_string()][..])
+        );
+
+        // Unchanged registry: poller sends If-None-Match, stub
+        // answers 304, snapshot stays (refresh reports no error).
+        let _status = registry
+            .refresh_now(Duration::from_secs(5))
+            .await
+            .expect("304 refresh");
         assert_eq!(
             registry.snapshot().by_slug["zammam"].features.as_deref(),
             Some(&["storefront".to_string()][..])

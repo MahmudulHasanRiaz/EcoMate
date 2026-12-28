@@ -31,7 +31,7 @@ on:
       lhci_url:
         description: 'URL for staging-url mode'
         required: false
-        default: 'https://demo.ecomate.bd'
+        default: ''
         type: string
 
 permissions:
@@ -104,6 +104,9 @@ jobs:
           LHCI_URL: ${{ inputs.lhci_mode == 'local-build' && 'http://127.0.0.1:3000/' || inputs.lhci_url }}
           LHCI_START_SERVER: ${{ inputs.lhci_mode == 'local-build' && 'npm run start --workspace=storefront' || '' }}
         run: |
+          if [ "${{ inputs.lhci_mode }}" = "staging-url" ] && [ -z "${{ inputs.lhci_url }}" ]; then
+            echo "lhci_url is required in staging-url mode (no hardcoded default host)"; exit 2
+          fi
           npm install -g @lhci/cli@0.16.0
           lhci collect --config=.lighthouserc.js
           lhci assert --config=.lighthouserc.js

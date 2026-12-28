@@ -24,7 +24,16 @@ const HOST_CACHE_TTL_MS = 60_000;
 // refreshes within 60s of the change, pushed immediately on plan/add-on
 // changes — the edge cache is the only remaining lag.)
 const DISABLED_HOST_CACHE_TTL_MS = 15_000;
-const HOST_CACHE_MAX = 1_000;
+// Phase 8: fleet-size cap (was 1,000 — a burst of distinct hosts
+// evicted warm verdicts and re-flooded /tenants/resolve). Entries
+// are small; env-tunable, clamped so a typo cannot unbound memory.
+const HOST_CACHE_MAX = Math.min(
+  1_000_000,
+  Math.max(
+    1_000,
+    Number.parseInt(process.env.HOST_VERDICT_CACHE_MAX ?? "", 10) || 100_000,
+  ),
+);
 
 interface TenantResolvePayload {
   tenantId: string;
@@ -67,6 +76,12 @@ interface HostCacheEntry {
 }
 
 const hostCache = new Map<string, HostCacheEntry>();
+// Single-flight: concurrent cold-host requests share one resolve
+// fetch instead of stampeding the registry (Phase 8).
+const hostInflight = new Map<
+  string,
+  Promise<{ answered: boolean; result: TenantResolvePayload | null }>
+>();
 
 /** Test/ops hook: forget cached custom/unknown/base lookups. */
 export function clearHostResolutionCache(): void {
@@ -219,6 +234,18 @@ async function lookupTenantHost(
   if (cached && cached.expiresAt > Date.now()) {
     return { answered: true, result: cached.result };
   }
+  const inflight = hostInflight.get(host);
+  if (inflight) return inflight;
+  const promise = lookupTenantHostUncached(host).finally(() => {
+    hostInflight.delete(host);
+  });
+  hostInflight.set(host, promise);
+  return promise;
+}
+
+async function lookupTenantHostUncached(
+  host: string,
+): Promise<{ answered: boolean; result: TenantResolvePayload | null }> {
 
   const api = (
     process.env.API_URL ||
@@ -444,6 +471,15 @@ export async function proxy(request: NextRequest) {
   if (normalisedHost) requestHeaders.set("x-tenant-host", normalisedHost);
   if (resolved?.tenantId) requestHeaders.set("x-tenant-id", resolved.tenantId);
   if (resolved?.websiteId) requestHeaders.set("x-website-id", resolved.websiteId);
+  // Per-website canonical for sitemap/robots/metadata: a non-default
+  // website must never inherit the tenant canonical (Phase 8).
+  if (resolved?.websiteCanonicalHost)
+    requestHeaders.set("x-website-canonical-host", resolved.websiteCanonicalHost);
+  if (resolved?.websiteId)
+    requestHeaders.set(
+      "x-website-is-default",
+      resolved.isDefaultWebsite ? "1" : "0",
+    );
   if (resolved?.templateId) requestHeaders.set("x-template-id", resolved.templateId);
   if (resolved?.templateVersion)
     requestHeaders.set("x-template-version", resolved.templateVersion);

@@ -154,6 +154,13 @@ jobs:
           test -f rust/Cargo.toml
           test -f rust/Cargo.lock
           echo "Rust backend inputs: OK"
+      # Phase 8 scalability guards: no hardcoded secondary-domain
+      # literal outside the allowlist (domain principle) + pool
+      # budget inside the Postgres ceiling. Fs-only, no install.
+      - name: Scalability guards (domain literal + pool budget)
+        run: |
+          node scripts/saas/scalability-guards.mjs
+          node --test scripts/saas/scalability-guards.test.mjs scripts/saas/scalability-load.test.mjs
 
   # Dependency + secret scans. Runs on every dispatch (repo-wide, no
   # service tick needed). Deliberately NOT in any build's `needs`: a new

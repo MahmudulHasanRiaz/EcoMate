@@ -10,10 +10,25 @@ import {
   hasRealShippingConfig,
 } from '@/lib/template-content';
 
-// Tenant-scoped: the same /sitemap.xml path exists on every host, so a
-// route-level cache would leak one tenant's URLs to another. The per-fetch
-// Data Cache inside serverFetch remains tenant-tagged.
+// Tenant+website-scoped: the same /sitemap.xml path exists on every
+// host, so a route-level cache would leak one website's URLs to
+// another. The route stays force-dynamic; every fetch below goes
+// through serverFetch's Data Cache, whose URL namespace + tags are
+// tenant+website+template (lib/cache-identity.ts), revalidated
+// hourly and purged by the products/config tags — a crawler hit no
+// longer regenerates the full catalog per request (Phase 8).
 export const dynamic = 'force-dynamic';
+
+// Sitemap fetch cache: 1h revalidate, tag-purged on catalog/config
+// writes (same allowed tags as /api/revalidate).
+const SITEMAP_PRODUCTS: { revalidate: number; tags: string[] } = {
+  revalidate: 3600,
+  tags: ['products'],
+};
+const SITEMAP_CONFIG: { revalidate: number; tags: string[] } = {
+  revalidate: 3600,
+  tags: ['config'],
+};
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = await canonicalSiteUrl();
@@ -93,7 +108,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // Fetch categories for dynamic category pages
   let categoryPages: MetadataRoute.Sitemap = [];
   try {
-    const data = await serverFetch<any>('/categories?isActive=true');
+    const data = await serverFetch<any>('/categories?isActive=true', SITEMAP_PRODUCTS);
     dynamicOk = true;
     const categories = data.data || data || [];
     if (Array.isArray(categories)) {
@@ -114,7 +129,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     let prevCursor: string | undefined;
     for (;;) {
       const pageUrl: string = `/products?isActive=true&perPage=500${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-      const data: any = await serverFetch(pageUrl);
+      const data: any = await serverFetch(pageUrl, SITEMAP_PRODUCTS);
       dynamicOk = true;
       const products = data.data || [];
       if (Array.isArray(products)) {
@@ -139,7 +154,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // Fetch combos for combo detail pages
   let comboPages: MetadataRoute.Sitemap = [];
   try {
-    const data = await serverFetch<any>('/combos?isActive=true&perPage=1000');
+    const data = await serverFetch<any>('/combos?isActive=true&perPage=1000', SITEMAP_PRODUCTS);
     dynamicOk = true;
     const combos = data.data || [];
     if (Array.isArray(combos)) {
@@ -170,7 +185,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
             // serverFetch throws on !ok (a missing slug is a 404) — the
             // inner catch below turns that into "omit this page", same as
             // the old `if (!res.ok) return null`.
-            const page = await serverFetch<any>(`/cms-pages/slug/${t.slug}`);
+            const page = await serverFetch<any>(`/cms-pages/slug/${t.slug}`, SITEMAP_CONFIG);
             dynamicOk = true;
             if (!page?.isActive) return null;
             const def = preFormattedPages[t.key];
@@ -205,7 +220,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // rows (/pages/<slug>) are mapped here to avoid duplicates.
   let cmsPages: MetadataRoute.Sitemap = [];
   try {
-    const data = await serverFetch<any>('/cms-pages/public');
+    const data = await serverFetch<any>('/cms-pages/public', SITEMAP_CONFIG);
     dynamicOk = true;
     const pages = Array.isArray(data) ? data : data.data || [];
     if (Array.isArray(pages)) {
