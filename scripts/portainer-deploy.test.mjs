@@ -269,6 +269,12 @@ test('deploy refuses the wrong stack and sends merged env on the right one', asy
     calls.push({ url, init });
     const roll = rolloutMock(url, 'tenant-storefront', '2774e17');
     if (roll) return roll;
+    if (String(url).endsWith('/api/stacks') && (init.method ?? 'GET') === 'GET') {
+      return { ok: true, json: async () => [
+        { Id: 7, Name: 'ecomate-staging', EndpointId: 2 },
+        { Id: 51, Name: 'ecomate-staging', EndpointId: 6 },
+      ] };
+    }
     if (String(url).endsWith('/api/stacks/51/file')) {
       return { ok: true, json: async () => ({ StackFileContent: composeFor('tenant-storefront') }) };
     }
@@ -758,4 +764,86 @@ test('PUT accepted but specs unchanged escalates via Docker API (#344)', async (
   assert.deepEqual(spec.TaskTemplate.ContainerSpec.Command, ['all']);
   assert.ok(spec.TaskTemplate.ContainerSpec.Env.includes('DEPLOYMENT_ENV=staging'));
   assert.equal(spec.TaskTemplate.RestartPolicy.Condition, 'none');
+});
+
+// Deploy #345: configured stack id pointed at a stack with no GitConfig
+// while the real ecomate-staging (id 51, KVM4 endpoint 6) existed.
+// Resolution must be by exact name+endpoint from the stack list.
+import { resolveStack } from './portainer-deploy.mjs';
+
+test('resolveStack picks exact name+endpoint among many stacks', () => {
+  const stacks = [
+    { Id: 7, Name: 'ecomate-staging', EndpointId: 2 },
+    { Id: 51, Name: 'ecomate-staging', EndpointId: 6 },
+    { Id: 52, Name: 'ecomate-prod', EndpointId: 6 },
+    { Id: 9, Name: 'ecomate-staging-old', EndpointId: 6 },
+  ];
+  assert.equal(resolveStack(stacks, 'ecomate-staging', '6').Id, 51);
+  assert.equal(resolveStack(stacks, 'ecomate-prod', 6).Id, 52);
+});
+
+test('resolveStack fails closed on ambiguous or missing stack', () => {
+  const dup = [
+    { Id: 51, Name: 'ecomate-staging', EndpointId: 6 },
+    { Id: 77, Name: 'ecomate-staging', EndpointId: 6 },
+  ];
+  assert.throws(() => resolveStack(dup, 'ecomate-staging', 6), /ambiguous.*51.*77/s);
+  assert.throws(() => resolveStack(dup, 'ecomate-prod', 6), /no stack named "ecomate-prod" on endpoint 6/);
+  assert.throws(() => resolveStack([], 'ecomate-staging', 6), /no stack/);
+  assert.throws(() => resolveStack(null, 'ecomate-staging', 6), /no stack/);
+});
+
+test('deploy resolves wrong configured id by name+endpoint and file-stack (no GitConfig) deploys via direct PUT', async () => {
+  const calls = [];
+  const compose = composeFor('tenant-api');
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url); const method = init.method ?? 'GET';
+    calls.push({ url: u, method });
+    if (u.endsWith('/api/stacks') && method === 'GET') {
+      return { ok: true, json: async () => [
+        { Id: 7, Name: 'ecomate-staging', EndpointId: 2 },
+        { Id: 51, Name: 'ecomate-staging', EndpointId: 6 },
+        { Id: 52, Name: 'ecomate-prod', EndpointId: 6 },
+      ] };
+    }
+    if (u.includes('/docker/tasks')) {
+      return { ok: true, json: async () => [{ Status: { State: 'running' }, Spec: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-tenant-api:rust-2774e17' } } }] };
+    }
+    if (u.endsWith('/docker/services')) {
+      return { ok: true, json: async () => [{ ID: 'svc1', Spec: { Name: 'ecomate-staging_tenant-api', TaskTemplate: { ContainerSpec: { Image: 'ghcr.io/x/ecomate-tenant-api:rust-2774e17' } } } }] };
+    }
+    if (u.endsWith('/api/stacks/51/file')) {
+      return { ok: true, json: async () => ({ StackFileContent: compose }) };
+    }
+    if (u.endsWith('/api/stacks/51') && method === 'GET') {
+      // No GitConfig: #344 direct PUT converted it to a file stack.
+      return { ok: true, json: async () => ({ Id: 51, Name: 'ecomate-staging', EndpointId: 6, Env: [] }) };
+    }
+    return { ok: true, json: async () => ({ Status: 1, Env: [] }), text: async () => '' };
+  };
+  await deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '7', endpointId: '6',
+    expectedStackName: 'ecomate-staging',
+    updates: new Map([['tenant-api', 'rust-2774e17']]),
+    composeContent: compose, expectedSha: EXPECTED_SHA,
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(), specGraceMs: 0,
+  });
+  assert.ok(!calls.some((c) => c.url.includes('/api/stacks/7')), 'never touches wrong stack 7');
+  assert.ok(calls.some((c) => c.url.includes('/api/stacks/51?endpointId=6') && c.method === 'PUT'),
+    'direct stack-file PUT on resolved stack 51');
+  assert.ok(!calls.some((c) => c.url.includes('/git/redeploy')), 'no git redeploy without GitConfig');
+});
+
+test('deploy with no GitConfig and no compose content still refuses', async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/api/stacks')) return { ok: true, json: async () => [{ Id: 51, Name: 'ecomate-staging', EndpointId: 6 }] };
+    return { ok: true, json: async () => ({ Id: 51, Name: 'ecomate-staging', EndpointId: 6, Env: [] }) };
+  };
+  await assert.rejects(deploy({
+    baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    expectedStackName: 'ecomate-staging',
+    updates: new Map([['tenant-api', 'rust-2774e17']]),
+    fetchImpl, log: () => {}, sleep: () => Promise.resolve(),
+  }), /no GitConfig/);
 });

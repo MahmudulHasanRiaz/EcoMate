@@ -671,6 +671,29 @@ export async function verifyRollout({
   }
 }
 
+// Deploy #345: the configured stack id cannot be trusted — it pointed
+// at a stack with no GitConfig while the real ecomate-staging (id 51
+// on the KVM4 endpoint) existed; same-named stacks can live on other
+// endpoints. Resolve by EXACT name + endpoint from the stack list and
+// fail closed when zero or more than one stack matches.
+export function resolveStack(stacks, expectedName, endpointId) {
+  const list = Array.isArray(stacks) ? stacks : [];
+  const matches = list.filter((st) =>
+    st?.Name === expectedName && Number(st?.EndpointId) === Number(endpointId));
+  if (matches.length === 0) {
+    const seen = list.map((st) => `${st?.Name}@endpoint${st?.EndpointId}#${st?.Id}`).join(', ');
+    throw new Error(
+      `no stack named "${expectedName}" on endpoint ${endpointId} ` +
+      `(stacks seen: ${seen || 'none'}). Refusing to deploy.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `ambiguous stack "${expectedName}" on endpoint ${endpointId}: ` +
+      `ids ${matches.map((st) => st.Id).join(', ')} all match. Refusing to deploy.`);
+  }
+  return matches[0];
+}
+
 export async function deploy({
   baseUrl,
   apiKey,
@@ -691,6 +714,18 @@ export async function deploy({
   rolloutIntervalMs = 10000,
 }) {
   await preflight(baseUrl, log);
+  if (expectedStackName) {
+    const listRes = await portainerFetch(fetchImpl, baseUrl, apiKey,
+      '/api/stacks', {}, { log, sleep });
+    const resolved = resolveStack(await listRes.json(), expectedStackName, endpointId);
+    if (String(resolved.Id) !== String(stackId)) {
+      log(`stack resolution: configured id ${stackId} != "${expectedStackName}" ` +
+        `on endpoint ${endpointId} id ${resolved.Id} — using resolved id`);
+    } else {
+      log(`stack resolution: "${expectedStackName}" on endpoint ${endpointId} = id ${resolved.Id}`);
+    }
+    stackId = resolved.Id;
+  }
   const stackResponse = await portainerFetch(
     fetchImpl,
     baseUrl,
@@ -739,18 +774,28 @@ export async function deploy({
   // and stored git credentials (empty password = keep stored one;
   // RepositoryAuthentication=false would CLEAR them).
   const gitConfig = stack.GitConfig;
-  if (!gitConfig) {
+  // Deploy #345: #344's direct stack-file PUT converted the git stack
+  // to a file stack (GitConfig gone on the SAME stack 51). With the
+  // exact compose from the CI checkout in hand that is deployable:
+  // direct PUT + Docker-API spec escalation + rollout proof. Without
+  // compose content there is no authoritative source — refuse.
+  if (!gitConfig && !composeContent) {
     throw new Error(
-      `Stack ${stackId} ("${stack.Name}") has no GitConfig — git/redeploy ` +
-      'cannot update its compose. Re-create it as a git stack from ' +
-      `${expectedGitRef}, then re-dispatch. Refusing to deploy.`);
+      `Stack ${stackId} ("${stack.Name}") has no GitConfig and no ` +
+      '--compose-file was given — no authoritative compose source. ' +
+      'Refusing to deploy.');
   }
-  log(`stack git: ${gitConfig.URL ?? '?'} @ ${gitConfig.ReferenceName ?? '?'} ` +
-    `(compose ${gitConfig.ConfigFilePath ?? 'docker-compose.yml'}, ` +
-    `type ${stack.Type ?? '?'}, entrypoint ${stack.EntryPoint ?? '?'}, ` +
-    `configHash ${gitConfig.ConfigHash ?? '(none)'}, ` +
-    `gitAuth ${gitConfig.Authentication?.Username ? 'stored' : 'none'})`);
-  if (gitConfig.ReferenceName !== expectedGitRef && !dryRun) {
+  if (!gitConfig) {
+    log(`stack ${stackId} ("${stack.Name}") has no GitConfig (file stack) — ` +
+      'deploying exact checkout compose via direct stack-file PUT');
+  } else {
+    log(`stack git: ${gitConfig.URL ?? '?'} @ ${gitConfig.ReferenceName ?? '?'} ` +
+      `(compose ${gitConfig.ConfigFilePath ?? 'docker-compose.yml'}, ` +
+      `type ${stack.Type ?? '?'}, entrypoint ${stack.EntryPoint ?? '?'}, ` +
+      `configHash ${gitConfig.ConfigHash ?? '(none)'}, ` +
+      `gitAuth ${gitConfig.Authentication?.Username ? 'stored' : 'none'})`);
+  }
+  if (gitConfig && gitConfig.ReferenceName !== expectedGitRef && !dryRun) {
     log(`stack git ref ${gitConfig.ReferenceName ?? '(none)'} != ${expectedGitRef} — updating stack git config first`);
     const auth = gitConfig.Authentication;
     const payload = {
@@ -787,7 +832,7 @@ export async function deploy({
     return { changes, seeded, envChanges, dryRun: true };
   }
 
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1; gitConfig; attempt++) {
     try {
       await portainerFetch(
         fetchImpl,
