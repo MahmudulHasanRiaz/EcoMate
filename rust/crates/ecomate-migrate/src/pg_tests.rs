@@ -483,6 +483,18 @@ async fn pg_order_edit_lock_heal_old_db() {
             )
             .await
             .expect("acquire insert after heal");
+        // PgClient::query returns no rows for non-SELECT; read back.
+        let _ = rows;
+        let rows = client
+            .query(
+                "SELECT \"orderId\" AS name FROM \"OrderEditLock\" \
+                 WHERE \"orderId\" = 'o2' \
+                   AND \"createdAt\" IS NOT NULL \
+                   AND \"updatedAt\" IS NOT NULL",
+                &[],
+            )
+            .await
+            .expect("acquire readback");
         assert_eq!(rows.len(), 1);
         if fixture == "old" {
             // Duplicates collapsed to the latest-expiry row (u2),
