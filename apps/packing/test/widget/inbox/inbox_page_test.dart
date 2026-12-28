@@ -27,7 +27,7 @@ void main() {
     await tester.pumpWidget(_app(size: const Size(400, 800)));
     await tester.pump();
 
-    expect(find.text('EcoMate Inbox'), findsWidgets);
+    expect(find.text('EcoChat'), findsWidgets);
     expect(find.textContaining('All'), findsWidgets);
     // Folder chips scroll horizontally; later folders build on scroll.
     expect(find.textContaining('Unread'), findsWidgets);
@@ -92,7 +92,7 @@ void main() {
     await tester.pumpWidget(_app(size: const Size(400, 800)));
     await tester.pump();
 
-    expect(find.text('EcoMate Inbox'), findsWidgets);
+    expect(find.text('EcoChat'), findsWidgets);
     expect(find.textContaining('অ্যাসাইন হয়নি'), findsWidgets);
   });
 
@@ -256,7 +256,7 @@ void round4BackTest() {
     // System back: PopScope must intercept and show the list.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('EcoMate Inbox'), findsWidgets);
+    expect(find.text('EcoChat'), findsWidgets);
     expect(find.text('Tanvir Hasan'), findsOneWidget);
   });
 }

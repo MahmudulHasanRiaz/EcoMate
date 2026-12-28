@@ -1,5 +1,5 @@
 name: ecomate_packing
-description: "EcoMate apps — one Flutter codebase: EcoMate, EcoMate Packing, EcoMate Order Management, EcoMate POS, EcoMate Inbox."
+description: "EcoMate apps — one Flutter codebase: EcoMate, EcoPack, EcoMate Order Management, EcoPOS, EcoChat."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none'

@@ -37,7 +37,7 @@ import 'inbox_repository.dart';
 import 'inbox_searchable_dropdown.dart';
 import 'inbox_seed.dart';
 
-/// EcoMate Inbox — Phase 1 UI shell (Boss approved 2026-12-27).
+/// EcoChat — Phase 1 UI shell (Boss approved 2026-12-27).
 ///
 /// Telegram principles, EcoMate skin: chat list first, folder chips,
 /// swipe right = assign to me, swipe left = resolve (confirm-gated),
@@ -1215,7 +1215,7 @@ class _InboxPageState extends State<InboxPage> {
         centerTitle: false,
         titleSpacing: 16,
         title: const Text(
-          'EcoMate Inbox',
+          'EcoChat',
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
         ),
         actions: <Widget>[

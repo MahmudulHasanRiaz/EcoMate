@@ -131,7 +131,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       const MaterialApp(
-        home: AppShell(modules: [], appName: 'EcoMate POS'),
+        home: AppShell(modules: [], appName: 'EcoPOS'),
       ),
     );
     await tester.pumpAndSettle();

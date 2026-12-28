@@ -867,7 +867,7 @@ class BnStrings extends AppStrings {
   String get themeDark => 'ডার্ক';
   @override
   String get inboxMicRationale =>
-      'ভয়েস মেসেজ রেকর্ড করতে EcoMate Inbox-এর মাইক্রোফোনের অনুমতি লাগবে।';
+      'ভয়েস মেসেজ রেকর্ড করতে EcoChat-এর মাইক্রোফোনের অনুমতি লাগবে।';
   @override
   String get inboxMicOpenSettings => 'সেটিংস খুলুন';
   @override
@@ -890,7 +890,7 @@ class BnStrings extends AppStrings {
   String get inboxCaptionHint => 'ক্যাপশন লিখুন…';
   @override
   String get inboxPhotosRationale =>
-      'সাম্প্রতিক ছবি দেখাতে EcoMate Inbox-এর ছবির অনুমতি লাগবে।';
+      'সাম্প্রতিক ছবি দেখাতে EcoChat-এর ছবির অনুমতি লাগবে।';
   @override
   String get inboxSearchProducts => 'প্রোডাক্ট খুঁজুন…';
   @override

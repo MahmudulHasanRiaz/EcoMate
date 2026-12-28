@@ -848,7 +848,7 @@ class EnStrings extends AppStrings {
   String get themeDark => 'Dark';
   @override
   String get inboxMicRationale =>
-      'EcoMate Inbox needs microphone access to record voice messages.';
+      'EcoChat needs microphone access to record voice messages.';
   @override
   String get inboxMicOpenSettings => 'Open settings';
   @override
@@ -871,7 +871,7 @@ class EnStrings extends AppStrings {
   String get inboxCaptionHint => 'Add a caption…';
   @override
   String get inboxPhotosRationale =>
-      'EcoMate Inbox needs photo access to show your recent pictures here.';
+      'EcoChat needs photo access to show your recent pictures here.';
   @override
   String get inboxSearchProducts => 'Search products…';
   @override

@@ -382,7 +382,7 @@ void main() {
         MaterialApp(
           theme: AppTheme.light,
           home: NoAccessPage(
-            appName: 'EcoMate Packing',
+            appName: 'EcoPack',
             message: const EnStrings().accessNetworkError,
             diagnostic: 'canary.staging.faah.net · /api/auth/me',
             onRetry: () {},
@@ -406,7 +406,7 @@ void main() {
         MaterialApp(
           theme: AppTheme.light,
           home: NoAccessPage(
-            appName: 'EcoMate Packing',
+            appName: 'EcoPack',
             message: const BnStrings().accessNetworkError,
             diagnostic: 'canary.staging.faah.net · /api/auth/me',
             onRetry: () {},

@@ -88,6 +88,6 @@ void main() {
     // Packing flavour never registers inbox.
     expect(ids(AppFlavor.packing, granted), isEmpty);
     expect(AppFlavor.inbox.androidApplicationId, 'com.ecomate.ecomate_inbox');
-    expect(AppFlavor.inbox.displayName, 'EcoMate Inbox');
+    expect(AppFlavor.inbox.displayName, 'EcoChat');
   });
 }
