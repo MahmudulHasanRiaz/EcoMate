@@ -76,19 +76,10 @@ pub fn routes(state: SettingsState) -> Router {
             get(ws::list_websites).post(ws::create_website),
         )
         .route("/api/websites/entitlement", get(ws::website_entitlement))
-        .route(
-            "/api/websites/choose-survivors",
-            post(ws::choose_survivors),
-        )
-        .route(
-            "/api/websites/{id}/disable",
-            post(ws::disable_website),
-        )
+        .route("/api/websites/choose-survivors", post(ws::choose_survivors))
+        .route("/api/websites/{id}/disable", post(ws::disable_website))
         .route("/api/websites/{id}/enable", post(ws::enable_website))
-        .route(
-            "/api/websites/{id}/default",
-            post(ws::default_website),
-        )
+        .route("/api/websites/{id}/default", post(ws::default_website))
         .route("/api/websites/{id}", delete(ws::delete_website))
         .route("/api/websites/{id}/settings", get(ws::get_website_settings))
         .route(

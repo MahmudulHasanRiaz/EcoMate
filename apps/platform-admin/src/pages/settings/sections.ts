@@ -23,6 +23,7 @@ import {
   Globe,
   HardDrive,
   KeyRound,
+  Layers,
   Mail,
   Megaphone,
   MessageSquare,
@@ -97,7 +98,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
   {
     id: 'website-lifecycle',
     label: 'EcoMate Website',
-    icon: Globe,
+    icon: Layers,
     group: 'Billing',
     component: lazySection(
       () => import('./website-lifecycle'),

@@ -541,10 +541,7 @@ pub async fn internal_add(
         actor
             .read(&state, "domains.internal.add.website-guard", |conn| {
                 Box::pin(async move {
-                    crate::websites::repo::assert_domain_attachable(
-                        conn, &tid, &wid, &host_q,
-                    )
-                    .await
+                    crate::websites::repo::assert_domain_attachable(conn, &tid, &wid, &host_q).await
                 })
             })
             .await?;
@@ -571,7 +568,12 @@ pub async fn internal_add(
                         .unwrap_or_default()
                         .to_string();
                     crate::websites::repo::attach_domain(
-                        conn, &tid, wid, &domain_id, &host2, make_primary,
+                        conn,
+                        &tid,
+                        wid,
+                        &domain_id,
+                        &host2,
+                        make_primary,
                     )
                     .await?;
                 }

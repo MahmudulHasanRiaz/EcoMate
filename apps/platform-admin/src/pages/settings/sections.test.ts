@@ -37,7 +37,8 @@ describe('settings sections registry', () => {
     // platform apps are the 17th; Tracking is the 18th;
     // Media retention (Slice 3) is the 16th; Tracking is the 17th;
     // Sales & support inbox (console inbox) is the 19th;
-    // Security (MFA policy) is the 20th.
+    // Security (MFA policy) is the 20th; EcoMate Website
+    // lifecycle (Phase 5) is the 21st.
     expect(SETTINGS_SECTIONS.map((s) => s.id).sort()).toEqual([
       'ad-tracking',
       'branding',
@@ -59,6 +60,7 @@ describe('settings sections registry', () => {
       'tax',
       'tracking',
       'trial',
+      'website-lifecycle',
     ]);
   });
 
