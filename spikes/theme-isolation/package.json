@@ -1,0 +1,25 @@
+{
+  "name": "theme-isolation-spike",
+  "private": true,
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "generate": "node scripts/generate-routes.mjs",
+    "build": "node scripts/generate-routes.mjs && next build",
+    "start": "next start",
+    "test": "node --test tests/core.test.mjs"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  }
+}

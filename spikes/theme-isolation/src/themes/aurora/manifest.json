@@ -1,0 +1,31 @@
+{
+  "id": "aurora",
+  "version": "1.0.0",
+  "nameBn": "অরোরা",
+  "pages": [
+    "home",
+    "product",
+    "checkout"
+  ],
+  "sections": [
+    {
+      "type": "aurora-hero",
+      "label": "হিরো"
+    },
+    {
+      "type": "aurora-grid",
+      "label": "পণ্যের গ্রিড"
+    },
+    {
+      "type": "aurora-promo",
+      "label": "অফার ব্যানার"
+    }
+  ],
+  "checkout": {
+    "mode": "page"
+  },
+  "budgets": {
+    "jsGzipKb": 170,
+    "cssGzipKb": 50
+  }
+}

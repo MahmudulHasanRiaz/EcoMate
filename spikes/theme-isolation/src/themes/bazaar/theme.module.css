@@ -1,0 +1,78 @@
+.root{--b-ink:#2a1a08;--b-accent:#d97706;--b-cream:#fff8ec;font-family:system-ui,sans-serif;color:var(--b-ink);background:var(--b-cream);margin:0 auto;max-width:720px;padding:0 14px 96px;min-height:100vh}
+.brandRow{display:flex;justify-content:space-between;align-items:center;padding:16px 0 8px}
+.brand{font-size:26px;font-weight:900;color:var(--b-accent)}
+.rail{display:flex;gap:14px;overflow-x:auto;padding:12px 2px;scroll-snap-type:x mandatory}
+.railItem{scroll-snap-align:start;text-align:center;font-size:13px;min-width:76px}
+.railArt{width:72px;height:72px;border-radius:50%;background:linear-gradient(140deg,#f59e0b,#fde68a);margin:0 auto 6px;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.deal{background:#7c2d12;color:#ffedd5;border-radius:14px;padding:16px;text-align:center;font-weight:700;margin:10px 0}
+.list{display:flex;flex-direction:column;gap:12px;padding:14px 0}
+.row{display:flex;gap:14px;background:#fff;border-radius:14px;padding:12px;text-decoration:none;color:inherit;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.rowArt{width:96px;height:96px;border-radius:10px;background:linear-gradient(150deg,#fed7aa,#fff7ed);flex:none}
+.row h3{margin:2px 0 6px;font-size:17px}
+.dock{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;display:flex;gap:28px;background:#2a1a08;color:#ffedd5;border-radius:999px;padding:12px 28px;z-index:9}
+.sheet{border:none;border-radius:20px 20px 0 0;padding:22px;width:min(560px,100vw);margin:auto auto 0}
+.sheet::backdrop{background:rgba(42,26,8,.45)}
+.field{display:block;margin-bottom:14px;font-size:15px}
+.field input{display:block;width:100%;min-height:52px;padding:10px 12px;border:1.5px solid #e7c9a9;border-radius:12px;font-size:17px;margin-top:6px;background:#fff}
+.cta{display:block;width:100%;background:var(--b-accent);color:#fff;border:none;padding:16px;border-radius:14px;font-weight:800;font-size:17px;min-height:56px;cursor:pointer}
+.error{color:#b91c1c;font-size:14px}
+.v0{padding:0px;margin:0px;border-radius:0px}
+.v1{padding:1px;margin:1px;border-radius:1px}
+.v2{padding:2px;margin:2px;border-radius:2px}
+.v3{padding:3px;margin:3px;border-radius:3px}
+.v4{padding:4px;margin:4px;border-radius:4px}
+.v5{padding:5px;margin:5px;border-radius:5px}
+.v6{padding:6px;margin:6px;border-radius:6px}
+.v7{padding:7px;margin:7px;border-radius:7px}
+.v8{padding:8px;margin:8px;border-radius:8px}
+.v9{padding:9px;margin:0px;border-radius:9px}
+.v10{padding:10px;margin:1px;border-radius:10px}
+.v11{padding:11px;margin:2px;border-radius:11px}
+.v12{padding:12px;margin:3px;border-radius:12px}
+.v13{padding:0px;margin:4px;border-radius:13px}
+.v14{padding:1px;margin:5px;border-radius:14px}
+.v15{padding:2px;margin:6px;border-radius:15px}
+.v16{padding:3px;margin:7px;border-radius:16px}
+.v17{padding:4px;margin:8px;border-radius:0px}
+.v18{padding:5px;margin:0px;border-radius:1px}
+.v19{padding:6px;margin:1px;border-radius:2px}
+.v20{padding:7px;margin:2px;border-radius:3px}
+.v21{padding:8px;margin:3px;border-radius:4px}
+.v22{padding:9px;margin:4px;border-radius:5px}
+.v23{padding:10px;margin:5px;border-radius:6px}
+.v24{padding:11px;margin:6px;border-radius:7px}
+.v25{padding:12px;margin:7px;border-radius:8px}
+.v26{padding:0px;margin:8px;border-radius:9px}
+.v27{padding:1px;margin:0px;border-radius:10px}
+.v28{padding:2px;margin:1px;border-radius:11px}
+.v29{padding:3px;margin:2px;border-radius:12px}
+.v30{padding:4px;margin:3px;border-radius:13px}
+.v31{padding:5px;margin:4px;border-radius:14px}
+.v32{padding:6px;margin:5px;border-radius:15px}
+.v33{padding:7px;margin:6px;border-radius:16px}
+.v34{padding:8px;margin:7px;border-radius:0px}
+.v35{padding:9px;margin:8px;border-radius:1px}
+.v36{padding:10px;margin:0px;border-radius:2px}
+.v37{padding:11px;margin:1px;border-radius:3px}
+.v38{padding:12px;margin:2px;border-radius:4px}
+.v39{padding:0px;margin:3px;border-radius:5px}
+.v40{padding:1px;margin:4px;border-radius:6px}
+.v41{padding:2px;margin:5px;border-radius:7px}
+.v42{padding:3px;margin:6px;border-radius:8px}
+.v43{padding:4px;margin:7px;border-radius:9px}
+.v44{padding:5px;margin:8px;border-radius:10px}
+.v45{padding:6px;margin:0px;border-radius:11px}
+.v46{padding:7px;margin:1px;border-radius:12px}
+.v47{padding:8px;margin:2px;border-radius:13px}
+.v48{padding:9px;margin:3px;border-radius:14px}
+.v49{padding:10px;margin:4px;border-radius:15px}
+.v50{padding:11px;margin:5px;border-radius:16px}
+.v51{padding:12px;margin:6px;border-radius:0px}
+.v52{padding:0px;margin:7px;border-radius:1px}
+.v53{padding:1px;margin:8px;border-radius:2px}
+.v54{padding:2px;margin:0px;border-radius:3px}
+.v55{padding:3px;margin:1px;border-radius:4px}
+.v56{padding:4px;margin:2px;border-radius:5px}
+.v57{padding:5px;margin:3px;border-radius:6px}
+.v58{padding:6px;margin:4px;border-radius:7px}
+.v59{padding:7px;margin:5px;border-radius:8px}
