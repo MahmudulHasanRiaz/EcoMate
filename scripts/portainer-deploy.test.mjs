@@ -16,6 +16,7 @@ import {
   verifyRollout,
   resolveEnvTemplate,
   imageHasTag,
+  imageMatchesWant,
 } from './portainer-deploy.mjs';
 
 
@@ -415,6 +416,25 @@ test('imageHasTag digest-pinned: exact digest required, tag alone fails', () => 
   assert.equal(imageHasTag(`ghcr.io/x/backend@${digest}`, `2774e17@${digest}`), true);
   assert.equal(imageHasTag(`ghcr.io/x/backend:2774e17@${other}`, `2774e17@${digest}`), false);
   assert.equal(imageHasTag('ghcr.io/x/backend:2774e17', `2774e17@${digest}`), false);
+});
+
+test('imageMatchesWant: Swarm digest renderings match desired pin', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const other = `sha256:${'b'.repeat(64)}`;
+  const want = `ghcr.io/x/backend:rust-2774e17@${digest}`;
+  assert.equal(imageMatchesWant(want, want), true);
+  // Swarm drops the tag when digest-pinned.
+  assert.equal(imageMatchesWant(`ghcr.io/x/backend@${digest}`, want), true);
+  assert.equal(imageMatchesWant(`ghcr.io/x/backend@${other}`, want), false);
+  assert.equal(imageMatchesWant('ghcr.io/x/backend:rust-2774e17', want), false);
+  assert.equal(imageMatchesWant(`ghcr.io/x/other@${digest}`, want), false);
+  // Unpinned desired: Swarm-appended digest still matches tag.
+  assert.equal(imageMatchesWant(
+    `ghcr.io/x/backend:rust-2774e17@${digest}`,
+    'ghcr.io/x/backend:rust-2774e17'), true);
+  assert.equal(imageMatchesWant(
+    'ghcr.io/x/backend:rust-0000000',
+    'ghcr.io/x/backend:rust-2774e17'), false);
 });
 
 test('legacy IMAGE_TAG digest is never seeded across services', () => {

@@ -835,3 +835,93 @@ async fn pg_order_storefront_id_heal() {
     client.close().await;
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_customer_profile_not_null_heal() {
+    // Old-DB shape: legacy NOT NULL drift columns with no
+    // default (storefront/website/user link), phone NOT NULL
+    // (import leg omits it), a defaulted NOT NULL column that
+    // must stay, identity columns that must stay NOT NULL.
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261229210000_customer_profile_not_null_heal")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE TABLE \"CustomerProfile\" (tenant_id uuid NOT NULL, \
+             id text NOT NULL, phone text NOT NULL, name text, \
+             email text, storefront_id uuid NOT NULL, \
+             \"websiteId\" text NOT NULL, \"userId\" text NOT NULL, \
+             tier text NOT NULL DEFAULT 'regular', \
+             \"createdAt\" timestamp NOT NULL, \
+             \"updatedAt\" timestamp NOT NULL)",
+            &[],
+        )
+        .await
+        .expect("old-db fixture");
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("heal applies");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261229210000_customer_profile_not_null_heal"]
+    );
+    // Order-create insert shape now succeeds.
+    client
+        .query(
+            "INSERT INTO \"CustomerProfile\" \
+             (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+             VALUES ('11111111-1111-1111-1111-111111111111', 'c1', \
+             '01700000000', 'QA', NULL, now(), now())",
+            &[],
+        )
+        .await
+        .expect("order-create insert after heal");
+    // Import leg omitting phone succeeds too.
+    client
+        .query(
+            "INSERT INTO \"CustomerProfile\" \
+             (tenant_id, id, email, name, \"createdAt\", \"updatedAt\") \
+             VALUES ('11111111-1111-1111-1111-111111111111', 'c2', \
+             'qa@example.com', 'QA', now(), now())",
+            &[],
+        )
+        .await
+        .expect("import insert after heal");
+    // Identity + defaulted columns keep NOT NULL.
+    let rows = client
+        .query(
+            "SELECT column_name AS name FROM information_schema.columns \
+             WHERE table_name = 'CustomerProfile' AND is_nullable = 'NO' \
+             ORDER BY column_name",
+            &[],
+        )
+        .await
+        .expect("not-null readback");
+    let kept: Vec<&str> = rows.iter().filter_map(|r| r.name.as_deref()).collect();
+    assert_eq!(
+        kept,
+        vec!["createdAt", "id", "tenant_id", "tier", "updatedAt"]
+    );
+    // Idempotent second run.
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}

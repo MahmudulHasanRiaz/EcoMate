@@ -538,6 +538,31 @@ export function imageHasTag(image, tag) {
 }
 
 
+// Swarm renders a digest-pinned spec image as repo@sha256:… or
+// repo:tag@sha256:… — exact string equality with the desired
+// repo:tag@sha256:… therefore never matches and the verifier
+// timed out on a live rollout (digest bug, 2026-12-29).
+// Equivalence: same repo, same digest when desired pins one,
+// same tag when both carry one.
+export function imageMatchesWant(image, want) {
+  if (!image || !want) return false;
+  const parse = (ref) => {
+    const [nameTag, digest] = String(ref).split('@');
+    const slash = nameTag.lastIndexOf('/');
+    const colon = nameTag.lastIndexOf(':');
+    return colon > slash
+      ? { repo: nameTag.slice(0, colon), tag: nameTag.slice(colon + 1), digest }
+      : { repo: nameTag, tag: null, digest };
+  };
+  const got = parse(image);
+  const exp = parse(want);
+  if (got.repo !== exp.repo) return false;
+  if (exp.digest && got.digest !== exp.digest) return false;
+  if (exp.tag && got.tag && got.tag !== exp.tag) return false;
+  if (!exp.digest && exp.tag && got.tag !== exp.tag) return false;
+  return true;
+}
+
 // Deploy #346: the compose block is the desired state, NOT the live
 // spec. downloads-sync still ran python:3.12-alpine, so deriving the
 // repo from the live spec produced the nonexistent python:rust-<sha>;
@@ -554,9 +579,7 @@ const sameList = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? nul
 export function specDrifted(containerSpec, change, block, env) {
   if (!containerSpec) return true;
   const want = desiredImage(change, block, env, containerSpec.Image);
-  // Swarm task specs may append @sha256:… to the desired repo:tag.
-  if (want && containerSpec.Image !== want
-    && !String(containerSpec.Image).startsWith(`${want}@`)) return true;
+  if (want && !imageMatchesWant(containerSpec.Image, want)) return true;
   if (!block) return false;
   if (!sameList(containerSpec.Command, block.entrypoint)) return true;
   if (!sameList(containerSpec.Args, block.command)) return true;
@@ -713,7 +736,8 @@ export async function verifyRollout({
       const wantImage = desiredImage(change,
         composeServiceBlock(composeContent, change.service), env, specImage);
       if (!imageHasTag(specImage, change.next)
-        || (composeContent && wantImage && specImage !== wantImage)) {
+        || (composeContent && wantImage
+          && !imageMatchesWant(specImage, wantImage))) {
         pending.push(`${change.service}: spec image ${specImage ?? '?'} != :${change.next}`);
         continue;
       }

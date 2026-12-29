@@ -153,6 +153,7 @@ fn embedded_checksums_match_node_and_files() {
             "3fc7a0bf45c6105382b1a91becc9a6f5d01fe27fbb01d4e2655f7721fb3b9811", // 20261229050000_order_edit_lock_heal
             "8ab25a8e14d84f41a5dfb5bb18fce43fb95df40ca431eb6574029730107d1588", // 20261229120000_order_create_unique_heal
             "fe7b3949ecb5a02b87d54be5ff18da0d89474fcc07d7fabeffb36502b3fa1a21", // 20261229130000_order_storefront_id_heal
+            "8a9bb6a46211d16715caab57d0bdd13994ad9c208bddd0d9a4e87c343b3578b9", // 20261229210000_customer_profile_not_null_heal
         ]
     );
     let platform = embedded_migrations("platform-api").unwrap();
