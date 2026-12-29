@@ -489,15 +489,39 @@ pub(crate) async fn operate_managed(
                 on
             }
         };
-        let adjust = |table: &'static str, id: String| {
+        // Atomic conditional guard mirroring the availability
+        // checks below exactly: the UPDATE itself only applies
+        // when the row still satisfies the check, so the DB is
+        // the final decision even if a caller ever reaches here
+        // without the row lock operate() takes. `reserve_guarded`
+        // is false only where the existing check is skipped
+        // (reserve increment with manageStock off on the variant /
+        // product row itself); semantics are otherwise unchanged.
+        let guard = |reserve_guarded: bool| -> Option<&'static str> {
+            if plan.increment {
+                if plan.field == "reservedStock" && reserve_guarded {
+                    Some(r#"r.stock - r."reservedStock" >= $3"#)
+                } else {
+                    None
+                }
+            } else if plan.field == "reservedStock" {
+                Some(r#"r."reservedStock" >= $3"#)
+            } else if plan.guard_reserved {
+                Some(r#"r.stock - r."reservedStock" >= $3"#)
+            } else {
+                Some("r.stock >= $3")
+            }
+        };
+        let adjust = |table: &'static str, id: String, cond: Option<&'static str>| {
             let sign = if plan.increment { "+" } else { "-" };
+            let cond_sql = cond.map(|c| format!(" AND {c}")).unwrap_or_default();
             let sql = format!(
                 r#"UPDATE "{table}" AS r SET "{}"=r."{}" {sign} $3,
                    "updatedAt"=(now() AT TIME ZONE 'UTC')
-                   WHERE r.tenant_id=$1::uuid AND r.id=$2"#,
+                   WHERE r.tenant_id=$1::uuid AND r.id=$2{cond_sql}"#,
                 plan.field, plan.field
             );
-            (sql, id)
+            (sql, id, cond.is_some())
         };
         if let Some(vid) = variant_id {
             let (von, vres) = variant.ok_or_else(|| bad(format!("Variant {vid} not found")))?;
@@ -518,14 +542,19 @@ pub(crate) async fn operate_managed(
                     "Insufficient stock variant {vid}. Available: {a}, needed: {qty}."
                 )));
             }
-            let (sql, id) = adjust("ProductVariant", vid.to_string());
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let (sql, id, guarded) = adjust("ProductVariant", vid.to_string(), guard(*manage));
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(id)
                 .bind(qty)
                 .execute(&mut *conn)
                 .await
                 .map_err(db_err)?;
+            if guarded && done.rows_affected() == 0 {
+                return Err(bad(format!(
+                    "Insufficient stock variant {vid}. Available: {a}, needed: {qty}."
+                )));
+            }
             if *manage && ptype == "simple" {
                 let pa = avail(*pon, *pres);
                 if !plan.increment && pa < qty {
@@ -538,14 +567,19 @@ pub(crate) async fn operate_managed(
                         "Insufficient stock product {product_id}. Available: {pa}, needed: {qty}."
                     )));
                 }
-                let (sql, id) = adjust("Product", product_id.to_string());
-                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                let (sql, id, guarded) = adjust("Product", product_id.to_string(), guard(true));
+                let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(t)
                     .bind(id)
                     .bind(qty)
                     .execute(&mut *conn)
                     .await
                     .map_err(db_err)?;
+                if guarded && done.rows_affected() == 0 {
+                    return Err(bad(format!(
+                        "Insufficient stock product {product_id}. Available: {pa}, needed: {qty}."
+                    )));
+                }
             }
             Ok(true)
         } else {
@@ -569,14 +603,19 @@ pub(crate) async fn operate_managed(
                     "Insufficient stock product {product_id}. Available: {a}, needed: {qty}."
                 )));
             }
-            let (sql, id) = adjust("Product", product_id.to_string());
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let (sql, id, guarded) = adjust("Product", product_id.to_string(), guard(*manage));
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(id)
                 .bind(qty)
                 .execute(&mut *conn)
                 .await
                 .map_err(db_err)?;
+            if guarded && done.rows_affected() == 0 {
+                return Err(bad(format!(
+                    "Insufficient stock product {product_id}. Available: {a}, needed: {qty}."
+                )));
+            }
             Ok(true)
         }
     }
