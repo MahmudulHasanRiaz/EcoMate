@@ -38,6 +38,7 @@ import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
 import 'inbox_searchable_dropdown.dart';
 import 'inbox_seed.dart';
+import 'inbox_voice_record.dart';
 
 /// EcoChat — Phase 1 UI shell (Boss approved 2026-12-27).
 ///
@@ -256,6 +257,13 @@ class _InboxPageState extends State<InboxPage> {
   int _voicePreviewSeconds = 0;
   bool _voicePreviewPlaying = false;
   final List<double> _amplitudes = <double>[];
+  // Start-in-flight guard (Boss voice-failed after Allow): the
+  // permission dialog outlives the long-press, so hold-release
+  // used to call stop()/send on a recorder that had not started
+  // yet, and a second tap could start a parallel session.
+  bool _voiceStartInFlight = false;
+  bool _voiceHoldReleased = false;
+  bool _voiceStartCancelled = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   double _playProgress = 0;
   double _playRate = 1;
@@ -4657,14 +4665,8 @@ class _InboxPageState extends State<InboxPage> {
                                 if (armed) HapticFeedback.heavyImpact();
                               }
                             },
-                            onLongPressEnd: (_) {
-                              if (_voiceLocked) return;
-                              if (_voiceCancelArmed) {
-                                unawaited(_cancelRecording());
-                              } else {
-                                unawaited(_stopAndSendVoice(c));
-                              }
-                            },
+                            onLongPressEnd: (_) => _onVoiceHoldEnd(c),
+                            onLongPressCancel: () => _onVoiceHoldEnd(c),
                             child: AnimatedScale(
                               scale: _recording && !_voiceLocked ? 1.35 : 1,
                               duration: const Duration(milliseconds: 220),
@@ -5342,24 +5344,28 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  Future<bool> _ensureMicPermission(AppStrings strings) async {
+  Future<({bool granted, bool prompted})> _ensureMicPermission(
+    AppStrings strings,
+  ) async {
     var state = await _permissions.check(InboxPermission.microphone);
     switch (micDecision(state)) {
       case MicDecision.record:
-        return true;
+        return (granted: true, prompted: false);
       case MicDecision.recorderFallback:
-        return _recorderFallbackGrant();
+        return (granted: await _recorderFallbackGrant(), prompted: true);
       case MicDecision.requestSystemDialog:
         // Fresh install / denied-once: direct system dialog.
         state = await _permissions.request(InboxPermission.microphone);
-        if (micDecision(state) == MicDecision.record) return true;
+        if (micDecision(state) == MicDecision.record) {
+          return (granted: true, prompted: true);
+        }
         if (micDecision(state) == MicDecision.recorderFallback) {
-          return _recorderFallbackGrant();
+          return (granted: await _recorderFallbackGrant(), prompted: true);
         }
       case MicDecision.openSettings:
         break;
     }
-    if (!mounted) return false;
+    if (!mounted) return (granted: false, prompted: true);
     final permanent = micDecision(state) == MicDecision.openSettings;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -5403,26 +5409,77 @@ class _InboxPageState extends State<InboxPage> {
     );
     if (action == 'allow') {
       state = await _permissions.request(InboxPermission.microphone);
-      return micDecision(state) == MicDecision.record;
+      return (
+        granted: micDecision(state) == MicDecision.record,
+        prompted: true,
+      );
     }
     if (action == 'settings') {
       await _permissions.openSettings();
       // Recheck ONLY after returning — never immediately, and
       // check-only (no request fired from the background).
-      if (!await _waitForResume()) return false;
+      if (!await _waitForResume()) return (granted: false, prompted: true);
       state = await _permissions.check(InboxPermission.microphone);
-      return micDecision(state) == MicDecision.record;
+      return (
+        granted: micDecision(state) == MicDecision.record,
+        prompted: true,
+      );
     }
-    return false;
+    return (granted: false, prompted: true);
+  }
+
+  /// Hold released (or the gesture was cancelled by the system
+  /// permission dialog taking focus). While a start is still in
+  /// flight — dialog on screen, finger already up to tap Allow
+  /// — never stop/send a recorder that has not started; the
+  /// start completes into locked mode instead (Boss: Allow ->
+  /// recording, with send/cancel on the voice bar).
+  void _onVoiceHoldEnd(InboxConversation c) {
+    if (_voiceStartInFlight) {
+      _voiceHoldReleased = true;
+      return;
+    }
+    if (_voiceLocked || !_recording) return;
+    if (_voiceCancelArmed) {
+      unawaited(_cancelRecording());
+    } else {
+      unawaited(_stopAndSendVoice(c));
+    }
+  }
+
+  /// After the permission dialog / Settings, the grant callback
+  /// can run before the activity is resumed again; starting the
+  /// mic in that window fails on some OEMs. Wait for resumed
+  /// (bounded), then let the caller settle briefly.
+  Future<void> _waitForResumed() async {
+    if (WidgetsBinding.instance.lifecycleState ==
+        AppLifecycleState.resumed) {
+      return;
+    }
+    final completer = Completer<void>();
+    final listener = AppLifecycleListener(
+      onStateChange: (state) {
+        if (state == AppLifecycleState.resumed && !completer.isCompleted) {
+          completer.complete();
+        }
+      },
+    );
+    try {
+      await completer.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    } finally {
+      listener.dispose();
+    }
   }
 
   Future<void> _startRecording(
     InboxConversation c, {
     bool locked = false,
   }) async {
-    if (!_canSend) return;
     final strings = context.strings;
-    if (_recording) return;
+    if (_recording || _voiceStartInFlight) return;
     HapticFeedback.mediumImpact();
     if (!_real) {
       // Seed/preview: same state machine, no device recorder.
@@ -5444,42 +5501,76 @@ class _InboxPageState extends State<InboxPage> {
       });
       return;
     }
+    _voiceStartInFlight = true;
+    _voiceHoldReleased = false;
+    _voiceStartCancelled = false;
     try {
       // Native grant is final (round-7): no recorder
       // hasPermission veto after this — that veto was the
       // false "denied" toast on manually-granted devices.
-      if (!await _ensureMicPermission(strings)) return;
-      final dir = await getTemporaryDirectory();
-      final path =
-          '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
-      // AAC-LC in .m4a in the temp dir: supported on Android
-      // and playable by the web/Flutter voice bubble.
-      // Mono 44.1kHz/64kbps: record defaults (stereo) fail to
-      // start on some Android encoders after permission allow
-      // (Boss 2026-12-29 voice-failed). isRecording can also lag
-      // start() by a frame — poll briefly instead of failing.
-      const config = RecordConfig(
-        encoder: AudioEncoder.aacLc,
-        bitRate: 64000,
-        sampleRate: 44100,
-        numChannels: 1,
-      );
-      try {
-        await _recorder.start(config, path: path);
-      } catch (_) {
-        await _recorder.stop().catchError((_) => null);
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-        await _recorder.start(config, path: path);
+      final permission = await _ensureMicPermission(strings);
+      if (!permission.granted) return;
+      if (permission.prompted) {
+        // Allow was just tapped (or Settings just left): the
+        // finger is necessarily off the mic, so this take is
+        // locked with send/cancel on the bar — never a hold
+        // recording running with nobody holding it. Wait for
+        // the activity to be resumed + a short settle before
+        // touching the mic (grant callback can beat onResume).
+        locked = true;
+        await _waitForResumed();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
       }
+      if (_voiceHoldReleased) locked = true;
+      if (!mounted) return;
+      // A playing voice note holds audio focus; recording over
+      // it can be interruption-paused the moment it starts.
+      await _player.stop().catchError((_) {});
+      final dir = await getTemporaryDirectory();
+      // Start ladder (inbox_voice_record.dart): legacy
+      // MediaRecorder first, advanced engine fallback,
+      // low-rate last resort. The previous fix retried the
+      // identical config, so a device that could not start
+      // that engine failed twice and toasted (Boss
+      // 2026-12-29/30, after Allow). Each rung gets a fresh
+      // path and must still be recording after a recheck —
+      // an async capture failure right after start() is a
+      // failed rung, not a fake recording UI.
+      Object? lastError;
       var started = false;
-      for (var i = 0; i < 10 && !started; i++) {
-        started = await _recorder.isRecording();
-        if (!started) {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+      for (final config in voiceRecordConfigs()) {
+        final path =
+            '${dir.path}/inbox-voice-'
+            '${DateTime.now().millisecondsSinceEpoch}.m4a';
+        try {
+          await _recorder.start(config, path: path);
+          for (var i = 0; i < 20; i++) {
+            if (await _recorder.isRecording()) break;
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (!await _recorder.isRecording()) {
+            throw StateError('recorder did not start');
+          }
+          started = true;
+          break;
+        } catch (error) {
+          lastError = error;
+          Logger.error('InboxVoice', 'recorder start rung failed', error);
+          await _recorder.stop().catchError((_) => null);
+          unawaited(File(path).delete().catchError((_) => File(path)));
+          await Future<void>.delayed(const Duration(milliseconds: 150));
         }
       }
-      if (!started) throw StateError('recorder did not start');
-      if (!mounted) return;
+      if (!started) throw lastError ?? StateError('recorder did not start');
+      if (_voiceStartCancelled) {
+        await _recorder.stop().catchError((_) => null);
+        return;
+      }
+      if (!mounted) {
+        await _recorder.stop().catchError((_) => null);
+        return;
+      }
       setState(() {
         _recording = true;
         _voiceLocked = locked;
@@ -5506,14 +5597,35 @@ class _InboxPageState extends State<InboxPage> {
       });
     } catch (error) {
       // Recorder/path/encoder failure is NEVER labelled
-      // permission denied (Boss round-7: no false toast).
+      // permission denied (Boss round-7: no false toast), and
+      // the real reason is shown — a generic toast hid whether
+      // this was encoder, busy mic or path (Boss truthful
+      // errors).
       Logger.error('InboxVoice', 'recorder start failed', error);
       unawaited(_recorder.stop().catchError((_) => null));
-      if (mounted) _snack(strings.inboxVoiceFailed);
+      if (mounted) {
+        final reason = voiceFailureReason(error);
+        _snack(
+          reason.isEmpty
+              ? strings.inboxVoiceFailed
+              : '${strings.inboxVoiceFailed} ($reason)',
+        );
+      }
+    } finally {
+      _voiceStartInFlight = false;
+      _voiceHoldReleased = false;
+      _voiceStartCancelled = false;
     }
   }
 
   Future<void> _cancelRecording() async {
+    if (_voiceStartInFlight) {
+      // Start still pending (permission dialog): cancel lands
+      // the moment capture starts, no stop() on an idle
+      // recorder and no failure toast.
+      _voiceStartCancelled = true;
+      return;
+    }
     HapticFeedback.heavyImpact();
     _recordTicker?.cancel();
     await _amplitudeSub?.cancel();
@@ -5549,6 +5661,14 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   Future<void> _stopAndSendVoice(InboxConversation c) async {
+    if (_voiceStartInFlight) {
+      // Hold released while the permission dialog / start was
+      // still pending: the take completes into locked mode
+      // (see _onVoiceHoldEnd), never stop-before-start.
+      _voiceHoldReleased = true;
+      return;
+    }
+    if (!_recording && _real) return;
     HapticFeedback.lightImpact();
     _recordTicker?.cancel();
     await _amplitudeSub?.cancel();
