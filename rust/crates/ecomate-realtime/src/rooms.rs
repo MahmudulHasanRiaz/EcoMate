@@ -117,8 +117,7 @@ mod tests {
         // Settle patches reach the admin room too (sender may not
         // hold the conversation-room viewer lock); internal-note
         // updates stay admin-only, never the visitor room.
-        let settled =
-            json!({"type":"inbox.message-updated","tenantId":"t1","conversationId":"c1","status":"SENT"});
+        let settled = json!({"type":"inbox.message-updated","tenantId":"t1","conversationId":"c1","status":"SENT"});
         assert_eq!(
             inbox_event_rooms(&settled),
             vec!["tenant:t1:conversation:c1", "tenant:t1:admin"]

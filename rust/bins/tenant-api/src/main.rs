@@ -273,10 +273,7 @@ fn spawn_inbox_event_bridge(cache: Cache, io: socketioxide::SocketIo) {
                     let mut stream = pubsub.on_message();
                     loop {
                         let next = std::future::poll_fn(|cx| {
-                            futures_core::Stream::poll_next(
-                                std::pin::Pin::new(&mut stream),
-                                cx,
-                            )
+                            futures_core::Stream::poll_next(std::pin::Pin::new(&mut stream), cx)
                         })
                         .await;
                         let Some(msg) = next else {

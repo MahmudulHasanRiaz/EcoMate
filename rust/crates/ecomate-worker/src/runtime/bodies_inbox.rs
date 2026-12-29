@@ -478,8 +478,7 @@ impl InboxSender for DbInboxSender {
                     // while we waited for the lock (or while it was
                     // held past our wait cap).
                     if let Some(fresh) = self.load(tenant, message_id).await? {
-                        let fresh_status =
-                            fresh.message["status"].as_str().unwrap_or_default();
+                        let fresh_status = fresh.message["status"].as_str().unwrap_or_default();
                         if fresh_status != "QUEUED" {
                             return Ok(json!({"ok": true, "skipped": fresh_status}));
                         }
