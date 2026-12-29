@@ -138,6 +138,7 @@ class _InboxPageState extends State<InboxPage> {
   Timer? _searchDebounce;
   Timer? _typingStop;
   Timer? _queuedPoll;
+  Timer? _presenceHeartbeat;
   bool _typingSent = false;
   final Map<String, Timer> _typingExpiry = <String, Timer>{};
   int _loadSeq = 0;
@@ -344,6 +345,14 @@ class _InboxPageState extends State<InboxPage> {
         _connectionSub = realtime.connectionChanges.listen((connected) {
           if (!mounted) return;
           setState(() => _live = connected);
+          if (connected) {
+            // The server-side joined conversation dies with the
+            // old socket: without re-joining, thread deltas
+            // (messages, typing, settle patches) silently stop
+            // after any reconnect until the thread is reopened.
+            final open = _open;
+            if (open != null) realtime.joinConversation(open.id);
+          }
           // Reconnect heal: one list + open-thread reload covers
           // events missed while disconnected (never per message).
           if (connected && _wasLive) {
@@ -352,6 +361,12 @@ class _InboxPageState extends State<InboxPage> {
             if (open != null) unawaited(_loadThread(open));
           }
           if (connected) _wasLive = true;
+        });
+        // Viewer-lock heartbeat (web parity, 15s vs 45s server
+        // TTL): without it the lock expired while the thread was
+        // open and presence lied to other staff.
+        _presenceHeartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
+          if (mounted && _open != null) realtime.heartbeat();
         });
       }
     } else if (widget.loadingDuration == Duration.zero) {
@@ -372,6 +387,7 @@ class _InboxPageState extends State<InboxPage> {
     _searchDebounce?.cancel();
     _typingStop?.cancel();
     _queuedPoll?.cancel();
+    _presenceHeartbeat?.cancel();
     for (final timer in _typingExpiry.values) {
       timer.cancel();
     }
@@ -628,11 +644,12 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
-  /// QUEUED heal (Boss round-6): the worker settles SENT/FAILED
-  /// in the DB with no realtime publish, so a clock bubble would
-  /// spin forever. While the open thread has a sending outbound,
-  /// refetch every 5s; after 90s surface stuck as failed+retry
-  /// (tap re-sends the same clientMessageId, server re-enqueues).
+  /// QUEUED heal (Boss round-6): the worker now publishes the
+  /// SENT/FAILED settle patch over realtime (Redis bridge), so
+  /// the tick normally clears instantly; this 5s refetch is only
+  /// the heal for a missed patch (socket down, bridge down).
+  /// After 90s surface stuck as failed+retry (tap re-sends the
+  /// same clientMessageId, server re-enqueues).
   void _armQueuedPoll() {
     _queuedPoll?.cancel();
     if (!_real) return;

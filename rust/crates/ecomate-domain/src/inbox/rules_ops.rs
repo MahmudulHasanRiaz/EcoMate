@@ -428,8 +428,10 @@ pub fn conversation_room(tenant_id: &str, conversation_id: &str) -> String {
     format!("tenant:{tenant_id}:conversation:{conversation_id}")
 }
 
-/// Which rooms an event goes to (Node `roomsFor`). Internal-note
-/// events stay in the admin room, never the visitor room.
+/// Which rooms an event goes to (Node `roomsFor`, plus the
+/// message-updated admin-room widening documented in
+/// ecomate-realtime rooms.rs). Internal-note events stay in the
+/// admin room, never the visitor room.
 pub fn rooms_for(
     tenant_id: &str,
     event_type: &str,
@@ -449,13 +451,14 @@ pub fn rooms_for(
     if internal {
         return vec![admin_room(tenant_id)];
     }
+    if event_type == "inbox.message-updated"
+        && let Some(id) = conversation_id
+    {
+        return vec![conversation_room(tenant_id, id), admin_room(tenant_id)];
+    }
     if matches!(
         event_type,
-        "inbox.typing"
-            | "inbox.presence"
-            | "inbox.read"
-            | "inbox.reaction"
-            | "inbox.message-updated"
+        "inbox.typing" | "inbox.presence" | "inbox.read" | "inbox.reaction"
     ) && let Some(id) = conversation_id
     {
         return vec![conversation_room(tenant_id, id)];

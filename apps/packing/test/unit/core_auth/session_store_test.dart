@@ -69,6 +69,32 @@ void main() {
     expect(await store.getUser(), isNull);
   });
 
+  test('cookie + org reads are cached after first load', () async {
+    // Send-path latency: every HTTP call reads cookie + org (twice)
+    // before writing to the socket. After the first load those must
+    // come from memory, not secure storage — proven by mutating
+    // storage behind the store's back and still reading the mirror.
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'tok-1'),
+    );
+    await store.saveActiveOrg(id: 'org-1', name: 'Canary Store');
+    expect((await store.getSessionCookie())?.value, 'tok-1');
+    expect((await store.getActiveOrg())?.id, 'org-1');
+
+    await storage.write(key: 'better_auth_session_token', value: 'tok-2');
+    await storage.write(key: 'active_org_id', value: 'org-2');
+    expect((await store.getSessionCookie())?.value, 'tok-1');
+    expect((await store.getActiveOrg())?.id, 'org-1');
+
+    // Save/clear through the store still take effect immediately.
+    await store.saveSessionCookie(
+      const SessionCookie(name: SessionCookie.plainName, value: 'tok-3'),
+    );
+    expect((await store.getSessionCookie())?.value, 'tok-3');
+    await store.clearActiveOrg();
+    expect(await store.getActiveOrg(), isNull);
+  });
+
   test('clearAll wipes cookie, org and user', () async {
     await store.saveSessionCookie(
       const SessionCookie(name: SessionCookie.plainName, value: 'tok'),

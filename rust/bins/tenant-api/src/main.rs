@@ -43,7 +43,7 @@ use ecomate_api::{
     tenant_domains, tenant_migration, tenant_subscription, tracking, users,
 };
 use ecomate_api::{courier, hr, payments, pos, realtime, settlement, stock, stores, warehouses};
-use ecomate_cache::Cache;
+use ecomate_cache::{Cache, INBOX_EVENT_CHANNEL};
 use ecomate_core::config::{Service, env_string};
 use ecomate_core::observability::init_tracing;
 use ecomate_db::{DbKind, DbPool, PoolConfig};
@@ -255,6 +255,54 @@ fn inbox_publish(io: socketioxide::SocketIo) -> PublishFn {
             ecomate_realtime::publish_inbox_event(&io, event).await;
         });
     })
+}
+
+/// Worker settle bridge: the inbox-send worker runs in another
+/// process and settles QUEUED -> SENT/FAILED in the DB; without
+/// this, clients learned only on their 5s refetch poll. The worker
+/// publishes the event JSON on INBOX_EVENT_CHANNEL; each replica
+/// fans it out to its own sockets (room routing + internal-note
+/// guard stay in publish_inbox_event). Reconnects forever with a
+/// short backoff; a missed event is healed by the client poll.
+fn spawn_inbox_event_bridge(cache: Cache, io: socketioxide::SocketIo) {
+    tokio::spawn(async move {
+        loop {
+            match cache.subscribe(&[INBOX_EVENT_CHANNEL]).await {
+                Ok(mut pubsub) => {
+                    tracing::info!("inbox settle bridge subscribed");
+                    let mut stream = pubsub.on_message();
+                    loop {
+                        let next = std::future::poll_fn(|cx| {
+                            futures_core::Stream::poll_next(
+                                std::pin::Pin::new(&mut stream),
+                                cx,
+                            )
+                        })
+                        .await;
+                        let Some(msg) = next else {
+                            break;
+                        };
+                        let Ok(payload) = msg.get_payload::<String>() else {
+                            continue;
+                        };
+                        match serde_json::from_str::<Value>(&payload) {
+                            Ok(event) => {
+                                ecomate_realtime::publish_inbox_event(&io, event).await;
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "inbox settle bridge: bad payload");
+                            }
+                        }
+                    }
+                    tracing::warn!("inbox settle bridge stream ended; resubscribing");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "inbox settle bridge subscribe failed; retrying");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
 }
 
 /// Boot-env config only until first registry poll; registry
@@ -499,6 +547,14 @@ async fn main() -> anyhow::Result<()> {
     };
     let (socket_layer, io) = ecomate_realtime::socket_layer_with(RealtimeConfig::from_env(), seams);
     inbox_service.set_publish(inbox_publish(io.clone()));
+    // Worker QUEUED -> SENT/FAILED settle patches arrive over
+    // Redis; without a cache handle the client 5s poll still heals.
+    match &cache {
+        Some(cache) => spawn_inbox_event_bridge(cache.clone(), io.clone()),
+        None => tracing::warn!(
+            "redis unavailable at boot; inbox settle bridge off, client poll heals ticks"
+        ),
+    }
 
     let orders_state = Arc::new(OrdersState {
         db: Arc::clone(&db),

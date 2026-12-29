@@ -20,6 +20,8 @@ ecomate-realtime = { path = "../../crates/ecomate-realtime" }
 ecomate-integrations = { path = "../../crates/ecomate-integrations" }
 ecomate-worker = { path = "../../crates/ecomate-worker" }
 async-trait.workspace = true
+# Polls the Redis pub/sub stream for the inbox settle bridge.
+futures-core.workspace = true
 uuid.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

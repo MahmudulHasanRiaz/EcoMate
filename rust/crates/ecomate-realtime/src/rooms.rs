@@ -28,12 +28,18 @@ pub fn inbox_conversation_room(tenant_id: &str, conversation_id: &str) -> String
     format!("tenant:{tenant_id}:conversation:{conversation_id}")
 }
 
-/// Rooms an inbox event publishes to (Node `roomsFor`, verbatim):
-/// message events go to the conversation room unless internal-note
-/// or conversation-less (admin room); `internal` events stay admin;
-/// typing/presence/read/reaction/message-updated with a
-/// conversation go to its room; everything else admin. Empty
-/// tenantId routes nowhere (fail closed).
+/// Rooms an inbox event publishes to (Node `roomsFor`, plus one
+/// deliberate widening): message events go to the conversation room
+/// unless internal-note or conversation-less (admin room);
+/// `internal` events stay admin; typing/presence/read/reaction with
+/// a conversation go to its room; message-updated goes to the
+/// conversation room AND the admin room so a sender who could not
+/// join the conversation room (viewer lock held by another staff
+/// member) still receives the QUEUED -> SENT/FAILED settle patch
+/// instantly instead of waiting for a refetch poll (internal-note
+/// updates already returned admin-only above, so no note body can
+/// reach a visitor room through this branch); everything else
+/// admin. Empty tenantId routes nowhere (fail closed).
 pub fn inbox_event_rooms(event: &Value) -> Vec<String> {
     let tenant_id = event
         .get("tenantId")
@@ -62,13 +68,17 @@ pub fn inbox_event_rooms(event: &Value) -> Vec<String> {
     if event.get("internal").and_then(Value::as_bool) == Some(true) {
         return vec![inbox_admin_room(tenant_id)];
     }
+    if kind == "inbox.message-updated"
+        && let Some(conv) = conversation_id
+    {
+        return vec![
+            inbox_conversation_room(tenant_id, conv),
+            inbox_admin_room(tenant_id),
+        ];
+    }
     if matches!(
         kind,
-        "inbox.typing"
-            | "inbox.presence"
-            | "inbox.read"
-            | "inbox.reaction"
-            | "inbox.message-updated"
+        "inbox.typing" | "inbox.presence" | "inbox.read" | "inbox.reaction"
     ) && let Some(conv) = conversation_id
     {
         return vec![inbox_conversation_room(tenant_id, conv)];
@@ -104,6 +114,17 @@ mod tests {
             inbox_event_rooms(&typing),
             vec!["tenant:t1:conversation:c1"]
         );
+        // Settle patches reach the admin room too (sender may not
+        // hold the conversation-room viewer lock); internal-note
+        // updates stay admin-only, never the visitor room.
+        let settled =
+            json!({"type":"inbox.message-updated","tenantId":"t1","conversationId":"c1","status":"SENT"});
+        assert_eq!(
+            inbox_event_rooms(&settled),
+            vec!["tenant:t1:conversation:c1", "tenant:t1:admin"]
+        );
+        let note = json!({"type":"inbox.message-updated","tenantId":"t1","conversationId":"c1","internal":true});
+        assert_eq!(inbox_event_rooms(&note), vec!["tenant:t1:admin"]);
         let updated = json!({"type":"inbox.updated","tenantId":"t1","conversationId":"c1"});
         assert_eq!(inbox_event_rooms(&updated), vec!["tenant:t1:admin"]);
         assert!(inbox_event_rooms(&json!({"type":"inbox.updated"})).is_empty());
