@@ -253,6 +253,11 @@ fn bulk_and_handover_and_phone() {
         "8801712345678"
     );
     assert!(normalize_start_phone("0123").is_err());
+    assert_eq!(
+        normalize_start_phone("০১৭১২৩৪৫৬৭৮").unwrap(),
+        "8801712345678"
+    );
+    assert!(normalize_start_phone("০১২৩").is_err());
 }
 
 #[test]

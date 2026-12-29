@@ -37,9 +37,12 @@ export interface StorefrontConfig {
     symbol: string;
   };
   delivery: {
-    charge: number;
+    /** Explicit 0 = free delivery. null = no rate set yet. */
+    charge: number | null;
     freeDeliveryMin: number;
   };
+  /** Canonical mode-aware rate presence from the backend. */
+  deliveryConfigured?: boolean;
   deliveryInfo: {
     enabled: boolean;
     title: string;

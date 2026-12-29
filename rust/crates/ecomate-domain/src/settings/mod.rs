@@ -3,6 +3,7 @@
 //! Node: system-settings/settings/smtp-settings/auth-settings/
 //! block-settings/landing-pages/cms-pages/feed.
 
+pub mod delivery;
 pub mod errors;
 pub mod model;
 pub mod registry;
@@ -13,6 +14,12 @@ mod tests;
 pub mod theme_document;
 pub mod theme_schema_generated;
 
+pub use delivery::{
+    DELIVERY_NOT_CONFIGURED_MESSAGE, DELIVERY_SETTING_KEYS, LAST_DELIVERY_RATE_MESSAGE,
+    confirmed_delivery_config, delivery_amount, delivery_configured, district_charges_map,
+    is_delivery_setting_key, option_removal_blocked, validate_delivery_setting_value,
+    zone_removal_blocked,
+};
 pub use errors::SettingsError;
 pub use model::{
     AuthProviderView, BrandDisplay, LoginMethod, LoginMethods, MASKED_CLIENT_SECRET, PageStatus,

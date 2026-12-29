@@ -75,6 +75,19 @@ class SessionStore {
 
   final FlutterSecureStorage _storage;
 
+  // In-memory mirrors of the cookie + active org. Every HTTP call
+  // used to re-read secure storage before writing to the socket:
+  // endpoint org (5 sequential reads) + session cookie (2) +
+  // cookie-host org again (5) = 12 platform-channel reads on the
+  // send path. This store is the only writer (single instance in
+  // bootstrap), so the mirror is updated on save/clear and the
+  // first read populates it; secure storage stays the durable
+  // copy across restarts.
+  SessionCookie? _cookieCache;
+  bool _cookieLoaded = false;
+  ActiveOrg? _orgCache;
+  bool _orgLoaded = false;
+
   static const _sessionCookieKey = 'better_auth_session_token';
   static const _sessionCookieNameKey = 'better_auth_session_cookie_name';
   static const _orgIdKey = 'active_org_id';
@@ -88,6 +101,8 @@ class SessionStore {
 
   // -- Session cookie ------------------------------------------------------
   Future<void> saveSessionCookie(SessionCookie cookie) async {
+    _cookieCache = cookie;
+    _cookieLoaded = true;
     await _storage.write(key: _sessionCookieKey, value: cookie.value);
     await _storage.write(key: _sessionCookieNameKey, value: cookie.name);
   }
@@ -96,15 +111,25 @@ class SessionStore {
   /// stored by a pre-fix build (no name key) reads back under
   /// [SessionCookie.defaultName] — the secure name.
   Future<SessionCookie?> getSessionCookie() async {
-    final value = await _storage.read(key: _sessionCookieKey);
-    if (value == null || value.isEmpty) return null;
-    final name =
-        await _storage.read(key: _sessionCookieNameKey) ??
-        SessionCookie.defaultName;
-    return SessionCookie(name: name, value: value);
+    if (_cookieLoaded) return _cookieCache;
+    final reads = await Future.wait<String?>(<Future<String?>>[
+      _storage.read(key: _sessionCookieKey),
+      _storage.read(key: _sessionCookieNameKey),
+    ]);
+    final value = reads[0];
+    _cookieCache = (value == null || value.isEmpty)
+        ? null
+        : SessionCookie(
+            name: reads[1] ?? SessionCookie.defaultName,
+            value: value,
+          );
+    _cookieLoaded = true;
+    return _cookieCache;
   }
 
   Future<void> clearSessionCookie() async {
+    _cookieCache = null;
+    _cookieLoaded = true;
     await _storage.delete(key: _sessionCookieKey);
     await _storage.delete(key: _sessionCookieNameKey);
   }
@@ -117,6 +142,14 @@ class SessionStore {
     String host = '',
     String? role,
   }) async {
+    _orgCache = ActiveOrg(
+      id: id,
+      name: name,
+      slug: slug,
+      host: host,
+      role: role,
+    );
+    _orgLoaded = true;
     await _storage.write(key: _orgIdKey, value: id);
     await _storage.write(key: _orgNameKey, value: name);
     await _storage.write(key: _orgSlugKey, value: slug);
@@ -129,16 +162,31 @@ class SessionStore {
   }
 
   Future<ActiveOrg?> getActiveOrg() async {
-    final id = await _storage.read(key: _orgIdKey);
-    if (id == null || id.isEmpty) return null;
-    final name = await _storage.read(key: _orgNameKey) ?? '';
-    final slug = await _storage.read(key: _orgSlugKey) ?? '';
-    final host = await _storage.read(key: _orgHostKey) ?? '';
-    final role = await _storage.read(key: _orgRoleKey);
-    return ActiveOrg(id: id, name: name, slug: slug, host: host, role: role);
+    if (_orgLoaded) return _orgCache;
+    final reads = await Future.wait<String?>(<Future<String?>>[
+      _storage.read(key: _orgIdKey),
+      _storage.read(key: _orgNameKey),
+      _storage.read(key: _orgSlugKey),
+      _storage.read(key: _orgHostKey),
+      _storage.read(key: _orgRoleKey),
+    ]);
+    final id = reads[0];
+    _orgCache = (id == null || id.isEmpty)
+        ? null
+        : ActiveOrg(
+            id: id,
+            name: reads[1] ?? '',
+            slug: reads[2] ?? '',
+            host: reads[3] ?? '',
+            role: reads[4],
+          );
+    _orgLoaded = true;
+    return _orgCache;
   }
 
   Future<void> clearActiveOrg() async {
+    _orgCache = null;
+    _orgLoaded = true;
     await _storage.delete(key: _orgIdKey);
     await _storage.delete(key: _orgNameKey);
     await _storage.delete(key: _orgSlugKey);
@@ -177,6 +225,10 @@ class SessionStore {
 
   /// Clears everything — used on sign-out and on any 401.
   Future<void> clearAll() async {
+    _cookieCache = null;
+    _cookieLoaded = true;
+    _orgCache = null;
+    _orgLoaded = true;
     await _storage.deleteAll();
   }
 }

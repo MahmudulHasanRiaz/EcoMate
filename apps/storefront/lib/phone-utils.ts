@@ -1,7 +1,16 @@
 export type PhoneFormat = 'international' | 'national' | 'whatsapp'
 
+/**
+ * Bangla digits (০১২৩৪৫৬৭৮৯) → ASCII. BD customers routinely type their
+ * mobile in Bangla digits; JS \d / [0-9] are ASCII-only, so every phone
+ * path folds first, then validates/normalizes exactly as before.
+ */
+export function foldBanglaDigits(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09e6));
+}
+
 export function normalizePhone(input: string): string | null {
-  const cleaned = input.replace(/[^\d+]/g, '')
+  const cleaned = foldBanglaDigits(input).replace(/[^\d+]/g, '')
 
   let digits: string
   if (cleaned.startsWith('+8801') && cleaned.length === 14) {

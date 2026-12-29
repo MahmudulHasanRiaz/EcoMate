@@ -148,6 +148,13 @@ describe('BD phone validation', () => {
     expect(normalizePhone('+123')).toBeNull()
     expect(isValidBdPhone('01234567890')).toBe(false)
   })
+  it('accepts Bangla-digit forms', () => {
+    expect(isValidBdPhone('০১৭১২৩৪৫৬৭৮')).toBe(true)
+    expect(normalizePhone('+৮৮০১৭১২৩৪৫৬৭৮')).toBe('+8801712345678')
+    expect(normalizePhone('০17১২-৩৪৫ ৬৭৮')).toBe('+8801712345678')
+    expect(isValidBdPhone('০১২৩৪৫৬৭৮৯০')).toBe(false)
+    expect(normalizePhone('০১৭১২')).toBeNull()
+  })
   it('accepts canonical forms', () => {
     expect(isValidBdPhone('01712345678')).toBe(true)
     expect(isValidBdPhone('+8801712345678')).toBe(true)

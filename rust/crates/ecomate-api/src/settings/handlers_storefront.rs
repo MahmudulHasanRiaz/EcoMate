@@ -368,8 +368,34 @@ pub async fn storefront(
         json!({
         "code": or("currency", "BDT"), "symbol": or("currency_symbol", "৳")}),
     );
+    // Delivery rate presence (Boss 2026-12-30): an explicit 0 is
+    // free delivery, an absent/invalid charge is null — never
+    // folded to 0, or no surface can tell free from unset.
+    // `deliveryConfigured` is the canonical mode-aware answer
+    // (options need an active option; auto_district needs a
+    // charge row, a custom zone, or a district map), computed on
+    // the website-overlaid map so display matches order charge.
+    let delivery_charge =
+        ecomate_domain::settings::delivery_amount(map.get("delivery_charge").map(String::as_str));
+    let active_options = shipping_options.as_array().map_or(0, |a| a.len() as i64);
+    let active_custom_zones = shipping_zones.as_array().map_or(0, |a| {
+        a.iter()
+            .filter(|z| {
+                z.get("type").and_then(Value::as_str) == Some("custom_amount")
+                    && z.get("amount").is_some_and(|v| !v.is_null())
+            })
+            .count() as i64
+    });
+    let delivery_configured = ecomate_domain::settings::delivery_configured(
+        map.get("shipping_mode").map(String::as_str),
+        map.get("delivery_charge").map(String::as_str),
+        map.get("district_charges").map(String::as_str),
+        active_options,
+        active_custom_zones,
+    );
+    result.insert("deliveryConfigured".into(), json!(delivery_configured));
     result.insert("delivery".into(), json!({
-        "charge": num(parse_float(map.get("delivery_charge").map_or("0", String::as_str))),
+        "charge": delivery_charge.map_or(Value::Null, |d| num(d.to_string().parse().unwrap_or(f64::NAN))),
         "freeDeliveryMin": num(parse_float(map.get("free_delivery_min").map_or("0", String::as_str)))}));
     result.insert(
         "hero".into(),

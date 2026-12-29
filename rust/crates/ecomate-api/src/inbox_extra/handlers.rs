@@ -622,7 +622,7 @@ fn start_phone(raw: &str) -> Option<(String, String)> {
         let digits = bd.trim_start_matches('+').to_string();
         return Some((bd, digits));
     }
-    let cleaned: String = raw
+    let cleaned: String = ecomate_core::phone::fold_bangla_digits(raw)
         .chars()
         .filter(|c| !matches!(c, ' ' | '(' | ')' | '-'))
         .collect();

@@ -39,14 +39,17 @@ export const TEMPLATE_PAGE_ROUTES: TemplatePageRoute[] = [
 ];
 
 /**
- * Whether the live shipping config carries anything the delivery-areas
- * page can show (zones, district charges, options, or a non-zero
- * default charge). Takes the raw public storefront-config payload.
+ * Whether the live shipping config carries a real delivery rate the
+ * delivery-areas page can show. Takes the raw public storefront-config
+ * payload. The backend `deliveryConfigured` flag is authoritative when
+ * present; an explicit free charge (0) is a real config, an absent
+ * charge (null) is not (Boss decision 2026-12-30).
  */
 export function hasRealShippingConfig(cfg: any): boolean {
   if (!cfg || typeof cfg !== 'object') return false;
+  if (typeof cfg.deliveryConfigured === 'boolean') return cfg.deliveryConfigured;
   if (Array.isArray(cfg.shippingZones) && cfg.shippingZones.length > 0) return true;
   if (cfg.districtCharges && typeof cfg.districtCharges === 'object' && Object.keys(cfg.districtCharges).length > 0) return true;
   if (Array.isArray(cfg.shippingOptions) && cfg.shippingOptions.length > 0) return true;
-  return Number(cfg.delivery?.charge) > 0;
+  return cfg.delivery?.charge != null && Number.isFinite(Number(cfg.delivery.charge));
 }

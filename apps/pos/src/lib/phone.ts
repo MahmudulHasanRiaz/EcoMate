@@ -1,9 +1,18 @@
 // BD phone normalization — same rules as admin/storefront: every lookup and
 // stored number uses the canonical +880 form so one customer never becomes
 // two rows ("017…" vs "+88017…" vs "017-…").
+/**
+ * Bangla digits (০১২৩৪৫৬৭৮৯) → ASCII. BD customers routinely type their
+ * mobile in Bangla digits; JS \d / [0-9] are ASCII-only, so every phone
+ * path folds first, then validates/normalizes exactly as before.
+ */
+export function foldBanglaDigits(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09e6));
+}
+
 export function normalizePhone(input: string): string | null {
   if (!input) return null;
-  let digits = input.replace(/[^\d+]/g, '');
+  let digits = foldBanglaDigits(input).replace(/[^\d+]/g, '');
   if (digits.startsWith('+')) {
     const num = digits.slice(1);
     if (num.startsWith('880') && num.length === 13) return digits;

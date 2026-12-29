@@ -20,7 +20,9 @@ use crate::service::{
 
 /// Bangladesh mobile validator `^\+8801[3-9]\d{8}$`.
 pub fn valid_bd_phone(phone: &str) -> bool {
-    let Some(rest) = phone.strip_prefix("+8801") else {
+    // Bangla digits (০১৭…) fold to ASCII before the ASCII-only check.
+    let folded = ecomate_core::phone::fold_bangla_digits(phone);
+    let Some(rest) = folded.strip_prefix("+8801") else {
         return false;
     };
     rest.len() == 9
@@ -207,6 +209,9 @@ pub async fn sign_in_email_otp(
 /// of that tenant org; only then is the tenant's SaaS SMS balance
 /// spent via the platform relay.
 pub async fn send_phone_otp(state: &AuthState, phone: &str, host: Option<&str>) -> AuthResult<()> {
+    // Lookup/storage/SMS all use the folded ASCII form.
+    let folded = ecomate_core::phone::fold_bangla_digits(phone);
+    let phone = folded.as_str();
     if !valid_bd_phone(phone) {
         return Err(AuthError::bad_request(
             "INVALID_PHONE_NUMBER",
@@ -265,6 +270,11 @@ pub async fn verify_phone_otp(
     user_agent: Option<&str>,
     cookie_header: &str,
 ) -> AuthResult<SignInOutcome> {
+    let folded_phone = ecomate_core::phone::fold_bangla_digits(phone);
+    let phone = folded_phone.as_str();
+    // The code itself may also be typed in Bangla digits.
+    let folded_code = ecomate_core::phone::fold_bangla_digits(code);
+    let code = folded_code.as_str();
     if !valid_bd_phone(phone) {
         return Err(AuthError::bad_request(
             "INVALID_PHONE_NUMBER",

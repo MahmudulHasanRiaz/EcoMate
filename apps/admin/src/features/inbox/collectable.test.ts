@@ -12,6 +12,13 @@ describe('findCollectables', () => {
     expect(items[0].confidence).toBe('high')
   })
 
+  it('detects Bangla-digit BD phones, normalized', () => {
+    const items = findCollectables('আমার নম্বর ০১৭১২৩৪৫৬৭৮')
+    expect(items.map((i) => [i.kind, i.value, i.sourceText])).toEqual([
+      ['phone', '+8801712345678', '০১৭১২৩৪৫৬৭৮'],
+    ])
+  })
+
   it('detects label-prefixed address, company and birthday', () => {
     const items = findCollectables(
       'Address: House 12, Road 5, Dhanmondi, Dhaka\nCompany: Panjabi Club\nBirthday: 12 Jan 1990',

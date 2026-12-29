@@ -117,6 +117,23 @@ class AccessFailure implements Exception {
     return parts.join(' · ');
   }
 
+  /// True when the failure is the server/connection, not the
+  /// user's permission: a 502/503, network drop or timeout must
+  /// never be labelled "No access" (EcoChat lane C). Retry is
+  /// the right action for these; asking the owner is not.
+  bool get isServerUnavailable => switch (reason) {
+    AccessFailureReason.server ||
+    AccessFailureReason.network ||
+    AccessFailureReason.timeout ||
+    AccessFailureReason.unknown => true,
+    _ => false,
+  };
+
+  /// Honest screen title: server failures say so; only a real
+  /// permission/package/forbidden denial says "No access".
+  String localizedTitle(AppStrings strings) =>
+      isServerUnavailable ? strings.serverUnavailable : strings.noAccess;
+
   /// Honest, localized reason text for the no-access screen.
   /// [moduleTitle] names the module for package/permission reasons.
   String localizedMessage(AppStrings strings, {String moduleTitle = ''}) {

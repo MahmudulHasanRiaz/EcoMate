@@ -25,7 +25,7 @@ pub(super) async fn reserve_managed(
     .bind(product_id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|_| HttpError::internal())?;
+    .map_err(repo::internal)?;
     let Some(prow) = prow else { return Ok(()) };
     let (stock, reserved) = if let Some(vid) = variant_id {
         let vrow = sqlx::query(
@@ -36,20 +36,18 @@ pub(super) async fn reserve_managed(
         .bind(vid)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         let row = vrow.as_ref().unwrap_or(&prow);
         (
-            row.try_get::<i64, _>("stock")
-                .map_err(|_| HttpError::internal())?,
+            row.try_get::<i64, _>("stock").map_err(repo::internal)?,
             row.try_get::<i64, _>("reservedStock")
-                .map_err(|_| HttpError::internal())?,
+                .map_err(repo::internal)?,
         )
     } else {
         (
-            prow.try_get::<i64, _>("stock")
-                .map_err(|_| HttpError::internal())?,
+            prow.try_get::<i64, _>("stock").map_err(repo::internal)?,
             prow.try_get::<i64, _>("reservedStock")
-                .map_err(|_| HttpError::internal())?,
+                .map_err(repo::internal)?,
         )
     };
     if let Some(vid) = variant_id {
@@ -62,7 +60,7 @@ pub(super) async fn reserve_managed(
         .bind(qty)
         .execute(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
     } else {
         sqlx::query(
             "UPDATE \"Product\" p SET \"reservedStock\" = p.\"reservedStock\" + $3, \
@@ -73,7 +71,7 @@ pub(super) async fn reserve_managed(
         .bind(qty)
         .execute(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
     }
     sqlx::query(
         "INSERT INTO \"InventoryLog\" (tenant_id, id, \"productId\", \"variantId\", quantity, type, reason, \"performedBy\") \

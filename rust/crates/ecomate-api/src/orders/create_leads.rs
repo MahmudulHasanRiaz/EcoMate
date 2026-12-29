@@ -39,7 +39,7 @@ pub(super) async fn post_insert(
             .bind(cid)
             .fetch_optional(&mut *conn)
             .await
-            .map_err(|_| HttpError::internal())?;
+            .map_err(repo::internal)?;
             if let Some(p) =
                 row.and_then(|r| r.try_get::<Option<String>, _>("phone").ok().flatten())
             {
@@ -71,7 +71,7 @@ pub(super) async fn post_insert(
         .bind(window_days)
         .execute(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
     }
     // Leg 19: staff partial advance payment.
     if prep.is_staff
@@ -87,7 +87,7 @@ pub(super) async fn post_insert(
         .bind(&gateway_code)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         if dto.gateway_code.is_some() && gw.is_none() {
             return Err(bad("Selected payment gateway is not available"));
         }
@@ -124,7 +124,7 @@ pub(super) async fn post_insert(
         .bind(order_id)
         .execute(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
     }
     // Leg 21: coupon usedCount + usage row.
     if let Some(cid) = &coupon_id {
@@ -136,7 +136,7 @@ pub(super) async fn post_insert(
         .bind(cid)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         if updated.is_none() {
             return Err(HttpError::coded_db("P2025", "Coupon"));
         }

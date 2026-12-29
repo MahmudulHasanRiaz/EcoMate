@@ -16,7 +16,9 @@ fn registry_matches_node_inventory() {
             duration_ms: 1000
         })
     );
-    assert_eq!(spec("inbox-send").map(|q| q.concurrency), Some(1));
+    // Raised from Node's 1 (global serial provider sends); the
+    // per-conversation lock in bodies_inbox is the claim safety.
+    assert_eq!(spec("inbox-send").map(|q| q.concurrency), Some(10));
     assert!(!spec("tracking-dlq").is_some_and(|q| q.has_processor));
     assert!(spec("nope").is_none());
     // No duplicate names.

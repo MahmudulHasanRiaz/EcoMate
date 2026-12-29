@@ -226,9 +226,14 @@ async fn collect_tx(
         let haystack = s(&msg, "body").unwrap_or_default();
         let needle = source_text.unwrap_or(&raw).trim().to_string();
         let appears = if kind == "phone" {
-            phone_variants(&raw).iter().any(|v| haystack.contains(v))
-                || haystack.contains(
-                    &raw.chars()
+            // Message may carry the number in Bangla digits (০১৭…).
+            let folded_haystack = ecomate_core::phone::fold_bangla_digits(&haystack);
+            phone_variants(&raw)
+                .iter()
+                .any(|v| folded_haystack.contains(v))
+                || folded_haystack.contains(
+                    &ecomate_core::phone::fold_bangla_digits(&raw)
+                        .chars()
                         .filter(|c| c.is_ascii_digit())
                         .collect::<String>()
                         .chars()

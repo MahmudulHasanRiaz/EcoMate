@@ -1,4 +1,5 @@
 import { stringifyForScript } from "./safe-json";
+import { foldBanglaDigits } from "./phone-utils";
 
 /**
  * Sandboxed custom-code landing pages (landing builder).
@@ -124,6 +125,10 @@ export function slimLandingProducts(products: unknown): SlimProduct[] {
 
 // Parent-known delivery zones (same defaults TemplateRenderer uses).
 // The iframe may name a zone; it may never name the charge.
+// TODO(delivery-census 2026-12-30): hardcoded 60/120 charges stay
+// only until config-less tenants are listed and filled; then keep
+// the zone labels and drop the charges (backend derives, explicit
+// 0 = free).
 export const DELIVERY_ZONES: Record<string, { label: string; charge: number }> = {
   inside_dhaka: { label: "ঢাকার ভিতরে", charge: 60 },
   outside_dhaka: { label: "ঢাকার বাইরে", charge: 120 },
@@ -137,7 +142,7 @@ export type CheckoutValidation =
   | { ok: true; payload: Record<string, unknown> }
   | { ok: false; error: string };
 
-const BD_PHONE = /^(?:\+?880)?01[3-9]\d{8}$/;
+const BD_PHONE = /^(?:\+?880|0)?1[3-9]\d{8}$/;
 
 /**
  * Validate an untrusted checkout.submit() proposal from the sandbox and
@@ -165,7 +170,7 @@ export function validateCheckoutPayload(
 ): CheckoutValidation {
   const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
   const name = str(d.name ?? d.guestName, 100).trim();
-  const phone = str(d.phone ?? d.guestPhone, 20).replace(/[\s-]/g, "");
+  const phone = foldBanglaDigits(str(d.phone ?? d.guestPhone, 20)).replace(/[\s-]/g, "");
   const address = str(d.address ?? d.shippingAddress?.fullAddress, 500).trim();
   if (!name) return { ok: false, error: "Name is required" };
   if (!BD_PHONE.test(phone)) return { ok: false, error: "Valid BD phone number required: 01XXXXXXXXX" };
@@ -263,7 +268,7 @@ export function validateLeadPayload(
 ): CheckoutValidation {
   const d = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
   const name = str(d.name ?? d.guestName, 100).trim();
-  const phone = str(d.phone ?? d.guestPhone, 20).replace(/[\s-]/g, "");
+  const phone = foldBanglaDigits(str(d.phone ?? d.guestPhone, 20)).replace(/[\s-]/g, "");
   if (!name && !BD_PHONE.test(phone)) {
     return { ok: false, error: "Name or valid phone required" };
   }

@@ -181,6 +181,12 @@ pub struct ProvisionInput {
     pub owner_phone: Option<String>,
     pub owner_name: Option<String>,
     pub canonical_domain: Option<String>,
+    /// Merchant-confirmed onboarding delivery charges
+    /// (inside Dhaka, outside Dhaka) as exact decimal text.
+    /// `None` = not confirmed yet: bootstrap seeds NO delivery
+    /// rate (the old silent 60/1000 seed is gone, Boss
+    /// 2026-12-30) and the admin confirmation step collects it.
+    pub delivery_charges: Option<(String, String)>,
 }
 
 fn req_string(body: &Value, field: &str) -> Result<String, ApiError> {
@@ -212,6 +218,36 @@ fn max_len(field: &str, value: &str, max: usize) -> Result<(), ApiError> {
         )));
     }
     Ok(())
+}
+
+/// Optional confirmed delivery charges: both inside/outside or
+/// neither, each a number >= 0 (explicit 0 = free delivery).
+fn parse_delivery_charges(body: &Value) -> Result<Option<(String, String)>, ApiError> {
+    let inside = body.get("deliveryChargeInsideDhaka");
+    let outside = body.get("deliveryChargeOutsideDhaka");
+    let present = |v: Option<&Value>| v.is_some_and(|v| !v.is_null());
+    if !present(inside) && !present(outside) {
+        return Ok(None);
+    }
+    let amount = |v: Option<&Value>, field: &str| -> Result<String, ApiError> {
+        let n = v
+            .and_then(Value::as_f64)
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .ok_or_else(|| {
+                ApiError::bad(format!(
+                    "{field} must be a number greater than or equal to 0 (both inside and outside Dhaka charges are required together)"
+                ))
+            })?;
+        Ok(if n == n.trunc() && n.abs() < 1e15 {
+            format!("{}", n as i64)
+        } else {
+            format!("{n}")
+        })
+    };
+    Ok(Some((
+        amount(inside, "deliveryChargeInsideDhaka")?,
+        amount(outside, "deliveryChargeOutsideDhaka")?,
+    )))
 }
 
 pub fn validate_provision(body: &Value) -> Result<ProvisionInput, ApiError> {
@@ -247,6 +283,7 @@ pub fn validate_provision(body: &Value) -> Result<ProvisionInput, ApiError> {
     }
     drop(password_hash);
     let canonical_domain = opt_string(body, "canonicalDomain", 300)?;
+    let delivery_charges = parse_delivery_charges(body)?;
     Ok(ProvisionInput {
         tenant_id,
         slug,
@@ -255,6 +292,7 @@ pub fn validate_provision(body: &Value) -> Result<ProvisionInput, ApiError> {
         owner_phone,
         owner_name,
         canonical_domain,
+        delivery_charges,
     })
 }
 
@@ -308,6 +346,22 @@ mod tests {
         });
         let input = validate_provision(&good).unwrap();
         assert_eq!(input.slug, "my-shop");
+        // No confirmed charges: bootstrap must seed no rate.
+        assert_eq!(input.delivery_charges, None);
+        let mut confirmed = good.clone();
+        confirmed["deliveryChargeInsideDhaka"] = serde_json::json!(0);
+        confirmed["deliveryChargeOutsideDhaka"] = serde_json::json!(120);
+        assert_eq!(
+            validate_provision(&confirmed).unwrap().delivery_charges,
+            Some(("0".to_string(), "120".to_string()))
+        );
+        let mut half = good.clone();
+        half["deliveryChargeInsideDhaka"] = serde_json::json!(60);
+        assert!(validate_provision(&half).is_err());
+        let mut negative = good.clone();
+        negative["deliveryChargeInsideDhaka"] = serde_json::json!(-1);
+        negative["deliveryChargeOutsideDhaka"] = serde_json::json!(120);
+        assert!(validate_provision(&negative).is_err());
         let mut bad_hash = good.clone();
         bad_hash["passwordHash"] = serde_json::json!("plaintext");
         assert!(validate_provision(&bad_hash).is_err());

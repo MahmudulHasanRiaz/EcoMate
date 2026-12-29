@@ -649,6 +649,9 @@ async fn main() -> anyhow::Result<()> {
                 }
             },
             sweep: sweep.clone(),
+            // Settle publish + per-conversation send lock; None
+            // (Redis down at boot) keeps DB-only settle + poll heal.
+            events: cache.clone(),
         }));
     }
     if claim_enabled("WORKER_RUST_TRACKING", "dispatch", worker_mode) {

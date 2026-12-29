@@ -39,7 +39,7 @@ export async function renderPreFormattedPage(key: string) {
   const config = page?.config ? { ...def.defaultConfig, ...page.config } : def.defaultConfig;
   const storefrontConfig = await getStorefrontConfigServer().catch(() => null);
   const storeName = storefrontConfig?.store?.name || "";
-  const deliveryCharge = storefrontConfig?.delivery?.charge ?? 0;
+  const deliveryCharge = storefrontConfig?.delivery?.charge ?? null;
   const freeDeliveryMin = storefrontConfig?.delivery?.freeDeliveryMin ?? 0;
   const pageMeta: PageMeta = {
     updatedAt: page?.updatedAt,

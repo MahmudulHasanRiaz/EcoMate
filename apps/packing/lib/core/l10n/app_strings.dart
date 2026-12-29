@@ -91,6 +91,7 @@ abstract class AppStrings {
   String get pageNotFoundMessage;
   String get goToApp;
   String get noAccess;
+  String get serverUnavailable;
   String get noAccessMessage;
   String get couldNotVerifyAccess;
   String get accessNetworkError;
@@ -465,6 +466,10 @@ abstract class AppStrings {
   String get inboxChatMedia;
   String get inboxNoMedia;
   String get inboxLinkCopied;
+  String get inboxViewOnly;
+  String get inboxOpenFailed;
+  String get inboxVideoFailed;
+  String get inboxOpenExternally;
   String inboxOrderCreatedId(String id);
   String inboxWaitingMinutes(int minutes);
   String inboxWaitingHours(int hours);
