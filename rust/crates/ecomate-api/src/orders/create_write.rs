@@ -385,19 +385,17 @@ pub(super) async fn write_order(
             (Some(site), _) => Some(site.clone()),
             (None, true) => None,
             (None, false) => {
-                let (default_id, store_name): (Uuid, Option<String>) =
-                    sqlx::query_as(
-                        "SELECT md5($1 || ':default-website')::uuid, \
+                let (default_id, store_name): (Uuid, Option<String>) = sqlx::query_as(
+                    "SELECT md5($1 || ':default-website')::uuid, \
                          (SELECT NULLIF(value, '') FROM \"SystemSetting\" \
                            WHERE tenant_id = $1::uuid AND key = 'store_name')",
-                    )
-                    .bind(tid)
-                    .fetch_one(&mut *conn)
-                    .await
-                    .map_err(repo::map_pg)?;
+                )
+                .bind(tid)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::map_pg)?;
                 Some(website_commerce::WebsiteResolveContext::new(
-                    default_id,
-                    store_name,
+                    default_id, store_name,
                 ))
             }
         };

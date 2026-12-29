@@ -366,11 +366,7 @@ mod tests {
         // (from_parts(false, ..) is None above); only ACTIVE +
         // uuid resolves, everything else falls back to default.
         let id = Uuid::new_v4();
-        let got = identity_from_parts(
-            Some("ACTIVE"),
-            Some(&id.to_string()),
-            Some("Site".into()),
-        );
+        let got = identity_from_parts(Some("ACTIVE"), Some(&id.to_string()), Some("Site".into()));
         assert_eq!(got.map(|c| c.website_id), Some(id));
         for (status, wid) in [
             (None, Some(id.to_string())),
