@@ -189,7 +189,7 @@ pub async fn create_order(
                     guest_email: dto_c.guest_email.as_deref(),
                     district: dto_c.district.as_deref(),
                     thana: dto_c.thana.as_deref(),
-                    address_line: get("fullAddress").or_else(|| get("address")),
+                    address_line: address_line_from(&addr),
                     address_district: get("district").or_else(|| get("city")),
                     address_thana: get("thana"),
                     is_customer,
@@ -580,4 +580,35 @@ pub async fn create_order(
         order_website: if is_staff { None } else { order_website },
     };
     create_tx::create_in_tx(db, tid, tid_s, prepared, actor, client_ip, user_agent).await
+}
+
+/// Canonical checkout address line. Storefront sends `fullAddress`;
+/// older clients sent only `addressLine` (guest + logged-in checkout
+/// both 500/400ed because validation never saw the typed address).
+fn address_line_from(addr: &Value) -> Option<&str> {
+    ["fullAddress", "address", "addressLine", "street", "line1"]
+        .iter()
+        .find_map(|k| addr.get(k).and_then(Value::as_str).filter(|v| !v.trim().is_empty()))
+}
+
+#[cfg(test)]
+mod address_line_tests {
+    use super::address_line_from;
+    use serde_json::json;
+
+    #[test]
+    fn checkout_address_line_contract() {
+        // Current storefront payload (guest and logged-in share it).
+        assert_eq!(
+            address_line_from(&json!({"district":"Dhaka","thana":"Mirpur","addressLine":"House 1","fullAddress":"House 1"})),
+            Some("House 1")
+        );
+        // Legacy payload that broke checkout: addressLine only.
+        assert_eq!(
+            address_line_from(&json!({"district":"Dhaka","addressLine":"House 1"})),
+            Some("House 1")
+        );
+        assert_eq!(address_line_from(&json!({"addressLine":"  "})), None);
+        assert_eq!(address_line_from(&json!({})), None);
+    }
 }

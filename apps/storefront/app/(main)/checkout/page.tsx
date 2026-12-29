@@ -578,7 +578,7 @@ export default function CheckoutPage() {
     return {
       phone, name,
       email: (guestEmail && !isSyntheticEmail(guestEmail)) ? guestEmail.trim() : undefined,
-      address: { district, thana, addressLine },
+      address: { district, thana, addressLine, fullAddress: addressLine },
       items: coItems.map(i => ({
         id: i.id, name: i.name, price: i.price, quantity: i.quantity,
         image: i.image, isCombo: i.isCombo, comboId: i.comboId,
@@ -678,7 +678,7 @@ export default function CheckoutPage() {
       trackingSessionId: getOrCreateCtxId(),
       items: orderItems,
       shippingCharge: deliveryCharge,
-      shippingAddress: { district, thana, addressLine },
+      shippingAddress: { district, thana, addressLine, fullAddress: addressLine },
       guestName: user ? undefined : guestName,
       guestPhone: user ? undefined : (normalizePhone(guestPhone) || undefined),
       guestEmail: user
