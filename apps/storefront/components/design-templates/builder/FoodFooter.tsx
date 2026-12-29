@@ -126,14 +126,14 @@ export default function FoodFooter({ config, settings }: {
         </div>
         <div className="mt-10">
           <FooterAppLinks playStoreUrl={(config as any).playStoreUrl || ""}
-            appStoreUrl={(config as any).appStoreUrl || ""} />
+            appStoreUrl={(config as any).appStoreUrl || ""} tone="dark" />
         </div>
         <div aria-hidden="true"
           className="mt-8 -mb-[0.18em] select-none text-center text-[clamp(3rem,12vw,10rem)] font-extrabold leading-none tracking-tight text-[#fbbb14]/20">
           {store.name}
         </div>
-        <div className="border-t border-[#f4eee3]/15 [&_*]:!text-[#f4eee3]/60">
-          <EcoMateAttribution storeName={store.name} />
+        <div className="border-t border-[#f4eee3]/15">
+          <EcoMateAttribution storeName={store.name} tone="dark" />
         </div>
       </div>
     </footer>

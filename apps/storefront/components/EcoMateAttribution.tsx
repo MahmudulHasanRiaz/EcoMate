@@ -2,12 +2,16 @@ import { EcoMateLogo } from './EcoMateLogo';
 
 interface Props {
   storeName: string
+  /** "dark" = rendered on a dark footer field (Food anatomy):
+   *  cream text instead of the Classic grey. */
+  tone?: "light" | "dark"
 }
 
-export default function EcoMateAttribution({ storeName }: Props) {
+export default function EcoMateAttribution({ storeName, tone = "light" }: Props) {
+  const dark = tone === "dark";
   return (
     <div className="flex flex-col items-center pb-[104px] md:pb-6 px-4 max-w-[360px] mx-auto">
-      <p className="text-[12px] font-normal text-gray-500 text-center leading-relaxed">
+      <p className={`text-[12px] font-normal text-center leading-relaxed ${dark ? "text-[#f4eee3]/60" : "text-gray-500"}`}>
         &copy; {new Date().getFullYear()} {storeName}. All rights reserved.
       </p>
 
@@ -15,7 +19,7 @@ export default function EcoMateAttribution({ storeName }: Props) {
         href="https://ecomate.bd"
         target="_blank"
         rel="noopener noreferrer"
-        className="flex items-center justify-center no-underline text-gray-400 hover:opacity-70 transition-opacity mt-[6px]"
+        className={`flex items-center justify-center no-underline hover:opacity-70 transition-opacity mt-[6px] ${dark ? "text-[#f4eee3]/60" : "text-gray-400"}`}
       >
         {/*
           The EcoMate mark is the V2 Polished three-leaf mark
@@ -28,7 +32,7 @@ export default function EcoMateAttribution({ storeName }: Props) {
           aria-hidden="true"
           className="h-[14px] w-auto text-[#1446CB]"
         />
-        <span className="text-[11px] font-medium leading-[1] text-gray-400 ml-[6px]">
+        <span className={`text-[11px] font-medium leading-[1] ml-[6px] ${dark ? "text-[#f4eee3]/60" : "text-gray-400"}`}>
           on EcoMate
         </span>
         <svg
