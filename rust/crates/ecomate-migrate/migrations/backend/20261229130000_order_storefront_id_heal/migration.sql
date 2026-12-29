@@ -64,7 +64,7 @@ BEGIN
   FOR spec IN
     SELECT * FROM (VALUES
       ('Order'), ('orders'),
-      ('Customer'), ('customers'), ('CustomerProfile')
+      ('Customer'), ('customer'), ('customers'), ('CustomerProfile')
     ) AS v(tbl)
   LOOP
     IF to_regclass(format('public.%I', spec.tbl)) IS NULL THEN
