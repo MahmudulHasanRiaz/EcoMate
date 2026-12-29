@@ -588,7 +588,11 @@ pub async fn create_order(
 fn address_line_from(addr: &Value) -> Option<&str> {
     ["fullAddress", "address", "addressLine", "street", "line1"]
         .iter()
-        .find_map(|k| addr.get(k).and_then(Value::as_str).filter(|v| !v.trim().is_empty()))
+        .find_map(|k| {
+            addr.get(k)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+        })
 }
 
 #[cfg(test)]
@@ -600,7 +604,9 @@ mod address_line_tests {
     fn checkout_address_line_contract() {
         // Current storefront payload (guest and logged-in share it).
         assert_eq!(
-            address_line_from(&json!({"district":"Dhaka","thana":"Mirpur","addressLine":"House 1","fullAddress":"House 1"})),
+            address_line_from(
+                &json!({"district":"Dhaka","thana":"Mirpur","addressLine":"House 1","fullAddress":"House 1"})
+            ),
             Some("House 1")
         );
         // Legacy payload that broke checkout: addressLine only.
