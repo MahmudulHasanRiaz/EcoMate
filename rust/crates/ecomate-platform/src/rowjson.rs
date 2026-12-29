@@ -274,7 +274,6 @@ mod tests {
         assert!(bad.is_empty(), "text/uuid sweep:\n{}", bad.join("\n"));
     }
 
-
     /// PlanVersion/AddOn.features are TEXT[]; a bare select
     /// decoded as JSONB Value 500s at runtime (entitlement
     /// live root). Every direct select must to_jsonb() it;
