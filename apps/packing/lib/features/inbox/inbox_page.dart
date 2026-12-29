@@ -1054,17 +1054,57 @@ class _InboxPageState extends State<InboxPage> {
 
     try {
       final attachment = _pendingAttachments[optimistic.clientMessageId];
-      final viaSocket = await _realtime?.sendMessage(
-        conversationId: conversationId,
-        body: optimistic.body,
-        internalNote: optimistic.isNote,
-        clientMessageId: optimistic.clientMessageId!,
-        replyToMessageId: optimistic.replyToMessageId,
-        attachment: attachment?.toJson(),
-      );
-      if (viaSocket != null) {
-        settle(viaSocket);
-        _armQueuedPoll();
+      // Socket + HTTP race in parallel, same idempotency key:
+      // server dedupes by clientMessageId, first ack wins; slow
+      // socket ack (was 3s before HTTP started) no longer delays
+      // the tick (Boss 2026-12-29 slow send).
+      final completer = Completer<InboxMessage>();
+      var pending = 2;
+      void offer(InboxMessage? m, Object? error) {
+        if (completer.isCompleted) return;
+        if (m != null) {
+          completer.complete(m);
+        } else if (--pending == 0) {
+          completer.completeError(error ?? StateError('send failed'));
+        }
+      }
+
+      unawaited(() async {
+        try {
+          offer(
+            await _realtime?.sendMessage(
+              conversationId: conversationId,
+              body: optimistic.body,
+              internalNote: optimistic.isNote,
+              clientMessageId: optimistic.clientMessageId!,
+              replyToMessageId: optimistic.replyToMessageId,
+              attachment: attachment?.toJson(),
+            ),
+            null,
+          );
+        } catch (e) {
+          offer(null, e);
+        }
+      }());
+      unawaited(() async {
+        try {
+          final json = await _api
+              .sendMessageHttp(
+                conversationId: conversationId,
+                body: optimistic.body,
+                internalNote: optimistic.isNote,
+                clientMessageId: optimistic.clientMessageId!,
+                replyToMessageId: optimistic.replyToMessageId,
+                attachment: attachment?.toJson(),
+              )
+              .timeout(const Duration(seconds: 25));
+          offer(messageFromJson(json), null);
+        } catch (e) {
+          offer(null, e);
+        }
+      }());
+      settle(await completer.future);
+      _armQueuedPoll();
         return;
       }
       // Bounded: a stalled send must land in failed+retry, never
@@ -5362,13 +5402,31 @@ class _InboxPageState extends State<InboxPage> {
           '${dir.path}/inbox-voice-${DateTime.now().millisecondsSinceEpoch}.m4a';
       // AAC-LC in .m4a in the temp dir: supported on Android
       // and playable by the web/Flutter voice bubble.
-      await _recorder.start(
-        const RecordConfig(encoder: AudioEncoder.aacLc),
-        path: path,
+      // Mono 44.1kHz/64kbps: record defaults (stereo) fail to
+      // start on some Android encoders after permission allow
+      // (Boss 2026-12-29 voice-failed). isRecording can also lag
+      // start() by a frame — poll briefly instead of failing.
+      const config = RecordConfig(
+        encoder: AudioEncoder.aacLc,
+        bitRate: 64000,
+        sampleRate: 44100,
+        numChannels: 1,
       );
-      if (!await _recorder.isRecording()) {
-        throw StateError('recorder did not start');
+      try {
+        await _recorder.start(config, path: path);
+      } catch (_) {
+        await _recorder.stop().catchError((_) => null);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        await _recorder.start(config, path: path);
       }
+      var started = false;
+      for (var i = 0; i < 10 && !started; i++) {
+        started = await _recorder.isRecording();
+        if (!started) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      if (!started) throw StateError('recorder did not start');
       if (!mounted) return;
       setState(() {
         _recording = true;
