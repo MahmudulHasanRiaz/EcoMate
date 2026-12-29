@@ -420,10 +420,11 @@ mod tests {
                     if name.is_empty()
                         || matches!(
                             name.as_str(),
-                            // "OR" = trigger event list
-                            // (AFTER INSERT OR UPDATE OR DELETE),
+                            // "OR"/"ON" = trigger event list
+                            // (BEFORE INSERT OR UPDATE ON <table>),
                             // not an UPDATE target.
-                            "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "k" | "customer"
+                            "SET" | "SELECT" | "LATERAL" | "OF" | "OR" | "ON" | "k"
+                            | "customer"
                             // "STDIN" = COPY ... FROM STDIN, not a table.
                             | "STDIN"
                             // Deliberately nonexistent tables in
