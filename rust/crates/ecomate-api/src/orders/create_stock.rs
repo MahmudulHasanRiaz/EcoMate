@@ -39,15 +39,13 @@ pub(super) async fn reserve_managed(
         .map_err(repo::internal)?;
         let row = vrow.as_ref().unwrap_or(&prow);
         (
-            row.try_get::<i64, _>("stock")
-                .map_err(repo::internal)?,
+            row.try_get::<i64, _>("stock").map_err(repo::internal)?,
             row.try_get::<i64, _>("reservedStock")
                 .map_err(repo::internal)?,
         )
     } else {
         (
-            prow.try_get::<i64, _>("stock")
-                .map_err(repo::internal)?,
+            prow.try_get::<i64, _>("stock").map_err(repo::internal)?,
             prow.try_get::<i64, _>("reservedStock")
                 .map_err(repo::internal)?,
         )

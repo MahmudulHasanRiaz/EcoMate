@@ -309,10 +309,8 @@ mod pg_tests {
             "CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, \
              family text, seq integer, PRIMARY KEY (tenant_id, date, family))"
                 .to_string(),
-            "CREATE TABLE \"Order\" (tenant_id uuid, \"displayId\" text)"
-                .to_string(),
-            "CREATE TABLE orders (tenant_id text, order_number varchar(64))"
-                .to_string(),
+            "CREATE TABLE \"Order\" (tenant_id uuid, \"displayId\" text)".to_string(),
+            "CREATE TABLE orders (tenant_id text, order_number varchar(64))".to_string(),
             "INSERT INTO orders VALUES \
              ('11111111-1111-1111-1111-111111111111','ORD-261230-0009')"
                 .to_string(),
