@@ -70,6 +70,10 @@ export interface StorefrontConfig {
     adminFavicon: string;
     adminTagline: string;
     colors: BrandColors;
+    /** Which colours were explicitly set for THIS website;
+     *  absent keys in `colors` carry Classic defaults and must
+     *  not override the template palette (colour isolation). */
+    colorsExplicit?: Partial<Record<keyof BrandColors, boolean>>;
   };
   seo: {
     title: string;

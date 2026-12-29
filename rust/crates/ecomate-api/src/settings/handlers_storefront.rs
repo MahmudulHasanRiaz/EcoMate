@@ -280,6 +280,13 @@ pub async fn storefront(
             v.to_string()
         }
     };
+    // Colour isolation (main vs second website): `colors` below
+    // defaults every unset brand_* to Classic blue, so the
+    // storefront cannot tell an explicit blue from a default.
+    // colorsExplicit says which keys this website actually set
+    // (after the per-website identity overlay); only those may
+    // override the template palette.
+    let explicit = |k: &str| !get(&map, k).trim().is_empty();
     // Centralized tracking groups assigned to this EcoMate
     // Website (override else defaults): browser ids only, secrets
     // masked in the loader. Empty = legacy flat-key projection.
@@ -399,6 +406,15 @@ pub async fn storefront(
             "danger": or("brand_danger", "#EF4444"), "border": or("brand_border", "#E5E7EB"),
             "shadowSoft": or("brand_shadow_soft", "0 8px 25px rgba(20,70,203,0.15)"),
             "shadowStrong": or("brand_shadow_strong", "0 15px 45px -5px rgba(20,70,203,0.6)"),
+        },
+        "colorsExplicit": {
+            "primary": explicit("brand_primary"),
+            "primaryDark": explicit("brand_primary_dark"),
+            "accent": explicit("brand_accent"), "text": explicit("brand_text"),
+            "background": explicit("brand_bg"), "success": explicit("brand_success"),
+            "danger": explicit("brand_danger"), "border": explicit("brand_border"),
+            "shadowSoft": explicit("brand_shadow_soft"),
+            "shadowStrong": explicit("brand_shadow_strong"),
         }}),
     );
     result.insert(

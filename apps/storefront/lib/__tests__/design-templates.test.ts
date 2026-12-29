@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TEMPLATES, classic, essential, food, gur } from "../design-templates/registry";
-import { passesAA, resolveLiveTemplate, resolveTemplate, tokenCssVars, updatePolicy, variantFor } from "../design-templates/resolve";
+import { brandColorVars, passesAA, resolveLiveTemplate, resolveTemplate, tokenCssVars, updatePolicy, variantFor } from "../design-templates/resolve";
 
 describe("design templates", () => {
   it("classic is default and unknown ids fall back", () => {
@@ -50,5 +50,60 @@ describe("design templates", () => {
   it("classic tokens equal current defaults (zero visual change)", () => {
     expect(tokenCssVars(classic)["--tpl-radius-card"]).toBe("4px");
     expect(classic.tokens.palette.primary).toBe("#1446CB");
+  });
+});
+
+// Backend defaults every unset brand_* to Classic blue; only
+// colorsExplicit marks a colour this website actually set.
+const backendDefaults = {
+  colors: {
+    primary: "#1446CB", primaryDark: "#0F3497", accent: "#E77250",
+    text: "#0a0a0a", background: "#FFFFFF", success: "#22C55E",
+    danger: "#EF4444", border: "#E5E7EB",
+  },
+  colorsExplicit: {},
+};
+
+describe("website colour isolation (main vs Food)", () => {
+  it("untouched Classic renders exactly today's colours", () => {
+    expect(brandColorVars(classic, null, backendDefaults)).toEqual({
+      "--color-brand-blue": "#1446CB",
+      "--color-brand-blue-dark": "#0F3497",
+      "--color-brand-coral": "#E77250",
+      "--color-brand-dark": "#0a0a0a",
+      "--color-brand-bg": "#FFFFFF",
+      "--color-brand-success": "#22C55E",
+      "--color-brand-danger": "#EF4444",
+      "--color-brand-border": "#E5E7EB",
+    });
+  });
+  it("Food website gets Food palette, not leaked Classic blue", () => {
+    const vars = brandColorVars(food, { templateId: "food" }, backendDefaults);
+    expect(vars["--color-brand-blue"]).toBe("#FBBB14");
+    expect(vars["--color-brand-bg"]).toBe("#F6F6F6");
+    expect(vars["--color-brand-border"]).toBe("#E7DDD0");
+    expect(Object.values(vars)).not.toContain("#1446CB");
+  });
+  it("explicit per-website brand colour wins over palette", () => {
+    const vars = brandColorVars(food, null, {
+      colors: { ...backendDefaults.colors, primary: "#7C3AED" },
+      colorsExplicit: { primary: true },
+    });
+    expect(vars["--color-brand-blue"]).toBe("#7C3AED");
+    // Unset colours still come from the Food palette.
+    expect(vars["--color-brand-coral"]).toBe("#F28C1B");
+  });
+  it("builder document token colour applies, invalid token ignored", () => {
+    const vars = brandColorVars(
+      food,
+      { templateId: "food", tokens: { primary: "#123456", accent: "red" } },
+      backendDefaults,
+    );
+    expect(vars["--color-brand-blue"]).toBe("#123456");
+    expect(vars["--color-brand-coral"]).toBe("#F28C1B");
+  });
+  it("old backend without colorsExplicit keeps branding-wins", () => {
+    const vars = brandColorVars(food, null, { colors: backendDefaults.colors });
+    expect(vars["--color-brand-blue"]).toBe("#1446CB");
   });
 });

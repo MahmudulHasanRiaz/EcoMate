@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import { Anek_Bangla, Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
-import { resolveLiveTemplate, tokenCssVars } from "@/lib/design-templates/resolve";
+import { brandColorVars, resolveLiveTemplate, tokenCssVars } from "@/lib/design-templates/resolve";
 import "./globals.css";
 import { CartProvider } from "@/context/CartContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -171,6 +171,14 @@ export default async function RootLayout({
 
   const requestHeaders = await headers().catch(() => null);
   const template = resolveLiveTemplate(initialConfig?.themeDocument, requestHeaders?.get("x-template-id"));
+  // Per-website colour isolation: explicit brand_* for this
+  // website > builder token > template palette. Backend-defaulted
+  // Classic blue must not leak into a Food/Essential/Gur website.
+  const colorVars = brandColorVars(
+    template,
+    initialConfig?.themeDocument,
+    initialConfig?.branding,
+  );
   return (
     <html
       lang="en"
@@ -178,21 +186,12 @@ export default async function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} ${anekBangla.variable}`}
       style={{
         ...tokenCssVars(template),
-        ...(initialConfig?.branding?.colors ? {
-        '--color-brand-blue': initialConfig.branding.colors.primary,
-        '--color-brand-blue-dark': initialConfig.branding.colors.primaryDark,
-        '--color-brand-coral': initialConfig.branding.colors.accent,
-        '--color-brand-dark': initialConfig.branding.colors.text,
-        '--color-brand-bg': initialConfig.branding.colors.background,
-        '--color-brand-success': initialConfig.branding.colors.success,
-        '--color-brand-danger': initialConfig.branding.colors.danger,
-        '--color-brand-border': initialConfig.branding.colors.border,
-        } : {}),
+        ...colorVars,
       } as React.CSSProperties}
     >
       <head>
         <link rel="manifest" href="/manifest.webmanifest" />
-        <meta name="theme-color" content={initialConfig?.branding?.colors?.primary || '#1446CB'} />
+        <meta name="theme-color" content={colorVars['--color-brand-blue']} />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content={initialConfig?.store?.name || 'EcoMate'} />

@@ -56,9 +56,8 @@ export const passesAA = (t: TemplateManifest) =>
 
 /**
  * Server-rendered token CSS variables, scoped to the website root
- * element (html[data-template]). Tenant brand_* colours are applied
- * after these in the layout, so branding always wins. Classic emits
- * exactly today's defaults: zero visual change.
+ * element (html[data-template]). Classic emits exactly today's
+ * defaults: zero visual change.
  */
 export function tokenCssVars(t: TemplateManifest): Record<string, string> {
   return {
@@ -66,5 +65,83 @@ export function tokenCssVars(t: TemplateManifest): Record<string, string> {
     "--tpl-radius-button": `${t.tokens.radiusButtonPx}px`,
     "--tpl-density": t.tokens.density,
     "--tpl-card-ratio": t.tokens.cardImageRatio,
+  };
+}
+
+export interface BrandingColors {
+  colors?: {
+    primary?: string;
+    primaryDark?: string;
+    accent?: string;
+    text?: string;
+    background?: string;
+    success?: string;
+    danger?: string;
+    border?: string;
+  };
+  colorsExplicit?: Partial<Record<string, boolean>>;
+}
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/**
+ * Brand colour CSS variables for ONE website (isolation: main
+ * Features vs Food Lover, 2026-12-29). The backend defaults every
+ * unset brand_* key to the Classic blue, so "branding always wins"
+ * leaked Classic into every non-Classic website and the template
+ * palette / builder colour tokens never reached the page.
+ * Precedence per colour:
+ *   1. explicitly set brand_* for this website (backend
+ *      colorsExplicit, after the per-website identity overlay)
+ *   2. builder document token colour for this website
+ *   3. this template's palette
+ *   4. Classic default (success/danger have no palette entry)
+ * Classic palette == Classic defaults, so an untouched Classic
+ * website renders byte-identical colours. A backend too old to
+ * send colorsExplicit keeps the legacy branding-wins behaviour.
+ */
+export function brandColorVars(
+  t: TemplateManifest,
+  themeDocument: unknown,
+  branding?: BrandingColors | null,
+): Record<string, string> {
+  const docTokens =
+    themeDocument && typeof themeDocument === "object"
+      ? ((themeDocument as { tokens?: unknown }).tokens as
+          | Record<string, unknown>
+          | undefined)
+      : undefined;
+  const colors = (branding?.colors ?? {}) as Record<string, string | undefined>;
+  const explicit = branding?.colorsExplicit;
+  const pick = (
+    colorKey: string,
+    docKey: string | null,
+    palette: string | undefined,
+    fallback: string,
+  ): string => {
+    const branded = colors[colorKey];
+    const isExplicit =
+      explicit === undefined ? Boolean(branded) : explicit[colorKey] === true;
+    if (isExplicit && branded) return branded;
+    const doc = docKey ? docTokens?.[docKey] : undefined;
+    if (typeof doc === "string" && HEX.test(doc)) return doc;
+    if (palette) return palette;
+    return branded || fallback;
+  };
+  const p = t.tokens.palette;
+  return {
+    "--color-brand-blue": pick("primary", "primary", p.primary, "#1446CB"),
+    "--color-brand-blue-dark": pick(
+      "primaryDark",
+      "primaryDark",
+      p.primaryDark,
+      "#0F3497",
+    ),
+    "--color-brand-coral": pick("accent", "accent", p.accent, "#E77250"),
+    "--color-brand-dark": pick("text", "text", p.text, "#0a0a0a"),
+    "--color-brand-bg": pick("background", "bg", p.bg, "#FFFFFF"),
+    "--color-brand-success": pick("success", null, undefined, "#22C55E"),
+    "--color-brand-danger": pick("danger", null, undefined, "#EF4444"),
+    "--color-brand-border": pick("border", "border", p.border, "#E5E7EB"),
   };
 }

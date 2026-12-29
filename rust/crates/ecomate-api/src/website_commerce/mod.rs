@@ -515,6 +515,8 @@ mod tests {
             ("store_name".into(), "Features Test Store".into()),
             ("store_logo".into(), "/features.png".into()),
             ("seo_title".into(), "Features".into()),
+            ("brand_primary".into(), "#1446CB".into()),
+            ("brand_bg".into(), "#FFFFFF".into()),
             ("currency".into(), "BDT".into()),
         ]
         .into_iter()
@@ -523,7 +525,19 @@ mod tests {
         assert_eq!(map["store_name"], "Food Lover");
         assert!(!map.contains_key("store_logo"));
         assert!(!map.contains_key("seo_title"));
+        // Main website colours never leak into the second website:
+        // absent brand_* = not explicit, template palette applies.
+        assert!(!map.contains_key("brand_primary"));
+        assert!(!map.contains_key("brand_bg"));
         assert_eq!(map["currency"], "BDT");
+        // Second website's own colour row is kept (explicit).
+        overlay_identity_settings(
+            &mut map,
+            &[("brand_primary".into(), "#FBBB14".into())],
+            Some("Food Lover"),
+            false,
+        );
+        assert_eq!(map["brand_primary"], "#FBBB14");
         // Own row wins over registry name.
         overlay_identity_settings(
             &mut map,
@@ -533,12 +547,15 @@ mod tests {
         );
         assert_eq!(map["store_name"], "ফুড লাভার");
         // Default website keeps legacy tenant-level branding.
-        let mut map2: BTreeMap<String, String> =
-            [("store_name".into(), "Features Test Store".into())]
-                .into_iter()
-                .collect();
+        let mut map2: BTreeMap<String, String> = [
+            ("store_name".into(), "Features Test Store".into()),
+            ("brand_primary".into(), "#1446CB".into()),
+        ]
+        .into_iter()
+        .collect();
         overlay_identity_settings(&mut map2, &[], Some("features-test-store"), true);
         assert_eq!(map2["store_name"], "Features Test Store");
+        assert_eq!(map2["brand_primary"], "#1446CB");
     }
 
     #[test]
