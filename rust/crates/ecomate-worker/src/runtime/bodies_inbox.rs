@@ -539,6 +539,7 @@ impl InboxSender for DbInboxSender {
         Box::pin(async move {
             let tenant = tenant_uuid(tenant_id)?;
             let (mid, reason) = (message_id.to_string(), reason.to_string());
+            let reason_tx = reason.clone();
             let conversation_id = tenant_tx(&self.db, tenant, |conn| {
                 Box::pin(async move {
                     let row: Option<(String,)> = sqlx::query_as(
@@ -551,7 +552,7 @@ impl InboxSender for DbInboxSender {
                     )
                     .bind(tenant)
                     .bind(&mid)
-                    .bind(&reason)
+                    .bind(&reason_tx)
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_retry)?;
