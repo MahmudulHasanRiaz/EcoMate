@@ -363,14 +363,45 @@ pub(super) async fn write_order(
         .as_ref()
         .map(|n| dec_str(&n.to_string()))
         .transpose()?;
-    // Phase 4/7 order source-website tag: columns + binds exist
-    // only with a resolved website (dark = legacy insert,
-    // pre-DDL safe). Name/logo snapshots survive rename/delete
-    // (invoice/packing source identity). Logo = the website's
-    // store_logo, else General store_logo; empty = NULL.
-    // POS/manual orders have no website context, so their
-    // invoice keeps the General identity and stays distinct.
-    let website_logo: Option<String> = match &prep.website {
+    // Phase 4/7 order source-website tag. Name/logo snapshots
+    // survive rename/delete (invoice/packing source identity).
+    // Logo = the website's store_logo, else General store_logo;
+    // empty = NULL. POS/manual (staff) orders have no website
+    // context, so their invoice keeps the General identity and
+    // stays distinct.
+    //
+    // Tagging is NOT commerce-flag gated (2026-12-29 staging
+    // COD 500): with WEBSITE_COMMERCE_ENABLED off the insert
+    // omitted every website column and hit a legacy NOT NULL
+    // storefront_id on the staging orders relation. A checkout
+    // order now always carries its source website: the
+    // resolved host identity, else the tenant's deterministic
+    // default website (Phase 1 id, md5(tenant||':default-
+    // website')) with the General store_name as snapshot.
+    // Foundation DDL is boot-gated (db-migrate force-included
+    // in deploys), so the columns exist wherever this runs.
+    let tag_website: Option<website_commerce::WebsiteResolveContext> =
+        match (&prep.order_website, prep.is_staff) {
+            (Some(site), _) => Some(site.clone()),
+            (None, true) => None,
+            (None, false) => {
+                let (default_id, store_name): (Uuid, Option<String>) =
+                    sqlx::query_as(
+                        "SELECT md5($1 || ':default-website')::uuid, \
+                         (SELECT NULLIF(value, '') FROM \"SystemSetting\" \
+                           WHERE tenant_id = $1::uuid AND key = 'store_name')",
+                    )
+                    .bind(tid)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(repo::map_pg)?;
+                Some(website_commerce::WebsiteResolveContext::new(
+                    default_id,
+                    store_name,
+                ))
+            }
+        };
+    let website_logo: Option<String> = match &tag_website {
         Some(site) => sqlx::query_scalar::<_, Option<String>>(
             "SELECT COALESCE( \
                (SELECT NULLIF(value, '') FROM \"WebsiteSetting\" \
@@ -386,7 +417,7 @@ pub(super) async fn write_order(
         .map_err(repo::map_pg)?,
         None => None,
     };
-    let (website_cols, website_vals) = if prep.website.is_some() {
+    let (website_cols, website_vals) = if tag_website.is_some() {
         (
             ", website_id, website_name_snapshot, website_logo_snapshot",
             ",$49::uuid,$50,$51",
@@ -490,7 +521,7 @@ pub(super) async fn write_order(
         },
     )
     .bind(timeline.to_string());
-    let order_query = match &prep.website {
+    let order_query = match &tag_website {
         Some(site) => order_query
             .bind(site.website_id)
             .bind(site.website_name.clone())

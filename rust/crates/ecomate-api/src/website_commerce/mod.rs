@@ -137,6 +137,41 @@ pub fn resolve_context(ctx: Option<&TenantContext>) -> Option<WebsiteResolveCont
     WebsiteResolveContext::from_parts(enabled(), Some(website_id), ctx.website_name.clone())
 }
 
+/// Order source-website identity, independent of the commerce
+/// flag (2026-12-29 staging COD 500): tagging an order with the
+/// website it came from is Phase 1/7 bookkeeping, not a Phase 4
+/// commerce override, so `WEBSITE_COMMERCE_ENABLED=false` must
+/// not strip it. With the flag off the insert omitted every
+/// website column and hit a legacy NOT NULL `storefront_id` on
+/// the staging orders relation (23502, no order created).
+/// Same fail-closed shape as [`resolve_context`]: ACTIVE +
+/// uuid only, never DTO-derived. `None` here means the caller
+/// falls back to the tenant's deterministic default website
+/// (see orders/create_write.rs), never to an untagged order.
+#[must_use]
+pub fn resolve_identity(ctx: Option<&TenantContext>) -> Option<WebsiteResolveContext> {
+    let ctx = ctx?;
+    identity_from_parts(
+        ctx.website_status.as_deref(),
+        ctx.website_id.as_deref(),
+        ctx.website_name.clone(),
+    )
+}
+
+/// Pure core of [`resolve_identity`] (flag-free by design).
+#[must_use]
+pub fn identity_from_parts(
+    status: Option<&str>,
+    website_id: Option<&str>,
+    website_name: Option<String>,
+) -> Option<WebsiteResolveContext> {
+    if !status.is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE")) {
+        return None;
+    }
+    let website_id = website_id.and_then(|id| Uuid::parse_str(id).ok())?;
+    Some(WebsiteResolveContext::new(website_id, website_name))
+}
+
 /// Phase 7 list/report filter (`?websiteId=`): dark = ignored
 /// entirely (legacy behaviour, no Phase 1/7 column referenced);
 /// flag on + present = must be a uuid, else 400 — a malformed
@@ -323,6 +358,33 @@ mod tests {
         );
         // No context at all: always dark.
         assert_eq!(resolve_context(None), None);
+    }
+
+    #[test]
+    fn identity_ignores_commerce_flag_but_fails_closed() {
+        // Tagging identity exists with the commerce flag off
+        // (from_parts(false, ..) is None above); only ACTIVE +
+        // uuid resolves, everything else falls back to default.
+        let id = Uuid::new_v4();
+        let got = identity_from_parts(
+            Some("ACTIVE"),
+            Some(&id.to_string()),
+            Some("Site".into()),
+        );
+        assert_eq!(got.map(|c| c.website_id), Some(id));
+        for (status, wid) in [
+            (None, Some(id.to_string())),
+            (Some("DISABLED"), Some(id.to_string())),
+            (Some("ACTIVE"), None),
+            (Some("ACTIVE"), Some("not-a-uuid".into())),
+        ] {
+            assert_eq!(
+                identity_from_parts(status, wid.as_deref(), None),
+                None,
+                "{status:?} {wid:?}"
+            );
+        }
+        assert_eq!(resolve_identity(None), None);
     }
 
     #[test]

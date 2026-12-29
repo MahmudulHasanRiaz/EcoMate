@@ -379,6 +379,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261228220000_phase7_pageview_website",
             "20261229050000_order_edit_lock_heal",
             "20261229120000_order_create_unique_heal",
+            "20261229130000_order_storefront_id_heal",
         )),
         "platform-api" => Ok(embedded!(
             "platform-api",

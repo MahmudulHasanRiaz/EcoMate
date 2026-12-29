@@ -668,3 +668,170 @@ async fn pg_order_create_unique_heal_tenant_context() {
     client.close().await;
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_order_storefront_id_heal() {
+    // Staging 2026-12-29 shape: legacy NOT NULL storefront_id
+    // (uuid on "Order", text on lowercase orders/customer) that
+    // no code sets, FORCE RLS + tenant_id_guard on "Order",
+    // website_id still null on existing orders. Checkout insert
+    // omitting storefront_id 23502'd. Heal must backfill, drop
+    // NOT NULL, fill on insert, restore FORCE, stay idempotent.
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261229130000_order_storefront_id_heal")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE FUNCTION enforce_tenant_id() RETURNS trigger AS $fn$ \
+             DECLARE ctx text; \
+             BEGIN \
+               ctx := NULLIF(current_setting('app.tenant_id', true), ''); \
+               IF ctx IS NULL OR ctx = '' THEN \
+                 RAISE EXCEPTION 'tenant context missing'; \
+               END IF; \
+               NEW.tenant_id := ctx::uuid; \
+               RETURN NEW; \
+             END; $fn$ LANGUAGE plpgsql; \
+             CREATE TABLE \"Order\" (tenant_id uuid, id text, \
+               website_id uuid, storefront_id uuid NOT NULL); \
+             CREATE TABLE orders (tenant_id uuid, id text, \
+               storefront_id text NOT NULL); \
+             CREATE TABLE customer (tenant_id uuid, id text, \
+               storefront_id text NOT NULL); \
+             INSERT INTO \"Order\" VALUES \
+               ('11111111-1111-1111-1111-111111111111', 'o1', NULL, \
+                '99999999-9999-9999-9999-999999999999'); \
+             INSERT INTO orders VALUES \
+               ('11111111-1111-1111-1111-111111111111', 'o1', 'legacy'); \
+             ALTER TABLE \"Order\" ENABLE ROW LEVEL SECURITY; \
+             ALTER TABLE \"Order\" FORCE ROW LEVEL SECURITY; \
+             CREATE POLICY tenant_isolation ON \"Order\" \
+               USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid) \
+               WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid); \
+             CREATE TRIGGER tenant_id_guard BEFORE INSERT OR UPDATE \
+               ON \"Order\" FOR EACH ROW EXECUTE FUNCTION enforce_tenant_id()",
+            &[],
+        )
+        .await
+        .expect("staging-shape fixture");
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("heal applies under FORCE RLS + guard trigger");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261229130000_order_storefront_id_heal"]
+    );
+    client
+        .query(
+            "SELECT set_config('app.tenant_id', \
+             '11111111-1111-1111-1111-111111111111', false)",
+            &[],
+        )
+        .await
+        .expect("tenant ctx");
+    // Existing order backfilled to deterministic default website.
+    let rows = client
+        .query(
+            "SELECT website_id::text AS name FROM \"Order\" WHERE id = 'o1'",
+            &[],
+        )
+        .await
+        .expect("backfill readback");
+    assert_eq!(rows.len(), 1);
+    let default_id = rows[0].name.clone().expect("website backfilled");
+    assert_ne!(default_id, "99999999-9999-9999-9999-999999999999");
+    // Checkout-style insert omitting storefront_id now succeeds
+    // and the fill trigger mirrors the website tag.
+    client
+        .query(
+            "INSERT INTO \"Order\" (tenant_id, id, website_id) VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o2', \
+              '33333333-3333-3333-3333-333333333333')",
+            &[],
+        )
+        .await
+        .expect("insert without storefront_id");
+    let rows = client
+        .query(
+            "SELECT storefront_id::text AS name FROM \"Order\" WHERE id = 'o2'",
+            &[],
+        )
+        .await
+        .expect("fill readback");
+    assert_eq!(
+        rows[0].name.as_deref(),
+        Some("33333333-3333-3333-3333-333333333333")
+    );
+    // Legacy lowercase relations fill the default website.
+    client
+        .query(
+            "INSERT INTO orders (tenant_id, id) VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o2')",
+            &[],
+        )
+        .await
+        .expect("orders insert without storefront_id");
+    client
+        .query(
+            "INSERT INTO customer (tenant_id, id) VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'c1')",
+            &[],
+        )
+        .await
+        .expect("customer insert without storefront_id");
+    for sql in [
+        "SELECT storefront_id AS name FROM orders WHERE id = 'o2'",
+        "SELECT storefront_id AS name FROM customer WHERE id = 'c1'",
+    ] {
+        let rows = client.query(sql, &[]).await.expect("legacy fill readback");
+        assert_eq!(rows[0].name.as_deref(), Some(default_id.as_str()));
+    }
+    // FORCE restored; guard still fail-closed without context.
+    client
+        .query("SELECT set_config('app.tenant_id', '', false)", &[])
+        .await
+        .expect("clear ctx");
+    let rows = client
+        .query(
+            "SELECT relname AS name FROM pg_class \
+             WHERE relname = 'Order' AND relforcerowsecurity",
+            &[],
+        )
+        .await
+        .expect("force readback");
+    assert_eq!(rows.len(), 1, "FORCE RLS restored");
+    let err = client
+        .query(
+            "INSERT INTO \"Order\" (tenant_id, id) VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o3')",
+            &[],
+        )
+        .await
+        .expect_err("guard still raises without tenant context");
+    assert!(
+        err.to_string().contains("tenant context missing"),
+        "unexpected error: {err}"
+    );
+    // Idempotent second run.
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}

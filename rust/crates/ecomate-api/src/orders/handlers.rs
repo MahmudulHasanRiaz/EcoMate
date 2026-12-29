@@ -244,6 +244,7 @@ pub async fn create_order_handler(
             .into_iter()
             .collect(),
         website_commerce::resolve_context(Some(&*ctx)),
+        website_commerce::resolve_identity(Some(&*ctx)),
     )
     .await
     {

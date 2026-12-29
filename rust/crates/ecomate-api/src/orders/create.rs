@@ -89,6 +89,11 @@ pub(super) struct Prepared {
     /// Phase 4 resolved website (server-side host resolution
     /// only, never DTO). None = dark/staff/manual: legacy SQL.
     pub(super) website: Option<WebsiteResolveContext>,
+    /// Order source-website identity for tagging, independent
+    /// of the commerce flag. Non-staff checkout only: staff /
+    /// manual orders stay untagged (distinct invoice identity).
+    /// None on a checkout = deterministic default website.
+    pub(super) order_website: Option<WebsiteResolveContext>,
 }
 
 /// Customer writes deferred into the main order tx (atomicity).
@@ -116,6 +121,7 @@ pub async fn create_order(
     user_agent: String,
     held_features: std::collections::HashSet<String>,
     website: Option<WebsiteResolveContext>,
+    order_website: Option<WebsiteResolveContext>,
 ) -> Result<Value, HttpError> {
     let tid_s = tid.to_string();
     if dto.items.is_empty() || dto.items.len() > 100 {
@@ -568,6 +574,10 @@ pub async fn create_order(
         linked,
         customer_writes,
         website,
+        // Staff/manual orders keep the General identity
+        // (untagged); checkout orders always carry a source
+        // website (resolved identity or default fallback).
+        order_website: if is_staff { None } else { order_website },
     };
     create_tx::create_in_tx(db, tid, tid_s, prepared, actor, client_ip, user_agent).await
 }
