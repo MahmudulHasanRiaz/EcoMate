@@ -113,10 +113,10 @@ pub async fn mint_order_counter(
         .iter()
         .map(|t| MintTarget::new(t.table, t.column, t.prefix.clone()))
         .collect();
-    if let Some(prefix) = legacy_orders_prefix {
-        if let Some(t) = legacy_orders_target(conn, prefix).await? {
-            all.push(t);
-        }
+    if let Some(prefix) = legacy_orders_prefix
+        && let Some(t) = legacy_orders_target(conn, prefix).await?
+    {
+        all.push(t);
     }
     // Binds: $1 tenant, $2 counter_date, $3 family, $4.. prefixes.
     let (max_expr, prefixes) = max_existing_expr(&all, 4);
