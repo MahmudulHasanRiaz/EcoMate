@@ -321,10 +321,10 @@ pub fn overlay_theme_document(
 ) {
     general.remove("theme_document");
     for (key, value) in website_rows {
-        if key == "theme_document" {
-            if let Some(value) = sanitise_website_setting_value(key, value) {
-                general.insert(key.clone(), value);
-            }
+        if key == "theme_document"
+            && let Some(value) = sanitise_website_setting_value(key, value)
+        {
+            general.insert(key.clone(), value);
         }
     }
 }
