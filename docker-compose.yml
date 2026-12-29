@@ -1701,6 +1701,10 @@ services:
       # overrides/orders/analytics/feed/PageView stamp): dark
       # unless true; enable only after Phase 1+7 DDL, staging first.
       WEBSITE_COMMERCE_ENABLED: ${WEBSITE_COMMERCE_ENABLED:-false}
+      # Multiple EcoMate Website lifecycle create/disable/delete UI
+      # gate (dark unless true; staging first, production Boss go).
+      # saas-api reads the same flag for lifecycle mutations.
+      WEBSITE_LIFECYCLE_ENABLED: ${WEBSITE_LIFECYCLE_ENABLED:-false}
       # Theme/section builder + template gallery (dark unless
       # true; staging first, production only on Boss review).
       # saas-api reads the same flag to seed-publish Food/Gur.
