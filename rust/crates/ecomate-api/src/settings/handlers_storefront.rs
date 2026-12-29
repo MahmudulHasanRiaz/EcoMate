@@ -78,8 +78,19 @@ pub async fn storefront(
         if website_commerce::enabled() {
             map.remove("theme_document");
             website_commerce::overlay_website_settings(&mut map, &website_rows);
+            website_commerce::overlay_identity_settings(
+                &mut map,
+                &website_rows,
+                site.website_name.as_deref(),
+                site.is_default_website,
+            );
         } else {
-            website_commerce::overlay_theme_document(&mut map, &website_rows);
+            website_commerce::overlay_identity_settings(
+                &mut map,
+                &website_rows,
+                site.website_name.as_deref(),
+                site.is_default_website,
+            );
         }
     }
     // Shipping/payment sub-reads: Node logs + defaults on failure.

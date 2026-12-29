@@ -14,8 +14,8 @@ import type { ThemeDocument } from './theme-schema'
  * theme-editor.tsx so the shell chunk downloads only when the
  * builder gate is on and the editor opens; never storefront.
  * Registry/schema/document/draft-publish stay EcoMate's; canvas
- * wrappers below are schematic admin previews, while the real
- * preview is the signed storefront iframe in theme-editor.tsx.
+ * sections render their real layout in the template palette;
+ * catalogue data itself shows in the signed storefront Preview.
  * Puck's header button is relabelled Preview and wired to that
  * real preview — publishing keeps its preview-first gate there.
  */
@@ -63,7 +63,90 @@ const BN_DICTIONARY: Record<string, string> = {
   'loader-loading': 'লোড হচ্ছে',
 }
 
-function buildConfig(docType: 'theme' | 'landing', lang: EditorLang): Config {
+const PALETTES: Record<string, {primary:string;bg:string;ink:string;radius:number}> = {
+  food: { primary: '#FBBB14', bg: '#F6F6F6', ink: '#2A1205', radius: 8 },
+  gur: { primary: '#AB3819', bg: '#F4EEE3', ink: '#462615', radius: 8 },
+  essential: { primary: '#1446CB', bg: '#ffffff', ink: '#18181b', radius: 4 },
+  classic: { primary: '#1446CB', bg: '#ffffff', ink: '#18181b', radius: 4 },
+}
+
+/** Real-layout canvas render (Boss 2026-12-29: canvas was
+ *  schematic strips that read as loading). Each section draws
+ *  its actual layout shape in the template palette with the
+ *  merchant's own heading/blocks; catalogue rows themselves
+ *  come from live config in the signed Preview. */
+function SectionPreview({ type, label, props, templateId }: {
+  type: string; label: string
+  props: Record<string, unknown>; templateId: string
+}) {
+  const pal = PALETTES[templateId] ?? PALETTES.classic
+  const heading = typeof props.heading === 'string' ? props.heading : ''
+  const sub = typeof props.subheading === 'string' ? props.subheading : ''
+  const blocks = Array.isArray(props.blocks) ? props.blocks as Record<string, unknown>[] : []
+  const card = (i: number) => (
+    <div key={i} style={{ background: '#fff', borderRadius: pal.radius, overflow: 'hidden', border: '1px solid #e4e4e7' }}>
+      <div style={{ height: 90, background: `linear-gradient(135deg, ${pal.primary}33, ${pal.primary}11)` }} />
+      <div style={{ padding: 10 }}>
+        <div style={{ height: 10, width: '70%', background: '#e4e4e7', borderRadius: 2 }} />
+        <div style={{ height: 10, width: '40%', background: pal.primary, borderRadius: 2, marginTop: 8 }} />
+        <div style={{ height: 30, background: pal.primary, borderRadius: pal.radius, marginTop: 10 }} />
+      </div>
+    </div>
+  )
+  const head = heading ? (
+    <div style={{ fontSize: 22, fontWeight: 800, color: pal.ink, marginBottom: 12 }}>{heading}</div>
+  ) : null
+  let body: React.ReactNode
+  if (type === 'hero') {
+    body = (
+      <div style={{ background: pal.ink, borderRadius: pal.radius, padding: '48px 32px', color: '#fff' }}>
+        <div style={{ fontSize: 34, fontWeight: 800, maxWidth: 520 }}>{heading || label}</div>
+        {sub && <div style={{ marginTop: 10, opacity: .85 }}>{sub}</div>}
+        <div style={{ display: 'inline-block', marginTop: 18, background: pal.primary, color: pal.ink,
+          fontWeight: 700, padding: '10px 22px', borderRadius: pal.radius }}>
+          {typeof props.ctaLabel === 'string' && props.ctaLabel ? props.ctaLabel : 'Shop now'}
+        </div>
+      </div>
+    )
+  } else if (type === 'category' || type === 'brand-row') {
+    body = <>{head}<div style={{ display: 'flex', gap: 16, overflow: 'hidden' }}>
+      {[0,1,2,3,4,5].map((i) => (
+        <div key={i} style={{ textAlign: 'center' }}>
+          <div style={{ width: 96, height: 96, borderRadius: type === 'category' ? '50%' : pal.radius,
+            background: `linear-gradient(135deg, ${pal.primary}44, ${pal.primary}11)`, border: '1px solid #e4e4e7' }} />
+          <div style={{ height: 9, width: 56, background: '#d4d4d8', borderRadius: 2, margin: '8px auto 0' }} />
+        </div>))}
+    </div></>
+  } else if (type === 'product-rail' || type === 'combo-deals') {
+    body = <>{head}<div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14 }}>
+      {[0,1,2,3].map(card)}</div></>
+  } else if (type === 'banner') {
+    body = <div style={{ height: 180, borderRadius: pal.radius,
+      background: `linear-gradient(90deg, ${pal.primary}, ${pal.primary}88)`,
+      display: 'flex', alignItems: 'center', padding: '0 32px' }}>
+      <div style={{ fontSize: 26, fontWeight: 800, color: pal.ink }}>{heading || label}</div></div>
+  } else if (type === 'faq' || type === 'testimonials' || type === 'rich-text') {
+    const items = blocks.length ? blocks : [{}, {}, {}]
+    body = <>{head}{items.slice(0, 4).map((b, i) => (
+      <div key={i} style={{ background: '#fff', border: '1px solid #e4e4e7', borderRadius: pal.radius,
+        padding: '14px 18px', marginBottom: 10, color: pal.ink }}>
+        <div style={{ fontWeight: 700 }}>{String(b.question ?? b.heading ?? b.name ?? label)}</div>
+        {(b.answer ?? b.body) != null && <div style={{ marginTop: 6, opacity: .8 }}>{String(b.answer ?? b.body)}</div>}
+      </div>))}</>
+  } else {
+    body = <>{head}<div style={{ background: '#fff', border: '1px solid #e4e4e7',
+      borderRadius: pal.radius, padding: 24, color: pal.ink }}>{sub || label}</div></>
+  }
+  return (
+    <section style={{ background: pal.bg, padding: '20px 24px',
+      opacity: props.enabled === false ? 0.45 : 1,
+      fontFamily: "'Anek Bangla', sans-serif" }}>
+      {body}
+    </section>
+  )
+}
+
+function buildConfig(docType: 'theme' | 'landing', lang: EditorLang, templateId: string): Config {
   const components: Record<string, unknown> = {}
   for (const def of addableDefs(docType)) {
     const fields: Record<string, unknown> = {
@@ -95,28 +178,7 @@ function buildConfig(docType: 'theme' | 'landing', lang: EditorLang): Config {
       fields,
       defaultProps: { variant: def.variants[0], enabled: true },
       render: (props: Record<string, unknown>) => (
-        <div
-          style={{
-            border: '1px solid #d4d4d8',
-            borderRadius: 4,
-            padding: '14px 16px',
-            margin: '8px 0',
-            opacity: props.enabled === false ? 0.45 : 1,
-            fontFamily: "'Anek Bangla', sans-serif",
-            background: '#fff',
-            color: '#18181b',
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 700 }}>
-            {def.label[lang]}
-            <span style={{ fontWeight: 400, color: '#71717a' }}>
-              {' · '}{String(props.variant ?? def.variants[0])}
-            </span>
-          </div>
-          {typeof props.heading === 'string' && props.heading && (
-            <div style={{ fontSize: 16, marginTop: 4 }}>{props.heading}</div>
-          )}
-        </div>
+        <SectionPreview type={def.type} label={def.label[lang]} props={props} templateId={templateId} />
       ),
     }
   }
@@ -144,7 +206,7 @@ export default function PuckEditor({ doc, lang, onChange, onPreview }: {
   // Puck data is initial-only; parent remounts (key) on template
   // switch / discard / rollback / conflict reload.
   const data = useMemo(() => toPuckData(doc) as unknown as Data, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const config = useMemo(() => buildConfig(doc.docType, lang), [doc.docType, lang])
+  const config = useMemo(() => buildConfig(doc.docType, lang, doc.templateId), [doc.docType, lang, doc.templateId])
   return (
     <Puck
       config={config}

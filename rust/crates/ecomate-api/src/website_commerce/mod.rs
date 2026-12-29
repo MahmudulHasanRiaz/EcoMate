@@ -85,6 +85,7 @@ pub struct WebsiteResolveContext {
     /// Website display name at resolve time, snapshotted onto
     /// orders so invoices survive rename/delete.
     pub website_name: Option<String>,
+    pub is_default_website: bool,
 }
 
 impl WebsiteResolveContext {
@@ -93,6 +94,7 @@ impl WebsiteResolveContext {
         Self {
             website_id,
             website_name,
+            is_default_website: true,
         }
     }
 
@@ -155,6 +157,7 @@ pub fn resolve_identity(ctx: Option<&TenantContext>) -> Option<WebsiteResolveCon
         ctx.website_status.as_deref(),
         ctx.website_id.as_deref(),
         ctx.website_name.clone(),
+        ctx.is_default_website,
     )
 }
 
@@ -164,12 +167,15 @@ pub fn identity_from_parts(
     status: Option<&str>,
     website_id: Option<&str>,
     website_name: Option<String>,
+    is_default_website: bool,
 ) -> Option<WebsiteResolveContext> {
     if !status.is_some_and(|s| s.eq_ignore_ascii_case("ACTIVE")) {
         return None;
     }
     let website_id = website_id.and_then(|id| Uuid::parse_str(id).ok())?;
-    Some(WebsiteResolveContext::new(website_id, website_name))
+    let mut c = WebsiteResolveContext::new(website_id, website_name);
+    c.is_default_website = is_default_website;
+    Some(c)
 }
 
 /// Phase 7 list/report filter (`?websiteId=`): dark = ignored
@@ -329,6 +335,59 @@ pub fn overlay_theme_document(
     }
 }
 
+/// Flag-free identity/branding overlay (2026-12-29: Food Lover
+/// live but title/header still tenant "Features Test Store").
+/// Branding is class B (website-only): a resolved website must
+/// never inherit another website's name/logo/seo/brand colours
+/// just because WEBSITE_COMMERCE_ENABLED is off. Tenant-level
+/// B values belong to the default website (legacy), so the
+/// default keeps them when it has no own row; a non-default
+/// website drops them, takes its own rows, and falls back to
+/// its registry name for store_name.
+pub const IDENTITY_KEYS: &[&str] = &[
+    "store_name", "store_logo", "store_tagline",
+    "storefront_favicon", "storefront_og_image",
+    "seo_title", "seo_description", "seo_keywords",
+    "brand_primary", "brand_primary_dark", "brand_accent",
+    "brand_bg", "brand_text", "brand_border", "brand_success",
+    "brand_danger", "brand_shadow_soft", "brand_shadow_strong",
+    "footer_copyright", "footer_description", "company_name",
+    "hero_slides", "hero_secondary_banner",
+    "hero_secondary_banner_alt", "about_us_text",
+    "theme_document",
+];
+
+pub fn overlay_identity_settings(
+    general: &mut BTreeMap<String, String>,
+    website_rows: &[(String, String)],
+    website_name: Option<&str>,
+    is_default_website: bool,
+) {
+    if !is_default_website {
+        for key in IDENTITY_KEYS {
+            general.remove(*key);
+        }
+    } else {
+        general.remove("theme_document");
+    }
+    for (key, value) in website_rows {
+        if IDENTITY_KEYS.contains(&key.as_str())
+            && !is_secret_setting_key(key)
+            && let Some(value) = sanitise_website_setting_value(key, value)
+        {
+            general.insert(key.clone(), value);
+        }
+    }
+    if !is_default_website
+        && !general
+            .get("store_name")
+            .is_some_and(|v| !v.trim().is_empty())
+        && let Some(name) = website_name.filter(|n| !n.trim().is_empty())
+    {
+        general.insert("store_name".into(), name.to_string());
+    }
+}
+
 /// One query for a website's settings rows (plan scalability
 /// #7: no per-key loop). Caller runs it inside `with_tenant`
 /// so RLS + the explicit tenant predicate both apply.
@@ -385,7 +444,7 @@ mod tests {
         // (from_parts(false, ..) is None above); only ACTIVE +
         // uuid resolves, everything else falls back to default.
         let id = Uuid::new_v4();
-        let got = identity_from_parts(Some("ACTIVE"), Some(&id.to_string()), Some("Site".into()));
+        let got = identity_from_parts(Some("ACTIVE"), Some(&id.to_string()), Some("Site".into()), false);
         assert_eq!(got.map(|c| c.website_id), Some(id));
         for (status, wid) in [
             (None, Some(id.to_string())),
@@ -394,7 +453,7 @@ mod tests {
             (Some("ACTIVE"), Some("not-a-uuid".into())),
         ] {
             assert_eq!(
-                identity_from_parts(status, wid.as_deref(), None),
+                identity_from_parts(status, wid.as_deref(), None, true),
                 None,
                 "{status:?} {wid:?}"
             );
@@ -427,6 +486,30 @@ mod tests {
         // Legacy token without a claim: unchanged behaviour.
         assert!(visitor_website_allowed(None, Some(a)));
         assert!(visitor_website_allowed(None, None));
+    }
+
+    #[test]
+    fn identity_overlay_second_website_never_inherits_branding() {
+        let mut map: BTreeMap<String, String> = [
+            ("store_name".into(), "Features Test Store".into()),
+            ("store_logo".into(), "/features.png".into()),
+            ("seo_title".into(), "Features".into()),
+            ("currency".into(), "BDT".into()),
+        ].into_iter().collect();
+        overlay_identity_settings(&mut map, &[], Some("Food Lover"), false);
+        assert_eq!(map["store_name"], "Food Lover");
+        assert!(!map.contains_key("store_logo"));
+        assert!(!map.contains_key("seo_title"));
+        assert_eq!(map["currency"], "BDT");
+        // Own row wins over registry name.
+        overlay_identity_settings(&mut map,
+            &[("store_name".into(), "ফুড লাভার".into())], Some("Food Lover"), false);
+        assert_eq!(map["store_name"], "ফুড লাভার");
+        // Default website keeps legacy tenant-level branding.
+        let mut map2: BTreeMap<String, String> =
+            [("store_name".into(), "Features Test Store".into())].into_iter().collect();
+        overlay_identity_settings(&mut map2, &[], Some("features-test-store"), true);
+        assert_eq!(map2["store_name"], "Features Test Store");
     }
 
     #[test]
