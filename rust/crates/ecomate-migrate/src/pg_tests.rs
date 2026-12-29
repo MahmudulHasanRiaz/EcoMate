@@ -1060,6 +1060,137 @@ async fn pg_mint_counter_backfill_all() {
 
 #[tokio::test]
 #[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_website_default_backfill_heal() {
+    // Old-DB shapes: tenant with no Website row, tenant with
+    // websites but none flagged default, tenant with duplicate
+    // defaults (index missing), unattached custom domain, and
+    // an untouched Classic single-default tenant.
+    let heal: Vec<Migration> = embedded_migrations("platform-api")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261230010000_website_default_backfill_heal")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE TABLE \"Tenant\" (id text PRIMARY KEY, slug text, status text); \
+             CREATE TABLE \"Website\" (id text PRIMARY KEY, \"tenantId\" text NOT NULL, \
+               slug text NOT NULL, name text, status text NOT NULL DEFAULT 'ACTIVE', \
+               \"isDefault\" boolean NOT NULL DEFAULT false, \
+               \"templateId\" text NOT NULL DEFAULT 'classic', \
+               \"templateVersion\" text, \"sortOrder\" integer NOT NULL DEFAULT 0, \
+               \"createdAt\" timestamptz NOT NULL DEFAULT now(), \
+               \"updatedAt\" timestamptz NOT NULL DEFAULT now(), \
+               UNIQUE (\"tenantId\", slug)); \
+             CREATE TABLE \"TenantDomain\" (id text PRIMARY KEY, \"tenantId\" text, \
+               host text, type text, \"isPrimary\" boolean, role text, \
+               \"createdAt\" timestamptz NOT NULL DEFAULT now(), \
+               \"websiteId\" text, \"websiteRole\" text)",
+            &[],
+        )
+        .await
+        .expect("old-db fixture");
+    client
+        .query(
+            "INSERT INTO \"Tenant\" VALUES \
+               ('t-none','none-shop','ACTIVE'), ('t-noflag','noflag','ACTIVE'), \
+               ('t-dup','dup','ACTIVE'), ('t-classic','classic-shop','ACTIVE'); \
+             INSERT INTO \"Website\" (id,\"tenantId\",slug,status,\"isDefault\",\"templateId\",\"sortOrder\") VALUES \
+               ('w-a','t-noflag','noflag','ACTIVE',false,'classic',0), \
+               ('w-b','t-noflag','noflag-b','ACTIVE',false,'food',1), \
+               ('w-c','t-dup','dup','ACTIVE',true,'classic',0), \
+               ('w-d','t-dup','dup-b','ACTIVE',true,'food',1), \
+               ('w-e','t-classic','classic-shop','ACTIVE',true,'classic',0); \
+             INSERT INTO \"TenantDomain\" VALUES \
+               ('d1','t-noflag','custom.example.com','CUSTOM',true,'STANDARD',now(),NULL,NULL), \
+               ('d2','t-noflag','noflag.faah.net','SUBDOMAIN',false,'STANDARD',now(),NULL,NULL), \
+               ('d3','t-noflag','admin.example.com','CUSTOM',false,'ADMIN',now(),NULL,NULL)",
+            &[],
+        )
+        .await
+        .expect("seed drift shapes");
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "platform-api"),
+        &|_| {},
+    )
+    .await
+    .expect("heal applies");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261230010000_website_default_backfill_heal"]
+    );
+    // Exactly one live default per tenant, the right one.
+    let rows = client
+        .query(
+            "SELECT \"tenantId\" || ':' || id || ':' || \"templateId\" AS name \
+             FROM \"Website\" WHERE \"isDefault\" AND status <> 'DELETED' \
+             ORDER BY \"tenantId\"",
+            &[],
+        )
+        .await
+        .expect("defaults readback");
+    let defaults: Vec<&str> = rows.iter().filter_map(|r| r.name.as_deref()).collect();
+    assert_eq!(defaults.len(), 4, "one default per tenant: {defaults:?}");
+    assert!(defaults.contains(&"t-noflag:w-a:classic"), "{defaults:?}");
+    assert!(defaults.contains(&"t-dup:w-c:classic"), "{defaults:?}");
+    // Classic single-default tenant identical.
+    assert!(defaults.contains(&"t-classic:w-e:classic"), "{defaults:?}");
+    // Backfilled tenant: deterministic id, Classic.
+    let rows = client
+        .query(
+            "SELECT id AS name FROM \"Website\" WHERE \"tenantId\" = 't-none'",
+            &[],
+        )
+        .await
+        .expect("backfill readback");
+    assert_eq!(rows.len(), 1);
+    let rows = client
+        .query(
+            "SELECT (id = md5('t-none' || ':default-website')::uuid::text)::text AS name \
+             FROM \"Website\" WHERE \"tenantId\" = 't-none'",
+            &[],
+        )
+        .await
+        .expect("deterministic id readback");
+    assert_eq!(rows[0].name.as_deref(), Some("true"));
+    // Unattached domains attach to the default; ADMIN stays null.
+    let rows = client
+        .query(
+            "SELECT id || ':' || COALESCE(\"websiteId\",'null') || ':' || \
+                    COALESCE(\"websiteRole\",'null') AS name \
+             FROM \"TenantDomain\" ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("domain readback");
+    let domains: Vec<&str> = rows.iter().filter_map(|r| r.name.as_deref()).collect();
+    assert_eq!(
+        domains,
+        vec![
+            "d1:w-a:PRIMARY",
+            "d2:w-a:SUBDOMAIN_FALLBACK",
+            "d3:null:null"
+        ]
+    );
+    // Idempotent second run.
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "platform-api"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
 async fn pg_order_idempotency_unique_backstop() {
     // Old-DB shape: legacy single-column unique on
     // "idempotencyKey", FORCE RLS, a trashed order holding a

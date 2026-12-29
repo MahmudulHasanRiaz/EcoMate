@@ -63,6 +63,11 @@ impl RegistrySnapshot {
                 .map(|h| normalise_host(h))
                 .filter(|h| !h.is_empty())
                 .collect();
+            // is_default must be real + singular before any
+            // binding/default lookup (see TenantRecord::
+            // normalize_websites): drift here served one
+            // website's identity/cache on another's host.
+            record.normalize_websites();
             for website in &mut record.websites {
                 website.main_host = website
                     .main_host
@@ -326,6 +331,10 @@ impl TenantContext {
                 template_version: w.template_version.clone(),
                 is_default_website: w.is_default,
             },
+            // No website record = no default website. Never
+            // fake `true`: identity overlay keys tenant
+            // branding off this flag, and a fake default let a
+            // non-default website inherit it (and vice versa).
             None => WebsiteFields {
                 website_id: None,
                 website_slug: None,
@@ -335,7 +344,7 @@ impl TenantContext {
                 website_canonical_host: None,
                 template_id: None,
                 template_version: None,
-                is_default_website: true,
+                is_default_website: false,
             },
         }
     }
@@ -575,7 +584,7 @@ pub async fn tenant_middleware(
             website_canonical_host: None,
             template_id: None,
             template_version: None,
-            is_default_website: true,
+            is_default_website: false,
         });
     }
 

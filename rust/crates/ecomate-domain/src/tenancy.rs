@@ -300,13 +300,37 @@ impl TenantRecord {
         self.limits.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
     }
 
-    /// The tenant's default website (slug hosts and legacy
-    /// tenant-level surfaces resolve to it).
-    pub fn default_website(&self) -> Option<&WebsiteRecord> {
-        self.websites
+    /// Make `is_default` real and singular. Registry/DB drift
+    /// (default deleted, pre-backfill tenant, duplicate flags)
+    /// must never leave routing treating the first website as
+    /// default while identity/branding treats it as non-default
+    /// (that split served website B's identity on website A's
+    /// host and shared one cache entry). The earliest live
+    /// website in registry order (sortOrder, createdAt) is the
+    /// default when none is flagged; extra flags are demoted.
+    /// A tenant whose only website is the flagged Classic
+    /// default is untouched.
+    pub fn normalize_websites(&mut self) {
+        let winner = self
+            .websites
             .iter()
-            .find(|w| w.is_default)
-            .or_else(|| self.websites.first())
+            .position(|w| w.is_default && !w.status.eq_ignore_ascii_case("DELETED"))
+            .or_else(|| {
+                self.websites
+                    .iter()
+                    .position(|w| !w.status.eq_ignore_ascii_case("DELETED"))
+            });
+        for (i, w) in self.websites.iter_mut().enumerate() {
+            w.is_default = Some(i) == winner;
+        }
+    }
+
+    /// The tenant's default website (slug hosts and legacy
+    /// tenant-level surfaces resolve to it). Real flag only:
+    /// callers normalize first (snapshot construction does), so
+    /// a missing flag can never silently mean "first website".
+    pub fn default_website(&self) -> Option<&WebsiteRecord> {
+        self.websites.iter().find(|w| w.is_default)
     }
 
     pub fn website(&self, website_id: &str) -> Option<&WebsiteRecord> {
@@ -1101,6 +1125,41 @@ mod tests {
         assert!(!w.is_active());
         assert_eq!(h.role.as_deref(), Some("PRIMARY"));
         assert!(rec.website_for_host("unknown.example.com").is_none());
+    }
+
+    #[test]
+    fn normalize_websites_makes_default_real_and_singular() {
+        let site = |id: &str, status: &str, is_default: bool| WebsiteRecord {
+            id: id.into(),
+            slug: id.into(),
+            status: status.into(),
+            is_default,
+            template_id: "classic".into(),
+            ..Default::default()
+        };
+        // No flag (drift): earliest live wins, B stays non-default.
+        let mut rec = record("ACTIVE", None);
+        rec.websites = vec![site("w-a", "ACTIVE", false), site("w-b", "ACTIVE", false)];
+        rec.normalize_websites();
+        assert_eq!(rec.default_website().map(|w| w.id.as_str()), Some("w-a"));
+        assert!(!rec.websites[1].is_default);
+        // Duplicate flags: first flagged live wins, rest demoted.
+        rec.websites = vec![site("w-a", "ACTIVE", true), site("w-b", "ACTIVE", true)];
+        rec.normalize_websites();
+        assert!(rec.websites[0].is_default && !rec.websites[1].is_default);
+        // Deleted flagged default never wins over a live website.
+        rec.websites = vec![site("w-a", "DELETED", true), site("w-b", "ACTIVE", false)];
+        rec.normalize_websites();
+        assert_eq!(rec.default_website().map(|w| w.id.as_str()), Some("w-b"));
+        // Classic single default: identical after normalize.
+        rec.websites = vec![site("w-a", "ACTIVE", true)];
+        let before = rec.websites.clone();
+        rec.normalize_websites();
+        assert_eq!(rec.websites, before);
+        // No live website: no fake default.
+        rec.websites = vec![site("w-a", "DELETED", true)];
+        rec.normalize_websites();
+        assert!(rec.default_website().is_none());
     }
 
     #[test]
