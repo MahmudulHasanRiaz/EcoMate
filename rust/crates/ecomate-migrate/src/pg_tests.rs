@@ -1057,3 +1057,114 @@ async fn pg_mint_counter_backfill_all() {
     client.close().await;
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_order_idempotency_unique_backstop() {
+    // Old-DB shape: legacy single-column unique on
+    // "idempotencyKey", FORCE RLS, a trashed order holding a
+    // key, NULL keys. The migration must replace the global
+    // unique with the tenant-composite partial one: same key
+    // across tenants and key reuse after trash are allowed,
+    // a second live order for one (tenant, key) is rejected.
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261230010000_order_idempotency_unique")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE TABLE \"Order\" (tenant_id uuid, id text, \
+             \"idempotencyKey\" text, \"trashedAt\" timestamp); \
+             CREATE UNIQUE INDEX \"Order_idempotencyKey_key\" \
+               ON \"Order\" (\"idempotencyKey\"); \
+             INSERT INTO \"Order\" VALUES \
+               ('11111111-1111-1111-1111-111111111111', 'o1', 'key-1', NULL), \
+               ('11111111-1111-1111-1111-111111111111', 'o2', 'key-trashed', now()), \
+               ('11111111-1111-1111-1111-111111111111', 'o3', NULL, NULL), \
+               ('22222222-2222-2222-2222-222222222222', 'o4', NULL, NULL); \
+             ALTER TABLE \"Order\" ENABLE ROW LEVEL SECURITY; \
+             ALTER TABLE \"Order\" FORCE ROW LEVEL SECURITY; \
+             CREATE POLICY tenant_isolation ON \"Order\" \
+               USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid) \
+               WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid)",
+            &[],
+        )
+        .await
+        .expect("old-shape fixture");
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("migration applies under FORCE RLS");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261230010000_order_idempotency_unique"]
+    );
+    // Same key under another tenant: allowed now.
+    client
+        .query(
+            "INSERT INTO \"Order\" VALUES \
+             ('22222222-2222-2222-2222-222222222222', 'o5', 'key-1', NULL)",
+            &[],
+        )
+        .await
+        .expect("same key, other tenant");
+    // Key of a trashed order is free again.
+    client
+        .query(
+            "INSERT INTO \"Order\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o6', 'key-trashed', NULL)",
+            &[],
+        )
+        .await
+        .expect("trashed key reuse");
+    // Second live order for one (tenant, key): rejected.
+    let err = client
+        .query(
+            "INSERT INTO \"Order\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o7', 'key-1', NULL)",
+            &[],
+        )
+        .await
+        .expect_err("duplicate live key must violate the partial unique");
+    assert!(
+        err.to_string().contains("Order_tenant_idempotencyKey_key"),
+        "unexpected error: {err}"
+    );
+    // NULL keys never collide.
+    client
+        .query(
+            "INSERT INTO \"Order\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', 'o8', NULL, NULL)",
+            &[],
+        )
+        .await
+        .expect("null key");
+    // FORCE restored + idempotent second run.
+    let rows = client
+        .query(
+            "SELECT relname AS name FROM pg_class \
+             WHERE relname = 'Order' AND relforcerowsecurity",
+            &[],
+        )
+        .await
+        .expect("force readback");
+    assert_eq!(rows.len(), 1, "FORCE RLS restored");
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}

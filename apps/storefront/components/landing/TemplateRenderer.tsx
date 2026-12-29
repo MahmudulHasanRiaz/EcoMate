@@ -9,6 +9,7 @@ import { useAuth } from '@/context/AuthContext';
 import { trackAddToCart } from '@/lib/tracking';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { resolveDeliveryCharge } from '@/lib/shipping-charge';
+import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from '@/lib/idempotency-key';
 import {
   availableGateways,
   captureIncompleteLead,
@@ -621,6 +622,12 @@ export function CheckoutFormSection({ section }: SectionProps) {
         ? { partialAmount }
         : {}),
       couponCode,
+      // One key per landing checkout attempt; retry/refresh
+      // reuses it, the backend returns the first order.
+      idempotencyKey: checkoutIdempotencyKey(
+        'landing-template',
+        JSON.stringify({ items: orderItems, phone }),
+      ),
       ...(signals.attribution ? { attribution: signals.attribution } : {}),
       device: signals.device,
       ...(signals.trackingSessionId
@@ -642,6 +649,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
       }
 
       const order = await res.json();
+      clearCheckoutIdempotencyKey('landing-template');
       window.EcoMate?.track?.("InitiateCheckout", { orderId: order.id });
       setPlaced({ order, lines: items.filter(i => i.quantity > 0), total });
       resetOrder();

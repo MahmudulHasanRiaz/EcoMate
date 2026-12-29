@@ -63,6 +63,16 @@ async fn create_tx_body(
     client_ip: &str,
     user_agent: &str,
 ) -> Result<Value, HttpError> {
+    // Leg -1: idempotency lock + replay, before any write. A
+    // concurrent submit with the same key blocks on the
+    // advisory lock until this transaction commits, then
+    // replays this order instead of inserting a duplicate.
+    if let Some(key) = prep.dto.idempotency_key.clone()
+        && let Some(order) =
+            super::create_idempotency::lock_and_find_replay(&mut *conn, tid, &key).await?
+    {
+        return Ok(order);
+    }
     // Leg 0: deferred customer writes, atomic with the order.
     // A failure anywhere below rolls these back too — no partial
     // customer survives a failed create.
@@ -118,7 +128,7 @@ async fn create_tx_body(
     .bind("")
     .execute(&mut *conn)
     .await
-    .map_err(|_| HttpError::internal())?;
+    .map_err(repo::internal)?;
     // Legs 2-4: catalog reads.
     let product_ids: Vec<String> = dto
         .items
@@ -283,7 +293,7 @@ async fn create_tx_body(
             }
             lines.push(Line {
                 price: Decimal::from_str(combo.sale_price.as_deref().unwrap_or(&combo.base_price))
-                    .map_err(|_| HttpError::internal())?,
+                    .map_err(repo::internal)?,
                 product_id: item.product_id.clone(),
                 variant_id: item.variant_id.clone(),
                 combo_id: Some(combo_id.clone()),
@@ -334,7 +344,7 @@ async fn create_tx_body(
                 .or(parent.sale_price.as_deref())
                 .unwrap_or(&parent.base_price);
             lines.push(Line {
-                price: Decimal::from_str(price_s).map_err(|_| HttpError::internal())?,
+                price: Decimal::from_str(price_s).map_err(repo::internal)?,
                 product_id: Some(variant.product_id.clone()),
                 variant_id: Some(variant_id.clone()),
                 combo_id: None,
@@ -369,7 +379,7 @@ async fn create_tx_body(
                 price: Decimal::from_str(
                     product.sale_price.as_deref().unwrap_or(&product.base_price),
                 )
-                .map_err(|_| HttpError::internal())?,
+                .map_err(repo::internal)?,
                 product_id: Some(product_id.clone()),
                 variant_id: None,
                 combo_id: None,

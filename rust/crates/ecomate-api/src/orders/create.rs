@@ -124,6 +124,28 @@ pub async fn create_order(
     order_website: Option<WebsiteResolveContext>,
 ) -> Result<Value, HttpError> {
     let tid_s = tid.to_string();
+    // Idempotency (double-order fix): normalise the key, then
+    // replay-check BEFORE validation — a retry after a lost
+    // response must return the landed order even if stock,
+    // coupon or blocked state has since changed. The create
+    // transaction re-checks under an advisory lock, so a
+    // concurrent first submit cannot slip a duplicate past
+    // this read. No key = legacy behaviour, unchanged.
+    dto.idempotency_key = super::create_idempotency::normalize_key(dto.idempotency_key.as_deref())?;
+    if let Some(key) = dto.idempotency_key.clone() {
+        let t = tid_s.clone();
+        let replay = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                super::create_idempotency::find_replay(&mut *conn, &t, &key)
+                    .await
+                    .map_err(ApiErr)
+            })
+        })
+        .await?;
+        if let Some(order) = replay {
+            return Ok(order);
+        }
+    }
     if dto.items.is_empty() || dto.items.len() > 100 {
         return Err(HttpError::validation(vec![
             "items must contain at least 1 elements".into(),

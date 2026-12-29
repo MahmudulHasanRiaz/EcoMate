@@ -382,6 +382,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261229130000_order_storefront_id_heal",
             "20261229210000_customer_profile_not_null_heal",
             "20261229230000_mint_counter_backfill_all",
+            "20261230010000_order_idempotency_unique",
         )),
         "platform-api" => Ok(embedded!(
             "platform-api",

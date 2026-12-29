@@ -270,6 +270,10 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   // Snapshot at submit time — the async post-create steps must not read live
   // state that staff may keep editing after pressing Create.
   const postCreateRef = useRef<{ rows: CollectedPaymentRow[]; apply: boolean; creditAmt: number } | null>(null)
+  // One idempotency key per manual-create attempt: a retry
+  // after a lost response returns the first order instead of
+  // duplicating it. Rotated on success; edit/exchange unused.
+  const idempotencyKeyRef = useRef<string | null>(null)
   const showCollectedRows = !isEdit && !isExchange && paymentMode !== 'cod'
 
   const [customerNotes, setCustomerNotes] = useState('')
@@ -928,6 +932,12 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
           ...(Math.abs(paid - recordedPaid) > 0.005 ? { paidAdjustmentReason: paidReason.trim() } : {}),
         })
       }
+      if (!isEdit) {
+        idempotencyKeyRef.current ??=
+          globalThis.crypto?.randomUUID?.() ??
+          `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`
+        data = { ...data, idempotencyKey: idempotencyKeyRef.current }
+      }
       return isEdit ? ordersApi.updateOrder(orderId!, data) : ordersApi.create(data)
     },
     onSuccess: async (res: any) => {
@@ -993,6 +1003,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
         navigate({ to: '/op/orders/$id', params: { id: exId || orderId! } })
         return
       }
+      idempotencyKeyRef.current = null
       const savedId = res.data?.id || res.id || orderId
       // Task 11 (JOB C): the order carries NO payment rows yet — record the
       // collected rows + credit apply now, before leaving. Partial failures
