@@ -15,6 +15,7 @@ import {
   collectCheckoutSignals,
   type PublicGateway,
 } from '@/lib/landing-checkout';
+import { foldBanglaDigits } from '@/lib/phone-utils';
 
 /**
  * Landing template-mode AddToCart (AddToCart catalog fix). The landing AI SDK
@@ -487,7 +488,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
   const total = subtotal + deliveryCharge;
 
   const validatePhone = (phone: string): boolean => {
-    const cleaned = phone.replace(/[\s-]/g, '');
+    const cleaned = foldBanglaDigits(phone).replace(/[\s-]/g, '');
     if (!/^01[3-9]\d{8}$/.test(cleaned) && !/^\+8801[3-9]\d{8}$/.test(cleaned)) {
       setPhoneError("Valid BD phone number required: 01XXXXXXXXX");
       return false;
@@ -745,7 +746,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
             <input type="text" name="name" placeholder="Your Full Name" required className={inputCls} />
             <div className="relative">
               <input type="tel" name="phone" placeholder="Phone Number (11 digits)" required
-                onChange={(e) => setPhoneRaw(e.target.value.replace(/[^0-9]/g, '').slice(0, 11))}
+                onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))}
                 value={phoneRaw}
                 className={inputCls} />
               {isValidPhone && (

@@ -30,7 +30,9 @@ export type CollectSegment =
   | { collectable: Collectable }
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
-const PHONE_RE = /(?:\+?8801[3-9]\d{8}|01[3-9]\d{8}|1[3-9]\d{8})/g
+// Bangla digits included: customers write their number as ০১৭… in chat;
+// normalizePhone folds them to the canonical +880 form.
+const PHONE_RE = /(?:\+?(?:880|৮৮০)(?:1|১)[3-9৩-৯][0-9০-৯]{8}|(?:01|০১)[3-9৩-৯][0-9০-৯]{8}|[1১][3-9৩-৯][0-9০-৯]{8})/g
 const ORDER_ID_RE = /ORD-\d{6}-\d{4}/gi
 
 const MONTHS: Record<string, number> = {

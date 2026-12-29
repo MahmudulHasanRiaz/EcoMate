@@ -57,8 +57,13 @@ const PROVIDER_STEPS: Record<SmsProvider, string[]> = {
 };
 
 /** BD mobile: +8801XXXXXXXXX or 01XXXXXXXXX (operator prefixes 3–9). */
+// Bangla digits (০১৭…) fold to ASCII before ASCII-only validation/sending.
+function foldBanglaDigits(value: string): string {
+  return value.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 0x09e6));
+}
+
 function isBdMobile(value: string): boolean {
-  return /^(\+8801[3-9]\d{8}|01[3-9]\d{8})$/.test(value.trim());
+  return /^(\+8801[3-9]\d{8}|01[3-9]\d{8})$/.test(foldBanglaDigits(value).trim());
 }
 
 export function SmsGatewaySection({
@@ -165,7 +170,7 @@ export function SmsGatewaySection({
     try {
       const result = await api('/settings/sms-gateway/test', {
         method: 'POST',
-        body: JSON.stringify({ to: testTo.trim() }),
+        body: JSON.stringify({ to: foldBanglaDigits(testTo).trim() }),
       }).then((r) =>
         readJson<{
           sent: boolean;

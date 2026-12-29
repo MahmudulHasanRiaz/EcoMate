@@ -14,7 +14,7 @@ pub(super) fn normalize_or_fallback(phone: &str) -> Option<String> {
     if let Some(n) = normalize_phone(phone) {
         return Some(n);
     }
-    let cleaned: String = phone
+    let cleaned: String = ecomate_core::phone::fold_bangla_digits(phone)
         .chars()
         .filter(|c| c.is_ascii_digit() || *c == '+')
         .collect();

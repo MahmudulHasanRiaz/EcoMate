@@ -121,8 +121,11 @@ pub fn validate_coupon(state: &CouponState, subtotal: Option<Decimal>) -> Result
 }
 
 /// normalizePhone port: BD mobile → +8801XXXXXXXXX, else None.
+/// Bangla digits (০১৭…) fold to ASCII first — customers type them
+/// routinely and ASCII-only filtering would drop the whole number.
 pub fn normalize_phone(input: &str) -> Option<String> {
-    let cleaned: String = input
+    let folded = ecomate_core::phone::fold_bangla_digits(input);
+    let cleaned: String = folded
         .chars()
         .filter(|c| c.is_ascii_digit() || *c == '+')
         .collect();
