@@ -127,7 +127,7 @@ pub async fn feature_gate(
     now_ms: i64,
 ) -> Result<Option<FeatureGate>, ApiError> {
     let row: Option<(String, Option<Value>, Option<String>, Option<Value>)> = sqlx::query_as(
-        r#"SELECT t.slug, pv.features, s.id, spv.features
+        r#"SELECT t.slug, to_jsonb(pv.features), s.id, to_jsonb(spv.features)
            FROM "Tenant" t
            LEFT JOIN "PlanVersion" pv ON pv.id::text = t."planVersionId"::text
            LEFT JOIN "Subscription" s ON s."tenantId"::text = t.id::text
@@ -150,7 +150,7 @@ pub async fn feature_gate(
     let mut add_on_features: Vec<String> = Vec::new();
     if let Some(sub_id) = sub_id {
         let rows: Vec<(String, Value)> = sqlx::query_as(
-            r#"SELECT a.slug, a.features FROM "SubscriptionAddOn" sa
+            r#"SELECT a.slug, to_jsonb(a.features) FROM "SubscriptionAddOn" sa
                JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
                WHERE sa."subscriptionId" = $1
                  AND sa."startedAt" <= $2::timestamp
@@ -170,7 +170,7 @@ pub async fn feature_gate(
         }
     }
     let purchases: Vec<(Value,)> = sqlx::query_as(
-        r#"SELECT effect FROM "TenantPurchase"
+        r#"SELECT to_jsonb(effect) FROM "TenantPurchase"
            WHERE "tenantId"::text = $1::text AND status = 'APPLIED'::"PurchaseStatus"
              AND type = 'FEATURE_UNLOCK'::"PurchaseType"
            ORDER BY "createdAt" ASC, id ASC"#,

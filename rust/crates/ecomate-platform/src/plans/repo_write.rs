@@ -271,7 +271,7 @@ pub(super) async fn version_guard(
 ) -> Result<Option<(Uuid, i64, bool, bool, Value, Value)>, ApiError> {
     let row: Option<(String, i64, bool, bool, Value, Value)> = sqlx::query_as(
         r#"SELECT pv."planId", pv.version, pv."archivedAt" IS NOT NULL,
-                  p."isActive", pv.features, pv.limits
+                  p."isActive", to_jsonb(pv.features), pv.limits
            FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv.id = $1 LIMIT 1"#,
     )

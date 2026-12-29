@@ -258,10 +258,10 @@ pub async fn entitlements(conn: &mut PgConnection, tenant_id: &str) -> Result<Va
         to_char(s.\"trialEndsAt\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS sub_trial, \
         to_char(s.\"currentPeriodStart\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS sub_start, \
         to_char(s.\"currentPeriodEnd\" AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS sub_end, \
-        spv.id AS spv_id, spv.version::bigint AS spv_version, spv.features AS spv_features, \
+        spv.id AS spv_id, spv.version::bigint AS spv_version, to_jsonb(spv.features) AS spv_features, \
         spv.limits AS spv_limits, spv.\"trialDays\"::bigint AS spv_trial, spv.\"graceDays\"::bigint AS spv_grace, \
         spl.name AS spv_name, \
-        pv.id AS pv_id, pv.version::bigint AS pv_version, pv.features AS pv_features, \
+        pv.id AS pv_id, pv.version::bigint AS pv_version, to_jsonb(pv.features) AS pv_features, \
         pv.limits AS pv_limits, pv.\"trialDays\"::bigint AS pv_trial, pv.\"graceDays\"::bigint AS pv_grace, \
         pl.name AS pv_name \
         FROM \"Tenant\" t \

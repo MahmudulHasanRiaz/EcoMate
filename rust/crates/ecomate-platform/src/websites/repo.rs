@@ -152,7 +152,7 @@ async fn tenant_facts(
     );
     let row: Option<Row> = sqlx::query_as(
         r#"SELECT t.status::text, s.id::text, s.status::text,
-                  pv.features, spv.features
+                  to_jsonb(pv.features), to_jsonb(spv.features)
            FROM "Tenant" t
            LEFT JOIN LATERAL (
              SELECT * FROM "Subscription" s0
@@ -186,7 +186,7 @@ async fn tenant_facts(
         .unwrap_or_default();
     if let Some(sub_id) = &subscription_id {
         let rows: Vec<(String, Value)> = sqlx::query_as(
-            r#"SELECT a.slug, a.features FROM "SubscriptionAddOn" sa
+            r#"SELECT a.slug, to_jsonb(a.features) FROM "SubscriptionAddOn" sa
                JOIN "AddOn" a ON a.id::text = sa."addOnId"::text
                WHERE sa."subscriptionId"::text = $1::text
                  AND sa."startedAt" <= $2::timestamp
@@ -208,7 +208,7 @@ async fn tenant_facts(
         }
     }
     let purchases: Vec<(Value,)> = sqlx::query_as(
-        r#"SELECT effect FROM "TenantPurchase"
+        r#"SELECT to_jsonb(effect) FROM "TenantPurchase"
            WHERE "tenantId"::text = $1::text AND status = 'APPLIED'::"PurchaseStatus"
              AND type = 'FEATURE_UNLOCK'::"PurchaseType""#,
     )
@@ -1086,4 +1086,50 @@ pub async fn assert_domain_attachable(
     // that website's PRIMARY only — it must never become the
     // tenant-wide main (makePrimaryOnVerify) on verification.
     Ok(website.is_default)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    /// Live root: PlanVersion.features / AddOn.features are
+    /// TEXT[] (Prisma String[]); decoding them as JSONB Value
+    /// 500s entitlement. to_jsonb() is the only safe shape.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_entitlement_text_array_features() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            "CREATE TYPE pg_temp.\"PurchaseStatus\" AS ENUM ('APPLIED')",
+            "CREATE TYPE pg_temp.\"PurchaseType\" AS ENUM ('FEATURE_UNLOCK')",
+            "CREATE TEMP TABLE \"Tenant\" (id text, status text, \"planVersionId\" text)",
+            "CREATE TEMP TABLE \"Subscription\" (id text, \"tenantId\" text, status text, \
+             \"planVersionId\" text, \"createdAt\" timestamp)",
+            "CREATE TEMP TABLE \"PlanVersion\" (id text, features text[])",
+            "CREATE TEMP TABLE \"SubscriptionAddOn\" (\"subscriptionId\" text, \"addOnId\" text, \
+             \"startedAt\" timestamp, \"endedAt\" timestamp)",
+            "CREATE TEMP TABLE \"AddOn\" (id text, slug text, features text[])",
+            "CREATE TEMP TABLE \"TenantPurchase\" (\"tenantId\" text, status \"PurchaseStatus\", \
+             type \"PurchaseType\", effect jsonb)",
+            "CREATE TEMP TABLE \"PlatformSetting\" (key text, value jsonb)",
+            "INSERT INTO \"Tenant\" VALUES ('t1', 'ACTIVE', 'pv1')",
+            "INSERT INTO \"PlanVersion\" VALUES ('pv1', ARRAY['storefront','admin_orders'])",
+            "INSERT INTO \"Subscription\" VALUES ('s1', 't1', 'ACTIVE', 'pv1', now())",
+            "INSERT INTO \"AddOn\" VALUES ('a1', 'storefront', ARRAY['storefront'])",
+            "INSERT INTO \"SubscriptionAddOn\" VALUES ('s1', 'a1', now() - interval '1 day', NULL)",
+            "INSERT INTO \"TenantPurchase\" VALUES ('t1', 'APPLIED', 'FEATURE_UNLOCK', \
+             '{\"features\":[\"custom_domain\"]}'::jsonb)",
+        ] {
+            sqlx::query(stmt).execute(&mut conn).await.expect("setup");
+        }
+        let facts = super::tenant_facts(&mut conn, "t1")
+            .await
+            .expect("tenant_facts must not 500 on TEXT[] features")
+            .expect("tenant row");
+        assert!(facts.facts.has_website);
+        assert!(!facts.facts.payment_pending);
+        assert_eq!(facts.subscription_id.as_deref(), Some("s1"));
+    }
 }

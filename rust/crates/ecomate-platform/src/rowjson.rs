@@ -274,6 +274,46 @@ mod tests {
         assert!(bad.is_empty(), "text/uuid sweep:\n{}", bad.join("\n"));
     }
 
+
+    /// PlanVersion/AddOn.features are TEXT[]; a bare select
+    /// decoded as JSONB Value 500s at runtime (entitlement
+    /// live root). Every direct select must to_jsonb() it;
+    /// jsonb_build_object('features', pv.features) is safe.
+    #[test]
+    fn no_bare_text_array_features_select() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let mut bad = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                for pat in ["pv.features,", "spv.features,", "a.features FROM"] {
+                    if line.contains(pat)
+                        && !line.contains("to_jsonb")
+                        && !line.contains("'features'")
+                        && !line.contains("'planFeatures'")
+                        && !line.contains("let Some")
+                        && !line.contains("for pat")
+                    {
+                        bad.push(format!("{}:{}: {}", file.display(), i + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "bare TEXT[] features:\n{}", bad.join("\n"));
+    }
+
     #[test]
     fn cols_json_shapes() {
         let s = obj_json("p.", &[("id", Kind::V), ("amount", Kind::M)]);

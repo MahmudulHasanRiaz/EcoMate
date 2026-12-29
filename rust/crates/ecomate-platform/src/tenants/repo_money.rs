@@ -267,7 +267,7 @@ pub async fn change_plan(
         String,
     )> = sqlx::query_as(
         r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
-             pv."intervalDays", pv.features, pv.limits,
+             pv."intervalDays", to_jsonb(pv.features), pv.limits,
              (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
              p.name
            FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text

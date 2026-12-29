@@ -503,7 +503,7 @@ pub(super) async fn paid_effects(
             conn,
             "SELECT to_char(s.\"currentPeriodEnd\" AT TIME ZONE 'UTC',\
              'YYYY-MM-DD\"T\"HH24:MI:SS.MS') AS cpe, pv.interval::text AS interval, \
-             pv.\"intervalDays\", pv.features, pv.limits FROM \"Subscription\" s \
+             pv.\"intervalDays\", to_jsonb(pv.features), pv.limits FROM \"Subscription\" s \
              JOIN \"PlanVersion\" pv ON pv.id = s.\"planVersionId\" \
              WHERE s.id = $1 LIMIT 1 FOR UPDATE OF s",
             &vec![s(sub_id)],

@@ -1373,7 +1373,7 @@ pub(crate) async fn prepare_change_plan(
                     r#"SELECT s.id, s."planVersionId", s.status::text,
                          (extract(epoch from (s."currentPeriodStart" AT TIME ZONE 'UTC')) * 1000)::bigint,
                          (extract(epoch from (s."currentPeriodEnd" AT TIME ZONE 'UTC')) * 1000)::bigint,
-                         pv.price::text, pv.currency, p.name, pv.pricing, pv.features
+                         pv.price::text, pv.currency, p.name, pv.pricing, to_jsonb(pv.features)
                        FROM "Subscription" s
                        LEFT JOIN "PlanVersion" pv ON pv.id = s."planVersionId"
                        LEFT JOIN "Plan" p ON p.id = pv."planId"
