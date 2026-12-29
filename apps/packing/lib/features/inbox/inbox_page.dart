@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:record/record.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/api_exceptions.dart';
 import '../../core/api/attendance_api.dart';
@@ -24,6 +25,7 @@ import '../../core/theme/theme_controller.dart';
 import '../../core/utils/logger.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
+import 'inbox_access.dart';
 import 'inbox_cache.dart';
 import 'inbox_media.dart';
 import 'inbox_media_widgets.dart';
@@ -63,6 +65,7 @@ class InboxPage extends StatefulWidget {
     this.realtime,
     this.myUserId,
     this.myName,
+    this.permissions,
   });
 
   /// Injected in tests; forces seed mode.
@@ -83,6 +86,11 @@ class InboxPage extends StatefulWidget {
   /// user from [AuthRepository].
   final String? myUserId;
   final String? myName;
+
+  /// Effective permission keys from the access gate. Without
+  /// create/edit the thread is view-only: no composer. Null =
+  /// seed/test mode (composer enabled).
+  final Set<String>? permissions;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -108,6 +116,7 @@ class _InboxPageState extends State<InboxPage> {
   String? _myUserId;
   String? _myName;
   bool get _real => _repo != null;
+  bool get _canSend => inboxCanSend(widget.permissions);
   InboxApi get _api => _repo!.api;
 
   String? _nextCursor;
@@ -979,6 +988,7 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   void _send() {
+    if (!_canSend) return;
     final open = _open;
     final text = _composer.text.trim();
     if (open == null || text.isEmpty) return;
@@ -3553,10 +3563,13 @@ class _InboxPageState extends State<InboxPage> {
                       ],
                     ),
                   ),
-                ValueListenableBuilder<int>(
-                  valueListenable: _composerRevision,
-                  builder: (context, _, _) => _composerBar(c, strings),
-                ),
+                if (_canSend)
+                  ValueListenableBuilder<int>(
+                    valueListenable: _composerRevision,
+                    builder: (context, _, _) => _composerBar(c, strings),
+                  )
+                else
+                  _viewOnlyBar(strings),
               ],
             ),
             Positioned(
@@ -3780,18 +3793,33 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   /// File / unknown-kind attachment row: icon, name, size.
-  /// No file-open dependency in the app yet, so tap copies the
-  /// link (honest action, never a dead row).
+  /// Tap opens the file in the platform viewer/browser
+  /// (url_launcher, official flutter.dev plugin); copying the
+  /// link is only the fallback when no app can open it.
+  Future<void> _openAttachment(InboxAttachment a, AppStrings strings) async {
+    final url = resolveMediaUrl(a.url, _mediaOrigin);
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) {
+      _snack(strings.inboxOpenFailed);
+      return;
+    }
+    var opened = false;
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && mounted) {
+      await Clipboard.setData(ClipboardData(text: url!));
+      if (mounted) _snack(strings.inboxLinkCopied);
+    }
+  }
+
   Widget _attachmentRow(InboxMessage m, InboxAttachment a, Color textColor) {
     final strings = context.strings;
     final size = formatAttachmentSize(a.sizeBytes);
     return PressScale(
-      onTap: () {
-        final url = resolveMediaUrl(a.url, _mediaOrigin);
-        if (url == null) return;
-        unawaited(Clipboard.setData(ClipboardData(text: url)));
-        _snack(strings.inboxLinkCopied);
-      },
+      onTap: () => unawaited(_openAttachment(a, strings)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -4332,6 +4360,44 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
+  /// View-only permission: honest bar instead of a composer
+  /// that would fail on send.
+  Widget _viewOnlyBar(AppStrings strings) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                Icons.lock_outline,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.inboxViewOnly,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _composerBar(InboxConversation c, AppStrings strings) {
     final theme = Theme.of(context);
     final text = _composer.text;
@@ -4649,6 +4715,7 @@ class _InboxPageState extends State<InboxPage> {
   /// (Gallery/File/Create order/Saved reply; catalog only when
   /// supported). No fake Location/Contact/Music.
   void _attachSheet(InboxConversation c, AppStrings strings) {
+    if (!_canSend) return;
     final mobile = MediaQuery.sizeOf(context).width < 700;
     showModalBottomSheet<void>(
       context: context,
@@ -5353,6 +5420,7 @@ class _InboxPageState extends State<InboxPage> {
     InboxConversation c, {
     bool locked = false,
   }) async {
+    if (!_canSend) return;
     final strings = context.strings;
     if (_recording) return;
     HapticFeedback.mediumImpact();
