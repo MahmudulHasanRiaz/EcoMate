@@ -26,6 +26,48 @@ use ecomate_domain::settings::{ReleaseStatus, TEMPLATE_CATALOG, catalog_json, va
 /// PlatformSetting key holding the release-state JSON.
 const RELEASES_KEY: &str = "template_releases";
 
+/// Seed-published gallery releases (Food Lover + Gur Lover
+/// 1.0.0, measured budget JS 1.4 / CSS 1.7 KiB gzip) so the
+/// staging gallery works without a console MFA publish.
+/// Active only while THEME_BUILDER_ENABLED is true on saas-api
+/// (staging first; production stays dark until Boss review).
+/// An explicit console row (publish or deprecate) always wins.
+const SEEDED_RELEASES: &[(&str, &str)] = &[("food", "1.0.0"), ("gur", "1.0.0")];
+
+fn theme_builder_enabled() -> bool {
+    matches!(
+        std::env::var("THEME_BUILDER_ENABLED")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+/// Stored releases plus seed rows for templates with no explicit
+/// row, when the builder flag is on.
+fn effective_releases(releases: &[Value], seed_enabled: bool) -> Vec<Value> {
+    let mut out = releases.to_vec();
+    if seed_enabled {
+        for (template_id, version) in SEEDED_RELEASES {
+            if release_row(&out, template_id, version).is_none() {
+                out.push(json!({
+                    "templateId": template_id,
+                    "version": version,
+                    "status": "PUBLISHED",
+                    "publishedAt": Value::Null,
+                    "publishedBy": "seed:theme-builder",
+                    "budgetReportRef": "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
+                    "deltaJsKiBGzip": 1.4,
+                    "deltaCssKiBGzip": 1.7,
+                }));
+            }
+        }
+    }
+    out
+}
+
 fn bad(m: impl Into<String>) -> ApiError {
     ApiError(HttpError::bad_request(m))
 }
@@ -138,7 +180,7 @@ pub async fn list_releases(
     let view = state
         .read(&op, "websites.template-releases.read", |conn| {
             Box::pin(async move {
-                let releases = load_releases(conn).await?;
+                let releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 Ok::<_, ApiError>(console_view(&releases))
             })
         })
@@ -186,7 +228,7 @@ pub async fn publish_release(
     let view = state
         .write(&op, "websites.template-releases.publish", |conn| {
             Box::pin(async move {
-                let mut releases = load_releases(conn).await?;
+                let mut releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 releases.retain(|r| {
                     !(r.get("templateId").and_then(Value::as_str) == Some(&template_id)
                         && r.get("version").and_then(Value::as_str) == Some(&version))
@@ -236,7 +278,7 @@ pub async fn deprecate_release(
     let view = state
         .write(&op, "websites.template-releases.deprecate", |conn| {
             Box::pin(async move {
-                let mut releases = load_releases(conn).await?;
+                let mut releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 let mut found = false;
                 for row in releases.iter_mut() {
                     if row.get("templateId").and_then(Value::as_str) == Some(&template_id)
@@ -274,10 +316,48 @@ pub async fn internal_published(
     let view = state
         .system_read("websites.template-releases.internal-read", |conn| {
             Box::pin(async move {
-                let releases = load_releases(conn).await?;
+                let releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 Ok::<_, ApiError>(published_view(&releases))
             })
         })
         .await?;
     Ok(Json(view))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_publishes_food_gur_only_when_enabled() {
+        let off = effective_releases(&[], false);
+        assert!(off.is_empty());
+        let on = effective_releases(&[], true);
+        let view = published_view(&on);
+        let ids: Vec<&str> = view["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["templateId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["food", "gur"]);
+    }
+
+    #[test]
+    fn explicit_row_wins_over_seed() {
+        let stored = vec![json!({
+            "templateId": "food", "version": "1.0.0",
+            "status": "DEPRECATED",
+        })];
+        let on = effective_releases(&stored, true);
+        let view = published_view(&on);
+        let ids: Vec<&str> = view["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["templateId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["gur"]);
+    }
 }

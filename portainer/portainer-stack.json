@@ -7249,6 +7249,11 @@
     },
     {
       "default": "false",
+      "label": "EcoMate Website theme builder + template gallery, Food/Gur seed-publish (dark unless true; staging first, production only on Boss review)",
+      "name": "THEME_BUILDER_ENABLED"
+    },
+    {
+      "default": "false",
       "label": "Phase 8 rate limit by tenant+EcoMate Website (dark unless true)",
       "name": "WEBSITE_RATE_LIMIT_ENABLED"
     },

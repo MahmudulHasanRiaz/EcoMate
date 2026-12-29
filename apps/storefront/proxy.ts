@@ -328,6 +328,79 @@ async function lookupTenantHostUncached(
   }
 }
 
+const STOREFRONT_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline' https://connect.facebook.net https://www.googletagmanager.com https://analytics.tiktok.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https:; frame-src https://www.facebook.com https://www.youtube.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /api/csp-report";
+
+/**
+ * Security headers for storefront pages. Framing is denied
+ * everywhere except a verified signed theme preview, where
+ * only the admin origin that opened the preview (Referer)
+ * may frame it — never '*', never an unverified token.
+ */
+export function applySecurityHeaders(
+  response: NextResponse,
+  previewAdminOrigin: string | null,
+): NextResponse {
+  response.headers.set(
+    "Content-Security-Policy",
+    `${STOREFRONT_CSP}; frame-ancestors ${
+      previewAdminOrigin ?? "'none'"
+    }`,
+  );
+  if (previewAdminOrigin) {
+    // X-Frame-Options cannot express a cross-origin allowlist;
+    // CSP frame-ancestors above is the control for preview.
+    response.headers.delete("X-Frame-Options");
+  } else {
+    response.headers.set("X-Frame-Options", "DENY");
+  }
+  return response;
+}
+
+/**
+ * Verify a signed theme-preview token with the backend (the
+ * token issuer) and return the admin origin allowed to frame
+ * the preview, or null. Fail closed: no token, no Referer,
+ * no website verdict, backend error — all deny framing.
+ */
+async function verifiedPreviewAdminOrigin(
+  request: NextRequest,
+  resolved: TenantResolvePayload | null,
+  normalisedHost: string,
+): Promise<string | null> {
+  const token = request.nextUrl.searchParams.get("theme_preview");
+  const referer = request.headers.get("referer");
+  if (!token || !referer || !resolved?.websiteId) return null;
+  let adminOrigin: string;
+  try {
+    adminOrigin = new URL(referer).origin;
+  } catch {
+    return null;
+  }
+  const api = (
+    process.env.API_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    "http://localhost:4000/api"
+  ).replace(/\/+$/, "");
+  const secret = process.env.INTERNAL_SHARED_SECRET;
+  try {
+    const response = await fetch(
+      `${api}/websites/${encodeURIComponent(resolved.websiteId)}/theme-preview?token=${encodeURIComponent(token)}`,
+      {
+        headers: {
+          "x-tenant-host": normalisedHost,
+          ...(secret ? { "x-internal-secret": secret } : {}),
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(3_000),
+      },
+    );
+    return response.ok ? adminOrigin : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
@@ -553,6 +626,12 @@ export async function proxy(request: NextRequest) {
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   if (aliasNoindex) response.headers.set("X-Robots-Tag", "noindex");
+  const previewAdminOrigin = await verifiedPreviewAdminOrigin(
+    request,
+    resolved,
+    normalisedHost,
+  );
+  applySecurityHeaders(response, previewAdminOrigin);
   recordSwuRender(resolved?.tenantId ?? "", pathname);
   return response;
 }

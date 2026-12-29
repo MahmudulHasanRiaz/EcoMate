@@ -1701,6 +1701,10 @@ services:
       # overrides/orders/analytics/feed/PageView stamp): dark
       # unless true; enable only after Phase 1+7 DDL, staging first.
       WEBSITE_COMMERCE_ENABLED: ${WEBSITE_COMMERCE_ENABLED:-false}
+      # Theme/section builder + template gallery (dark unless
+      # true; staging first, production only on Boss review).
+      # saas-api reads the same flag to seed-publish Food/Gur.
+      THEME_BUILDER_ENABLED: ${THEME_BUILDER_ENABLED:-false}
       # Phase 8 gap: rate limit by tenant+EcoMate Website (dark
       # unless true; empty = code defaults 30/60 per IP,
       # 600/1200 aggregate, 0 disables that bucket).
@@ -2164,6 +2168,9 @@ services:
       # Multiple EcoMate Website Phase 5 lifecycle/billing: dark
       # unless true (staging first; production only on Boss go).
       WEBSITE_LIFECYCLE_ENABLED: ${WEBSITE_LIFECYCLE_ENABLED:-false}
+      # Seed-publish Food Lover/Gur Lover gallery releases while
+      # true (staging); explicit console publish/deprecate wins.
+      THEME_BUILDER_ENABLED: ${THEME_BUILDER_ENABLED:-false}
       TLS_ASK_TOKEN: ${TLS_ASK_TOKEN:-}
       # Production-edge TLS ask delegation: on production only, a
       # staging tenant hosts on configured staging bases
