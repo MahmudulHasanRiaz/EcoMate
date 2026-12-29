@@ -66,9 +66,13 @@ fn max_existing_expr(targets: &[MintTarget], first_prefix_bind: usize) -> (Strin
         assert_prefix(&t.prefix);
         let bind = first_prefix_bind + i;
         parts.push(format!(
-            "(SELECT COALESCE(MAX(substring(x.\"{col}\" from '([0-9]+)$')::bigint), 0) \
-             FROM \"{tbl}\" x WHERE x.tenant_id = $1::uuid \
-              AND x.\"{col}\" ~ ('^' || ${bind} || '[0-9]+$'))",
+            // ::text on both sides: legacy mirrors may carry
+            // tenant_id as text and the display column as
+            // varchar; a bare uuid comparison would 42883
+            // (operator does not exist) on such old DBs.
+            "(SELECT COALESCE(MAX(substring(x.\"{col}\"::text from '([0-9]+)$')::bigint), 0) \
+             FROM \"{tbl}\" x WHERE x.tenant_id::text = $1::text \
+              AND x.\"{col}\"::text ~ ('^' || ${bind} || '[0-9]+$'))",
             col = t.column,
             tbl = t.table,
         ));
@@ -125,7 +129,7 @@ pub async fn mint_order_counter(
          VALUES ($1::uuid, $2, $3, GREATEST(1, {max_expr} + 1)) \
          ON CONFLICT (tenant_id, date, family) \
          DO UPDATE SET seq = GREATEST(\"OrderCounter\".seq + 1, {max_expr} + 1) \
-         RETURNING seq"
+         RETURNING seq::bigint"
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(tenant)
@@ -180,6 +184,7 @@ mod tests {
         assert!(expr.contains("$5"), "{expr}");
         assert!(expr.contains("\"Order\""), "{expr}");
         assert!(expr.contains("\"orders\""), "{expr}");
+        assert!(expr.contains("tenant_id::text = $1::text"), "{expr}");
         assert_eq!(prefixes.len(), 2);
     }
 
@@ -279,6 +284,71 @@ mod pg_tests {
             assert!(seq > 12, "mint {seq} not past legacy max 12");
             assert!(seen.insert(seq), "duplicate seq {seq}");
         }
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .expect("cleanup");
+    }
+
+    /// Old-DB drift shapes (2026-12-30 staging COD silent 500
+    /// audit): counter seq INT4 (Prisma Int) must decode as i64
+    /// via seq::bigint, and a legacy orders mirror with TEXT
+    /// tenant_id + varchar order_number must still count
+    /// toward the mint instead of 42883-ing the whole create.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_mint_counter_int4_seq_text_tenant_legacy() {
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let schema = format!("mint_drift_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("SET search_path TO {schema}"),
+            "CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, \
+             family text, seq integer, PRIMARY KEY (tenant_id, date, family))"
+                .to_string(),
+            "CREATE TABLE \"Order\" (tenant_id uuid, \"displayId\" text)"
+                .to_string(),
+            "CREATE TABLE orders (tenant_id text, order_number varchar(64))"
+                .to_string(),
+            "INSERT INTO orders VALUES \
+             ('11111111-1111-1111-1111-111111111111','ORD-261230-0009')"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let tenant =
+            uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("tenant uuid");
+        let prefix = "ORD-261230-".to_string();
+        // Insert path (new day, no counter row) past legacy max 9.
+        let seq = mint_order_counter(
+            &mut conn,
+            tenant,
+            "261230",
+            "ORD",
+            &[MintTarget::new("Order", "displayId", prefix.clone())],
+            Some(&prefix),
+        )
+        .await
+        .expect("drift-shape mint insert path");
+        assert_eq!(seq, 10);
+        // Update path on the INT4 counter row.
+        let seq = mint_order_counter(
+            &mut conn,
+            tenant,
+            "261230",
+            "ORD",
+            &[MintTarget::new("Order", "displayId", prefix.clone())],
+            Some(&prefix),
+        )
+        .await
+        .expect("drift-shape mint update path");
+        assert_eq!(seq, 11);
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&mut conn)
             .await

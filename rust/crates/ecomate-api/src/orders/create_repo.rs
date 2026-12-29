@@ -12,7 +12,13 @@ use sqlx::{PgConnection, Row};
 
 pub(super) type R<T> = Result<T, HttpError>;
 
-pub(super) fn internal<E>(_e: E) -> HttpError {
+/// Every order-create internal error logs its cause first.
+/// 2026-12-30 staging COD 500s (47-144ms) left NO detail line:
+/// this helper discarded the error, and map_pg only logged
+/// Database variants, so decode/type-drift errors (the whole
+/// legacy-DB defect class) were invisible in Portainer.
+pub(super) fn internal<E: std::fmt::Display>(e: E) -> HttpError {
+    tracing::error!(error = %e, "orders.create internal error");
     HttpError::internal()
 }
 
@@ -26,6 +32,7 @@ pub(super) fn map_pg(e: sqlx::Error) -> HttpError {
             code = db.code().as_deref().unwrap_or(""),
             constraint = db.constraint().unwrap_or(""),
             table = db.table().unwrap_or(""),
+            error = %e,
             "orders.create db error"
         );
         match db.code().as_deref() {
@@ -33,6 +40,10 @@ pub(super) fn map_pg(e: sqlx::Error) -> HttpError {
             Some("23503") => return HttpError::coded_db("P2003", "Orders.create"),
             _ => {}
         }
+    } else {
+        // Non-Database sqlx errors (column decode type drift,
+        // type not found, IO) previously vanished here.
+        tracing::error!(error = %e, "orders.create db error (non-database)");
     }
     HttpError::internal()
 }
