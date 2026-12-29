@@ -307,7 +307,6 @@ fn check_section(
     }
 }
 
-
 /// Validate one page/landing composition: caps, duplicate ids,
 /// at most one order-form, and (sub-pages) exactly one engine
 /// main section.
@@ -344,8 +343,7 @@ fn check_section_list(
         }
         if let SectionContext::Page(page) = context
             && page != "home"
-            && section.get("type").and_then(Value::as_str)
-                == Some(engine_type.as_str())
+            && section.get("type").and_then(Value::as_str) == Some(engine_type.as_str())
         {
             engine_count += 1;
         }
@@ -553,7 +551,11 @@ pub fn default_theme_document(template_id: &str) -> Value {
     let json = DEFAULT_DOCUMENTS_JSON
         .iter()
         .find(|(id, _)| *id == template_id)
-        .or_else(|| DEFAULT_DOCUMENTS_JSON.iter().find(|(id, _)| *id == "classic"))
+        .or_else(|| {
+            DEFAULT_DOCUMENTS_JSON
+                .iter()
+                .find(|(id, _)| *id == "classic")
+        })
         .map(|(_, doc)| *doc)
         .unwrap_or("{}");
     // Generated from schema.json and covered by defaults_validate;
@@ -725,7 +727,6 @@ mod tests {
         assert!(validate_theme_document(&bad).is_err());
     }
 
-
     #[test]
     fn page_documents_validate_and_engine_rules() {
         // Defaults carry engine-only page docs (zero visual change).
@@ -744,10 +745,12 @@ mod tests {
         ok["pages"]["product"]["sections"]
             .as_array_mut()
             .unwrap()
-            .push(json!({ "id": "rel", "type": "product-rail", "variant": "grid",
+            .push(
+                json!({ "id": "rel", "type": "product-rail", "variant": "grid",
                           "enabled": true,
                           "settings": { "heading": "Related", "source": "popular",
-                                        "limit": 4, "columns": 4 } }));
+                                        "limit": 4, "columns": 4 } }),
+            );
         validate_theme_document(&ok).unwrap();
         // enabled_on: hero is home-only.
         let mut bad = doc.clone();

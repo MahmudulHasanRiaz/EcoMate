@@ -65,7 +65,7 @@ export function toPuckData(doc: ThemeDocument, page: PageId = 'home'): PuckDataL
         ...(s.blocks !== undefined ? { blocks: clone(s.blocks) } : {}),
       },
     })),
-    root: { props: { ecomate: clone(rest) as Record<string, unknown> } },
+    root: { props: { ecomate: clone(rest) as unknown as Record<string, unknown> } },
   }
 }
 
@@ -95,7 +95,7 @@ export function fromPuckData(data: PuckDataLike, page: PageId = 'home'): ThemeDo
     }
     return section
   })
-  const base = clone(data.root?.props?.ecomate ?? {}) as ThemeDocument
+  const base = clone(data.root?.props?.ecomate ?? {}) as unknown as ThemeDocument
   if (page === 'home') return { ...base, sections }
   // Engine main guard: exactly one, enabled, whatever the
   // canvas did (delete/duplicate/disable are undone here; the
