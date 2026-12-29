@@ -124,6 +124,28 @@ pub async fn create_order(
     order_website: Option<WebsiteResolveContext>,
 ) -> Result<Value, HttpError> {
     let tid_s = tid.to_string();
+    // Idempotency (double-order fix): normalise the key, then
+    // replay-check BEFORE validation — a retry after a lost
+    // response must return the landed order even if stock,
+    // coupon or blocked state has since changed. The create
+    // transaction re-checks under an advisory lock, so a
+    // concurrent first submit cannot slip a duplicate past
+    // this read. No key = legacy behaviour, unchanged.
+    dto.idempotency_key = super::create_idempotency::normalize_key(dto.idempotency_key.as_deref())?;
+    if let Some(key) = dto.idempotency_key.clone() {
+        let t = tid_s.clone();
+        let replay = pre(&db, tid, move |conn| {
+            Box::pin(async move {
+                super::create_idempotency::find_replay(&mut *conn, &t, &key)
+                    .await
+                    .map_err(ApiErr)
+            })
+        })
+        .await?;
+        if let Some(order) = replay {
+            return Ok(order);
+        }
+    }
     if dto.items.is_empty() || dto.items.len() > 100 {
         return Err(HttpError::validation(vec![
             "items must contain at least 1 elements".into(),
@@ -616,5 +638,211 @@ mod address_line_tests {
         );
         assert_eq!(address_line_from(&json!({"addressLine":"  "})), None);
         assert_eq!(address_line_from(&json!({})), None);
+    }
+}
+
+#[cfg(test)]
+mod idempotency_pg_tests {
+    use super::{OrderActor, create_order};
+    use serde_json::{Value, json};
+    use sqlx::Connection;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[allow(clippy::expect_used)]
+    fn dto(key: Option<&str>) -> super::super::dto::CreateOrderDto {
+        serde_json::from_value(json!({
+            "items": [{
+                "quantity": 1, "price": 500, "isManual": true,
+                "manualName": "Idempotency probe"
+            }],
+            "shippingCharge": 60,
+            "paymentOptionType": "CASH_ON_DELIVERY",
+            "idempotencyKey": key,
+        }))
+        .expect("dto")
+    }
+
+    fn actor() -> OrderActor {
+        OrderActor {
+            user_id: Some("staff-1".into()),
+            email: Some("staff@example.com".into()),
+            role: Some("admin".into()),
+            ..Default::default()
+        }
+    }
+
+    /// Double-order reproduce (Boss 2026-12-30): the same
+    /// checkout submitted twice concurrently and once more
+    /// sequentially with one idempotency key must create ONE
+    /// order and return it every time. A different key, no
+    /// key (legacy clients), and the same key under another
+    /// tenant must each still create their own order.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_order_create_idempotency_same_key_one_order() {
+        let admin = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let db_name = format!("ecomate_idem_test_{}_{nanos}", std::process::id());
+        let base = admin.split('?').next().unwrap_or(&admin);
+        let scratch_url = match base.rfind('/') {
+            Some(pos) => format!("{}/{db_name}", &base[..pos]),
+            None => format!("{base}/{db_name}"),
+        };
+        let mut admin_conn = sqlx::PgConnection::connect(&admin).await.expect("admin");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{db_name}\""
+        )))
+        .execute(&mut admin_conn)
+        .await
+        .expect("scratch db");
+        let mut conn = sqlx::PgConnection::connect(&scratch_url)
+            .await
+            .expect("scratch connect");
+        // Post-migration shape of every table the staff manual
+        // create path touches (guest/catalog legs stay empty).
+        sqlx::raw_sql(
+            "CREATE TYPE \"OrderSource\" AS ENUM ('MANUAL', 'ECOMMERCE'); \
+             CREATE TYPE \"SalesChannel\" AS ENUM ('WEBSITE', 'MESSAGING'); \
+             CREATE TYPE \"SalesChannelV2\" AS ENUM ('WEBSITE', 'MESSAGING'); \
+             CREATE TYPE \"AcquisitionType\" AS ENUM ('ORGANIC'); \
+             CREATE TYPE \"PaymentOptionType\" AS ENUM \
+               ('FULL_PAYMENT', 'PARTIAL_PAYMENT', 'CASH_ON_DELIVERY'); \
+             CREATE TYPE \"PaymentStatus\" AS ENUM \
+               ('UNPAID', 'PAID', 'PARTIAL_PAID', 'PAYMENT_PENDING'); \
+             CREATE TABLE \"OrderStatus\" (tenant_id uuid, id text, name text, \
+               \"isInitial\" boolean, \"sortOrder\" int); \
+             CREATE TABLE \"SystemSetting\" (tenant_id uuid, key text, value text); \
+             CREATE TABLE \"ShippingZoneGroup\" (tenant_id uuid, type text, \
+               amount numeric, districts text[], \"isActive\" boolean); \
+             CREATE TABLE \"Discount\" (tenant_id uuid, id text, \
+               \"isActive\" boolean, \"startsAt\" timestamptz, \
+               \"endsAt\" timestamptz, \"createdAt\" timestamptz); \
+             CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, \
+               family text, seq bigint, PRIMARY KEY (tenant_id, date, family)); \
+             CREATE TABLE \"Product\" (tenant_id uuid, id text, sku text); \
+             CREATE TABLE \"ProductVariant\" (tenant_id uuid, id text, sku text); \
+             CREATE TABLE \"Order\" (tenant_id uuid, id text, \"displayId\" text, \
+               \"customerId\" text, \"statusId\" text, subtotal numeric, \
+               \"shippingCharge\" numeric, \"shippingChargeOverridden\" boolean, \
+               \"selectedShippingOptionId\" text, discount numeric, \
+               \"discountType\" text, \"autoDiscount\" numeric, total numeric, \
+               \"viewToken\" text, \"shippingAddress\" jsonb, \
+               \"customerNotes\" text, \"officeNotes\" text, \
+               \"billingAddress\" jsonb, source \"OrderSource\", \
+               \"salesChannel\" \"SalesChannel\", \"sourcePlatform\" text, \
+               \"sourceType\" text, \"sourceEntity\" text, \
+               channel \"SalesChannelV2\", \"channelEntity\" text, \
+               \"sourceSlug\" text, \"acquisitionType\" \"AcquisitionType\", \
+               \"channelMappedAt\" timestamp, \"showroomId\" text, \
+               \"trackingSessionId\" text, \"ipAddress\" text, \
+               \"userAgent\" text, \"guestName\" text, \"guestPhone\" text, \
+               \"secondaryPhone\" text, \"customerEmail\" text, \
+               \"customerPhone\" text, \"customerFirstName\" text, \
+               \"customerLastName\" text, \"customerCity\" text, \
+               \"customerState\" text, \"customerZip\" text, \
+               \"customerCountry\" text, \
+               \"paymentOptionType\" \"PaymentOptionType\", \
+               \"paymentStatus\" \"PaymentStatus\", \"shippingCost\" numeric, \
+               \"shippingCostSource\" text, \"partialAmount\" numeric, \
+               timeline jsonb, \"paymentProof\" jsonb, \
+               \"ingestFlags\" text[], \"createdAt\" timestamp, \
+               \"updatedAt\" timestamp, \"idempotencyKey\" text, \
+               \"trashedAt\" timestamp, attribution jsonb); \
+             CREATE UNIQUE INDEX \"Order_tenant_idempotencyKey_key\" \
+               ON \"Order\" (tenant_id, \"idempotencyKey\") \
+               WHERE \"idempotencyKey\" IS NOT NULL AND \"trashedAt\" IS NULL; \
+             CREATE TABLE \"OrderItem\" (tenant_id uuid, id text, \
+               \"orderId\" text, \"productId\" text, \"variantId\" text, \
+               \"comboId\" text, \"comboSelection\" jsonb, quantity bigint, \
+               price numeric, \"costSnapshot\" numeric, \"costType\" text, \
+               \"isManual\" boolean, \"manualName\" text, customization jsonb, \
+               \"addonAmount\" numeric, \"addonCostAmount\" numeric, \
+               \"createdAt\" timestamp, \"managedStockReserved\" boolean, \
+               \"skuSnapshot\" text); \
+             INSERT INTO \"OrderStatus\" VALUES \
+               ('11111111-1111-4111-8111-111111111111', 'st1', 'Pending', true, 1), \
+               ('22222222-2222-4222-8222-222222222222', 'st2', 'Pending', true, 1)",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("fixture");
+        let pool = Arc::new(
+            ecomate_db::DbPool::connect_lazy(ecomate_db::PoolConfig {
+                kind: ecomate_db::DbKind::Tenant,
+                url: scratch_url.clone(),
+                max_connections: 8,
+                prewarm: 0,
+                idle_timeout: Duration::from_millis(10_000),
+                acquire_timeout: Duration::from_millis(10_000),
+                statement_timeout: Duration::from_millis(30_000),
+                lock_timeout: Duration::from_millis(10_000),
+                idle_in_transaction_timeout: Duration::from_millis(60_000),
+            })
+            .expect("pool"),
+        );
+        let tid = uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("tid");
+        let key = Some("checkout-attempt-0001");
+        let create = |pool: Arc<ecomate_db::DbPool>, tid, key: Option<&'static str>| async move {
+            create_order(
+                pool,
+                tid,
+                dto(key),
+                actor(),
+                String::new(),
+                String::new(),
+                Default::default(),
+                None,
+                None,
+            )
+            .await
+        };
+        // Concurrent double-submit, then a sequential retry.
+        let (a, b) = tokio::join!(
+            create(pool.clone(), tid, key),
+            create(pool.clone(), tid, key)
+        );
+        let a: Value = a.expect("first create");
+        let b: Value = b.expect("concurrent retry");
+        let c: Value = create(pool.clone(), tid, key)
+            .await
+            .expect("sequential retry");
+        assert_eq!(a["id"], b["id"], "concurrent retry created a second order");
+        assert_eq!(a["id"], c["id"], "sequential retry created a second order");
+        assert_eq!(a["displayId"], c["displayId"]);
+        // Different key = new order; no key = legacy behaviour
+        // (two submits, two orders); same key, other tenant =
+        // that tenant's own order.
+        let d: Value = create(pool.clone(), tid, Some("checkout-attempt-0002"))
+            .await
+            .expect("different key");
+        assert_ne!(a["id"], d["id"]);
+        let e: Value = create(pool.clone(), tid, None).await.expect("no key 1");
+        let f: Value = create(pool.clone(), tid, None).await.expect("no key 2");
+        assert_ne!(e["id"], f["id"], "keyless legacy path must not dedupe");
+        let tid2 = uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("tid2");
+        let g: Value = create(pool.clone(), tid2, key)
+            .await
+            .expect("other tenant same key");
+        assert_ne!(a["id"], g["id"]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM \"Order\" WHERE tenant_id = $1::uuid")
+                .bind(tid.to_string())
+                .fetch_one(&mut conn)
+                .await
+                .expect("count");
+        assert_eq!(count, 4, "one keyed + one other-key + two keyless");
+        drop(pool);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)"
+        )))
+        .execute(&mut admin_conn)
+        .await
+        .expect("drop scratch");
     }
 }

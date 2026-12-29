@@ -529,6 +529,10 @@ pub async fn convert_lead(
                 "thana": pick("thana")
                     .or_else(|| lead["address"]["thana"].clone().into()),
                 "trackingSessionId": lead["ctxId"].clone(),
+                // One lead converts to one order, even when two
+                // staff convert concurrently (the CONVERTED
+                // pre-check above is check-then-act).
+                "idempotencyKey": format!("lead-convert:{lead_id}"),
                 "attribution": lead["payload"].clone(),
             });
             let dto: super::dto::CreateOrderDto = serde_json::from_value(dto_json)

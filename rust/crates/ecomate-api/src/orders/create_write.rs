@@ -418,7 +418,7 @@ pub(super) async fn write_order(
     let (website_cols, website_vals) = if tag_website.is_some() {
         (
             ", website_id, website_name_snapshot, website_logo_snapshot",
-            ",$49::uuid,$50,$51",
+            ",$50::uuid,$51,$52",
         )
     } else {
         ("", "")
@@ -435,13 +435,13 @@ pub(super) async fn write_order(
          \"customerLastName\", \"customerCity\", \"customerState\", \"customerZip\", \
          \"customerCountry\", \"paymentOptionType\", \"paymentStatus\", \"shippingCost\", \
          \"shippingCostSource\", \"partialAmount\", timeline, \"paymentProof\", \
-         \"ingestFlags\", \"createdAt\", \"updatedAt\"{website_cols}) \
+         \"ingestFlags\", \"createdAt\", \"updatedAt\", \"idempotencyKey\"{website_cols}) \
          VALUES ($1::uuid,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
          $13::numeric,$14,$15::jsonb,$16,$17,$18::jsonb,$19::\"OrderSource\", \
          $20::\"SalesChannel\",$21,$22,$23,$24::\"SalesChannelV2\",$25,$26, \
          $27::\"AcquisitionType\",{NOW},$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40, \
          $41,$42,$43::\"PaymentOptionType\",$44::\"PaymentStatus\",$45::numeric,$46, \
-         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW}{website_vals})"
+         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW},$49{website_vals})"
     )))
     .bind(tid)
     .bind(&order_id)
@@ -518,7 +518,8 @@ pub(super) async fn write_order(
             None
         },
     )
-    .bind(timeline.to_string());
+    .bind(timeline.to_string())
+    .bind(&dto.idempotency_key);
     let order_query = match &tag_website {
         Some(site) => order_query
             .bind(site.website_id)

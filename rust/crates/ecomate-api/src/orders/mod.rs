@@ -4,6 +4,7 @@
 
 mod create;
 mod create_customer;
+mod create_idempotency;
 mod create_leads;
 mod create_pricing;
 mod create_repo;

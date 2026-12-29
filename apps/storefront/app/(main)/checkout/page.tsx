@@ -35,6 +35,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { resolveDerivativeUrl } from '@/lib/image-derivative';
 import { createOrder } from '@/lib/api/orders';
+import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from '@/lib/idempotency-key';
 import { useAutoDiscounts } from '@/hooks/useAutoDiscounts';
 import { resolveDeliveryCharge } from '@/lib/shipping-charge';
 import { getDistricts, getThanas, getGateways } from '@/lib/api/delivery-areas';
@@ -849,7 +850,19 @@ export default function CheckoutPage() {
           payload.gatewayCode = selectedGw.code;
         }
       }
+      // One idempotency key per checkout attempt (cart
+      // fingerprint): double-tap / network retry / refresh
+      // reuses it and the backend returns the first order
+      // instead of duplicating it.
+      payload.idempotencyKey = checkoutIdempotencyKey(
+        'storefront-checkout',
+        JSON.stringify({
+          items: orderItems.map((i: any) => [i.productId, i.variantId, i.comboId, i.quantity]),
+          who: user?.id || normalizePhone(guestPhone) || guestPhone,
+        }),
+      );
       const order = await createOrder(payload);
+      clearCheckoutIdempotencyKey('storefront-checkout');
       // A completed checkout consumes the captured landing attribution so a
       // later, separate order in the same session is not mis-attributed.
       clearLandingAttribution();
