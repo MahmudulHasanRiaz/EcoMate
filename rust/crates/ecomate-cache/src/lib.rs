@@ -379,11 +379,18 @@ impl Cache {
     /// so an expired-then-reacquired lock is never stolen back).
     pub async fn unlock(&self, key: &str, token: &str) -> Result<(), CacheError> {
         let mut conn = self.conn.clone();
-        let script = redis::Script::new(
-            "if redis.call('get', KEYS[1]) == ARGV[1] then \
-             return redis.call('del', KEYS[1]) else return 0 end",
-        );
-        let _: i64 = script.key(key).arg(token).invoke_async(&mut conn).await?;
+        // Plain EVAL: redis::Script needs the `script` feature,
+        // which this workspace deliberately does not enable.
+        let _: i64 = redis::cmd("EVAL")
+            .arg(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then \
+                 return redis.call('del', KEYS[1]) else return 0 end",
+            )
+            .arg(1)
+            .arg(key)
+            .arg(token)
+            .query_async(&mut conn)
+            .await?;
         Ok(())
     }
 
