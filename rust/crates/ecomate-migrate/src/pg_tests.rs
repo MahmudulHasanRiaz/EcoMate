@@ -925,3 +925,135 @@ async fn pg_customer_profile_not_null_heal() {
     client.close().await;
     drop_scratch(&admin, &db).await;
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_mint_counter_backfill_all() {
+    // Old-DB shape: counters behind existing display values in
+    // every family, legacy orders mirror ahead of "Order".
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261229230000_mint_counter_backfill_all")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    let t = "11111111-1111-1111-1111-111111111111";
+    for stmt in [
+        "CREATE TABLE \"Order\" (tenant_id uuid, \"displayId\" text)",
+        "CREATE TABLE orders (tenant_id uuid, order_number text)",
+        "CREATE TABLE \"JournalEntry\" (tenant_id uuid, \"entryNo\" text)",
+        "CREATE TABLE \"Employee\" (tenant_id uuid, \"employeeId\" text)",
+        "CREATE TABLE \"CourierSettlementInvoice\" (tenant_id uuid, \"displayId\" text)",
+        "CREATE TABLE \"SupplierPaymentInvoice\" (tenant_id uuid, \"invoiceNo\" text)",
+        "CREATE TABLE \"Return\" (tenant_id uuid, \"displayId\" text)",
+        "CREATE TABLE \"Purchase\" (tenant_id uuid, \"referenceNo\" text)",
+        "CREATE TABLE \"GoodsReceiptNote\" (tenant_id uuid, \"grnNumber\" text)",
+        "CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, family text, seq bigint)",
+        "CREATE TABLE \"ReturnCounter\" (tenant_id uuid, date text, seq bigint)",
+        "CREATE TABLE \"PurchaseCounter\" (tenant_id uuid, date text, seq bigint)",
+    ] {
+        client.query(stmt, &[]).await.expect("fixture table");
+    }
+    for (tbl, col, vals) in [
+        (
+            "\"Order\"",
+            "\"displayId\"",
+            vec!["ORD-261229-0007", "POS-261229-0003", "Ex-261229-0002"],
+        ),
+        ("orders", "order_number", vec!["ORD-261229-0012"]),
+        (
+            "\"JournalEntry\"",
+            "\"entryNo\"",
+            vec!["JE-261229-0005", "EXP-JE-261229-0009"],
+        ),
+        ("\"Employee\"", "\"employeeId\"", vec!["EMP-261229-0004"]),
+        (
+            "\"CourierSettlementInvoice\"",
+            "\"displayId\"",
+            vec!["CS-261229-0006"],
+        ),
+        (
+            "\"SupplierPaymentInvoice\"",
+            "\"invoiceNo\"",
+            vec!["PINV-261229-0008"],
+        ),
+        ("\"Return\"", "\"displayId\"", vec!["RTN-261229-0011"]),
+        ("\"Purchase\"", "\"referenceNo\"", vec!["PO-261229-0010"]),
+        (
+            "\"GoodsReceiptNote\"",
+            "\"grnNumber\"",
+            vec!["GRN-261229-0013"],
+        ),
+    ] {
+        for v in vals {
+            client
+                .query(&format!("INSERT INTO {tbl} VALUES ('{t}', '{v}')"), &[])
+                .await
+                .expect("fixture row");
+        }
+    }
+    client
+        .query(
+            &format!("INSERT INTO \"OrderCounter\" VALUES ('{t}', '261229', 'ORD', 2)"),
+            &[],
+        )
+        .await
+        .expect("behind counter");
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("heal applies");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261229230000_mint_counter_backfill_all"]
+    );
+    let rows = client
+        .query(
+            "SELECT family || ':' || date || ':' || seq::text AS name \
+             FROM \"OrderCounter\" ORDER BY family, date",
+            &[],
+        )
+        .await
+        .expect("counter readback");
+    let got: Vec<&str> = rows.iter().filter_map(|r| r.name.as_deref()).collect();
+    assert_eq!(
+        got,
+        vec![
+            "EMP:261229:4",
+            "EXP-JE:261229:9",
+            "Ex:261229:2",
+            "JE:261229:5",
+            "ORD:261229:12",
+            "ORD:CS261229:6",
+            "PINV:261229:8",
+            "POS:261229:3",
+        ]
+    );
+    let rows = client
+        .query("SELECT seq::text AS name FROM \"ReturnCounter\"", &[])
+        .await
+        .expect("return counter");
+    assert_eq!(rows[0].name.as_deref(), Some("11"));
+    // PO/GRN share one counter: max of both (13).
+    let rows = client
+        .query("SELECT seq::text AS name FROM \"PurchaseCounter\"", &[])
+        .await
+        .expect("purchase counter");
+    assert_eq!(rows[0].name.as_deref(), Some("13"));
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}

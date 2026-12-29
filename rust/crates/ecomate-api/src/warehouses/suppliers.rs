@@ -454,11 +454,26 @@ pub async fn create_supplier_payment(
         let account_id = resolve_account(conn, t, &d).await?;
         let now = time::OffsetDateTime::now_utc() + time::Duration::hours(6); // Dhaka date
         let prefix = format!("PINV-{:02}{:02}{:02}-", now.year() % 100, now.month() as u8, now.day());
-        let last: Option<(String,)> = sqlx::query_as(
-            r#"SELECT "invoiceNo" FROM "SupplierPaymentInvoice" WHERE tenant_id=$1::uuid
-               AND "invoiceNo" LIKE $2 ORDER BY "invoiceNo" DESC LIMIT 1"#)
-            .bind(t).bind(format!("{prefix}%")).fetch_optional(&mut *conn).await.map_err(db_err)?;
-        let seq = last.and_then(|r| r.0.rsplit('-').next()?.parse::<i64>().ok()).unwrap_or(0) + 1;
+        let date_str = format!(
+            "{:02}{:02}{:02}",
+            now.year() % 100,
+            now.month() as u8,
+            now.day()
+        );
+        let seq = ecomate_db::mint::mint_order_counter(
+            conn,
+            t,
+            &date_str,
+            "PINV",
+            &[ecomate_db::mint::MintTarget::new(
+                "SupplierPaymentInvoice",
+                "invoiceNo",
+                prefix.clone(),
+            )],
+            None,
+        )
+        .await
+        .map_err(db_err)?;
         let payment_id = Uuid::new_v4().to_string();
         sqlx::query(r#"INSERT INTO "SupplierPayment" (tenant_id,id,"supplierId",amount,"paidAt",
            "paymentMethod","accountId",reference,notes,"createdAt")
@@ -799,15 +814,19 @@ async fn post_supplier_journal(
         }
     }
     let date_str = format!("{}{}{}", &date[2..4], &date[5..7], &date[8..10]);
-    let (counter_date, seq): (String, i64) = sqlx::query_as(
-        r#"INSERT INTO "OrderCounter" (tenant_id,date,family,seq)
-           VALUES ($1::uuid,$2,'JE',1)
-           ON CONFLICT (tenant_id,date,family)
-           DO UPDATE SET seq="OrderCounter".seq+1 RETURNING date,seq"#,
+    let counter_date = date_str.clone();
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        t,
+        &date_str,
+        "JE",
+        &[ecomate_db::mint::MintTarget::new(
+            "JournalEntry",
+            "entryNo",
+            format!("JE-{date_str}-"),
+        )],
+        None,
     )
-    .bind(t)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     let reference_no = format!("SUP-{payment_id}");

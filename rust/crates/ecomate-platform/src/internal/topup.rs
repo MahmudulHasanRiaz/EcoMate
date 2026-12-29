@@ -44,6 +44,17 @@ async fn next_invoice_number(conn: &mut PgConnection) -> Result<String, ApiError
     .await?
     .ok_or_else(|| ApiError(HttpError::internal()))?;
     let count: i64 = row.get::<String, _>("count").parse().unwrap_or(0);
+    // Counter-behind heal: seeded/imported numbers ahead of the
+    // month count must not be re-minted (probe only covers 3).
+    let max_seq: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(substring(number from '([0-9]+)$')::bigint), 0) \
+         FROM \"Invoice\" WHERE number ~ ('^' || $1 || '[0-9]+$')",
+    )
+    .bind(&prefix)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let count = count.max(max_seq);
     for attempt in 0..3 {
         let candidate = format!("{prefix}{:04}", count + 1 + attempt);
         let existing = fetch_row(

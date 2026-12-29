@@ -163,15 +163,18 @@ pub async fn insert_entry(
         dhaka_ymd.1,
         dhaka_ymd.2
     );
-    let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'JE', 1) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        tenant_id,
+        &date_str,
+        "JE",
+        &[ecomate_db::mint::MintTarget::new(
+            "JournalEntry",
+            "entryNo",
+            format!("JE-{date_str}-"),
+        )],
+        None,
     )
-    .bind(tenant_id)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     let entry_no = format!("JE-{date_str}-{seq:04}");

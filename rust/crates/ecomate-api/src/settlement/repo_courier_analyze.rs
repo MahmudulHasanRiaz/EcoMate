@@ -159,15 +159,18 @@ async fn next_display_id(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Str
         now.month() as u32,
         now.day()
     );
-    let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'ORD', 1) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        tenant_id,
+        &format!("CS{date_str}"),
+        "ORD",
+        &[ecomate_db::mint::MintTarget::new(
+            "CourierSettlementInvoice",
+            "displayId",
+            format!("CS-{date_str}-"),
+        )],
+        None,
     )
-    .bind(tenant_id)
-    .bind(format!("CS{date_str}"))
-    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     Ok(format!("CS-{date_str}-{seq:04}"))

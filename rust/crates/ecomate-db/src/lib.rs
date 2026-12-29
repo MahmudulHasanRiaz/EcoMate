@@ -36,6 +36,8 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
+pub mod mint;
+
 /// Crate name, for boot log / metrics labels.
 pub const CRATE_NAME: &str = "ecomate-db";
 

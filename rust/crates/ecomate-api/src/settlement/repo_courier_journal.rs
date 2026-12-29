@@ -194,15 +194,18 @@ pub(super) async fn write_journal(
     );
     let (y, m, d) = dhaka_ymd();
     let date_str = format!("{:02}{:02}{:02}", y.rem_euclid(100), m, d);
-    let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'JE', 1) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        tenant_id,
+        &date_str,
+        "JE",
+        &[ecomate_db::mint::MintTarget::new(
+            "JournalEntry",
+            "entryNo",
+            format!("JE-{date_str}-"),
+        )],
+        None,
     )
-    .bind(tenant_id)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     let total_debit: Decimal = lines.iter().map(|l| l.1).sum();

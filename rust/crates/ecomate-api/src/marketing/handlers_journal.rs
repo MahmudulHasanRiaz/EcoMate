@@ -113,15 +113,18 @@ pub(super) async fn post_journal(
         u8::from(dhaka.month()),
         dhaka.day()
     );
-    let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'JE', 1) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        t,
+        &date_str,
+        "JE",
+        &[ecomate_db::mint::MintTarget::new(
+            "JournalEntry",
+            "entryNo",
+            format!("JE-{date_str}-"),
+        )],
+        None,
     )
-    .bind(t)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(repo::db_err)?;
     let entry_no = format!("JE-{date_str}-{seq:04}");

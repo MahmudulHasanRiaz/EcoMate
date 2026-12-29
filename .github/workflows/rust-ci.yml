@@ -74,6 +74,8 @@ jobs:
         run: cargo test -p ecomate-api --locked pg_order_edit_lock -- --ignored
       - name: order-create counter heal real-Postgres proof (concurrent mint)
         run: cargo test -p ecomate-api --locked pg_order_create_counter -- --ignored
+      - name: mint counter-behind legacy real-Postgres proof (concurrent)
+        run: cargo test -p ecomate-db --locked pg_mint_counter_behind -- --ignored
       - name: order-create INT4 stock real-Postgres proof (old DB shape)
         run: cargo test -p ecomate-api --locked pg_order_create_stock_int4 -- --ignored
       - name: entitlement TEXT[] real-Postgres proof

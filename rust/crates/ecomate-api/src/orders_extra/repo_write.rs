@@ -435,22 +435,26 @@ pub async fn insert_return(
     items: &Value,
     reason: Option<&str>,
 ) -> RepoResult<Value> {
-    let display: String = sqlx::query_scalar(
-        r#"WITH d AS (
-             SELECT to_char(now() AT TIME ZONE 'Asia/Dhaka', 'YYMMDD') AS ds),
-           c AS (
-             INSERT INTO "ReturnCounter" (tenant_id, date, seq)
-             SELECT $1::uuid, ds, 1 FROM d
-             ON CONFLICT (tenant_id, date)
-             DO UPDATE SET seq = "ReturnCounter".seq + 1
-             RETURNING seq)
-           SELECT 'RTN-' || (SELECT ds FROM d) || '-' ||
-             lpad((SELECT seq FROM c)::text, 4, '0')"#,
+    let ds: String =
+        sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'Asia/Dhaka', 'YYMMDD')")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+    let tenant = uuid::Uuid::parse_str(tid).map_err(|_| repo::db_err(sqlx::Error::RowNotFound))?;
+    let seq = ecomate_db::mint::mint_named_counter(
+        conn,
+        tenant,
+        "ReturnCounter",
+        &ds,
+        &[ecomate_db::mint::MintTarget::new(
+            "Return",
+            "displayId",
+            format!("RTN-{ds}-"),
+        )],
     )
-    .bind(tid)
-    .fetch_one(&mut *conn)
     .await
     .map_err(repo::db_err)?;
+    let display = format!("RTN-{ds}-{seq:04}");
     let row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Return"
              (tenant_id, id, "orderId", "displayId", type, status,

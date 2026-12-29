@@ -154,6 +154,7 @@ fn embedded_checksums_match_node_and_files() {
             "8ab25a8e14d84f41a5dfb5bb18fce43fb95df40ca431eb6574029730107d1588", // 20261229120000_order_create_unique_heal
             "fe7b3949ecb5a02b87d54be5ff18da0d89474fcc07d7fabeffb36502b3fa1a21", // 20261229130000_order_storefront_id_heal
             "8a9bb6a46211d16715caab57d0bdd13994ad9c208bddd0d9a4e87c343b3578b9", // 20261229210000_customer_profile_not_null_heal
+            "3567a007f37bbf8a98eedd6e7541d4c655f10d24d2ea4d90f5b50db1bdd3e973", // 20261229230000_mint_counter_backfill_all
         ]
     );
     let platform = embedded_migrations("platform-api").unwrap();

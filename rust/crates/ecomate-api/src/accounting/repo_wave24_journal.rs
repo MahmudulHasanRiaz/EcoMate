@@ -151,15 +151,19 @@ pub(super) async fn write_journal(
         &entry_date[5..7],
         &entry_date[8..10]
     );
-    let (counter_date, seq): (String, i64) = sqlx::query_as(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'JE', 1) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING date, seq",
+    let counter_date = date_str.clone();
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        tenant_id,
+        &date_str,
+        "JE",
+        &[ecomate_db::mint::MintTarget::new(
+            "JournalEntry",
+            "entryNo",
+            format!("JE-{date_str}-"),
+        )],
+        None,
     )
-    .bind(tenant_id)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     let entry_no = format!("JE-{counter_date}-{seq:04}");

@@ -187,8 +187,22 @@ pub async fn mint_number(
         now.month() as u8,
         now.day()
     );
-    let seq: i64 = sqlx::query_scalar(r#"INSERT INTO "PurchaseCounter" (tenant_id,date,seq) VALUES ($1::uuid,$2,1) ON CONFLICT (tenant_id,date) DO UPDATE SET seq="PurchaseCounter".seq+1 RETURNING seq::bigint"#)
-        .bind(t).bind(&date).fetch_one(&mut *conn).await.map_err(db_err)?;
+    let seq = ecomate_db::mint::mint_named_counter(
+        conn,
+        t,
+        "PurchaseCounter",
+        &date,
+        &[
+            ecomate_db::mint::MintTarget::new("Purchase", "referenceNo", format!("PO-{date}-")),
+            ecomate_db::mint::MintTarget::new(
+                "GoodsReceiptNote",
+                "grnNumber",
+                format!("GRN-{date}-"),
+            ),
+        ],
+    )
+    .await
+    .map_err(db_err)?;
     Ok(format!("{prefix}-{date}-{seq:04}"))
 }
 pub async fn recompute_status(

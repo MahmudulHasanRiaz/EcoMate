@@ -432,36 +432,29 @@ pub(super) async fn coupon_for_update(
 
 /// Mint counter seq (leg 16, rollback un-burns).
 ///
-/// Self-healing (2026-12-29 staging COD duplicate): seeded /
-/// imported orders can carry displayIds ahead of the counter
-/// (counter row absent or behind). Minting counter+1 then
-/// collides on the displayId unique, the tx rolls back and
-/// un-burns the increment, so every retry mints the SAME seq
-/// and fails identically forever. Seed from the tenant's max
-/// existing display seq for the date so the mint always lands
-/// past every existing order.
+/// Self-healing via the shared mint helper: seeded/imported
+/// orders ahead of the counter (or rows only in the legacy
+/// `orders.order_number` mirror, whose unique
+/// `orders_tenant_order_number_key` staging hit 2026-12-29)
+/// must never make the mint collide and retry the same seq
+/// forever.
 pub(super) async fn mint_counter(conn: &mut PgConnection, tid: &str, date: &str) -> R<i64> {
-    let seq: i64 = sqlx::query_scalar(
-        "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'ORD', \
-           GREATEST(1, (SELECT COALESCE(MAX( \
-             substring(o.\"displayId\" from '([0-9]+)$')::bigint), 0) + 1 \
-             FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
-              AND o.\"displayId\" ~ ('^ORD-' || $2 || '-[0-9]+$')))) \
-         ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = GREATEST(\"OrderCounter\".seq + 1, \
-           (SELECT COALESCE(MAX( \
-             substring(o.\"displayId\" from '([0-9]+)$')::bigint), 0) + 1 \
-             FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
-              AND o.\"displayId\" ~ ('^ORD-' || $2 || '-[0-9]+$'))) \
-         RETURNING seq",
+    let tenant = uuid::Uuid::parse_str(tid).map_err(|_| HttpError::internal())?;
+    let prefix = format!("ORD-{date}-");
+    ecomate_db::mint::mint_order_counter(
+        conn,
+        tenant,
+        date,
+        "ORD",
+        &[ecomate_db::mint::MintTarget::new(
+            "Order",
+            "displayId",
+            prefix.clone(),
+        )],
+        Some(&prefix),
     )
-    .bind(tid)
-    .bind(date)
-    .fetch_one(&mut *conn)
     .await
-    .map_err(map_pg)?;
-    Ok(seq)
+    .map_err(map_pg)
 }
 
 #[cfg(test)]
@@ -496,6 +489,15 @@ mod pg_tests {
             "INSERT INTO \"OrderCounter\" VALUES \
              ('11111111-1111-1111-1111-111111111111','261229','ORD',2)"
                 .to_string(),
+            // Legacy mirror ahead of BOTH (max 12): rows deleted
+            // from "Order" still occupy order_number uniques.
+            "CREATE TABLE orders (tenant_id uuid, order_number text, \
+             UNIQUE (tenant_id, order_number))"
+                .to_string(),
+            "INSERT INTO orders VALUES \
+             ('11111111-1111-1111-1111-111111111111','ORD-261229-0012'),\
+             ('22222222-2222-2222-2222-222222222222','ORD-261229-0009')"
+                .to_string(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(stmt))
                 .execute(&mut conn)
@@ -503,11 +505,11 @@ mod pg_tests {
                 .expect("setup");
         }
         let tid = "11111111-1111-1111-1111-111111111111";
-        // Heal: next mint jumps past max existing (7), not 3.
+        // Heal: next mint jumps past legacy max (12), not 3 or 8.
         let seq = super::mint_counter(&mut conn, tid, "261229")
             .await
             .expect("healed mint");
-        assert_eq!(seq, 8);
+        assert_eq!(seq, 13);
         // Concurrent mints + order inserts on separate
         // connections: all distinct, none collides.
         let mut handles = Vec::new();
@@ -538,11 +540,11 @@ mod pg_tests {
             let s = h.await.expect("join");
             assert!(seen.insert(s), "duplicate seq {s}");
         }
-        // Other tenant mints past ITS max (1), independent seq.
+        // Other tenant mints past ITS legacy max (9), independent.
         let seq2 = super::mint_counter(&mut conn, "22222222-2222-2222-2222-222222222222", "261229")
             .await
             .expect("tenant2 mint");
-        assert_eq!(seq2, 2);
+        assert_eq!(seq2, 10);
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&mut conn)
             .await

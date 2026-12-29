@@ -166,15 +166,18 @@ pub async fn employee_create(
         Box::pin(async move {
             let today = repo::dhaka_today();
             let date_str = format!("{}{}{}", &today[2..4], &today[5..7], &today[8..10]);
-            let seq: i64 = sqlx::query_scalar(
-                "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-                 VALUES ($1::uuid, $2, 'EMP', 1) \
-                 ON CONFLICT (tenant_id, date, family) \
-                 DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+            let seq = ecomate_db::mint::mint_order_counter(
+                conn,
+                t,
+                &date_str,
+                "EMP",
+                &[ecomate_db::mint::MintTarget::new(
+                    "Employee",
+                    "employeeId",
+                    format!("EMP-{date_str}-"),
+                )],
+                None,
             )
-            .bind(t)
-            .bind(&date_str)
-            .fetch_one(&mut *conn)
             .await
             .map_err(repo::db_err)?;
             let employee_code = format!("EMP-{date_str}-{seq:04}");

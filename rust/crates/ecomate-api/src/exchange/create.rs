@@ -1082,18 +1082,22 @@ pub(super) async fn create_from_order(
     // Display mint (Ex family counter, Dhaka date).
     let now_secs = time::OffsetDateTime::now_utc().unix_timestamp();
     let date_str = ecomate_domain::orders::dhaka_date_str(now_secs);
-    let counter: (i64,) = sqlx::query_as(
-        r#"INSERT INTO "OrderCounter" AS c (tenant_id,date,family,seq)
-           VALUES ($1::uuid,$2,'Ex',1)
-           ON CONFLICT (tenant_id,date,family)
-           DO UPDATE SET seq=c.seq+1 RETURNING c.seq"#,
+    let prefix = format!("Ex-{date_str}-");
+    let seq = ecomate_db::mint::mint_order_counter(
+        conn,
+        t,
+        &date_str,
+        "Ex",
+        &[ecomate_db::mint::MintTarget::new(
+            "Order",
+            "displayId",
+            prefix.clone(),
+        )],
+        Some(&prefix),
     )
-    .bind(t)
-    .bind(&date_str)
-    .fetch_one(&mut *conn)
     .await
     .map_err(repo::db_err)?;
-    let display_id = format!("Ex-{date_str}-{:04}", counter.0);
+    let display_id = format!("{prefix}{seq:04}");
     let now_iso = core::now_iso();
 
     // Paid-confirmed dialog gate (recorded Σ PAID, fresh under lock).
