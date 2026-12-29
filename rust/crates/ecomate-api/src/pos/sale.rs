@@ -14,6 +14,7 @@
 use super::dto::{ApiError, PosOrderDto, dec_text};
 use super::repo;
 use crate::returns::stock_core as core;
+use ecomate_domain::orders::normalize_phone;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1870,6 +1871,12 @@ pub(super) async fn create_sale(
         .clone()
         .filter(|v| v.is_object())
         .unwrap_or_else(|| json!({}));
+    // Valid BD mobile (Bangla digits incl.) stores canonical +880 form;
+    // anything else keeps the cashier-typed value, as before.
+    let guest_phone: Option<String> = dto
+        .guest_phone
+        .as_deref()
+        .map(|p| normalize_phone(p).unwrap_or_else(|| p.to_string()));
     sqlx::query(
         r#"INSERT INTO "Order"
              (tenant_id,id,"displayId","idempotencyKey","statusId",subtotal,
@@ -1907,8 +1914,8 @@ pub(super) async fn create_sale(
     .bind(session_id)
     .bind(&dto.customer_id)
     .bind(&dto.guest_name)
-    .bind(&dto.guest_phone)
-    .bind(dto.guest_phone.clone().filter(|s| !s.is_empty()))
+    .bind(&guest_phone)
+    .bind(guest_phone.clone().filter(|s| !s.is_empty()))
     .bind(&guest_first)
     .bind(&guest_last)
     .bind(&canonical.channel)

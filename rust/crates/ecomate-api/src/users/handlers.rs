@@ -17,6 +17,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
+use ecomate_domain::orders::normalize_phone;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -517,7 +518,8 @@ pub async fn create(
     .await?;
     let profile_id = Uuid::new_v4().to_string();
     let (phone, access) = (
-        str_field(&body, "phoneNumber").map(str::to_string),
+        str_field(&body, "phoneNumber")
+            .map(|p| normalize_phone(p).unwrap_or_else(|| p.to_string())),
         module_access(&body),
     );
     let inserted = with_tenant(&s.db, t, TxOptions::default(), |conn| {
@@ -641,7 +643,8 @@ pub async fn update(
         str_field(&body, "lastName").map(str::to_string),
         str_field(&body, "username").map(str::to_string),
         str_field(&body, "email").map(str::to_string),
-        str_field(&body, "phoneNumber").map(str::to_string),
+        str_field(&body, "phoneNumber")
+            .map(|p| normalize_phone(p).unwrap_or_else(|| p.to_string())),
         module_access(&body),
         str_field(&body, "status").map(str::to_string),
     );

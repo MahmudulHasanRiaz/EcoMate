@@ -197,7 +197,10 @@ fn orders_spec(q: &ExportQuery, website: Option<Uuid>) -> Result<Spec, String> {
                 like("pr.sku")
             ),
         ];
-        let digits: String = search.chars().filter(|c| c.is_ascii_digit()).collect();
+        let digits: String = ecomate_core::phone::fold_bangla_digits(&search)
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
         if digits.len() >= 3 {
             let core = digits.strip_prefix('0').unwrap_or(&digits);
             let dp = w.bind(format!("%{}%", escape_like(core)));

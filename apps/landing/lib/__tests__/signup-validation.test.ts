@@ -119,5 +119,8 @@ describe('landing signup validation', () => {
   it('normalizes BD phone', () => {
     expect(normalizeBdPhone('01974059053')).toBe('+8801974059053');
     expect(normalizeBdPhone('123')).toBeNull();
+    expect(normalizeBdPhone('০১৯৭৪০৫৯০৫৩')).toBe('+8801974059053');
+    expect(normalizeBdPhone('+৮৮০ ১৯৭৪০-৫৯০৫৩')).toBe('+8801974059053');
+    expect(normalizeBdPhone('০১৯৭৪')).toBeNull();
   });
 });

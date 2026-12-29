@@ -1,4 +1,5 @@
 import { getLandingAttribution } from "./attribution";
+import { foldBanglaDigits } from "./phone-utils";
 import { getCookie, getOrCreateCtxId } from "./tracking-client";
 
 /**
@@ -63,7 +64,7 @@ export function leadFingerprint(): string {
   }
 }
 
-const BD_PHONE = /^(?:\+?880)?01[3-9]\d{8}$/;
+const BD_PHONE = /^(?:\+?880|0)?1[3-9]\d{8}$/;
 
 export interface LeadCaptureInput {
   name?: string;
@@ -88,7 +89,7 @@ export function buildLeadPayload(
   signals: CheckoutSignals,
   fingerprint: string,
 ): Record<string, unknown> | null {
-  const phone = (input.phone || "").replace(/[\s-]/g, "");
+  const phone = foldBanglaDigits(input.phone || "").replace(/[\s-]/g, "");
   const validPhone = BD_PHONE.test(phone) ? phone : undefined;
   const name = input.name?.trim() || undefined;
   if (!validPhone && !name) return null;

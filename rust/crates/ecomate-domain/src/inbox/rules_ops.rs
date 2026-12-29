@@ -81,7 +81,8 @@ pub fn validate_handover(
 /// Node `startConversation` phone normalisation: BD local 01… ->
 /// 880…, then BD mobile or generic international digits.
 pub fn normalize_start_phone(phone: &str) -> RuleResult<String> {
-    let mut digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    let folded = ecomate_core::phone::fold_bangla_digits(phone);
+    let mut digits: String = folded.chars().filter(char::is_ascii_digit).collect();
     if digits.starts_with("01") {
         digits = format!("880{}", &digits[1..]);
     }

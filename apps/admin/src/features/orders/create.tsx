@@ -47,7 +47,7 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { SafeImage } from '@/components/safe-image'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useCourierCities, normalizeCourierZones } from './use-courier-cities'
-import { normalizePhone } from '@/lib/phone-utils'
+import { foldBanglaDigits, normalizePhone } from '@/lib/phone-utils'
 import { variantLabel, variantThumbUrl } from '@/lib/product-variant'
 import { byExactMatchFirst } from '@/lib/search-products'
 import { Badge } from '@/components/ui/badge'
@@ -334,7 +334,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
     !isExchange || isPaidConfirmValid(paid, recordedPaid, paidReason, paidConfirmedChecked)
   // Inline validation state: Create stays disabled until the basics are
   // valid instead of enabling then toast-erroring on click.
-  const phoneValid = !!normalizePhone(customerPhone) && customerPhone.replace(/\D/g, '').length >= 11
+  const phoneValid = !!normalizePhone(customerPhone) && foldBanglaDigits(customerPhone).replace(/\D/g, '').length >= 11
   const basicsValid = cartItems.length > 0 && (isExchange || (phoneValid && customerName.trim().length > 0))
 
   // ── Exchange payment cascade (owner rule: Payment Mode FIRST, gateway
