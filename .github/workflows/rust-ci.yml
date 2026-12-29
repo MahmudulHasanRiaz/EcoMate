@@ -75,7 +75,7 @@ jobs:
       - name: order-create counter heal real-Postgres proof (concurrent mint)
         run: cargo test -p ecomate-api --locked pg_order_create_counter -- --ignored
       - name: mint counter-behind legacy real-Postgres proof (concurrent)
-        run: cargo test -p ecomate-db --locked pg_mint_counter_behind -- --ignored
+        run: cargo test -p ecomate-db --locked pg_mint_counter -- --ignored
       - name: order-create INT4 stock real-Postgres proof (old DB shape)
         run: cargo test -p ecomate-api --locked pg_order_create_stock_int4 -- --ignored
       - name: INVENTORY_CONTROLLED allocation real-Postgres proof (order create leg 23)

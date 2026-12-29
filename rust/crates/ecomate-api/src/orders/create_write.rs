@@ -37,7 +37,7 @@ pub(super) fn bad(m: impl Into<String>) -> HttpError {
     HttpError::bad_request(m)
 }
 pub(super) fn dec_str(s: &str) -> Result<Decimal, HttpError> {
-    Decimal::from_str(s).map_err(|_| HttpError::internal())
+    Decimal::from_str(s).map_err(repo::internal)
 }
 pub(super) fn persist(v: Decimal) -> String {
     round_money(v).to_string()
@@ -75,7 +75,7 @@ pub(super) async fn write_order(
     .bind(tid)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|_| HttpError::internal())?;
+    .map_err(repo::internal)?;
     fn rule_dec(rule: &Value, key: &str) -> Decimal {
         match &rule[key] {
             Value::String(s) => Decimal::from_str(s).unwrap_or(Decimal::ZERO),
@@ -174,7 +174,7 @@ pub(super) async fn write_order(
             .bind(key)
             .fetch_one(&mut *conn)
             .await
-            .map_err(|_| HttpError::internal())?;
+            .map_err(repo::internal)?;
             if n >= m {
                 return Err(bad("Per-customer usage limit reached for this coupon"));
             }
@@ -331,7 +331,7 @@ pub(super) async fn write_order(
         .bind(sid)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         showroom_id = row.map(|r| r.get("id"));
     }
     // Leg 16: mint displayId LAST.
@@ -690,7 +690,7 @@ pub(super) async fn write_order(
                     .bind(&snapshot_id)
                     .execute(&mut *conn)
                     .await
-                    .map_err(|_| HttpError::internal())?;
+                    .map_err(repo::internal)?;
                 } else if sub.availability_mode.as_deref() == Some("INVENTORY_CONTROLLED") {
                     let im = match im_enabled {
                         Some(v) => v,
@@ -741,7 +741,7 @@ pub(super) async fn write_order(
                     .bind(&item_ids[idx])
                     .execute(&mut *conn)
                     .await
-                    .map_err(|_| HttpError::internal())?;
+                    .map_err(repo::internal)?;
                 }
                 Some("INVENTORY_CONTROLLED") => {
                     let im = match im_enabled {
@@ -786,7 +786,7 @@ pub(super) async fn write_order(
         })
         .execute(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
     }
     // Leg 27: SKU freeze from variant/product.
     sqlx::query(
@@ -803,6 +803,6 @@ pub(super) async fn write_order(
     .bind(&order_id)
     .execute(&mut *conn)
     .await
-    .map_err(|_| HttpError::internal())?;
+    .map_err(repo::internal)?;
     create_response::build_response(&mut *conn, tid, prep, lines, &item_ids, &order_id).await
 }

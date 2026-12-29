@@ -45,7 +45,7 @@ pub(super) async fn resolve_shipping(
         .bind(tid)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         if has > 0 {
             let option_id = match &dto.selected_shipping_option_id {
                 Some(id) => Some(id.clone()),
@@ -57,7 +57,7 @@ pub(super) async fn resolve_shipping(
                     .bind(tid)
                     .fetch_optional(&mut *conn)
                     .await
-                    .map_err(|_| HttpError::internal())?;
+                    .map_err(repo::internal)?;
                     row.map(|r| r.get::<String, _>("id"))
                 }
             };
@@ -72,7 +72,7 @@ pub(super) async fn resolve_shipping(
             .bind(&option_id)
             .fetch_optional(&mut *conn)
             .await
-            .map_err(|_| HttpError::internal())?;
+            .map_err(repo::internal)?;
             match row {
                 Some(r) if r.get::<bool, _>("isActive") => {
                     derived = dec_str(&r.get::<String, _>("amount"))?;
@@ -93,7 +93,7 @@ pub(super) async fn resolve_shipping(
         .bind(tid)
         .fetch_all(&mut *conn)
         .await
-        .map_err(|_| HttpError::internal())?;
+        .map_err(repo::internal)?;
         let zones: Vec<ShippingZone> = zone_rows
             .iter()
             .map(|r| ShippingZone {
