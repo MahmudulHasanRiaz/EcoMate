@@ -503,7 +503,7 @@ fn check_section(
                     None => errors.push(format!("{bp}.type: block type required")),
                     Some(bt) => match block_def(bt) {
                         None => errors.push(format!("{bp}.type: unknown block type {bt:?}")),
-                        Some(bdef) if !def.accepts_blocks.contains(&bt) => {
+                        Some(_) if !def.accepts_blocks.contains(&bt) => {
                             errors.push(format!("{bp}.type: {bt} not accepted by {kind}"));
                         }
                         Some(bdef) => {
