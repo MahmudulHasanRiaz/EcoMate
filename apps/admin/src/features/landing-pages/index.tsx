@@ -33,7 +33,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, openPreviewWindow, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
@@ -483,13 +483,11 @@ export function LandingPages() {
   // changes are saved first (a new page is created as a draft),
   // then the saved slug is previewed. Failure = no preview opens.
   const [previewing, setPreviewing] = useState(false)
+  const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null)
   const handlePreview = async () => {
     const payload = validatedPayload()
     if (!payload) return
     setPreviewing(true)
-    // Open synchronously so popup blockers allow it; navigate
-    // only after the save succeeds, close it on failure.
-    const win = openPreviewWindow()
     try {
       let slug = editRow?.slug
       if (!editRow) {
@@ -503,15 +501,8 @@ export function LandingPages() {
         const res: any = await updateMut.mutateAsync({ id: editRow.id, data: payload })
         slug = res?.data?.slug ?? slug
       }
-      if (slug) {
-        const url = buildPreviewUrl(slug)
-        if (win) win.location.href = url
-        else window.open(url, '_blank', 'noopener,noreferrer')
-      } else {
-        win?.close()
-      }
+      if (slug) setPreviewModalUrl(buildPreviewUrl(slug))
     } catch (e: any) {
-      win?.close()
       toast.error(extractApiErrorMessage(e, 'Save failed — preview not opened'))
     } finally {
       setPreviewing(false)
@@ -1099,20 +1090,21 @@ export function LandingPages() {
 
       {/* Create/Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={(v) => { if (!v) requestClose() }}>
-        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[4px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
-          <DialogHeader className='px-6 pt-6 pb-0'>
+        <DialogContent className='flex h-[100dvh] w-screen max-w-none flex-col overflow-hidden rounded-none p-0 sm:rounded-none'>
+          <DialogHeader className='border-b px-4 py-3'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
                       </DialogHeader>
 
-          <Tabs value={tab} onValueChange={setTab} className='flex-1 flex flex-col overflow-hidden'>
-            <TabsList className='mx-6 h-auto max-w-[calc(100%-3rem)] flex-wrap justify-start overflow-x-auto rounded-[4px] border-b'>
+          <div className='flex min-h-0 flex-1'>
+          <Tabs value={tab} onValueChange={setTab} className='flex w-full flex-col overflow-hidden lg:w-[440px] lg:shrink-0 lg:border-r'>
+            <TabsList className='mx-3 h-auto max-w-[calc(100%-1.5rem)] flex-wrap justify-start overflow-x-auto rounded-[4px] border-b'>
               <TabsTrigger value='general'>General</TabsTrigger>
               <TabsTrigger value='content'>{pageType === 'custom' ? 'Code' : 'Content'}</TabsTrigger>
               <TabsTrigger value='products'>Products</TabsTrigger>
               {editRow && <TabsTrigger value='history'>History</TabsTrigger>}
             </TabsList>
 
-            <div className='flex-1 overflow-y-auto px-6 py-4'>
+            <div className='flex-1 overflow-y-auto px-4 py-4'>
               {/* General Tab */}
               <TabsContent value='general' className='mt-0 space-y-4'>
                 <div className='space-y-1.5'>
@@ -1470,8 +1462,21 @@ export function LandingPages() {
               )}
             </div>
           </Tabs>
+          {/* Canvas: the page itself fills the remaining area;
+              final preview opens in a large modal / new tab. */}
+          <div className='relative hidden min-w-0 flex-1 bg-muted/40 lg:block'>
+            {slug ? (
+              <iframe title='Preview' src={buildPreviewUrl(slug)}
+                className='h-full w-full bg-white' />
+            ) : (
+              <div className='flex h-full items-center justify-center text-sm text-muted-foreground'>
+                Preview
+              </div>
+            )}
+          </div>
+          </div>
 
-          <div className='border-t px-6 py-3 flex flex-wrap gap-2 justify-between items-center'>
+          <div className='border-t px-4 py-3 flex flex-wrap gap-2 justify-between items-center'>
             <div className='flex flex-wrap items-center gap-2'>
                 <Button variant='outline' size='sm' disabled={previewing || !title || !slug} onClick={handlePreview}>
                   <ExternalLink className='h-4 w-4 mr-1' /> {previewing ? 'Saving…' : hasUnsaved || !editRow ? 'Save & Preview' : 'Preview'}
@@ -1499,6 +1504,30 @@ export function LandingPages() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {previewModalUrl && (
+        <div className='fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-2 sm:p-4'
+          role='dialog' aria-modal='true' aria-label='Preview'>
+          <div className='flex h-[94dvh] w-[96vw] flex-col overflow-hidden rounded-[6px] bg-background shadow-xl'>
+            <div className='flex items-center gap-2 border-b px-3 py-2'>
+              <Eye className='h-4 w-4' />
+              <span className='text-[13px] font-extrabold'>Preview</span>
+              <div className='ml-auto flex items-center gap-1'>
+                <Button size='sm' variant='outline' className='h-8 rounded-[4px]' asChild>
+                  <a href={previewModalUrl} target='_blank' rel='noreferrer'>
+                    <ExternalLink className='mr-1 h-4 w-4' /> Open in new tab
+                  </a>
+                </Button>
+                <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
+                  aria-label='Close' onClick={() => setPreviewModalUrl(null)}>
+                  <X className='h-4 w-4' />
+                </Button>
+              </div>
+            </div>
+            <iframe title='Preview' src={previewModalUrl} className='min-h-0 flex-1 bg-white' />
+          </div>
+        </div>
+      )}
 
       {/* Media Library picker for section image fields (hero, gallery, review photos,
           video poster). The poster is only rendered by the storefront for native

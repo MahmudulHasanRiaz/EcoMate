@@ -2,8 +2,8 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
-  ChevronDown, ChevronUp, Eye, EyeOff, Monitor, RotateCcw,
-  Smartphone, Tablet,
+  ChevronDown, ChevronUp, ExternalLink, Eye, EyeOff, Monitor,
+  PanelLeft, PencilRuler, RotateCcw, Smartphone, Tablet, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -30,7 +30,7 @@ const PuckEditor = lazy(() => import('./puck-editor'))
 
 const L = {
   en: {
-    customize: 'Customize', saving: 'Saving…', unsaved: 'Unsaved',
+    customize: 'Customize', editBuilder: 'Edit with builder', close: 'Close', openTab: 'Open in new tab', saving: 'Saving…', unsaved: 'Unsaved',
     draft: 'Draft', preview: 'Preview', discard: 'Discard',
     publish: 'Publish', confirm: 'Confirm publish', published: 'Published',
     rolledBack: 'Rolled back', colours: 'Colours', history: 'History',
@@ -38,7 +38,7 @@ const L = {
     moveUp: 'Move up', moveDown: 'Move down', loading: 'Loading…',
   },
   bn: {
-    customize: 'কাস্টমাইজ', saving: 'সেভ হচ্ছে…', unsaved: 'সেভ হয়নি',
+    customize: 'কাস্টমাইজ', editBuilder: 'বিল্ডার দিয়ে এডিট', close: 'বন্ধ', openTab: 'নতুন ট্যাবে খুলুন', saving: 'সেভ হচ্ছে…', unsaved: 'সেভ হয়নি',
     draft: 'ড্রাফট', preview: 'প্রিভিউ', discard: 'বাদ দিন',
     publish: 'পাবলিশ', confirm: 'পাবলিশ নিশ্চিত করুন', published: 'পাবলিশ হয়েছে',
     rolledBack: 'ফেরত নেওয়া হয়েছে', colours: 'রঙ', history: 'ইতিহাস',
@@ -80,6 +80,9 @@ export function ThemeEditor({ websiteId, domain }: {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [viewport, setViewport] = useState<Viewport>('desktop')
   const [confirmPublish, setConfirmPublish] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(true)
   const [lang, setLang] = useState<EditorLang>(() =>
     typeof document !== 'undefined' && document.documentElement.lang.startsWith('bn')
       ? 'bn' : 'en')
@@ -192,6 +195,7 @@ export function ThemeEditor({ websiteId, domain }: {
       const host = domain ? `https://${domain}` : ''
       setPreviewUrl(`${host}/?theme_preview=${encodeURIComponent(token)}`)
       setPreviewedRevision(revision)
+      setPreviewOpen(true)
     } catch (e: any) {
       toast.error(e?.response?.data?.message ?? 'Preview failed')
     }
@@ -221,10 +225,37 @@ export function ThemeEditor({ websiteId, domain }: {
     </Button>
   )
 
+  if (!open) {
+    return (
+      <Card id='website-section-customize' className='rounded-[4px] shadow-none'>
+        <CardContent className='flex flex-wrap items-center gap-2 p-3'>
+          <PencilRuler className='h-4 w-4 text-primary-ink' />
+          <span className='min-w-0 flex-1'>
+            <span className='block text-[13px] font-extrabold'>{t.customize}</span>
+            <span className='block truncate text-xs capitalize text-muted-foreground'>
+              {doc.templateId} · {doc.templateVersion} · {t.draft} r{savedRevision}
+            </span>
+          </span>
+          <Button size='sm' className='h-9 rounded-[4px]' onClick={() => setOpen(true)}>
+            <PencilRuler className='mr-1 h-4 w-4' /> {t.editBuilder}
+          </Button>
+        </CardContent>
+      </Card>
+    )
+  }
+
   return (
-    <Card id='website-section-customize' className='rounded-[4px] shadow-none'>
-      <CardContent className='p-0'>
+    <div className='fixed inset-0 z-[80] flex flex-col bg-background' role='dialog' aria-modal='true' aria-label={t.editBuilder}>
         <div className='flex flex-wrap items-center gap-2 border-b px-3 py-2'>
+          <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
+            aria-label={t.close} onClick={() => setOpen(false)}>
+            <X className='h-4 w-4' />
+          </Button>
+          <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
+            aria-label='Panel' aria-pressed={panelOpen}
+            onClick={() => setPanelOpen((v) => !v)}>
+            <PanelLeft className='h-4 w-4' />
+          </Button>
           <h2 className='text-[13px] font-extrabold'>{t.customize}</h2>
           <span className='text-xs text-muted-foreground'>
             {save.isPending ? t.saving : dirty.current ? t.unsaved : `${t.draft} r${savedRevision}`}
@@ -261,8 +292,8 @@ export function ThemeEditor({ websiteId, domain }: {
           </div>
         </div>
 
-        <div className='grid gap-3 p-3 lg:grid-cols-[260px_1fr]'>
-          <div className='space-y-2'>
+        <div className={`grid min-h-0 flex-1 ${panelOpen ? 'lg:grid-cols-[300px_1fr]' : 'lg:grid-cols-1'}`}>
+          {panelOpen && (<div className='space-y-2 overflow-y-auto border-r p-3'>
             {/* Template switching lives in the gallery above:
                 preview mandatory, apply to draft only. No instant
                 switch here (it bypassed preview + confirm). */}
@@ -271,8 +302,7 @@ export function ThemeEditor({ websiteId, domain }: {
               <span className='text-xs text-muted-foreground'>{doc.templateVersion}</span>
               <Button size='sm' type='button' variant='outline'
                 className='ml-auto h-8 rounded-[4px]'
-                onClick={() => document.getElementById('website-section-template')
-                  ?.scrollIntoView({ block: 'start' })}>
+                onClick={() => { setOpen(false); requestAnimationFrame(() => document.getElementById('website-section-template')?.scrollIntoView({ block: 'start' })) }}>
                 Template
               </Button>
             </div>
@@ -322,9 +352,9 @@ export function ThemeEditor({ websiteId, domain }: {
                 {errors.slice(0, 5).map((e) => <li key={e}>{e}</li>)}
               </ul>
             )}
-          </div>
+          </div>)}
 
-          <div className='min-w-0'>
+          <div className='min-h-0 min-w-0 overflow-y-auto bg-muted/30 p-3 lg:p-0'>
             {narrow ? (
               /* Mobile (§13): preview + small edits, no drag canvas.
                  The Puck chunk is not even downloaded here. */
@@ -368,7 +398,7 @@ export function ThemeEditor({ websiteId, domain }: {
                 ))}
               </div>
             ) : (
-              <div className='h-[640px] overflow-hidden rounded-[4px] border'>
+              <div className='h-full min-h-[520px] overflow-hidden bg-background lg:min-h-0'>
                 <Suspense fallback={
                   <div className='flex h-full items-center justify-center text-[13px] text-muted-foreground'>
                     {t.loading}
@@ -380,20 +410,42 @@ export function ThemeEditor({ websiteId, domain }: {
               </div>
             )}
 
-            {/* Live preview: real storefront, real tenant data,
-                signed draft token, same SSR renderer. */}
-            {previewUrl && (
-              <div className='mt-3 overflow-hidden rounded-[4px] border bg-muted/30'>
-                <iframe title={t.preview} src={previewUrl}
-                  className='h-[560px] w-full bg-white'
-                  style={VIEWPORT_WIDTH[viewport]
-                    ? { width: VIEWPORT_WIDTH[viewport], maxWidth: '100%', marginInline: 'auto', display: 'block' }
-                    : undefined} />
-              </div>
-            )}
           </div>
         </div>
-      </CardContent>
-    </Card>
+        {/* Final preview: large modal, real storefront + signed
+            draft token; new-tab option beside it. */}
+        {previewOpen && previewUrl && (
+          <div className='fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-2 sm:p-4'
+            role='dialog' aria-modal='true' aria-label={t.preview}>
+            <div className='flex h-[94dvh] w-[96vw] flex-col overflow-hidden rounded-[6px] bg-background shadow-xl'>
+              <div className='flex items-center gap-2 border-b px-3 py-2'>
+                <Eye className='h-4 w-4' />
+                <span className='text-[13px] font-extrabold'>{t.preview}</span>
+                <div className='ml-auto flex items-center gap-1'>
+                  {viewportButton('desktop', Monitor, 'Desktop')}
+                  {viewportButton('tablet', Tablet, 'Tablet')}
+                  {viewportButton('mobile', Smartphone, 'Mobile')}
+                  <Button size='sm' variant='outline' className='h-8 rounded-[4px]' asChild>
+                    <a href={previewUrl} target='_blank' rel='noreferrer'>
+                      <ExternalLink className='mr-1 h-4 w-4' /> {t.openTab}
+                    </a>
+                  </Button>
+                  <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
+                    aria-label={t.close} onClick={() => setPreviewOpen(false)}>
+                    <X className='h-4 w-4' />
+                  </Button>
+                </div>
+              </div>
+              <div className='min-h-0 flex-1 overflow-auto bg-muted/40'>
+                <iframe title={t.preview} src={previewUrl}
+                  className='h-full bg-white'
+                  style={VIEWPORT_WIDTH[viewport]
+                    ? { width: VIEWPORT_WIDTH[viewport], maxWidth: '100%', marginInline: 'auto', display: 'block' }
+                    : { width: '100%' }} />
+              </div>
+            </div>
+          </div>
+        )}
+    </div>
   )
 }
