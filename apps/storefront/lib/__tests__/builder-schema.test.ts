@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  SECTION_DEFS, defaultThemeDocument, enabledSections,
-  parseThemeDocument, validateThemeDocument,
+  BLOCK_DEFS, SECTION_DEFS, defaultThemeDocument, enabledSections,
+  normalizeThemeDocument, parseThemeDocument, validateThemeDocument,
 } from "../design-templates/builder-schema";
+import { checkoutStyleFromDocument } from "../design-templates/checkout-style";
 
 describe("builder schema (S1/S2 mirror of Rust validator)", () => {
   it("Classic and Essential defaults validate", () => {
@@ -22,7 +23,7 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
     expect(parseThemeDocument(doc)).toBeNull();
   });
 
-  it("checkout/cart/account are token-only, nesting cap 2, 20-section cap", () => {
+  it("checkout is never a section, nesting cap 2, 20-section cap", () => {
     const doc: any = defaultThemeDocument("classic");
     doc.sections = [
       { id: "c", type: "checkout", variant: "x", enabled: true, settings: {} },
@@ -30,7 +31,7 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
         blocks: [{ question: "q", answer: "a", blocks: [] }] },
     ];
     const errors = validateThemeDocument(doc);
-    expect(errors.some((e) => e.includes("token-only"))).toBe(true);
+    expect(errors.some((e) => e.includes("not a section"))).toBe(true);
     expect(errors.some((e) => e.includes("nesting"))).toBe(true);
     doc.sections = Array.from({ length: 21 }, (_, i) => ({
       id: `s${i}`, type: "rich-text", variant: "plain", enabled: true, settings: {},
@@ -67,6 +68,52 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
     expect(byType["product-rail"]).toContain("carousel");
     expect(byType["product-card"]).toContain("compact-price");
     expect(byType.footer).toContain("mega-links");
+  });
+
+  it("A4 checkout group: variants + popup, field-smuggling rejected", () => {
+    expect(defaultThemeDocument("classic").checkout)
+      .toEqual({ variant: "classic-split", settings: { popup: "center" } });
+    expect(defaultThemeDocument("food").checkout)
+      .toEqual({ variant: "single-column", settings: { popup: "bottom-sheet" } });
+    const doc: any = defaultThemeDocument("classic");
+    doc.checkout = { variant: "summary-first", settings: { popup: "full-screen" } };
+    expect(validateThemeDocument(doc)).toEqual([]);
+    doc.checkout = { variant: "evil", settings: { popup: "center", hidePhone: true } };
+    expect(validateThemeDocument(doc)).toHaveLength(2);
+    const landing: any = { schema: 1, docType: "landing", templateId: "classic",
+      templateVersion: "1.0.0", revision: 0, sections: [],
+      checkout: { variant: "classic-split", settings: {} } };
+    expect(validateThemeDocument(landing).length).toBeGreaterThan(0);
+    // Render-time resolver: unknown/absent = Classic, never breaks.
+    expect(checkoutStyleFromDocument(null)).toEqual({ variant: "classic-split", popup: "center" });
+    expect(checkoutStyleFromDocument({ checkout: { variant: "x", settings: { popup: "y" } } }))
+      .toEqual({ variant: "classic-split", popup: "center" });
+    expect(checkoutStyleFromDocument(doc.checkout ? { checkout: { variant: "summary-first", settings: { popup: "bottom-sheet" } } } : null))
+      .toEqual({ variant: "summary-first", popup: "bottom-sheet" });
+  });
+
+  it("A6 reusable blocks: typed, legacy migrate, wrong-section rejected", () => {
+    expect(BLOCK_DEFS.map((b) => b.type))
+      .toEqual(["faq-item", "banner-tile", "text-block", "cta-block"]);
+    const doc: any = defaultThemeDocument("classic");
+    doc.sections = [
+      { id: "faq", type: "faq", variant: "accordion", enabled: true, settings: {},
+        blocks: [{ question: "legacy", answer: "a" },
+                 { type: "faq-item", question: "typed", answer: "a" }] },
+      { id: "story", type: "rich-text", variant: "plain", enabled: true, settings: {},
+        blocks: [{ type: "text-block", heading: "H", body: "B" },
+                 { type: "cta-block", label: "Go", href: "/products" },
+                 { type: "faq-item", question: "reuse", answer: "a" }] },
+    ];
+    expect(validateThemeDocument(doc)).toEqual([]);
+    const migrated = normalizeThemeDocument(doc);
+    expect(migrated.sections[0].blocks?.[0].type).toBe("faq-item");
+    expect(doc.sections[0].blocks[0].type).toBeUndefined();
+    expect(validateThemeDocument(migrated)).toEqual([]);
+    doc.sections[0].blocks = [{ type: "cta-block", label: "x", href: "/" },
+                              { type: "evil", label: "x" }];
+    doc.sections[1].blocks = [{ heading: "untyped" }];
+    expect(validateThemeDocument(doc)).toHaveLength(3);
   });
 
   it("enabledSections hides disabled and hero-none", () => {

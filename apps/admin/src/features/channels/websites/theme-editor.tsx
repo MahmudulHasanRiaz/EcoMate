@@ -201,7 +201,7 @@ export function ThemeEditor({ websiteId, domain }: {
     }
   }
 
-  const groupSelect = (group: 'header' | 'footer' | 'productCard', type: string) => (
+  const groupSelect = (group: 'header' | 'footer' | 'productCard' | 'checkout', type: string) => (
     <div className='py-1'>
       <Label className='text-[13px]'>{sectionDef(type)?.label[lang]}</Label>
       <div className='mt-1 flex flex-wrap gap-1'>
@@ -309,6 +309,23 @@ export function ThemeEditor({ websiteId, domain }: {
             {groupSelect('header', 'header')}
             {groupSelect('footer', 'footer')}
             {groupSelect('productCard', 'product-card')}
+            {groupSelect('checkout', 'checkout')}
+            <div className='py-1'>
+              <Label className='text-[13px]'>{lang === 'bn' ? 'পপআপ চেকআউট' : 'Popup checkout'}</Label>
+              <div className='mt-1 flex flex-wrap gap-1'>
+                {['center', 'bottom-sheet', 'full-screen'].map((v) => (
+                  <Button key={v} size='sm' type='button'
+                    variant={(doc.checkout?.settings?.popup ?? 'center') === v ? 'default' : 'outline'}
+                    className='h-8 rounded-[4px]'
+                    onClick={() => update({ ...doc, checkout: {
+                      variant: doc.checkout?.variant ?? 'classic-split',
+                      settings: { ...doc.checkout?.settings, popup: v },
+                    } })}>
+                    {v}
+                  </Button>
+                ))}
+              </div>
+            </div>
             <div className='border-t pt-2'>
               <Label className='text-[13px] font-extrabold'>{t.colours}</Label>
               {(['primary', 'accent', 'text', 'bg'] as const).map((name) => (

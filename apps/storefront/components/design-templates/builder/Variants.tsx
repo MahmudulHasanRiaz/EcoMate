@@ -240,6 +240,47 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
   );
 }
 
+/** A6 shared theme-block renderer: one block definition renders
+ *  identically in every section that accepts it (faq-item inside
+ *  faq AND rich-text; text/cta inside rich-text). Legacy untyped
+ *  blocks render by inferred type. Unknown/empty = hidden. */
+export function ThemeBlockView({ block, sectionType, listStyle }: {
+  block: any; sectionType: string; listStyle?: boolean;
+}) {
+  const type = block?.type
+    ?? (sectionType === "faq" ? "faq-item"
+      : sectionType === "banner" ? "banner-tile" : undefined);
+  switch (type) {
+    case "faq-item":
+      if (!block?.question || !block?.answer) return null;
+      return listStyle ? (
+        <div className={styles.faqItem}>
+          <p className={styles.faqQ}>{block.question}</p>
+          <p className={styles.faqA}>{block.answer}</p>
+        </div>
+      ) : (
+        // Native details/summary accordion: zero client JS.
+        <details className={styles.faqItem}>
+          <summary className={styles.faqQ}>{block.question}</summary>
+          <p className={styles.faqA}>{block.answer}</p>
+        </details>
+      );
+    case "text-block":
+      if (!block?.heading && !block?.body) return null;
+      return (
+        <div>
+          {block.heading ? <h3 className={food.editorialTitle}>{block.heading}</h3> : null}
+          {block.body ? <p className={food.editorialBody}>{block.body}</p> : null}
+        </div>
+      );
+    case "cta-block":
+      if (!block?.label || !block?.href) return null;
+      return <Link href={block.href} className={styles.cta}>{block.label}</Link>;
+    default:
+      return null;
+  }
+}
+
 export function FaqVariant({ section }: { section: ThemeSection }) {
   const s = section.settings as Settings;
   const blocks = (section.blocks ?? []).filter((b: any) => b?.question && b?.answer);
@@ -248,20 +289,10 @@ export function FaqVariant({ section }: { section: ThemeSection }) {
     <section className={food.foodSection}>
       <div className={food.foodWrap}>
         {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2></div> : null}
-        {blocks.map((b: any, i: number) =>
-          section.variant === "list" ? (
-            <div key={i} className={styles.faqItem}>
-              <p className={styles.faqQ}>{b.question}</p>
-              <p className={styles.faqA}>{b.answer}</p>
-            </div>
-          ) : (
-            // Native details/summary accordion: zero client JS.
-            <details key={i} className={styles.faqItem}>
-              <summary className={styles.faqQ}>{b.question}</summary>
-              <p className={styles.faqA}>{b.answer}</p>
-            </details>
-          ),
-        )}
+        {blocks.map((b: any, i: number) => (
+          <ThemeBlockView key={i} block={b} sectionType="faq"
+            listStyle={section.variant === "list"} />
+        ))}
       </div>
     </section>
   );
@@ -269,13 +300,17 @@ export function FaqVariant({ section }: { section: ThemeSection }) {
 
 export function RichTextVariant({ section }: { section: ThemeSection }) {
   const s = section.settings as Settings;
-  if (!s.heading && !s.body) return null;
+  const blocks = section.blocks ?? [];
+  if (!s.heading && !s.body && !blocks.length) return null;
   return (
     <section className={food.editorial}>
       <div className={food.foodWrap}>
         <div className={food.editorialInner}>
           {s.heading ? <h2 className={food.editorialTitle}>{s.heading}</h2> : null}
           {s.body ? <p className={food.editorialBody}>{s.body}</p> : null}
+          {blocks.map((b: any, i: number) => (
+            <ThemeBlockView key={i} block={b} sectionType="rich-text" />
+          ))}
         </div>
       </div>
     </section>

@@ -15,10 +15,11 @@ describe("design templates", () => {
     expect(resolveLiveTemplate({ templateId: "nope" }, "classic")).toBe(classic);
     expect(resolveLiveTemplate(undefined, null)).toBe(classic);
   });
-  it("every template: Anek Bangla, checkout token-only, preview mandatory, AA", () => {
+  it("every template: Anek Bangla, checkout design variant, preview mandatory, AA", () => {
     for (const t of TEMPLATES) {
       expect(t.tokens.banglaFont).toBe("Anek Bangla");
-      expect(t.checkoutVariant).toBeNull();
+      expect(["classic-split", "single-column", "summary-first"]).toContain(t.checkoutVariant);
+      expect(["center", "bottom-sheet", "full-screen"]).toContain(t.checkoutPopup);
       expect(t.previewRequired).toBe(true);
       expect(passesAA(t)).toBe(true);
       expect(t.tokens.radiusCardPx).toBeLessThanOrEqual(t.id === "food" || t.id === "gur" ? 8 : 4);

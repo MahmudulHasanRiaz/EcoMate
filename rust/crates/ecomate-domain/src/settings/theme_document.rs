@@ -4,8 +4,14 @@
 //! types + variants and typed settings. No merchant JS/CSS/HTML
 //! can enter — unknown types, variants, settings or keys are
 //! rejected here (server-side allowlist) and never rendered.
-//! Checkout/cart/account are token-only forever: they are not
-//! section types and a document naming them is rejected.
+//! A4 (Boss 2026-12-29, WooCommerce model): checkout is a pinned
+//! template group with full design variants (page + popup);
+//! fields, validation, totals and payment logic stay 100%
+//! engine-owned — a variant only rearranges/restyles engine
+//! regions. Checkout is never a canvas section; cart/account
+//! stay token-only. A6: blocks are reusable theme blocks
+//! (BLOCK_DEFS) accepted by named sections; legacy untyped
+//! faq/banner blocks migrate by inference, never break.
 //!
 //! Caps are the speed guarantee (Shopify OS2 evidence: 25
 //! sections/50 blocks; EcoMate tightens): 20 sections/page,
@@ -63,8 +69,11 @@ pub struct SectionDef {
     pub variants: &'static [&'static str],
     /// Typed settings allowlist.
     pub settings: &'static [(&'static str, SettingKind)],
-    /// Block settings allowlist; empty = blocks not allowed.
+    /// Block settings allowlist (editor field union); empty =
+    /// blocks not allowed. Validation is per block type (A6).
     pub block_settings: &'static [(&'static str, SettingKind)],
+    /// A6: reusable theme-block types this section accepts.
+    pub accepts_blocks: &'static [&'static str],
     /// Usable in a landing composition (S5, same registry).
     pub landing: bool,
 }
@@ -92,6 +101,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
             ("sticky", Bool),
         ],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     SectionDef {
@@ -99,6 +109,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["classic", "compact-contact", "mega-links", "food"],
         settings: &[("showContact", Bool), ("showSocial", Bool)],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     SectionDef {
@@ -119,6 +130,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
             ("imageRef", ImageRef),
         ],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: true,
     },
     SectionDef {
@@ -132,6 +144,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         ],
         settings: &[("heading", Text(120)), ("limit", Range(1, 24))],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: true,
     },
     SectionDef {
@@ -154,6 +167,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
             ("columns", Range(2, 5)),
         ],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: true,
     },
     SectionDef {
@@ -167,6 +181,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         ],
         settings: &[("showBadge", Bool), ("showRating", Bool)],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     SectionDef {
@@ -182,6 +197,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
             ("imageRef", ImageRef),
             ("href", Href),
         ],
+        accepts_blocks: &["banner-tile"],
         landing: true,
     },
     SectionDef {
@@ -189,6 +205,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["classic-brands", "logo-strip"],
         settings: HEADING,
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     SectionDef {
@@ -196,6 +213,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["classic-combo", "grid"],
         settings: HEADING,
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     SectionDef {
@@ -203,6 +221,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["classic", "cards"],
         settings: HEADING,
         block_settings: &[],
+        accepts_blocks: &[],
         landing: true,
     },
     SectionDef {
@@ -210,13 +229,23 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["accordion", "list"],
         settings: HEADING,
         block_settings: &[("question", Text(200)), ("answer", Text(1000))],
+        accepts_blocks: &["faq-item"],
         landing: true,
     },
     SectionDef {
         kind: "rich-text",
         variants: &["plain", "centered"],
         settings: &[("heading", Text(120)), ("body", Text(2000))],
-        block_settings: &[],
+        // Editor field union for accepted blocks (A6).
+        block_settings: &[
+            ("heading", Text(120)),
+            ("body", Text(2000)),
+            ("question", Text(200)),
+            ("answer", Text(1000)),
+            ("label", Text(60)),
+            ("href", Href),
+        ],
+        accepts_blocks: &["text-block", "cta-block", "faq-item"],
         landing: true,
     },
     SectionDef {
@@ -224,6 +253,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["inline", "card"],
         settings: &[("heading", Text(120)), ("buttonLabel", Text(60))],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: false,
     },
     // Landing-only engine block (S5): COD order form stays an
@@ -234,9 +264,73 @@ pub const SECTION_DEFS: &[SectionDef] = &[
         variants: &["cod"],
         settings: &[("productId", Ref), ("showNote", Bool), ("showEmail", Bool)],
         block_settings: &[],
+        accepts_blocks: &[],
         landing: true,
     },
+    // A4 pinned group only (never a canvas section): full
+    // checkout design variants, engine fields/logic untouched.
+    // `popup` styles the payment popup checkout surface too.
+    SectionDef {
+        kind: "checkout",
+        variants: &["classic-split", "single-column", "summary-first"],
+        settings: &[(
+            "popup",
+            Enum(&["center", "bottom-sheet", "full-screen"]),
+        )],
+        block_settings: &[],
+        accepts_blocks: &[],
+        landing: false,
+    },
 ];
+
+/// One reusable theme block (A6, Shopify theme-block model,
+/// bounded): one definition, every accepting section reuses it.
+pub struct BlockDef {
+    /// Block type name.
+    pub kind: &'static str,
+    /// Typed settings allowlist.
+    pub settings: &'static [(&'static str, SettingKind)],
+}
+
+/// The theme-block registry (mirror: TS BLOCK_DEFS).
+pub const BLOCK_DEFS: &[BlockDef] = &[
+    BlockDef {
+        kind: "faq-item",
+        settings: &[("question", Text(200)), ("answer", Text(1000))],
+    },
+    BlockDef {
+        kind: "banner-tile",
+        settings: &[
+            ("heading", Text(120)),
+            ("imageRef", ImageRef),
+            ("href", Href),
+        ],
+    },
+    BlockDef {
+        kind: "text-block",
+        settings: &[("heading", Text(120)), ("body", Text(2000))],
+    },
+    BlockDef {
+        kind: "cta-block",
+        settings: &[("label", Text(60)), ("href", Href)],
+    },
+];
+
+/// Block def by type name.
+#[must_use]
+pub fn block_def(kind: &str) -> Option<&'static BlockDef> {
+    BLOCK_DEFS.iter().find(|d| d.kind == kind)
+}
+
+/// Legacy untyped blocks (pre-A6) infer type from the section.
+#[must_use]
+pub fn legacy_block_type(section_kind: &str) -> Option<&'static str> {
+    match section_kind {
+        "faq" => Some("faq-item"),
+        "banner" => Some("banner-tile"),
+        _ => None,
+    }
+}
 
 /// Section def by type name.
 #[must_use]
@@ -323,7 +417,7 @@ fn check_settings(
 
 /// Validate one section object (`{id,type,variant,enabled,
 /// settings,blocks?}`) against the registry.
-fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<String>) {
+fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<String>, pinned: bool) {
     let Some(obj) = section.as_object() else {
         errors.push(format!("{path}: must be an object"));
         return;
@@ -337,9 +431,10 @@ fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<St
         errors.push(format!("{path}.id: invalid id"));
     }
     let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    // Checkout/cart/account: token-only, never builder sections.
-    if ["checkout", "cart", "account"].contains(&kind) {
-        errors.push(format!("{path}.type: {kind} is token-only"));
+    // Checkout design lives in the pinned group (A4); it is
+    // never a canvas section. Cart/account stay token-only.
+    if ["cart", "account"].contains(&kind) || (kind == "checkout" && !pinned) {
+        errors.push(format!("{path}.type: {kind} is not a section"));
         return;
     }
     let Some(def) = section_def(kind) else {
@@ -373,7 +468,7 @@ fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<St
     match obj.get("blocks") {
         None => {}
         Some(Value::Array(blocks)) => {
-            if def.block_settings.is_empty() {
+            if def.accepts_blocks.is_empty() {
                 errors.push(format!("{path}.blocks: {kind} takes no blocks"));
             }
             if blocks.len() > MAX_BLOCKS {
@@ -391,10 +486,32 @@ fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<St
                 }
                 let settings: Map<String, Value> = bobj
                     .iter()
-                    .filter(|(k, _)| k.as_str() != "id")
+                    .filter(|(k, _)| k.as_str() != "id" && k.as_str() != "type")
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
-                check_settings(&bp, def.block_settings, &settings, errors);
+                // A6: typed block validates against its own def
+                // and must be accepted here; legacy untyped
+                // blocks infer from the section (migration).
+                let resolved = bobj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or_else(|| legacy_block_type(kind));
+                match resolved {
+                    None => errors.push(format!("{bp}.type: block type required")),
+                    Some(bt) => match block_def(bt) {
+                        None => errors.push(format!(
+                            "{bp}.type: unknown block type {bt:?}"
+                        )),
+                        Some(bdef) if !def.accepts_blocks.contains(&bt) => {
+                            errors.push(format!(
+                                "{bp}.type: {bt} not accepted by {kind}"
+                            ));
+                        }
+                        Some(bdef) => {
+                            check_settings(&bp, bdef.settings, &settings, errors);
+                        }
+                    },
+                }
             }
         }
         Some(_) => errors.push(format!("{path}.blocks: must be an array")),
@@ -449,6 +566,7 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
             "header",
             "footer",
             "productCard",
+            "checkout",
             "sections",
             "publishedAt",
             "publishedBy",
@@ -506,7 +624,7 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
         }
     }
     // Pinned groups (theme only; landing has no header/footer).
-    for group in ["header", "footer", "productCard"] {
+    for group in ["header", "footer", "productCard", "checkout"] {
         if let Some(section) = obj.get(group) {
             if landing {
                 errors.push(format!("{group}: not allowed on landing"));
@@ -528,7 +646,7 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
                     })
                 });
             }
-            check_section(group, &with_id, false, &mut errors);
+            check_section(group, &with_id, false, &mut errors, true);
         }
     }
     match obj.get("sections") {
@@ -539,7 +657,7 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
             let mut ids: Vec<&str> = Vec::new();
             let mut order_forms = 0;
             for (i, section) in sections.iter().enumerate() {
-                check_section(&format!("sections[{i}]"), section, landing, &mut errors);
+                check_section(&format!("sections[{i}]"), section, landing, &mut errors, false);
                 if let Some(id) = section.get("id").and_then(Value::as_str) {
                     if ids.contains(&id) {
                         errors.push(format!("sections[{i}].id: duplicate id {id:?}"));
@@ -581,6 +699,7 @@ pub fn default_theme_document(template_id: &str) -> Value {
             "footer": { "variant": "food",
               "settings": { "showContact": true, "showSocial": true } },
             "productCard": { "variant": "food", "settings": { "showBadge": true } },
+            "checkout": { "variant": "single-column", "settings": { "popup": "bottom-sheet" } },
             "sections": [
                 { "id": "hero", "type": "hero", "variant": "timeline",
                   "enabled": true, "settings": {} },
@@ -612,6 +731,7 @@ pub fn default_theme_document(template_id: &str) -> Value {
             "header": { "variant": "search-first", "settings": { "showSearch": true } },
             "footer": { "variant": "classic", "settings": {} },
             "productCard": { "variant": "compact-price", "settings": {} },
+            "checkout": { "variant": "classic-split", "settings": { "popup": "center" } },
             "sections": [
                 { "id": "categories", "type": "category", "variant": "grid-icons",
                   "enabled": true, "settings": { "limit": 12 } },
@@ -633,6 +753,7 @@ pub fn default_theme_document(template_id: &str) -> Value {
             "header": { "variant": "classic-bar", "settings": { "showSearch": true } },
             "footer": { "variant": "classic", "settings": {} },
             "productCard": { "variant": "fashion-large", "settings": {} },
+            "checkout": { "variant": "classic-split", "settings": { "popup": "center" } },
             "sections": [
                 { "id": "hero", "type": "hero", "variant": "slideshow",
                   "enabled": true, "settings": {} },
@@ -700,6 +821,35 @@ pub fn migrate_homepage_sections(legacy: &Value, template_id: &str) -> Value {
     }
     doc["sections"] = json!(sections);
     doc
+}
+
+/// A6 migration: legacy untyped blocks gain their inferred
+/// type; a missing checkout group gains the Classic design.
+/// Stored documents validate with or without this pass.
+pub fn normalize_theme_document(doc: &mut Value) {
+    let Some(obj) = doc.as_object_mut() else { return };
+    obj.entry("checkout").or_insert_with(|| {
+        json!({ "variant": "classic-split", "settings": { "popup": "center" } })
+    });
+    if let Some(sections) = obj.get_mut("sections").and_then(Value::as_array_mut) {
+        for section in sections {
+            let kind = section
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if let Some(blocks) = section.get_mut("blocks").and_then(Value::as_array_mut) {
+                for block in blocks {
+                    if let Some(bobj) = block.as_object_mut()
+                        && !bobj.contains_key("type")
+                        && let Some(bt) = legacy_block_type(&kind)
+                    {
+                        bobj.insert("type".into(), json!(bt));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Signed draft-preview token: `exp.revision.mac` where mac is
@@ -774,7 +924,7 @@ mod tests {
         ]);
         let errors = validate_theme_document(&doc).unwrap_err();
         assert!(
-            errors.iter().any(|e| e.contains("token-only")),
+            errors.iter().any(|e| e.contains("not a section")),
             "{errors:?}"
         );
         assert!(errors.iter().any(|e| e.contains("nesting")), "{errors:?}");
@@ -831,6 +981,57 @@ mod tests {
         let doc = migrate_homepage_sections(&legacy, "classic");
         validate_theme_document(&doc).unwrap();
         assert_eq!(doc["sections"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn checkout_group_variants_and_popup() {
+        let mut doc = default_theme_document("food");
+        assert_eq!(doc["checkout"]["variant"], "single-column");
+        assert_eq!(doc["checkout"]["settings"]["popup"], "bottom-sheet");
+        validate_theme_document(&doc).unwrap();
+        doc["checkout"] = json!({ "variant": "summary-first",
+                                  "settings": { "popup": "full-screen" } });
+        validate_theme_document(&doc).unwrap();
+        // Unknown variant / popup / field-smuggling setting reject.
+        doc["checkout"] = json!({ "variant": "evil",
+                                  "settings": { "popup": "center", "hidePhone": true } });
+        assert_eq!(validate_theme_document(&doc).unwrap_err().len(), 2);
+        // Landing never carries checkout design.
+        let mut landing = json!({
+            "schema": 1, "docType": "landing", "templateId": "classic",
+            "templateVersion": "1.0.0", "revision": 0, "sections": [],
+            "checkout": { "variant": "classic-split", "settings": {} }
+        });
+        assert!(validate_theme_document(&landing).is_err());
+        landing.as_object_mut().unwrap().remove("checkout");
+        validate_theme_document(&landing).unwrap();
+    }
+
+    #[test]
+    fn reusable_blocks_typed_legacy_and_rejected() {
+        let mut doc = default_theme_document("classic");
+        doc["sections"] = json!([
+            { "id": "faq", "type": "faq", "variant": "accordion", "enabled": true,
+              "settings": {}, "blocks": [
+                { "question": "legacy", "answer": "a" },
+                { "type": "faq-item", "question": "typed", "answer": "a" } ] },
+            { "id": "story", "type": "rich-text", "variant": "plain", "enabled": true,
+              "settings": {}, "blocks": [
+                { "type": "text-block", "heading": "H", "body": "B" },
+                { "type": "cta-block", "label": "Go", "href": "/products" },
+                { "type": "faq-item", "question": "reuse", "answer": "a" } ] }
+        ]);
+        validate_theme_document(&doc).unwrap();
+        normalize_theme_document(&mut doc);
+        assert_eq!(doc["sections"][0]["blocks"][0]["type"], "faq-item");
+        validate_theme_document(&doc).unwrap();
+        // Wrong-section block, unknown block, untyped rich-text block.
+        doc["sections"][0]["blocks"] = json!([
+            { "type": "cta-block", "label": "x", "href": "/" },
+            { "type": "evil", "label": "x" } ]);
+        doc["sections"][1]["blocks"] = json!([{ "heading": "untyped" }]);
+        let errors = validate_theme_document(&doc).unwrap_err();
+        assert_eq!(errors.len(), 3, "{errors:?}");
     }
 
     #[test]

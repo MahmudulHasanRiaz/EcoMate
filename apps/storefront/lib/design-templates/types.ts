@@ -35,8 +35,11 @@ export interface TemplateManifest {
   tokens: TemplateTokens;
   composition: readonly CompositionEntry[];
   variants: Partial<Record<SectionType, string>>;
-  /** Checkout/cart/account are engine-shared, token-only (no variants). */
-  checkoutVariant: null;
+  /** A4: full checkout design variant (page + popup presentation);
+   *  fields/validation/totals/payment stay 100% engine-owned.
+   *  Cart/account remain token-only. */
+  checkoutVariant: "classic-split" | "single-column" | "summary-first";
+  checkoutPopup: "center" | "bottom-sheet" | "full-screen";
   previewRequired: true;
   budget: { deltaJsKiBGzip: number; deltaCssKiBGzip: number; fontPreloads: number };
 }

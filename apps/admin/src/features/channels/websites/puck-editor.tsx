@@ -162,6 +162,15 @@ function buildConfig(docType: 'theme' | 'landing', lang: EditorLang, templateId:
     }
     if (def.blockSettings) {
       const arrayFields: Record<string, unknown> = {}
+      // A6: reusable theme block — type chosen from the section's
+      // accepted block types; fields validate per block type.
+      if (def.acceptsBlocks?.length) {
+        arrayFields.type = {
+          type: 'select',
+          label: fieldLabel('type', lang),
+          options: def.acceptsBlocks.map((v) => ({ label: v, value: v })),
+        }
+      }
       for (const [name, kind] of Object.entries(def.blockSettings)) {
         arrayFields[name] = puckField(name, kind, lang)
       }

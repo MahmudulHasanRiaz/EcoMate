@@ -8,8 +8,16 @@
  * = Classic path, zero visual change).
  *
  * Declarative only: no merchant JS/CSS/HTML, nesting cap 2
- * (section -> block), 20 sections, 12 blocks, checkout/cart/
- * account token-only (not section types), Anek Bangla only.
+ * (section -> block), 20 sections, 12 blocks, Anek Bangla only.
+ * A4 (Boss 2026-12-29, WooCommerce model): checkout is a pinned
+ * template group with full design variants (page + popup);
+ * fields, validation, totals and payment logic stay 100%
+ * engine-owned — a variant only rearranges/restyles engine
+ * regions, it can never add/remove/reorder fields. Checkout is
+ * still never a canvas section; cart/account stay token-only.
+ * A6: blocks are reusable theme blocks (BLOCK_DEFS) accepted by
+ * named sections; legacy untyped faq/banner blocks migrate by
+ * inference (normalizeThemeDocument), never break.
  */
 
 export type SettingKind =
@@ -27,7 +35,17 @@ export interface SectionDef {
   variants: readonly string[];
   settings: Readonly<Record<string, SettingKind>>;
   blockSettings?: Readonly<Record<string, SettingKind>>;
+  /** A6: reusable theme-block types this section accepts. */
+  acceptsBlocks?: readonly string[];
   landing: boolean;
+  label: { en: string; bn: string };
+}
+
+/** A6 reusable theme block (Shopify theme-block model, bounded):
+ *  one definition, usable in every section that accepts it. */
+export interface BlockDef {
+  type: string;
+  settings: Readonly<Record<string, SettingKind>>;
   label: { en: string; bn: string };
 }
 
@@ -65,7 +83,8 @@ export const SECTION_DEFS: readonly SectionDef[] = [
     label: { en: "Product card", bn: "পণ্যের কার্ড" } },
   { type: "banner", variants: ["full-bleed", "split-2", "strip"],
     settings: { heading: text(120), imageRef, href },
-    blockSettings: { heading: text(120), imageRef, href }, landing: true,
+    blockSettings: { heading: text(120), imageRef, href },
+    acceptsBlocks: ["banner-tile"], landing: true,
     label: { en: "Banner", bn: "ব্যানার" } },
   { type: "brand-row", variants: ["classic-brands", "logo-strip"],
     settings: { heading: text(120) }, landing: false, label: { en: "Brands", bn: "ব্র্যান্ড" } },
@@ -75,10 +94,16 @@ export const SECTION_DEFS: readonly SectionDef[] = [
     settings: { heading: text(120) }, landing: true, label: { en: "Reviews", bn: "রিভিউ" } },
   { type: "faq", variants: ["accordion", "list"],
     settings: { heading: text(120) },
-    blockSettings: { question: text(200), answer: text(1000) }, landing: true,
+    blockSettings: { question: text(200), answer: text(1000) },
+    acceptsBlocks: ["faq-item"], landing: true,
     label: { en: "FAQ", bn: "জিজ্ঞাসা" } },
   { type: "rich-text", variants: ["plain", "centered"],
-    settings: { heading: text(120), body: text(2000) }, landing: true,
+    settings: { heading: text(120), body: text(2000) },
+    // Editor field union for accepted blocks; validation is per
+    // block type against BLOCK_DEFS, never this union.
+    blockSettings: { heading: text(120), body: text(2000),
+      question: text(200), answer: text(1000), label: text(60), href },
+    acceptsBlocks: ["text-block", "cta-block", "faq-item"], landing: true,
     label: { en: "Text", bn: "লেখা" } },
   { type: "newsletter", variants: ["inline", "card"],
     settings: { heading: text(120), buttonLabel: text(60) }, landing: false,
@@ -86,7 +111,34 @@ export const SECTION_DEFS: readonly SectionDef[] = [
   { type: "order-form", variants: ["cod"],
     settings: { productId: ref, showNote: bool, showEmail: bool }, landing: true,
     label: { en: "Order form", bn: "অর্ডার ফর্ম" } },
+  // A4 pinned group only (never a canvas section): full checkout
+  // design variants, engine fields/logic untouched. `popup` styles
+  // the payment popup checkout surface the same way.
+  { type: "checkout", variants: ["classic-split", "single-column", "summary-first"],
+    settings: { popup: en(["center", "bottom-sheet", "full-screen"]) }, landing: false,
+    label: { en: "Checkout", bn: "চেকআউট" } },
 ];
+
+export const BLOCK_DEFS: readonly BlockDef[] = [
+  { type: "faq-item", settings: { question: text(200), answer: text(1000) },
+    label: { en: "Question", bn: "প্রশ্ন" } },
+  { type: "banner-tile", settings: { heading: text(120), imageRef, href },
+    label: { en: "Banner tile", bn: "ব্যানার টাইল" } },
+  { type: "text-block", settings: { heading: text(120), body: text(2000) },
+    label: { en: "Text block", bn: "লেখা ব্লক" } },
+  { type: "cta-block", settings: { label: text(60), href },
+    label: { en: "Button", bn: "বাটন" } },
+];
+
+export function blockDef(type: string): BlockDef | undefined {
+  return BLOCK_DEFS.find((d) => d.type === type);
+}
+
+/** Legacy untyped blocks (pre-A6) infer their type from the section. */
+export const LEGACY_BLOCK_TYPE: Readonly<Record<string, string>> = {
+  faq: "faq-item",
+  banner: "banner-tile",
+};
 
 export function sectionDef(type: string): SectionDef | undefined {
   return SECTION_DEFS.find((d) => d.type === type);
@@ -98,7 +150,14 @@ export interface ThemeSection {
   variant: string;
   enabled: boolean;
   settings: Record<string, unknown>;
-  blocks?: Record<string, unknown>[];
+  blocks?: ThemeBlock[];
+}
+
+/** A6 theme block: typed, reusable; legacy blocks may omit type. */
+export interface ThemeBlock {
+  id?: string;
+  type?: string;
+  [key: string]: unknown;
 }
 
 export interface ThemeDocument {
@@ -111,6 +170,8 @@ export interface ThemeDocument {
   header?: { variant: string; settings: Record<string, unknown> };
   footer?: { variant: string; settings: Record<string, unknown> };
   productCard?: { variant: string; settings: Record<string, unknown> };
+  /** A4 pinned checkout design (variant + popup style). */
+  checkout?: { variant: string; settings: Record<string, unknown> };
   sections: ThemeSection[];
   publishedAt?: string;
   publishedBy?: string;
@@ -163,7 +224,7 @@ function checkSettings(
   }
 }
 
-function checkSection(path: string, section: any, landing: boolean, errors: string[]): void {
+function checkSection(path: string, section: any, landing: boolean, errors: string[], pinned = false): void {
   if (!section || typeof section !== "object" || Array.isArray(section)) {
     errors.push(`${path}: must be an object`);
     return;
@@ -177,8 +238,10 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
     errors.push(`${path}.id: invalid id`);
   }
   const type = typeof section.type === "string" ? section.type : "";
-  if (["checkout", "cart", "account"].includes(type)) {
-    errors.push(`${path}.type: ${type} is token-only`);
+  if (["cart", "account"].includes(type) || (type === "checkout" && !pinned)) {
+    // Checkout design lives in the pinned group (A4); it is never
+    // a canvas section, so fields/logic cannot be rearranged away.
+    errors.push(`${path}.type: ${type} is not a section`);
     return;
   }
   const def = sectionDef(type);
@@ -205,7 +268,7 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
     if (!Array.isArray(section.blocks)) {
       errors.push(`${path}.blocks: must be an array`);
     } else {
-      if (!def.blockSettings) errors.push(`${path}.blocks: ${type} takes no blocks`);
+      if (!def.acceptsBlocks?.length) errors.push(`${path}.blocks: ${type} takes no blocks`);
       if (section.blocks.length > MAX_BLOCKS) errors.push(`${path}.blocks: over ${MAX_BLOCKS} blocks`);
       section.blocks.forEach((block: any, i: number) => {
         const bp = `${path}.blocks[${i}]`;
@@ -216,8 +279,20 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
         if ("blocks" in block || "sections" in block) {
           errors.push(`${bp}: nesting deeper than 2`);
         }
-        const { id: _id, blocks: _b, sections: _s, ...rest } = block;
-        checkSettings(bp, def.blockSettings ?? {}, rest, errors);
+        const { id: _id, blocks: _b, sections: _s, type: blockType, ...rest } = block;
+        // A6: typed block validates against its own definition and
+        // must be accepted by this section; legacy untyped blocks
+        // infer from the section (migration, never a break).
+        const resolved = typeof blockType === "string" ? blockType : LEGACY_BLOCK_TYPE[type];
+        if (!resolved) {
+          errors.push(`${bp}.type: block type required`);
+        } else if (!blockDef(resolved)) {
+          errors.push(`${bp}.type: unknown block type ${JSON.stringify(resolved)}`);
+        } else if (!def.acceptsBlocks?.includes(resolved)) {
+          errors.push(`${bp}.type: ${resolved} not accepted by ${type}`);
+        } else {
+          checkSettings(bp, blockDef(resolved)!.settings, rest, errors);
+        }
       });
     }
   }
@@ -235,7 +310,7 @@ export function validateThemeDocument(doc: unknown): string[] {
   const obj = doc as Record<string, any>;
   for (const key of Object.keys(obj)) {
     if (!["schema", "docType", "templateId", "templateVersion", "revision", "tokens",
-      "header", "footer", "productCard", "sections", "publishedAt", "publishedBy"].includes(key)) {
+      "header", "footer", "productCard", "checkout", "sections", "publishedAt", "publishedBy"].includes(key)) {
       errors.push(`${key}: unknown key`);
     }
   }
@@ -250,11 +325,11 @@ export function validateThemeDocument(doc: unknown): string[] {
     if (!obj.tokens || typeof obj.tokens !== "object") errors.push("tokens: must be an object");
     else checkSettings("tokens", TOKEN_KINDS, obj.tokens, errors);
   }
-  for (const group of ["header", "footer", "productCard"] as const) {
+  for (const group of ["header", "footer", "productCard", "checkout"] as const) {
     if (obj[group] !== undefined) {
       if (landing) errors.push(`${group}: not allowed on landing`);
       const type = group === "productCard" ? "product-card" : group;
-      checkSection(group, { id: type, type, ...obj[group] }, false, errors);
+      checkSection(group, { id: type, type, ...obj[group] }, false, errors, true);
     }
   }
   if (!Array.isArray(obj.sections)) {
@@ -294,6 +369,7 @@ export function defaultThemeDocument(templateId: string): ThemeDocument {
       header: { variant: "food-bar", settings: { showSearch: true, showCategories: true, sticky: true } },
       footer: { variant: "food", settings: { showContact: true, showSocial: true } },
       productCard: { variant: "food", settings: { showBadge: true } },
+      checkout: { variant: "single-column", settings: { popup: "bottom-sheet" } },
       sections: [
         { id: "hero", type: "hero", variant: "timeline", enabled: true,
           settings: { heading: "খাঁটি খাবার, সরাসরি আপনার ঘরে",
@@ -334,6 +410,7 @@ export function defaultThemeDocument(templateId: string): ThemeDocument {
       header: { variant: "search-first", settings: { showSearch: true } },
       footer: { variant: "classic", settings: {} },
       productCard: { variant: "compact-price", settings: {} },
+      checkout: { variant: "classic-split", settings: { popup: "center" } },
       sections: [
         { id: "categories", type: "category", variant: "grid-icons", enabled: true, settings: { limit: 12 } },
         { id: "featured", type: "product-rail", variant: "grid", enabled: true,
@@ -349,6 +426,7 @@ export function defaultThemeDocument(templateId: string): ThemeDocument {
     header: { variant: "classic-bar", settings: { showSearch: true } },
     footer: { variant: "classic", settings: {} },
     productCard: { variant: "fashion-large", settings: {} },
+    checkout: { variant: "classic-split", settings: { popup: "center" } },
     sections: [
       { id: "hero", type: "hero", variant: "slideshow", enabled: true, settings: {} },
       { id: "categories", type: "category", variant: "image-row", enabled: true, settings: {} },
@@ -368,4 +446,20 @@ export function defaultThemeDocument(templateId: string): ThemeDocument {
 /** Enabled sections in document order (empty/disabled = hidden). */
 export function enabledSections(doc: ThemeDocument): ThemeSection[] {
   return doc.sections.filter((s) => s.enabled !== false && s.variant !== "none");
+}
+
+/** A6 migration: legacy untyped blocks gain their inferred type;
+ *  a missing checkout group gains the Classic design. Pure: the
+ *  input document is never mutated, stored docs keep validating
+ *  with or without this pass. */
+export function normalizeThemeDocument(doc: ThemeDocument): ThemeDocument {
+  const next: ThemeDocument = JSON.parse(JSON.stringify(doc));
+  next.checkout ??= { variant: "classic-split", settings: { popup: "center" } };
+  for (const section of next.sections ?? []) {
+    for (const block of section.blocks ?? []) {
+      block.type ??= LEGACY_BLOCK_TYPE[section.type];
+      if (block.type === undefined) delete block.type;
+    }
+  }
+  return next;
 }

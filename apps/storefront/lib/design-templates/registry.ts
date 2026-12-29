@@ -20,7 +20,7 @@ export const classic: TemplateManifest = {
     { type: "testimonials", variant: "classic-testimonials" },
   ],
   variants: { hero: "classic-hero", "category-grid": "classic-category-row", "product-rail": "classic-rail" },
-  checkoutVariant: null, previewRequired: true,
+  checkoutVariant: "classic-split", checkoutPopup: "center", previewRequired: true,
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
@@ -42,7 +42,7 @@ export const essential: TemplateManifest = {
     { type: "combo-deals", variant: "classic-combo" },
   ],
   variants: { "category-grid": "essential-category-grid", "product-rail": "essential-compact-rail", hero: "classic-hero" },
-  checkoutVariant: null, previewRequired: true,
+  checkoutVariant: "classic-split", checkoutPopup: "center", previewRequired: true,
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
@@ -68,7 +68,7 @@ export const food: TemplateManifest = {
     { type: "testimonials", variant: "cards" },
   ],
   variants: { header: "food-bar", footer: "food", hero: "timeline", "category-grid": "snap-row", "product-rail": "food-grid", "product-card": "food" },
-  checkoutVariant: null, previewRequired: true,
+  checkoutVariant: "single-column", checkoutPopup: "bottom-sheet", previewRequired: true,
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
@@ -86,7 +86,7 @@ export const gur: TemplateManifest = {
   },
   composition: food.composition,
   variants: food.variants,
-  checkoutVariant: null, previewRequired: true,
+  checkoutVariant: "single-column", checkoutPopup: "bottom-sheet", previewRequired: true,
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 

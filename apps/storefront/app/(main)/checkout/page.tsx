@@ -47,6 +47,7 @@ import { cartLineTotal } from '@/lib/customization';
 import { getOrCreateCtxId } from '@/lib/tracking-client';
 import { getLandingAttribution, clearLandingAttribution } from '@/lib/attribution';
 import { collectDeviceContext } from '@/lib/device-context';
+import { checkoutStyleFromDocument } from '@/lib/design-templates/checkout-style';
 
 function simpleFingerprint(phone: string, items: any[]) {
   const itemStr = items.map(i => `${i.id}:${i.quantity}`).sort().join(',');
@@ -325,6 +326,11 @@ export default function CheckoutPage() {
   };
   const { user } = useAuth();
   const { config } = useStorefrontConfig();
+  // A4: template checkout DESIGN variant (layout + popup style).
+  // Fields, validation, totals, payment: engine, untouched.
+  const checkoutStyle = checkoutStyleFromDocument(config.themeDocument);
+  const singleColumn = checkoutStyle.variant === 'single-column';
+  const summaryFirst = checkoutStyle.variant === 'summary-first';
   const router = useRouter();
 
   // Guest PII (name/phone/email/address/notes) lives in sessionStorage
@@ -1196,7 +1202,7 @@ export default function CheckoutPage() {
   }
 
   return (
-    <div className="min-h-screen bg-white font-sans text-gray-700 antialiased">
+    <div className="min-h-screen bg-white font-sans text-gray-700 antialiased" data-checkout-variant={checkoutStyle.variant}>
       {(loadErrors.gateways || loadErrors.districts || loadErrors.thanas) && (
         <div role="alert" className="bg-amber-50 border-b border-amber-200 px-4 py-3 text-center text-sm text-amber-800">
           {loadErrors.gateways
@@ -1275,11 +1281,13 @@ export default function CheckoutPage() {
       </AnimatePresence>
 
       {/* Main Container */}
-      <div className="max-w-screen-xl mx-auto">
-        <div className="grid grid-cols-1 lg:grid-cols-12 min-h-screen">
+      <div className={singleColumn ? "max-w-3xl mx-auto" : "max-w-screen-xl mx-auto"}>
+        <div className={singleColumn ? "grid grid-cols-1 min-h-screen" : "grid grid-cols-1 lg:grid-cols-12 min-h-screen"}>
           
           {/* Left Column - Forms (Contact, Shipping, Payment) */}
-          <div className="lg:col-span-7 px-4 pt-6 pb-28 md:py-10 lg:pr-12 xl:pr-16 space-y-8 bg-white">
+          <div className={singleColumn
+            ? "px-4 pt-6 pb-28 md:py-10 space-y-8 bg-white"
+            : `lg:col-span-7 px-4 pt-6 pb-28 md:py-10 lg:pr-12 xl:pr-16 space-y-8 bg-white${summaryFirst ? ' lg:order-2 lg:pr-4 lg:pl-12 xl:pl-16' : ''}`}>
             
             {/* Header / Shop Title */}
             <div className="hidden lg:flex justify-between items-baseline border-b border-gray-100 pb-4 mb-2">
@@ -1540,8 +1548,10 @@ export default function CheckoutPage() {
           </div>
 
           {/* Right Column - Desktop Order Summary (Items list, Coupon, Totals) */}
-          <div className="hidden lg:col-span-5 lg:block bg-[#fafafa] border-l border-gray-200 px-8 py-10">
-            <div className="sticky top-6 space-y-6 max-w-[450px]">
+          <div role="region" aria-label="Order summary" className={singleColumn
+            ? "block bg-[#fafafa] border-t border-gray-200 px-4 py-8 lg:px-8"
+            : `hidden lg:col-span-5 lg:block bg-[#fafafa] px-8 py-10${summaryFirst ? ' lg:order-1 border-r border-gray-200' : ' border-l border-gray-200'}`}>
+            <div className={singleColumn ? "space-y-6" : "sticky top-6 space-y-6 max-w-[450px]"}>
               
               {/* Product List */}
               <div className="border-b border-gray-200/80 pb-6">
@@ -1604,6 +1614,7 @@ export default function CheckoutPage() {
           guestPhone={guestPhone}
           guestName={guestName}
           isBuyNow={isBuyNow}
+          popupStyle={checkoutStyle.popup}
           onSuccess={() => paymentSuccessCallback.current?.()}
           onClose={() => {
             paymentSuccessCallback.current = null;

@@ -15,7 +15,7 @@ import { submitPayment } from '@/lib/api/payments';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
-export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken, onClose, onSuccess, isBuyNow }: {
+export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken, onClose, onSuccess, isBuyNow, popupStyle = 'center' }: {
   orderId: string;
   total: number;
   guestPhone?: string;
@@ -24,7 +24,19 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
   onClose: () => void;
   onSuccess?: () => void;
   isBuyNow?: boolean;
+  /** A4 template popup presentation; payment logic untouched. */
+  popupStyle?: 'center' | 'bottom-sheet' | 'full-screen';
 }) {
+  const shell = popupStyle === 'bottom-sheet'
+    ? 'fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-4'
+    : popupStyle === 'full-screen'
+      ? 'fixed inset-0 bg-black/50 flex items-stretch justify-center z-50 p-0'
+      : 'fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4';
+  const card = (max: string) => popupStyle === 'bottom-sheet'
+    ? `payment-pop-in bg-white rounded-t-2xl sm:rounded-2xl ${max} w-full shadow-2xl overflow-hidden max-h-[92dvh] overflow-y-auto`
+    : popupStyle === 'full-screen'
+      ? `payment-pop-in bg-white ${max} w-full h-full shadow-2xl overflow-hidden overflow-y-auto`
+      : `payment-pop-in bg-white rounded-2xl ${max} w-full shadow-2xl overflow-hidden`;
   const [gateways, setGateways] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedGw, setSelectedGw] = useState<any | null>(null);
@@ -127,8 +139,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
 
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div className="payment-pop-in bg-white rounded-2xl p-8 max-w-sm w-full text-center" onClick={e => e.stopPropagation()}>
+      <div className={shell} role="dialog" aria-modal="true" aria-label="Complete payment">
+        <div className={`${card('max-w-sm')} p-8 text-center`} onClick={e => e.stopPropagation()}>
           <Loader2 className="animate-spin mx-auto mb-4 text-brand-blue" size={32} />
           <p className="text-gray-500">Loading payment options...</p>
         </div>
@@ -138,8 +150,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
 
   if (submitted) {
     return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div className="payment-pop-in bg-white rounded-2xl max-w-sm w-full shadow-2xl overflow-hidden p-8 text-center" onClick={e => e.stopPropagation()}>
+      <div className={shell} role="dialog" aria-modal="true" aria-label="Complete payment">
+        <div className={`${card('max-w-sm')} p-8 text-center`} onClick={e => e.stopPropagation()}>
           <CheckCircle size={48} className="mx-auto mb-4 text-green-500" />
           <h3 className="text-lg font-bold text-gray-800 mb-2">Payment Submitted!</h3>
           <p className="text-sm text-gray-500 mb-6">Your payment info has been received. We will verify it shortly.</p>
@@ -157,8 +169,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
     const isBank = selectedGw.code === 'bank';
     const modeLabel = isBank ? 'Bank Transfer' : selectedGw.mode === 'agent' ? 'Agent' : selectedGw.mode === 'merchant' ? 'Merchant' : 'Personal';
     return (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div className="payment-pop-in bg-white rounded-2xl max-w-sm w-full shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+      <div className={shell} role="dialog" aria-modal="true" aria-label="Complete payment">
+        <div className={card('max-w-sm')} onClick={e => e.stopPropagation()}>
           <div className="p-6 border-b border-gray-100">
             <div className="flex items-center gap-3">
               <button onClick={() => setSelectedGw(null)} className="text-gray-400 hover:text-gray-600 p-1">
@@ -208,14 +220,14 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
 
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">{isBank ? 'Your Bank Account Number (Sent From)' : 'Your Phone Number (Sent From)'}</label>
-                <input type={isBank ? 'text' : 'tel'} value={senderPhone} onChange={e => setSenderPhone(e.target.value)}
+                <label htmlFor="payment-sender" className="text-xs font-bold text-gray-600 uppercase tracking-wider">{isBank ? 'Your Bank Account Number (Sent From)' : 'Your Phone Number (Sent From)'}</label>
+                <input id="payment-sender" type={isBank ? 'text' : 'tel'} value={senderPhone} onChange={e => setSenderPhone(e.target.value)}
                   placeholder={isBank ? 'Your bank account number' : '01XXXXXXXXX'}
                   className="w-full border border-gray-200 rounded-lg px-4 py-3 text-[14px] outline-none focus:border-brand-blue bg-[#fcfcfc]" />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">{isBank ? 'Transaction / Reference ID' : 'Transaction ID (TrxID)'}</label>
-                <input type="text" value={trxId} onChange={e => setTrxId(e.target.value)}
+                <label htmlFor="payment-trxid" className="text-xs font-bold text-gray-600 uppercase tracking-wider">{isBank ? 'Transaction / Reference ID' : 'Transaction ID (TrxID)'}</label>
+                <input id="payment-trxid" type="text" value={trxId} onChange={e => setTrxId(e.target.value)}
                   placeholder="e.g. TrxID8A7B3C"
                   className="w-full border border-gray-200 rounded-lg px-4 py-3 text-[14px] outline-none focus:border-brand-blue bg-[#fcfcfc]" />
               </div>
@@ -236,8 +248,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="payment-pop-in bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+    <div className={shell} role="dialog" aria-modal="true" aria-label="Complete payment">
+      <div className={card('max-w-md')} onClick={e => e.stopPropagation()}>
         <div className="p-6 border-b border-gray-100">
           <div className="flex items-center justify-between">
             <h3 className="text-lg font-bold text-gray-800">Complete Payment</h3>

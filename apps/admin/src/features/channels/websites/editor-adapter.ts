@@ -11,7 +11,7 @@
  *   props so Puck fields edit them directly. No setting key in
  *   the registry collides with id/variant/enabled/blocks.
  * - everything else (schema, docType, template, revision, tokens,
- *   header/footer/productCard groups, publish stamps) rides in
+ *   header/footer/productCard/checkout groups, publish stamps) rides in
  *   root.props.ecomate untouched — header/footer/card are pinned
  *   groups edited outside the canvas, never canvas sections.
  *
@@ -95,7 +95,7 @@ export function addableDefs(docType: 'theme' | 'landing'): SectionDef[] {
   return SECTION_DEFS.filter((d) =>
     docType === 'landing'
       ? d.landing
-      : !['header', 'footer', 'product-card', 'order-form', 'newsletter'].includes(d.type),
+      : !['header', 'footer', 'product-card', 'checkout', 'order-form', 'newsletter'].includes(d.type),
   )
 }
 
@@ -129,6 +129,9 @@ const FIELD_LABELS: Record<string, { en: string; bn: string }> = {
   showEmail: { en: 'Email', bn: 'ইমেইল' },
   sticky: { en: 'Sticky', bn: 'স্টিকি' },
   blocks: { en: 'Items', bn: 'আইটেম' },
+  type: { en: 'Block type', bn: 'ব্লকের ধরন' },
+  label: { en: 'Button', bn: 'বাটন' },
+  popup: { en: 'Popup checkout', bn: 'পপআপ চেকআউট' },
 }
 
 export function fieldLabel(name: string, lang: EditorLang): string {
