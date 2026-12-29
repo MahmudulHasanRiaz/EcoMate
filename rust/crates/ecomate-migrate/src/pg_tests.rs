@@ -612,10 +612,15 @@ async fn pg_order_create_unique_heal_tenant_context() {
             )
             .await
             .expect("tenant ctx");
+        // CI runner may be superuser (bypasses RLS even under
+        // FORCE), so scope the readback explicitly.
         let rows = client
             .query(
-                "SELECT seq::text AS name FROM \"OrderCounter\" \
-                 WHERE date = '261229' AND family = 'ORD'",
+                &format!(
+                    "SELECT seq::text AS name FROM \"OrderCounter\" \
+                     WHERE tenant_id = '{tenant}' \
+                       AND date = '261229' AND family = 'ORD'"
+                ),
                 &[],
             )
             .await
