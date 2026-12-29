@@ -230,8 +230,14 @@ pub async fn template_sync(
     let view = state
         .system_write("websites.template-sync", |conn| {
             Box::pin(async move {
-                repo::sync_template(conn, &tenant_id, &website_id, &template_id, version.as_deref())
-                    .await
+                repo::sync_template(
+                    conn,
+                    &tenant_id,
+                    &website_id,
+                    &template_id,
+                    version.as_deref(),
+                )
+                .await
             })
         })
         .await?;

@@ -492,7 +492,10 @@ mod tests {
     #[test]
     fn theme_overlay_is_per_website_and_never_inherits() {
         let mut map: BTreeMap<String, String> = [
-            ("theme_document".into(), "{\"templateId\":\"classic\"}".into()),
+            (
+                "theme_document".into(),
+                "{\"templateId\":\"classic\"}".into(),
+            ),
             ("menu_config".into(), "{\"v\":\"general\"}".into()),
         ]
         .into_iter()
