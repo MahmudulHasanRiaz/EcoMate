@@ -56,20 +56,23 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
   const symbol = storefrontConfig?.currency?.symbol || "৳";
   const freeDeliveryMin = storefrontConfig ? Number(storefrontConfig.delivery?.freeDeliveryMin) || 0 : legacyFreeMin;
 
-  // Config reachable and meaningful? A store with no zones, no district
-  // map, no options and a zero default charge has nothing real to show.
+  // Config reachable and meaningful? An explicit free charge (0)
+  // is a real rate; an absent charge (null) with no zones/map/
+  // options has nothing real to show.
   const zones = storefrontConfig?.shippingZones || [];
   const districtCharges = storefrontConfig?.districtCharges || {};
   const options = storefrontConfig?.shippingOptions || [];
   const mode = storefrontConfig?.shippingMode || 'auto_district';
-  const defaultCharge = Number(storefrontConfig?.delivery?.charge) || 0;
+  const defaultCharge = storefrontConfig?.delivery?.charge ?? null;
   const hasRealConfig =
     !!storefrontConfig &&
-    (mode === 'options'
-      ? options.length > 0
-      : zones.length > 0 ||
-        Object.keys(districtCharges).length > 0 ||
-        defaultCharge > 0);
+    (typeof storefrontConfig.deliveryConfigured === 'boolean'
+      ? storefrontConfig.deliveryConfigured
+      : mode === 'options'
+        ? options.length > 0
+        : zones.length > 0 ||
+          Object.keys(districtCharges).length > 0 ||
+          defaultCharge != null);
 
   // District list for the lookup: the 64-district endpoint when it
   // answered, else the union of every district the config mentions.
@@ -172,7 +175,7 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
                     </div>
                     <div className="text-[12px] text-gray-500 space-y-1">
                       <p className="flex items-center gap-1">
-                        <Truck size={12} /> {isNoDelivery ? 'No delivery to these districts' : amount === 0 ? 'Free delivery' : `${symbol}${amount.toLocaleString()} delivery`}
+                        <Truck size={12} /> {isNoDelivery ? 'No delivery to these districts' : amount == null ? 'Delivery charge not set yet' : amount === 0 ? 'Free delivery' : `${symbol}${amount.toLocaleString()} delivery`}
                       </p>
                     </div>
                   </div>
