@@ -58,9 +58,10 @@ async function railProducts(section: ThemeSection, config: any) {
   }
 }
 
-async function Rail({ section, config, cardVariant, density }: {
+async function Rail({ section, config, cardVariant, density, demoGhost, templateId }: {
   section: ThemeSection; config: any; cardVariant?: string;
   density: "comfortable" | "compact";
+  demoGhost?: boolean; templateId?: string;
 }) {
   const products = await railProducts(section, config);
   const s = section.settings as Record<string, any>;
@@ -72,7 +73,7 @@ async function Rail({ section, config, cardVariant, density }: {
     );
   }
   const { ProductRailVariant } = await import("./Variants");
-  return <ProductRailVariant section={section} products={products} cardVariant={cardVariant} />;
+  return <ProductRailVariant section={section} products={products} cardVariant={cardVariant} demoGhost={demoGhost} templateId={templateId} />;
 }
 
 async function Brands() {
@@ -81,10 +82,12 @@ async function Brands() {
 }
 
 export default function SectionRenderer({
-  doc, config, orderForm, page = "home", engineMain,
+  doc, config, orderForm, page = "home", engineMain, demoGhost,
 }: {
   doc: ThemeDocument;
   config: any;
+  /** A5: true ONLY behind a verified signed preview token. */
+  demoGhost?: boolean;
   /** Landing S5: engine COD order form slot (never document code). */
   orderForm?: ReactNode;
   /** Page composition to render (A2 page documents). */
@@ -108,19 +111,20 @@ export default function SectionRenderer({
                 secondaryBannerAlt={config?.hero?.secondaryBannerAlt}
                 mediaMeta={config?._mediaMeta} />
             ) : (
-              <Variants key={key} section={section} config={config} />
+              <Variants key={key} section={section} config={config} demoGhost={demoGhost} templateId={doc.templateId} />
             );
           case "category":
             if (section.variant === "image-row") return <CategoryList key={key} />;
             if (section.variant === "grid-icons") return <EssentialCategoryGrid key={key} />;
-            return <Variants key={key} section={section} config={config} />;
+            return <Variants key={key} section={section} config={config} demoGhost={demoGhost} templateId={doc.templateId} />;
           case "product-rail":
             return (
               <Suspense key={key} fallback={
                 <ProductSectionSkeleton cards={Number((section.settings as any).limit) || 4} />
               }>
                 <Rail section={section} config={config}
-                  cardVariant={cardVariant} density={density} />
+                  cardVariant={cardVariant} density={density}
+                  demoGhost={demoGhost} templateId={doc.templateId} />
               </Suspense>
             );
           case "brand-row":
@@ -146,7 +150,7 @@ export default function SectionRenderer({
           case "banner":
           case "faq":
           case "rich-text":
-            return <Variants key={key} section={section} config={config} />;
+            return <Variants key={key} section={section} config={config} demoGhost={demoGhost} templateId={doc.templateId} />;
           default:
             // newsletter (no subscribe endpoint yet) and anything
             // unknown: hidden, never a fake form. Logged so the

@@ -17,18 +17,18 @@ export default function BottomNav({ variant }: { variant?: string } = {}) {
       <nav data-dock-variant={dock ? "food" : "classic"} className={`${dock ? "bg-[#737373]/60 text-white rounded-[8px] h-16 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.25)]" : "bg-white/95 border border-gray-100/80 rounded-[4px] h-[52px] shadow-[0_8px_30px_rgba(0,0,0,0.12)]"} backdrop-blur-md w-full max-w-sm pointer-events-auto flex items-center justify-around`}>
           <Link 
             href="/"
-            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${pathname === '/' ? 'text-brand-blue' : 'text-gray-400 hover:text-gray-800'}`}
+            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${dock ? (pathname === '/' ? 'text-[#fbbb14]' : 'text-white/70') : (pathname === '/' ? 'text-brand-blue' : 'text-gray-400 hover:text-gray-800')}`}
           >
             <Home size={20} className="stroke-[2.5]" />
-            <span className="text-[9px] font-bold mt-0.5">Home</span>
+            <span className="text-[9px] font-bold mt-0.5">{dock ? "হোম" : "Home"}</span>
           </Link>
           <button 
             onClick={() => window.dispatchEvent(new CustomEvent('open-mobile-menu'))}
             aria-label="Open menu"
-            className="flex flex-col items-center justify-center w-12 h-full text-gray-400 hover:text-gray-800 transition-colors"
+            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${dock ? "text-white/70" : "text-gray-400 hover:text-gray-800"}`}
           >
             <LayoutGrid size={20} className="stroke-[2.5]" />
-            <span className="text-[9px] font-medium mt-0.5">Menu</span>
+            <span className="text-[9px] font-medium mt-0.5">{dock ? "মেনু" : "Menu"}</span>
           </button>
           {dock ? (
           <Link href="/cart" aria-label="Cart" className="relative flex flex-col items-center justify-center w-14 h-full text-white">
@@ -36,7 +36,7 @@ export default function BottomNav({ variant }: { variant?: string } = {}) {
               <ShoppingCart size={20} className="stroke-[2.5]" />
             </span>
             {cartCount > 0 && <span className="absolute top-0 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ab3819] px-1 text-[9px] font-bold text-white">{cartCount}</span>}
-            <span className="text-[9px] font-bold uppercase tracking-widest mt-0.5">Cart</span>
+            <span className="text-[9px] font-bold mt-0.5">কার্ট</span>
           </Link>
           ) : (
           <Link
@@ -50,17 +50,17 @@ export default function BottomNav({ variant }: { variant?: string } = {}) {
           <button
             onClick={() => window.dispatchEvent(new CustomEvent('open-mobile-search'))}
             aria-label="Search"
-            className="flex flex-col items-center justify-center w-12 h-full text-gray-400 hover:text-gray-800 transition-colors"
+            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${dock ? "text-white/70" : "text-gray-400 hover:text-gray-800"}`}
           >
             <Search size={20} className="stroke-[2.5]" />
-            <span className="text-[9px] font-medium mt-0.5">Search</span>
+            <span className="text-[9px] font-medium mt-0.5">{dock ? "খুঁজুন" : "Search"}</span>
           </button>
           <Link
             href="/account"
-            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${pathname?.startsWith('/account') ? 'text-brand-blue' : 'text-gray-400 hover:text-gray-800'}`}
+            className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${dock ? (pathname?.startsWith('/account') ? 'text-[#fbbb14]' : 'text-white/70') : (pathname?.startsWith('/account') ? 'text-brand-blue' : 'text-gray-400 hover:text-gray-800')}`}
           >
             <User size={20} className="stroke-[2.5]" />
-            <span className="text-[9px] font-medium mt-0.5">Account</span>
+            <span className="text-[9px] font-medium mt-0.5">{dock ? "অ্যাকাউন্ট" : "Account"}</span>
           </Link>
       </nav>
     </div>

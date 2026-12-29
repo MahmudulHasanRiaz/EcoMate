@@ -203,24 +203,31 @@ const isVar = product.type === 'variable' && (
   };
 
   const linkUrl = product.slug ? `/products/${product.slug}` : `/products/${product.id}`;
+  // A3 food card anatomy: warm border, save pill top-left, weight
+  // chip overlaid on the photo, brown price, amber 44px CTA/stepper.
+  const food = variant === "food";
+  const weightLabel = food
+    ? (fullVariants?.[0]?.attributeValues?.map((av: any) => av.attributeValue?.value).filter(Boolean).join(" / ")
+      || (product as any).variantLabel || "")
+    : "";
   const aspect = getAspectStyle(config.catalogImageRatio);
 
   return (
-    <div data-card-variant={variant || "fashion-large"} className={`bg-white ${variant === "food" ? "rounded-[8px]" : "rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)] select-none`}>
+    <div data-card-variant={variant || "fashion-large"} className={`bg-white ${food ? "rounded-[8px] border border-[#e7ddd0] shadow-[0_2px_10px_-4px_rgba(42,18,5,0.12)] hover:shadow-[0_14px_32px_-12px_rgba(42,18,5,0.28)]" : "rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`}>
       {(product.saveAmount && product.originalPrice) && (
-        <div className={`absolute top-2 right-2 ${variant === "food" ? "bg-[#ab3819]" : "bg-brand-success-dark"} text-white ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} rounded-sm z-10 font-bold shadow-sm`}>
-          {variant === "food" ? `Save ${config.currency.symbol}${Math.round(product.saveAmount).toLocaleString()}` : `Save ${Math.round((product.saveAmount / product.originalPrice) * 100)}%`}
+        <div className={`absolute ${food ? "top-2 left-2 bg-[#ab3819] rounded-full px-2.5 py-1 text-[11px] md:text-[12px]" : `top-2 right-2 bg-brand-success-dark rounded-sm ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"}`} text-white z-10 font-extrabold shadow-sm`}>
+          {food ? `${config.currency.symbol}${Math.round(product.saveAmount).toLocaleString()} ছাড়` : `Save ${Math.round((product.saveAmount / product.originalPrice) * 100)}%`}
         </div>
       )}
       {isOos && (
-        <div className="absolute top-2 left-12 z-10">
+        <div className={`absolute ${food ? "top-2 right-2" : "top-2 left-12"} z-10`}>
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
             Out of Stock
           </span>
         </div>
       )}
 
-      <Link href={linkUrl} className={`relative w-full ${aspect.className} bg-gray-50 flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
+      <Link href={linkUrl} className={`relative w-full ${aspect.className} ${food ? "bg-[#f4eee3]" : "bg-gray-50"} flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
         style={'style' in aspect ? aspect.style : undefined}
         scroll={true}>
         {!product.image ? (
@@ -246,16 +253,19 @@ const isVar = product.type === 'variable' && (
             decoding="async"
             placeholder="blur"
             blurDataURL={blurUrl}
-            className={`object-contain img-fade-in group-hover:scale-[1.03] pointer-events-none ${imageFailed ? 'opacity-60' : imageLoaded ? 'opacity-100' : 'opacity-0'}`}
+            className={`${food ? "object-cover" : "object-contain"} img-fade-in group-hover:scale-[1.03] pointer-events-none ${imageFailed ? 'opacity-60' : imageLoaded ? 'opacity-100' : 'opacity-0'}`}
             onLoad={() => setImageLoaded(true)}
             onError={handleImageError}
           />
         )}
+        {weightLabel ? (
+          <span className="absolute bottom-2 left-2 z-10 rounded-full bg-[#2a1205]/85 px-2.5 py-1 text-[11px] font-extrabold text-[#fbbb14] backdrop-blur-sm">{weightLabel}</span>
+        ) : null}
         {hasPlanFeature(config, 'storefront_wishlist') && (
         <button
           onClick={(e) => { e.stopPropagation(); toggle(product.id); }}
           aria-label={isWishlisted(product.id) ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
-          className={`absolute top-2 left-2 w-8 h-8 rounded-full flex items-center justify-center transition-all z-10 ${
+          className={`absolute ${food ? "bottom-2 right-2" : "top-2 left-2"} w-8 h-8 rounded-full flex items-center justify-center transition-all z-10 ${
             isWishlisted(product.id)
               ? 'bg-red-500 text-white shadow-md'
               : 'bg-white/80 text-gray-400 hover:text-red-500 hover:bg-white'
@@ -266,47 +276,44 @@ const isVar = product.type === 'variable' && (
       </Link>
 
       <div className="p-2 md:p-3 flex flex-col flex-1 bg-white">
-        <Link href={linkUrl} className="text-[12px] md:text-[14px] text-gray-800 line-clamp-2 mb-2 font-medium leading-normal cursor-pointer hover:text-brand-blue transition-colors min-h-[2.2rem] md:min-h-[2.5rem]"
+        <Link href={linkUrl} className={`text-[13px] md:text-[15px] line-clamp-2 mb-2 leading-snug cursor-pointer transition-colors min-h-[2.2rem] md:min-h-[2.5rem] ${food ? "font-bold text-[#1a0e04] hover:text-[#ab3819]" : "font-medium text-gray-800 hover:text-brand-blue"}`}
           scroll={true}>
           {product.name}
         </Link>
 
-        {variant === "food" && (fullVariants?.[0]?.attributeValues?.length || (product as any).variantLabel) ? (
-          <span className="mb-2 inline-block w-fit rounded-full bg-[#fbbb14]/20 px-2 py-0.5 text-[11px] font-bold text-[#7a4a00]">{fullVariants?.[0]?.attributeValues?.map((av: any) => av.attributeValue?.value).filter(Boolean).join(" / ") || (product as any).variantLabel}</span>
-        ) : null}
         <div className="mt-auto space-y-3">
           <div className="flex items-center gap-1.5 flex-wrap">
             {product.priceRange ? (
-              <span className="text-[15px] md:text-[18px] font-black text-brand-blue-text">{config.currency.symbol}{product.priceRange.min.toLocaleString()} – {config.currency.symbol}{product.priceRange.max.toLocaleString()}</span>
+              <span className={`text-[16px] md:text-[20px] font-black ${food ? "text-[#2a1205]" : "text-brand-blue-text"}`}>{config.currency.symbol}{product.priceRange.min.toLocaleString()} – {config.currency.symbol}{product.priceRange.max.toLocaleString()}</span>
             ) : (
               <>
-                {isVar && <span className="text-[11px] text-gray-500 font-medium">From</span>}
-                <span className="text-[15px] md:text-[18px] font-black text-brand-blue-text">{config.currency.symbol}{product.price.toLocaleString()}</span>
+                {isVar && <span className="text-[11px] text-gray-500 font-medium">{food ? "থেকে" : "From"}</span>}
+                <span className={`text-[16px] md:text-[20px] font-black ${food ? "text-[#2a1205]" : "text-brand-blue-text"}`}>{config.currency.symbol}{product.price.toLocaleString()}</span>
               </>
             )}
             {product.originalPrice && (
-              <span className="text-[12px] md:text-[14px] font-medium text-gray-500 line-through">{config.currency.symbol}{product.originalPrice.toLocaleString()}</span>
+              <span className={`text-[12px] md:text-[14px] font-medium line-through ${food ? "text-[#ab3819]/80" : "text-gray-500"}`}>{config.currency.symbol}{product.originalPrice.toLocaleString()}</span>
             )}
           </div>
 
           {inCart ? (
-            <div className="flex items-center h-[34px] md:h-[40px] w-full border-2 border-brand-blue/20 rounded-lg overflow-hidden">
-              <button onClick={() => updateQuantity(product.id, quantity - 1)}
-                className="w-10 h-full bg-white text-brand-blue-text border-r border-brand-blue/10 flex items-center justify-center font-black hover:bg-brand-blue/5 transition-colors">-</button>
-              <div className="flex-1 h-full flex items-center justify-center font-black text-brand-blue-text bg-brand-blue/5 text-[14px]">{quantity}</div>
-              <button onClick={() => updateQuantity(product.id, quantity + 1)}
-                className="w-10 h-full bg-white text-brand-blue-text border-l border-brand-blue/10 flex items-center justify-center font-black hover:bg-brand-blue/5 transition-colors">+</button>
+            <div className={`flex items-center w-full overflow-hidden ${food ? "h-11 rounded-[8px] bg-[#fbbb14]" : "h-[34px] md:h-[40px] border-2 border-brand-blue/20 rounded-lg"}`}>
+              <button onClick={() => updateQuantity(product.id, quantity - 1)} aria-label="কমান"
+                className={`w-11 h-full flex items-center justify-center font-black text-[16px] transition-colors ${food ? "text-[#1a0e04] hover:bg-[#e5a80f]" : "bg-white text-brand-blue-text border-r border-brand-blue/10 hover:bg-brand-blue/5"}`}>-</button>
+              <div className={`flex-1 h-full flex items-center justify-center font-black text-[14px] ${food ? "text-[#1a0e04]" : "text-brand-blue-text bg-brand-blue/5"}`}>{quantity}</div>
+              <button onClick={() => updateQuantity(product.id, quantity + 1)} aria-label="বাড়ান"
+                className={`w-11 h-full flex items-center justify-center font-black text-[16px] transition-colors ${food ? "text-[#1a0e04] hover:bg-[#e5a80f]" : "bg-white text-brand-blue-text border-l border-brand-blue/10 hover:bg-brand-blue/5"}`}>+</button>
             </div>
           ) : isOos ? (
             <button disabled
-              className="w-full h-[34px] md:h-[40px] bg-gray-100 text-gray-400 font-bold text-[12px] md:text-[13px] rounded-lg flex items-center justify-center gap-2 cursor-not-allowed">
-              Out of Stock
+              className={`w-full font-bold flex items-center justify-center gap-2 cursor-not-allowed ${food ? "h-11 rounded-[8px] bg-[#f4eee3] text-[#8a7358] text-[13px]" : "h-[34px] md:h-[40px] bg-gray-100 text-gray-400 text-[12px] md:text-[13px] rounded-lg"}`}>
+              {food ? "স্টক শেষ" : "Out of Stock"}
             </button>
           ) : (
             <button onClick={handleAddToCart}
-              className={`w-full ${variant === "food" ? "h-11 bg-[#fbbb14] text-[#1a0e04] border-2 border-[#fbbb14] rounded-[8px] hover:bg-[#e5a80f] hover:border-[#e5a80f]" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue"} font-bold text-[12px] md:text-[13px] flex items-center justify-center gap-2 transition-all group/btn`}>
+              className={`w-full ${food ? "h-11 bg-[#fbbb14] text-[#1a0e04] rounded-[8px] hover:bg-[#e5a80f] text-[13px] md:text-[14px]" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue"} font-bold text-[12px] md:text-[13px] flex items-center justify-center gap-2 transition-all group/btn`}>
               <ShoppingCart size={16} strokeWidth={2.5} className="group-hover/btn:scale-110 transition-transform" />
-              {isVar ? 'ADD TO CART' : 'ADD TO CART'}
+              {food ? 'কার্টে যোগ করুন' : 'ADD TO CART'}
             </button>
           )}
         </div>

@@ -14,15 +14,20 @@ import type { ThemeSection } from "@/lib/design-templates/builder-schema";
 import styles from "./builder.module.css";
 import food from "./food.module.css";
 import FoodHero from "./FoodHero";
+import { demoContentFor } from "@/lib/design-templates/demo-content";
 
 type Settings = Record<string, any>;
 
-export function HeroVariant({ section, config }: { section: ThemeSection; config: any }) {
+export function HeroVariant({ section, config, demoGhost, templateId }: { section: ThemeSection; config: any; demoGhost?: boolean; templateId?: string }) {
   const s = section.settings as Settings;
   if (section.variant === "timeline") {
-    return <FoodHero slides={config?.hero?.slides || []}
+    const real = config?.hero?.slides || [];
+    // A5 ghost: signed preview only, real slides always win.
+    const demo = demoGhost && !real.length ? demoContentFor(templateId) : null;
+    return <FoodHero slides={demo ? demo.slides : real}
       heading={s.heading} subheading={s.subheading}
-      ctaLabel={s.ctaLabel || "Shop Now"} ctaHref={s.ctaHref || "/products"} />;
+      demoBadge={demo?.badge}
+      ctaLabel={s.ctaLabel || "এখনই অর্ডার করুন"} ctaHref={s.ctaHref || "/products"} />;
   }
   const slide = config?.hero?.slides?.[0];
   const image = (s.imageRef as string) || slide?.image || "";
@@ -77,12 +82,30 @@ export function HeroVariant({ section, config }: { section: ThemeSection; config
   );
 }
 
-export async function CategoryVariant({ section }: { section: ThemeSection }) {
+export async function CategoryVariant({ section, demoGhost, templateId }: { section: ThemeSection; demoGhost?: boolean; templateId?: string }) {
   const s = section.settings as Settings;
   const categories = await getCategoriesServer().catch(() => []);
   const visible = (categories as any[])
     .filter((c) => c?.slug && c?.name)
     .slice(0, Math.min(Number(s.limit) || 12, 24));
+  if (!visible.length && demoGhost && section.variant === "snap-row") {
+    const demo = demoContentFor(templateId);
+    return (
+      <section className={food.foodSection} aria-label="Categories">
+        <div className={food.foodWrap}>
+          {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2><span className={food.ghostBadge}>{demo.badge}</span></div> : null}
+          <div className={food.snapRow}>
+            {demo.categories.map((c) => (
+              <div key={c.name} className={`${food.snapItem} ${food.ghostSnap}`} aria-hidden="true">
+                <span className={food.snapImg}><span className={food.snapFallback}>{c.name.trim().charAt(0)}</span></span>
+                <span className={food.snapName}>{c.name}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (!visible.length) return null;
   if (section.variant === "snap-row") {
     return (
@@ -130,13 +153,44 @@ export async function CategoryVariant({ section }: { section: ThemeSection }) {
 }
 
 export function ProductRailVariant({
-  section, products, cardVariant,
+  section, products, cardVariant, demoGhost, templateId,
 }: {
   section: ThemeSection;
   products: any[];
   cardVariant?: string;
+  demoGhost?: boolean;
+  templateId?: string;
 }) {
   const s = section.settings as Settings;
+  if (!products?.length && demoGhost && section.variant === "food-grid") {
+    // A5 ghost cards: labelled, non-interactive, no fake links/cart.
+    const demo = demoContentFor(templateId);
+    return (
+      <section className={food.foodSection}>
+        <div className={food.foodWrap}>
+          <div className={food.foodHead}>
+            {s.heading ? <h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2> : <span />}
+            <span className={food.ghostBadge}>{demo.badge}</span>
+          </div>
+          <div className={food.foodGrid} aria-hidden="true">
+            {demo.products.map((d, i) => (
+              <div key={d.name} className={food.ghostCard}>
+                <div className={food.ghostMedia} data-demo-index={i % 4}>
+                  <span className={food.ghostBadge}>{demo.badge}</span>
+                </div>
+                <div className={food.ghostBody}>
+                  <span className={food.ghostName}>{d.name}</span>
+                  {d.weight ? <span className={food.ghostWeight}>{d.weight}</span> : null}
+                  <span className={food.ghostPrice}>৳{d.price.toLocaleString()}<s>৳{d.originalPrice.toLocaleString()}</s></span>
+                  <span className={food.ghostCta}>কার্টে যোগ করুন</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (!products?.length) return null;
   const layout =
     section.variant === "carousel" ? styles.carousel
@@ -318,10 +372,10 @@ export function RichTextVariant({ section }: { section: ThemeSection }) {
 }
 
 /** Default export for next/dynamic: dispatch by section type. */
-export default function VariantSection({ section, config }: { section: ThemeSection; config: any }) {
+export default function VariantSection({ section, config, demoGhost, templateId }: { section: ThemeSection; config: any; demoGhost?: boolean; templateId?: string }) {
   switch (section.type) {
-    case "hero": return <HeroVariant section={section} config={config} />;
-    case "category": return <CategoryVariant section={section} />;
+    case "hero": return <HeroVariant section={section} config={config} demoGhost={demoGhost} templateId={templateId} />;
+    case "category": return <CategoryVariant section={section} demoGhost={demoGhost} templateId={templateId} />;
     case "banner": return <BannerVariant section={section} />;
     case "faq": return <FaqVariant section={section} />;
     case "rich-text": return <RichTextVariant section={section} />;

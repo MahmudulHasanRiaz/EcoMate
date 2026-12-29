@@ -17,7 +17,7 @@ import { resolveLiveTemplate } from "@/lib/design-templates/resolve";
 const EssentialCategoryGrid = nextDynamic(() => import("@/components/design-templates/essential/EssentialCategoryGrid"));
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
 import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
-import { resolveThemeDocument } from "@/lib/design-templates/theme-doc-server";
+import { resolveThemeDocumentWithPreview } from "@/lib/design-templates/theme-doc-server";
 // Builder renderer chunk loads only for websites with a published
 // document (or signed draft preview); Classic downloads none of it.
 const SectionRenderer = nextDynamic(
@@ -131,7 +131,10 @@ export default async function HomePage({ searchParams }: {
   const publishedDoc = parseThemeDocument(config.themeDocument);
   const template = resolveLiveTemplate(publishedDoc ?? config.themeDocument, headerTemplateId);
   const isEssential = template.id === "essential";
-  const themeDoc = await resolveThemeDocument(config, previewToken);
+  // A5 ghost gate: demo content only behind a verified signed
+  // preview (see resolveThemeDocumentWithPreview).
+  const { doc: themeDoc, previewVerified: demoGhost } =
+    await resolveThemeDocumentWithPreview(config, previewToken);
   if (themeDoc) {
     return (
       <>
@@ -139,7 +142,7 @@ export default async function HomePage({ searchParams }: {
           {config?.store?.name || 'EcoMate'}
           {config?.store?.tagline ? ` — ${config.store.tagline}` : ''}
         </h1>
-        <SectionRenderer doc={themeDoc} config={config} />
+        <SectionRenderer doc={themeDoc} config={config} demoGhost={demoGhost} />
       </>
     );
   }

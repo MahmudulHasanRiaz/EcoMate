@@ -70,6 +70,32 @@ const PALETTES: Record<string, {primary:string;bg:string;ink:string;radius:numbe
   classic: { primary: '#1446CB', bg: '#ffffff', ink: '#18181b', radius: 4 },
 }
 
+/** A5 editor-canvas demo seed: real-looking names/prices so the
+ *  merchant sees the template look before adding products.
+ *  Canvas-only ghost — never written into the document, and the
+ *  signed Preview shows the same seed labelled ডেমো. */
+const DEMO: Record<string, { cats: string[]; products: { name: string; weight: string; price: string }[]; badge: string }> = {
+  food: { badge: 'ডেমো',
+    cats: ['মধু', 'গুড়', 'তেল', 'আচার', 'মসলা', 'চাল ও ডাল'],
+    products: [
+      { name: 'সুন্দরবনের খাঁটি মধু', weight: '১ কেজি', price: '৳৯৫০' },
+      { name: 'খেজুরের পাটালি গুড়', weight: '১ কেজি', price: '৳৬৫০' },
+      { name: 'ঘানির সরিষার তেল', weight: '৫ লিটার', price: '৳১,৪৫০' },
+      { name: 'আমের টক-ঝাল আচার', weight: '৫০০ গ্রাম', price: '৳৩৮০' },
+    ] },
+  gur: { badge: 'ডেমো',
+    cats: ['গুড়', 'মধু', 'তেল', 'আচার', 'মসলা', 'চাল ও ডাল'],
+    products: [
+      { name: 'খেজুরের পাটালি গুড়', weight: '১ কেজি', price: '৳৬৫০' },
+      { name: 'সুন্দরবনের খাঁটি মধু', weight: '১ কেজি', price: '৳৯৫০' },
+      { name: 'ঘানির সরিষার তেল', weight: '৫ লিটার', price: '৳১,৪৫০' },
+      { name: 'আমের টক-ঝাল আচার', weight: '৫০০ গ্রাম', price: '৳৩৮০' },
+    ] },
+}
+const DEMO_GENERIC = { badge: 'Demo',
+  cats: ['Category one', 'Category two', 'Category three', 'Category four'],
+  products: [0, 1, 2, 3].map(() => ({ name: 'Sample product', weight: '', price: '৳৯৯০' })) }
+
 /** Real-layout canvas render (Boss 2026-12-29: canvas was
  *  schematic strips that read as loading). Each section draws
  *  its actual layout shape in the template palette with the
@@ -80,19 +106,31 @@ function SectionPreview({ type, label, props, templateId }: {
   props: Record<string, unknown>; templateId: string
 }) {
   const pal = PALETTES[templateId] ?? PALETTES.classic
+  const demo = DEMO[templateId] ?? DEMO_GENERIC
   const heading = typeof props.heading === 'string' ? props.heading : ''
   const sub = typeof props.subheading === 'string' ? props.subheading : ''
   const blocks = Array.isArray(props.blocks) ? props.blocks as Record<string, unknown>[] : []
-  const card = (i: number) => (
-    <div key={i} style={{ background: '#fff', borderRadius: pal.radius, overflow: 'hidden', border: '1px solid #e4e4e7' }}>
-      <div style={{ height: 90, background: `linear-gradient(135deg, ${pal.primary}33, ${pal.primary}11)` }} />
+  const card = (i: number) => {
+    const d = demo.products[i % demo.products.length]
+    return (
+    <div key={i} style={{ background: '#fff', borderRadius: pal.radius, overflow: 'hidden', border: '1px dashed #d8c9ae' }}>
+      <div style={{ height: 90, background: `linear-gradient(135deg, ${pal.primary}55, ${pal.primary}18)`,
+        display: 'flex', alignItems: 'flex-end', padding: 8 }}>
+        <span style={{ background: 'rgba(42,18,5,.85)', color: pal.primary, borderRadius: 999,
+          padding: '2px 10px', fontSize: 11, fontWeight: 800 }}>{demo.badge}</span>
+      </div>
       <div style={{ padding: 10 }}>
-        <div style={{ height: 10, width: '70%', background: '#e4e4e7', borderRadius: 2 }} />
-        <div style={{ height: 10, width: '40%', background: pal.primary, borderRadius: 2, marginTop: 8 }} />
-        <div style={{ height: 30, background: pal.primary, borderRadius: pal.radius, marginTop: 10 }} />
+        <div style={{ fontSize: 13, fontWeight: 700, color: pal.ink }}>{d.name}</div>
+        {d.weight && <div style={{ fontSize: 11, fontWeight: 700, opacity: .65, marginTop: 2 }}>{d.weight}</div>}
+        <div style={{ fontSize: 15, fontWeight: 900, color: pal.ink, marginTop: 6 }}>{d.price}</div>
+        <div style={{ height: 34, background: pal.primary, borderRadius: pal.radius, marginTop: 8,
+          display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12, color: pal.ink }}>
+          {demo.badge === 'ডেমো' ? 'কার্টে যোগ করুন' : 'Add to cart'}
+        </div>
       </div>
     </div>
-  )
+    )
+  }
   const head = heading ? (
     <div style={{ fontSize: 22, fontWeight: 800, color: pal.ink, marginBottom: 12 }}>{heading}</div>
   ) : null
@@ -110,11 +148,13 @@ function SectionPreview({ type, label, props, templateId }: {
     )
   } else if (type === 'category' || type === 'brand-row') {
     body = <>{head}<div style={{ display: 'flex', gap: 16, overflow: 'hidden' }}>
-      {[0,1,2,3,4,5].map((i) => (
-        <div key={i} style={{ textAlign: 'center' }}>
-          <div style={{ width: 96, height: 96, borderRadius: type === 'category' ? '50%' : pal.radius,
-            background: `linear-gradient(135deg, ${pal.primary}44, ${pal.primary}11)`, border: '1px solid #e4e4e7' }} />
-          <div style={{ height: 9, width: 56, background: '#d4d4d8', borderRadius: 2, margin: '8px auto 0' }} />
+      {demo.cats.map((name) => (
+        <div key={name} style={{ textAlign: 'center' }}>
+          <div style={{ width: 96, height: 96, borderRadius: pal.radius,
+            background: `linear-gradient(135deg, ${pal.primary}44, ${pal.primary}11)`,
+            border: '1px dashed #d8c9ae', display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 30, fontWeight: 800, color: pal.ink }}>{name.trim().charAt(0)}</div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: pal.ink, marginTop: 8 }}>{name}</div>
         </div>))}
     </div></>
   } else if (type === 'product-rail' || type === 'combo-deals') {
