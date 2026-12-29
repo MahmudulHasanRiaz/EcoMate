@@ -9,6 +9,9 @@
 //! selected; rollback deletes RETURNING id/key only.
 
 use std::collections::HashMap;
+use std::str::FromStr;
+
+use rust_decimal::Decimal;
 
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -119,6 +122,11 @@ pub(super) fn owner_name_parts(
 }
 
 /// Non-secret seed settings only (Node buildSettingsValues).
+/// Delivery (Boss 2026-12-30): NO silent 60/1000 seed. Only a
+/// merchant-confirmed inside/outside pair writes a rate (mode +
+/// inside charge here, zone groups in `ensure_delivery_zones`);
+/// unconfirmed tenants start with no rate and the admin
+/// confirmation step collects it before orders can be placed.
 pub(super) fn seed_settings(input: &ProvisionInput) -> Vec<(String, String)> {
     let mut values = vec![
         ("store_name".to_string(), input.name.clone()),
@@ -129,11 +137,19 @@ pub(super) fn seed_settings(input: &ProvisionInput) -> Vec<(String, String)> {
         ),
         ("currency".to_string(), "BDT".to_string()),
         ("currency_symbol".to_string(), "৳".to_string()),
-        ("delivery_charge".to_string(), "60".to_string()),
-        ("free_delivery_min".to_string(), "1000".to_string()),
         ("search_engine_indexing".to_string(), "false".to_string()),
         ("homepage_sections".to_string(), "[]".to_string()),
     ];
+    if let Some((inside, outside)) = &input.delivery_charges
+        && let (Ok(inside), Ok(outside)) = (Decimal::from_str(inside), Decimal::from_str(outside))
+    {
+        let (settings, _) = ecomate_domain::settings::confirmed_delivery_config(
+            inside,
+            outside,
+            &crate::delivery_areas::district_names(),
+        );
+        values.extend(settings);
+    }
     if let Some(domain) = input.canonical_domain.as_deref().filter(|s| !s.is_empty()) {
         values.push(("canonical_domain".to_string(), domain.to_string()));
         values.push(("storefront_url".to_string(), domain.to_string()));
@@ -388,6 +404,57 @@ async fn ensure_settings(
     Ok(created)
 }
 
+/// Confirmed onboarding zones (inside Dhaka / outside Dhaka).
+/// Create-only like every bootstrap leg: a tenant that already
+/// has zone groups keeps them untouched on re-provision.
+async fn ensure_delivery_zones(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    input: &ProvisionInput,
+) -> Result<i64, ApiError> {
+    let Some((inside, outside)) = &input.delivery_charges else {
+        return Ok(0);
+    };
+    let (Ok(inside), Ok(outside)) = (Decimal::from_str(inside), Decimal::from_str(outside)) else {
+        return Ok(0);
+    };
+    let (existing,): (i64,) =
+        sqlx::query_as(r#"SELECT count(*) FROM "ShippingZoneGroup" WHERE tenant_id = $1"#)
+            .bind(tenant_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    if existing > 0 {
+        return Ok(0);
+    }
+    let (_, zones) = ecomate_domain::settings::confirmed_delivery_config(
+        inside,
+        outside,
+        &crate::delivery_areas::district_names(),
+    );
+    let mut created = 0;
+    for (label, amount, districts) in zones {
+        sqlx::query(
+            r#"INSERT INTO "ShippingZoneGroup"
+               (tenant_id,id,label,type,amount,districts,"isActive","createdAt","updatedAt")
+               VALUES ($1,$2,$3,'custom_amount',$4::numeric,$5::jsonb,true,
+                       (now() AT TIME ZONE 'UTC'),(now() AT TIME ZONE 'UTC'))"#,
+        )
+        .bind(tenant_id)
+        .bind(Uuid::new_v4())
+        .bind(label)
+        .bind(amount.to_string())
+        .bind(Value::Array(
+            districts.into_iter().map(Value::String).collect(),
+        ))
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        created += 1;
+    }
+    Ok(created)
+}
+
 async fn ensure_warehouse(conn: &mut PgConnection, tenant_id: Uuid) -> Result<i64, ApiError> {
     let rows: Vec<(String,)> = sqlx::query_as(
         r#"INSERT INTO "Warehouse" (tenant_id, id, name, slug, type,
@@ -506,6 +573,7 @@ pub(super) async fn bootstrap(
     let presets_created = ensure_presets(conn, tenant_id).await?;
     let order_statuses_created = ensure_order_statuses(conn, tenant_id).await?;
     let settings_created = ensure_settings(conn, tenant_id, input).await?;
+    let delivery_zones_created = ensure_delivery_zones(conn, tenant_id, input).await?;
     let warehouses_created = ensure_warehouse(conn, tenant_id).await?;
     let store_locations_created = ensure_store_location(conn, tenant_id).await?;
     ensure_payment(conn, tenant_id).await?;
@@ -515,6 +583,7 @@ pub(super) async fn bootstrap(
         "presetsCreated": presets_created,
         "orderStatusesCreated": order_statuses_created,
         "settingsCreated": settings_created,
+        "deliveryZonesCreated": delivery_zones_created,
         "warehousesCreated": warehouses_created,
         "storeLocationsCreated": store_locations_created,
         "emailTemplatesCreated": email_templates_created,
@@ -863,7 +932,7 @@ mod tests {
 
     #[test]
     fn seed_settings_canonical() {
-        let input = ProvisionInput {
+        let mut input = ProvisionInput {
             tenant_id: Uuid::new_v4().to_string(),
             slug: "shop".into(),
             name: "Shop".into(),
@@ -871,8 +940,29 @@ mod tests {
             owner_phone: None,
             owner_name: None,
             canonical_domain: Some("shop.example.com".into()),
+            delivery_charges: None,
         };
         let settings = seed_settings(&input);
+        // No silent delivery seed: unconfirmed = no rate rows.
+        assert!(
+            !settings
+                .iter()
+                .any(|(k, _)| k == "delivery_charge" || k == "free_delivery_min")
+        );
+        // Confirmed pair (explicit free inside) seeds exactly it.
+        input.delivery_charges = Some(("0".into(), "120".into()));
+        let settings = seed_settings(&input);
+        assert!(
+            settings
+                .iter()
+                .any(|(k, v)| k == "delivery_charge" && v == "0")
+        );
+        assert!(
+            settings
+                .iter()
+                .any(|(k, v)| k == "shipping_mode" && v == "auto_district")
+        );
+        assert!(!settings.iter().any(|(k, _)| k == "free_delivery_min"));
         assert!(
             settings
                 .iter()

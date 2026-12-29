@@ -62,6 +62,11 @@ dependencies:
   photo_manager: ^3.6.4
   image_picker: ^1.1.2
   audioplayers: ^6.8.1
+  # EcoChat media (official flutter.dev plugins): inline video
+  # playback in the swipe viewer + open file attachments in the
+  # platform viewer. url_launcher was already transitive.
+  video_player: ^2.14.1
+  url_launcher: ^6.3.3
   # MD5 for Gravatar staff avatars (web parity).
   crypto: ^3.0.6
 

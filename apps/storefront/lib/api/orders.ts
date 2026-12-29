@@ -70,6 +70,9 @@ export interface CreateOrderData {
     touch?: boolean;
     connection?: string;
   };
+  /** One key per checkout attempt, reused on retry: the backend
+   * returns the first order instead of creating a duplicate. */
+  idempotencyKey?: string;
   paymentOptionType?: 'FULL_PAYMENT' | 'PARTIAL_PAYMENT' | 'CASH_ON_DELIVERY';
   gatewayCode?: string;
   partialAmount?: number;

@@ -289,4 +289,9 @@ pub struct CreateOrderDto {
     pub attribution: Option<serde_json::Value>,
     /// Tracking session token.
     pub tracking_session_id: Option<String>,
+    /// Idempotency key: one per checkout attempt, reused on
+    /// retry. Same (tenant, key) returns the first order
+    /// instead of creating a duplicate. Absent = legacy.
+    /// The `Idempotency-Key` header overrides this field.
+    pub idempotency_key: Option<String>,
 }

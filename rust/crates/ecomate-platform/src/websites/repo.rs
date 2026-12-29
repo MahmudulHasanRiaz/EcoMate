@@ -712,7 +712,10 @@ pub async fn create_website(
     } else {
         "ACTIVE"
     };
-    let is_default = rows.is_empty();
+    // Default = no live default exists (deleted sole default,
+    // pre-backfill tenant), not merely "first row ever": a
+    // tenant must never be left with websites but no default.
+    let is_default = !rows.iter().any(|w| w.is_default);
     let sort_order = rows.len() as i32;
     sqlx::query(
         r#"INSERT INTO "Website" (id, "tenantId", slug, name, status,

@@ -66,7 +66,7 @@ pub(crate) fn customer_avatar_seed(row: &Value) -> String {
     let identity = if let Some(customer_id) = non_empty(row, "customerId") {
         format!("customer:{customer_id}")
     } else if let Some(phone) = non_empty(row, "customerPhone") {
-        let normalized: String = phone
+        let normalized: String = ecomate_core::phone::fold_bangla_digits(phone)
             .chars()
             .filter(|c| c.is_ascii_digit() || *c == '+')
             .collect();

@@ -165,6 +165,18 @@ fn phone_normalize_and_key() {
         Some("+8801212345678")
     );
     assert_eq!(normalize_phone("12345"), None);
+    // Bangla digits (০১২৩৪৫৬৭৮৯) fold to ASCII before validation.
+    for raw in [
+        "০১৭১২৩৪৫৬৭৮",
+        "+৮৮০১৭১২৩৪৫৬৭৮",
+        "৮৮০১৭১২৩৪৫৬৭৮",
+        "১৭১২৩৪৫৬৭৮",
+        "০17১২-৩৪৫ ৬৭৮",
+    ] {
+        assert_eq!(normalize_phone(raw).as_deref(), Some("+8801712345678"));
+    }
+    assert_eq!(normalize_phone("০১৭১২"), None);
+    assert_eq!(normalize_phone("০২১২৩৪৫৬৭৮"), None);
     assert_eq!(
         phone_variants("01712345678"),
         vec!["+8801712345678", "8801712345678", "01712345678"]

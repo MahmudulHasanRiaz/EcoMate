@@ -144,7 +144,7 @@ pub async fn registry_payload(
 
     // Websites (Phase 1 table; absent pre-DDL => empty, guarded
     // by to_regclass so production keeps the legacy payload).
-    let website_rows: Vec<Value> = sqlx::query_as::<_, (Value,)>(
+    let mut website_rows: Vec<Value> = sqlx::query_as::<_, (Value,)>(
         r#"SELECT CASE WHEN to_regclass('"Website"') IS NULL THEN '[]'::jsonb
              ELSE COALESCE((
                SELECT jsonb_agg(jsonb_build_object(
@@ -165,6 +165,46 @@ pub async fn registry_payload(
     .as_array()
     .cloned()
     .unwrap_or_default();
+
+    // Backfill-in-payload: a tenant with no live Website row
+    // (created before the Phase 1 DDL, sole default deleted,
+    // provisioning gap) must still publish a REAL default
+    // website identity — deterministic id, Classic template —
+    // or tenant-api resolves website_id=None, is_default faked,
+    // and the storefront cache falls back to a tenant-only key
+    // shared with the tenant's other websites. The heal
+    // migration writes this same row to the DB; until it runs
+    // (or on a DB it has not reached) the payload carries it.
+    // Guarded by to_regclass like the query above (pre-DDL
+    // production keeps the legacy payload).
+    let synthetic_rows: Vec<Value> = sqlx::query_as::<_, (Value,)>(
+        r#"SELECT CASE WHEN to_regclass('"Website"') IS NULL THEN '[]'::jsonb
+             ELSE COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                        'id', md5(t.id::text || ':default-website')::uuid::text,
+                        'tenantId', t.id::text,
+                        'slug', COALESCE(NULLIF(t.slug, ''), t.id::text),
+                        'name', COALESCE(NULLIF(t.slug, ''), t.id::text),
+                        'status', 'ACTIVE', 'isDefault', true,
+                        'templateId', 'classic', 'templateVersion', NULL,
+                        'sortOrder', 0))
+               FROM "Tenant" t
+               WHERE t.id::text = ANY($1::text[])
+                 AND NOT EXISTS (
+                   SELECT 1 FROM "Website" w
+                   WHERE w."tenantId"::text = t.id::text
+                     AND w.status <> 'DELETED')
+             ), '[]'::jsonb) END"#,
+    )
+    .bind(&ids)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .0
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
+    website_rows.extend(synthetic_rows);
 
     // Active add-ons only: startedAt <= now AND (endedAt IS NULL OR
     // endedAt > now), Node activeAddOnWhere parity.

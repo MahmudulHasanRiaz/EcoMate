@@ -39,7 +39,10 @@ Remaining inside create: leg 6 customization resolve (fail-loud
 500 today), legs 8/9 auto-discount evaluate (auto=0 today),
 leg 14 attribution snapshot + canonical channel mapper (dto values
 pass through), leg 22 discount-application rows (with 8/9),
-leg 23 INVENTORY_CONTROLLED physical allocation (fail-loud 500),
+leg 23 INVENTORY_CONTROLLED physical allocation (ported
+2026-12-30, fix/inventory-controlled-500: IM-on allocate at
+create standalone+combo, IM-off skip, Node-exact 400s;
+create_physical.rs + pg_inventory_controlled proof),
 leg 26 address sync, legs 28/29 tracking capture, post-tx
 security record / marketing attribution / order.created event
 (WS/queue) / analytics invalidate / COD alert / payment journal /

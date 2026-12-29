@@ -87,7 +87,12 @@ export async function serverFetch<T = unknown>(
     tenantContext.tenantId || tenantContext.slug || "unresolved";
   const identity: CacheIdentity = {
     tenantScope,
-    websiteId: tenantContext.websiteId,
+    // Never a tenant-only cache key: two websites of one
+    // tenant must not share an entry, even while the registry
+    // verdict is missing — scope the fallback to this host.
+    websiteId:
+      tenantContext.websiteId ||
+      (tenantContext.host ? `host:${tenantContext.host}` : undefined),
     templateId: tenantContext.templateId,
     templateVersion: tenantContext.templateVersion,
   };

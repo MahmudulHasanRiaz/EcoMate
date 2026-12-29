@@ -64,9 +64,14 @@ pub const REGISTRY: &[QueueSpec] = &[
     limited("store-reconcile", 2, 5),
     q("tenant-backup", 2),
     limited("store-maintenance", 1, 2),
-    // Default concurrency 1 in Node. inbox-send is the known
-    // bottleneck (PLAN §8): raise only with claim safety proof.
-    q("inbox-send", 1),
+    // Node ran concurrency 1: every tenant/channel provider call
+    // serialised behind the slowest Graph request (15s timeout),
+    // so a burst of replies queued seconds behind each other.
+    // Raised to 10 with claim safety in the body: a per-conversation
+    // Redis lock (bodies_inbox) serialises same-thread sends in
+    // job order and makes duplicate jobs (socket+HTTP race enqueue)
+    // settle-skip instead of double-sending to the provider.
+    q("inbox-send", 10),
     q("import", 1),
     q("media", 1),
     q("marketing", 1),

@@ -76,28 +76,8 @@ pub struct PageQuery {
 
 /// Node common/utils/phone-utils.ts normalizePhone (exact).
 pub fn normalize_phone(input: &str) -> Option<String> {
-    let cleaned: String = input
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '+')
-        .collect();
-    let digits = if cleaned.starts_with("+8801") && cleaned.len() == 14 {
-        cleaned[1..].to_string()
-    } else if cleaned.starts_with("8801") && cleaned.len() == 13 {
-        cleaned.clone()
-    } else if cleaned.starts_with("01") && cleaned.len() == 11 {
-        format!("880{}", &cleaned[1..])
-    } else if cleaned.starts_with('1')
-        && cleaned.len() == 10
-        && cleaned[1..2].chars().all(|c| ('3'..='9').contains(&c))
-    {
-        format!("880{cleaned}")
-    } else {
-        return None;
-    };
-    if digits.len() != 13 || !digits.starts_with("8801") {
-        return None;
-    }
-    Some(format!("+{digits}"))
+    // Canonical normalizer (incl. Bangla-digit folding) — one copy only.
+    ecomate_domain::orders::normalize_phone(input)
 }
 
 /// JS parseInt: leading optional sign + digits; None = NaN.

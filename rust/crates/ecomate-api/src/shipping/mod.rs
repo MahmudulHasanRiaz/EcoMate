@@ -8,6 +8,7 @@ use axum::{
 };
 use handlers as h;
 pub use handlers::ShippingState;
+pub(crate) use repo::{DeliveryScope, delivery_state, lock_delivery_rate};
 pub fn routes(state: ShippingState) -> Router {
     Router::new()
         .route(

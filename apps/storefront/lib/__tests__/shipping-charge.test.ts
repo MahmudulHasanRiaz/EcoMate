@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveDeliveryCharge, maxConfiguredCharge } from '../shipping-charge';
+import { resolveDeliveryCharge, maxConfiguredCharge, isDeliveryConfigured } from '../shipping-charge';
 
 const OPTIONS = [
   { id: 'inside', amount: 60 },
@@ -185,4 +185,54 @@ describe('free-delivery threshold', () => {
     ).toBe(60);
   });
 });
+});
+
+describe('deliveryConfigured: explicit free 0 vs no config (Boss 2026-12-30)', () => {
+  it('explicit default charge 0 is configured and free', () => {
+    const res = resolveDeliveryCharge({
+      shippingMode: 'auto_district', defaultCharge: 0, subtotal: 500,
+    });
+    expect(res.configured).toBe(true);
+    expect(res.charge).toBe(0);
+  });
+
+  it('absent default charge (null) with nothing else is NOT configured', () => {
+    const res = resolveDeliveryCharge({
+      shippingMode: 'auto_district', defaultCharge: null, subtotal: 500,
+    });
+    expect(res.configured).toBe(false);
+  });
+
+  it('a custom_amount zone of 0 configures free delivery for its district', () => {
+    const res = resolveDeliveryCharge({
+      shippingMode: 'auto_district', district: 'Dhaka', defaultCharge: null,
+      shippingZones: [{ districts: ['Dhaka'], type: 'custom_amount', amount: 0 }],
+      subtotal: 500,
+    });
+    expect(res.configured).toBe(true);
+    expect(res.charge).toBe(0);
+  });
+
+  it('district_charges {Dhaka: 0} is configured free, empty map is not', () => {
+    expect(isDeliveryConfigured({
+      shippingMode: 'auto_district', defaultCharge: null,
+      districtCharges: { Dhaka: 0 },
+    })).toBe(true);
+    expect(isDeliveryConfigured({
+      shippingMode: 'auto_district', defaultCharge: null, districtCharges: {},
+    })).toBe(false);
+  });
+
+  it('options mode: one active 0 option is configured, zero options is not', () => {
+    const free = resolveDeliveryCharge({
+      shippingMode: 'options', shippingOptions: [{ id: 'free', amount: 0 }],
+      defaultCharge: null, subtotal: 500,
+    });
+    expect(free.configured).toBe(true);
+    expect(free.charge).toBe(0);
+    const none = resolveDeliveryCharge({
+      shippingMode: 'options', shippingOptions: [], defaultCharge: 60, subtotal: 500,
+    });
+    expect(none.configured).toBe(false);
+  });
 });

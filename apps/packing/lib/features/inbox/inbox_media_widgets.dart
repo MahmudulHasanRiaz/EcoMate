@@ -8,14 +8,19 @@
 /// lazy GridView.builder (only visible + 600 px cache rows
 /// build); the viewer builds one page either side (PageView
 /// default) and decodes at 720..2048 px for pinch headroom.
-/// Video has no player dependency in the app yet, so a video
-/// tile/page shows play badge + duration + name/size honestly —
-/// never a fake playing state (playback = Boss-approved dep).
+/// Video plays inline in the viewer via the official
+/// flutter.dev `video_player` plugin (ExoPlayer/AVPlayer/web);
+/// tiles keep the play badge + duration. Platforms without a
+/// video_player implementation (Windows/Linux) fall back to
+/// opening the file externally — never a fake playing state.
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../core/l10n/app_strings.dart';
 import 'inbox_media.dart';
@@ -309,8 +314,12 @@ class _InboxMediaViewerState extends State<InboxMediaViewer> {
               controller: _controller,
               itemCount: widget.items.length,
               onPageChanged: (i) => setState(() => _index = i),
-              itemBuilder: (context, i) =>
-                  _page(context, widget.items[i], strings),
+              itemBuilder: (context, i) => _page(
+                context,
+                widget.items[i],
+                strings,
+                active: i == _index,
+              ),
             ),
             Positioned(
               top: 4,
@@ -359,39 +368,18 @@ class _InboxMediaViewerState extends State<InboxMediaViewer> {
     );
   }
 
-  Widget _page(BuildContext context, InboxMediaItem item, AppStrings strings) {
+  Widget _page(
+    BuildContext context,
+    InboxMediaItem item,
+    AppStrings strings, {
+    required bool active,
+  }) {
     if (item.isVideo) {
-      final size = formatAttachmentSize(item.attachment.sizeBytes);
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                color: Color(0x33FFFFFF),
-                shape: BoxShape.circle,
-              ),
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Icon(Icons.play_arrow, color: Colors.white, size: 40),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              item.attachment.name ?? strings.inboxVideo,
-              style: const TextStyle(color: Colors.white),
-            ),
-            if (size.isNotEmpty || (item.attachment.durationSeconds ?? 0) > 0)
-              Text(
-                <String>[
-                  if ((item.attachment.durationSeconds ?? 0) > 0)
-                    _durationLabel(item.attachment.durationSeconds!),
-                  if (size.isNotEmpty) size,
-                ].join(' · '),
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-          ],
-        ),
+      return _InboxVideoPlayer(
+        item: item,
+        origin: widget.origin,
+        active: active,
+        strings: strings,
       );
     }
     final url = resolveMediaUrl(item.url, widget.origin);
@@ -557,6 +545,223 @@ class InboxMediaGallery extends StatelessWidget {
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// Inline video playback for the swipe viewer (official
+/// flutter.dev video_player). Only the active page initializes
+/// and plays; swiping away pauses, swiping back resumes.
+/// Tap toggles play/pause; the progress bar seeks. Any failure
+/// (unsupported platform, bad URL, decode error) shows an
+/// honest error with Retry and Open externally.
+class _InboxVideoPlayer extends StatefulWidget {
+  const _InboxVideoPlayer({
+    required this.item,
+    required this.origin,
+    required this.active,
+    required this.strings,
+  });
+
+  final InboxMediaItem item;
+  final String? origin;
+  final bool active;
+  final AppStrings strings;
+
+  @override
+  State<_InboxVideoPlayer> createState() => _InboxVideoPlayerState();
+}
+
+class _InboxVideoPlayerState extends State<_InboxVideoPlayer> {
+  VideoPlayerController? _controller;
+  bool _failed = false;
+  bool _starting = false;
+
+  String? get _url => resolveMediaUrl(widget.item.url, widget.origin);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) unawaited(_start());
+  }
+
+  @override
+  void didUpdateWidget(_InboxVideoPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      final controller = _controller;
+      if (controller != null && controller.value.isInitialized) {
+        unawaited(controller.play());
+      } else if (!_starting && !_failed) {
+        unawaited(_start());
+      }
+    } else if (!widget.active && oldWidget.active) {
+      final controller = _controller;
+      if (controller != null && controller.value.isPlaying) {
+        unawaited(controller.pause());
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_controller?.dispose() ?? Future<void>.value());
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    if (_starting) return;
+    final url = _url;
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    }
+    _starting = true;
+    final controller = VideoPlayerController.networkUrl(uri);
+    _controller = controller;
+    try {
+      await controller.initialize();
+      if (!mounted) return;
+      setState(() => _failed = false);
+      if (widget.active) await controller.play();
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _retry() async {
+    final old = _controller;
+    _controller = null;
+    if (mounted) setState(() => _failed = false);
+    await old?.dispose();
+    await _start();
+  }
+
+  Future<void> _openExternally() async {
+    final url = _url;
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // Error state stays visible; nothing else honest to do.
+    }
+  }
+
+  void _toggle() {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (controller.value.isPlaying) {
+      unawaited(controller.pause());
+    } else {
+      if (controller.value.position >= controller.value.duration) {
+        unawaited(controller.seekTo(Duration.zero));
+      }
+      unawaited(controller.play());
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = widget.strings;
+    final controller = _controller;
+    if (_failed) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(
+              Icons.videocam_off_outlined,
+              color: Colors.white,
+              size: 40,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              strings.inboxVideoFailed,
+              style: const TextStyle(color: Colors.white),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              alignment: WrapAlignment.center,
+              children: <Widget>[
+                OutlinedButton(
+                  onPressed: () => unawaited(_retry()),
+                  child: Text(strings.retry),
+                ),
+                OutlinedButton(
+                  onPressed: () => unawaited(_openExternally()),
+                  child: Text(strings.inboxOpenExternally),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+    if (controller == null || !controller.value.isInitialized) {
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white),
+      );
+    }
+    return Center(
+      child: AspectRatio(
+        aspectRatio: controller.value.aspectRatio == 0
+            ? 16 / 9
+            : controller.value.aspectRatio,
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            GestureDetector(onTap: _toggle, child: VideoPlayer(controller)),
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller,
+              builder: (context, value, _) => Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  if (value.isBuffering)
+                    const CircularProgressIndicator(color: Colors.white)
+                  else if (!value.isPlaying)
+                    GestureDetector(
+                      onTap: _toggle,
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Color(0x66000000),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.all(18),
+                          child: Icon(
+                            Icons.play_arrow,
+                            color: Colors.white,
+                            size: 40,
+                          ),
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 8,
+                    child: VideoProgressIndicator(
+                      controller,
+                      allowScrubbing: true,
+                      colors: const VideoProgressColors(
+                        playedColor: Colors.white,
+                        bufferedColor: Colors.white38,
+                        backgroundColor: Colors.white24,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

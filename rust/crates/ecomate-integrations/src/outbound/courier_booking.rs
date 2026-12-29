@@ -153,7 +153,10 @@ fn require_name(order: &Value, courier: &str, field: &str) -> Result<String, Boo
 }
 /// Node normalizePhone: digits; 10 → leading 0; >11 → last 11.
 pub fn normalize_phone(raw: &str) -> String {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    let digits: String = ecomate_core::phone::fold_bangla_digits(raw)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
     if digits.len() == 10 {
         format!("0{digits}")
     } else if digits.len() > 11 {

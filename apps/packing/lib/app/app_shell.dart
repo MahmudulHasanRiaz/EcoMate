@@ -17,6 +17,7 @@ import '../features/packing/presentation/history_page.dart';
 import '../features/packing/presentation/home_page.dart';
 import '../features/packing/presentation/more_page.dart';
 import '../features/packing/presentation/order_page.dart';
+import '../features/inbox/inbox_page.dart';
 import '../features/packing/presentation/queue_page.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'module_registry.dart';
@@ -74,6 +75,8 @@ class NoAccessPage extends StatelessWidget {
   const NoAccessPage({
     super.key,
     required this.appName,
+    this.title,
+    this.icon = Icons.lock_outline,
     this.message,
     this.diagnostic,
     this.onRetry,
@@ -82,6 +85,12 @@ class NoAccessPage extends StatelessWidget {
   });
 
   final String appName;
+
+  /// Screen title. Defaults to "No access"; server failures pass
+  /// "Server unavailable" so a 502 is never mislabelled as a
+  /// permission denial.
+  final String? title;
+  final IconData icon;
   final String? message;
 
   /// Language-neutral diagnostic line (host · endpoint · status).
@@ -106,13 +115,12 @@ class NoAccessPage extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.lock_outline,
-                  size: 40,
-                  color: theme.colorScheme.primary,
-                ),
+                Icon(icon, size: 40, color: theme.colorScheme.primary),
                 const SizedBox(height: 12),
-                Text(strings.noAccess, style: theme.textTheme.titleMedium),
+                Text(
+                  title ?? strings.noAccess,
+                  style: theme.textTheme.titleMedium,
+                ),
                 const SizedBox(height: 6),
                 Text(
                   message ?? strings.noAccessMessage,
@@ -218,6 +226,7 @@ class AppShell extends StatefulWidget {
     this.settingsStore,
     this.authRepository,
     this.enableCamera = true,
+    this.permissions,
   });
 
   /// Already flavour + permission + package filtered modules
@@ -237,6 +246,11 @@ class AppShell extends StatefulWidget {
 
   /// False in widget tests — scanner/order pages render manual input.
   final bool enableCamera;
+
+  /// Effective permission keys from the access gate, forwarded to
+  /// modules that gate actions inside the page (EcoChat composer:
+  /// view-only without create/edit). Null in tests/seed mode.
+  final Set<String>? permissions;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -698,6 +712,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       settingsStore: _settingsStore,
       authRepository: _authRepository,
       enableCamera: widget.enableCamera,
+      permissions: widget.permissions,
       onGoToQueue: () => _goToSection('queue'),
       onSelectModule: _selectModule,
       modules: widget.modules,
@@ -754,6 +769,7 @@ class _ModuleBody extends StatelessWidget {
     required this.settingsStore,
     required this.authRepository,
     required this.enableCamera,
+    required this.permissions,
     required this.onGoToQueue,
     required this.onSelectModule,
     required this.modules,
@@ -772,6 +788,7 @@ class _ModuleBody extends StatelessWidget {
   final PrinterSettingsStore? settingsStore;
   final AuthRepository? authRepository;
   final bool enableCamera;
+  final Set<String>? permissions;
   final VoidCallback onGoToQueue;
   final void Function(String moduleId) onSelectModule;
   final List<AppModuleDescriptor> modules;
@@ -836,6 +853,9 @@ class _ModuleBody extends StatelessWidget {
           activeOrderId: activeOrderId,
         ),
       };
+    }
+    if (module.id == 'inbox') {
+      return InboxPage(permissions: permissions);
     }
     if (module.pageBuilder != null) {
       return Builder(builder: module.pageBuilder!);

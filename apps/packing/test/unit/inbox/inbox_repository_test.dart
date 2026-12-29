@@ -311,6 +311,43 @@ void main() {
       expect(event.conversationId, isNull);
       expect(event.message, isNull);
     });
+
+    test('worker settle thin patch carries top-level status', () {
+      // QUEUED -> SENT/FAILED from the send worker: no message
+      // body, status + lastError at the top level. The tick must
+      // clear from this event, not the 5s refetch poll.
+      final sent = normalizeInboxEvent(
+        'inbox.message-updated',
+        <String, dynamic>{
+          'conversationId': 'conv-1',
+          'messageId': 'm1',
+          'status': 'SENT',
+          'externalMessageId': 'mid.1',
+        },
+      );
+      expect(sent.message, isNull);
+      expect(sent.messageId, 'm1');
+      expect(sent.status, InboxMessageStatus.sent);
+
+      final failed = normalizeInboxEvent(
+        'inbox.message-updated',
+        <String, dynamic>{
+          'conversationId': 'conv-1',
+          'messageId': 'm1',
+          'status': 'FAILED',
+          'lastError': 'provider refused',
+        },
+      );
+      expect(failed.status, InboxMessageStatus.failed);
+      expect(failed.lastError, 'provider refused');
+
+      // Unknown status never fakes a tick.
+      final unknown = normalizeInboxEvent(
+        'inbox.message-updated',
+        <String, dynamic>{'messageId': 'm1', 'status': 'WHATEVER'},
+      );
+      expect(unknown.status, isNull);
+    });
   });
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ShoppingCart, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -136,13 +136,20 @@ export function CreateOrderDialog({
     lines.reduce((sum, l) => sum + l.price * l.quantity, 0) +
     (Number(shippingCharge) || 0)
 
+  // One idempotency key per create attempt (retry-safe);
+  // rotated after a successful create.
+  const idempotencyKeyRef = useRef<string | null>(null)
   const createMutation = useMutation({
     mutationFn: () => {
       const channel = conversation.channel as InboxChannel
       const entityName =
         conversation.salesChannelEntityName ?? conversation.accountName
+      idempotencyKeyRef.current ??=
+        globalThis.crypto?.randomUUID?.() ??
+        `inbox-${Date.now()}-${Math.random().toString(36).slice(2)}`
       return apiClient
         .post('/orders', {
+          idempotencyKey: idempotencyKeyRef.current,
           items: lines.map((l) => ({
             productId: l.productId,
             ...(l.variantId ? { variantId: l.variantId } : {}),
@@ -166,6 +173,7 @@ export function CreateOrderDialog({
         .then((r) => r.data as { id?: string; displayId?: string })
     },
     onSuccess: (order) => {
+      idempotencyKeyRef.current = null
       toast.success(
         order.displayId ? `Order ${order.displayId} created.` : 'Order created.',
       )

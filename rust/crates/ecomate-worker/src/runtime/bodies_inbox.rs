@@ -5,10 +5,26 @@
 //! TikTok send API shape not in evidence: Unrecoverable named,
 //! never fake. Token column name conflict in api tree
 //! (accessTokenEnc vs accessToken): row_to_json + read either.
+//!
+//! Settle publish (send-latency lane): SENT/FAILED used to land in
+//! the DB only, so the sender's clock tick cleared on the client's
+//! 5s refetch poll (avg +2.5s after the provider had accepted).
+//! The worker now publishes a thin `inbox.message-updated` patch
+//! on the Redis inbox-event channel; tenant-api replicas fan it
+//! out to their sockets. Publish failure never fails the send —
+//! the poll remains the heal path.
+//!
+//! Concurrency claim: the queue runs 10 jobs in parallel, so a
+//! per-conversation Redis lock serialises same-thread provider
+//! calls (order preserved, duplicate jobs from the socket+HTTP
+//! race reload after acquiring and settle-skip). Redis absent =
+//! proceed unlocked (jobs arrive via Redis, so this only happens
+//! when the cache handle was never wired).
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use ecomate_cache::{Cache, INBOX_EVENT_CHANNEL};
 use ecomate_db::DbPool;
 use ecomate_integrations::seams::AppCipher;
 use serde_json::{Value, json};
@@ -26,6 +42,34 @@ pub struct DbInboxSender {
     pub public_base: String,
     /// Tenant enumeration for the stuck-QUEUED sweep heal.
     pub sweep: TenantSweep,
+    /// Redis handle for the settle publish + per-conversation send
+    /// lock. None = settle stays DB-only (client poll heals) and
+    /// sends run unlocked.
+    pub events: Option<Cache>,
+}
+
+/// Thin settle patch clients merge by messageId (web + app both
+/// honour top-level status/lastError; no body, so nothing to wipe
+/// reactions/attachments with).
+fn settle_event(
+    tenant_id: &str,
+    conversation_id: &str,
+    channel: Option<&str>,
+    message_id: &str,
+    status: &str,
+    external_message_id: Option<&str>,
+    last_error: Option<&str>,
+) -> Value {
+    json!({
+        "type": "inbox.message-updated",
+        "tenantId": tenant_id,
+        "conversationId": conversation_id,
+        "channel": channel,
+        "messageId": message_id,
+        "status": status,
+        "externalMessageId": external_message_id,
+        "lastError": last_error,
+    })
 }
 
 struct Loaded {
@@ -101,6 +145,62 @@ impl DbInboxSender {
                 self.public_base.trim_end_matches('/'),
                 url.trim_start_matches('/')
             )
+        }
+    }
+
+    /// Fire the settle patch at tenant-api replicas. Best-effort:
+    /// a publish failure is logged, never propagated — the DB row
+    /// is truth and the client poll heals a missed patch.
+    async fn publish_settled(&self, event: Value) {
+        let Some(cache) = &self.events else {
+            return;
+        };
+        if let Err(error) = cache.publish(INBOX_EVENT_CHANNEL, &event.to_string()).await {
+            tracing::warn!(%error, "inbox settle publish failed; client poll will heal");
+        }
+    }
+
+    /// Acquire the per-conversation send lock, waiting for an
+    /// in-flight same-thread send to settle first (provider calls
+    /// are capped at 15s, lock TTL 30s, wait cap 35s). Returns the
+    /// lock token to release, or None when Redis is unwired/down
+    /// (proceed unlocked rather than stall the send).
+    async fn acquire_conversation_lock(
+        &self,
+        tenant_id: &str,
+        conversation_id: &str,
+    ) -> Option<(String, String)> {
+        let cache = self.events.as_ref()?;
+        let key = format!("ecomate:inbox-send:lock:{tenant_id}:{conversation_id}");
+        let token = Uuid::new_v4().to_string();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+        loop {
+            match cache.try_lock(&key, &token, Duration::from_secs(30)).await {
+                Ok(true) => return Some((key, token)),
+                Ok(false) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        tracing::warn!(
+                            tenant = %tenant_id,
+                            conversation = %conversation_id,
+                            "inbox send lock wait exceeded; proceeding unlocked"
+                        );
+                        return None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "inbox send lock unavailable; proceeding unlocked");
+                    return None;
+                }
+            }
+        }
+    }
+
+    async fn release_conversation_lock(&self, lock: Option<(String, String)>) {
+        if let (Some(cache), Some((key, token))) = (&self.events, lock)
+            && let Err(error) = cache.unlock(&key, &token).await
+        {
+            tracing::warn!(%error, "inbox send lock release failed; TTL will heal");
         }
     }
 
@@ -362,30 +462,67 @@ impl InboxSender for DbInboxSender {
                 ));
             }
             let token = self.token(&loaded.connection)?;
-            let external_id = self.provider_send(&channel, &loaded, &token).await?;
-            let mid = message_id.to_string();
-            let ext = external_id.clone();
-            tenant_tx(&self.db, tenant, |conn| {
-                Box::pin(async move {
-                    sqlx::query(
-                        r#"UPDATE "InboxMessage"
-                           SET status = 'SENT', "externalMessageId" = $3,
-                               attempts = attempts + 1, "lastError" = NULL,
-                               "updatedAt" = now()
-                           WHERE tenant_id = $1::uuid AND id = $2
-                             AND status = 'QUEUED'"#,
-                    )
-                    .bind(tenant)
-                    .bind(&mid)
-                    .bind(&ext)
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(db_retry)?;
-                    Ok::<(), ProcessError>(())
+            let conversation_id = loaded.message["conversationId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            // Serialise same-thread provider calls under queue
+            // concurrency; duplicate jobs (socket+HTTP race both
+            // enqueue) wait here, then reload and settle-skip.
+            let lock = self
+                .acquire_conversation_lock(tenant_id, &conversation_id)
+                .await;
+            let result = async {
+                if self.events.is_some() {
+                    // Another attempt may have settled this row
+                    // while we waited for the lock (or while it was
+                    // held past our wait cap).
+                    if let Some(fresh) = self.load(tenant, message_id).await? {
+                        let fresh_status = fresh.message["status"].as_str().unwrap_or_default();
+                        if fresh_status != "QUEUED" {
+                            return Ok(json!({"ok": true, "skipped": fresh_status}));
+                        }
+                    }
+                }
+                let external_id = self.provider_send(&channel, &loaded, &token).await?;
+                let mid = message_id.to_string();
+                let ext = external_id.clone();
+                tenant_tx(&self.db, tenant, |conn| {
+                    Box::pin(async move {
+                        sqlx::query(
+                            r#"UPDATE "InboxMessage"
+                               SET status = 'SENT', "externalMessageId" = $3,
+                                   attempts = attempts + 1, "lastError" = NULL,
+                                   "updatedAt" = now()
+                               WHERE tenant_id = $1::uuid AND id = $2
+                                 AND status = 'QUEUED'"#,
+                        )
+                        .bind(tenant)
+                        .bind(&mid)
+                        .bind(&ext)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(db_retry)?;
+                        Ok::<(), ProcessError>(())
+                    })
                 })
-            })
-            .await?;
-            Ok(json!({"ok": true, "sent": true, "externalMessageId": external_id}))
+                .await?;
+                // Tick clears now, not on the client's 5s poll.
+                self.publish_settled(settle_event(
+                    tenant_id,
+                    &conversation_id,
+                    Some(&channel),
+                    message_id,
+                    "SENT",
+                    Some(&external_id),
+                    None,
+                ))
+                .await;
+                Ok(json!({"ok": true, "sent": true, "externalMessageId": external_id}))
+            }
+            .await;
+            self.release_conversation_lock(lock).await;
+            result
         })
     }
 
@@ -402,25 +539,41 @@ impl InboxSender for DbInboxSender {
         Box::pin(async move {
             let tenant = tenant_uuid(tenant_id)?;
             let (mid, reason) = (message_id.to_string(), reason.to_string());
-            tenant_tx(&self.db, tenant, |conn| {
+            let reason_tx = reason.clone();
+            let conversation_id = tenant_tx(&self.db, tenant, |conn| {
                 Box::pin(async move {
-                    sqlx::query(
+                    let row: Option<(String,)> = sqlx::query_as(
                         r#"UPDATE "InboxMessage"
                            SET status = 'FAILED', "lastError" = $3,
                                attempts = attempts + 1, "updatedAt" = now()
                            WHERE tenant_id = $1::uuid AND id = $2
-                             AND status = 'QUEUED'"#,
+                             AND status = 'QUEUED'
+                           RETURNING "conversationId""#,
                     )
                     .bind(tenant)
                     .bind(&mid)
-                    .bind(&reason)
-                    .execute(&mut *conn)
+                    .bind(&reason_tx)
+                    .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_retry)?;
-                    Ok::<(), ProcessError>(())
+                    Ok::<_, ProcessError>(row.map(|(conv,)| conv))
                 })
             })
-            .await
+            .await?;
+            // Failed bubble + reason now, not on the 5s poll.
+            if let Some(conversation_id) = conversation_id {
+                self.publish_settled(settle_event(
+                    tenant_id,
+                    &conversation_id,
+                    None,
+                    message_id,
+                    "FAILED",
+                    None,
+                    Some(&reason),
+                ))
+                .await;
+            }
+            Ok(())
         })
     }
 }
@@ -450,11 +603,35 @@ mod tests {
             client: reqwest::Client::new(),
             public_base: "https://shop.example.com/".into(),
             sweep: TenantSweep { platform: None },
+            events: None,
         };
         assert_eq!(
             s.absolutize("/api/files?key=x"),
             "https://shop.example.com/api/files?key=x"
         );
         assert_eq!(s.absolutize("https://cdn/x.png"), "https://cdn/x.png");
+    }
+
+    #[test]
+    fn settle_event_is_thin_patch() {
+        let sent = settle_event(
+            "t1",
+            "c1",
+            Some("MESSENGER"),
+            "m1",
+            "SENT",
+            Some("mid.1"),
+            None,
+        );
+        assert_eq!(sent["type"], "inbox.message-updated");
+        assert_eq!(sent["tenantId"], "t1");
+        assert_eq!(sent["conversationId"], "c1");
+        assert_eq!(sent["messageId"], "m1");
+        assert_eq!(sent["status"], "SENT");
+        assert_eq!(sent["externalMessageId"], "mid.1");
+        assert!(sent.get("message").is_none());
+        let failed = settle_event("t1", "c1", None, "m1", "FAILED", None, Some("refused"));
+        assert_eq!(failed["status"], "FAILED");
+        assert_eq!(failed["lastError"], "refused");
     }
 }

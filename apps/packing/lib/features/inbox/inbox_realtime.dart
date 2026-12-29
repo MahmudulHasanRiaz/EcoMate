@@ -112,11 +112,29 @@ InboxRealtimeEvent normalizeInboxEvent(String name, Object? payload) {
         ? data['readThrough'] as String
         : null,
     actor: data['actor'] is String ? data['actor'] as String : null,
-    status: message?.status,
+    // Thin settle patches (worker QUEUED -> SENT/FAILED) carry
+    // status at the top level with no message body; without this
+    // the tick waited for the 5s refetch poll.
+    status: message?.status ?? _statusFromWire(data['status']),
     lastError:
         message?.lastError ??
         (data['lastError'] is String ? data['lastError'] as String : null),
   );
+}
+
+/// Wire status -> tick state, mirroring messageFromJson: only
+/// SENT (provider accepted) is a tick, QUEUED stays the clock,
+/// unknown stays null so a thin patch never fakes success.
+InboxMessageStatus? _statusFromWire(Object? raw) {
+  if (raw is! String) return null;
+  return switch (raw.toUpperCase()) {
+    'SEEN' || 'READ' => InboxMessageStatus.seen,
+    'DELIVERED' => InboxMessageStatus.delivered,
+    'FAILED' => InboxMessageStatus.failed,
+    'SENT' => InboxMessageStatus.sent,
+    'QUEUED' => InboxMessageStatus.sending,
+    _ => null,
+  };
 }
 
 /// What the page consumes. [acquire]/[release] are refcounted like

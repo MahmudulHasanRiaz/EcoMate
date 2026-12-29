@@ -83,7 +83,9 @@ pub fn local_availability(raw: &str) -> Option<(String, &'static str)> {
 
 /// Common written forms of the same phone (signup-phone.ts).
 pub fn phone_variants(raw: Option<&str>) -> Vec<String> {
-    let trimmed = raw.unwrap_or_default().trim();
+    // Bangla digits (০১৭…) fold to ASCII so variants match stored forms.
+    let folded = ecomate_core::phone::fold_bangla_digits(raw.unwrap_or_default());
+    let trimmed = folded.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -132,8 +134,7 @@ pub fn normalize_phone(raw: Option<&str>) -> Option<String> {
     {
         return Some(intl.clone());
     }
-    let digits: String = raw
-        .unwrap_or_default()
+    let digits: String = ecomate_core::phone::fold_bangla_digits(raw.unwrap_or_default())
         .chars()
         .filter(char::is_ascii_digit)
         .collect();
@@ -788,6 +789,11 @@ mod tests {
             Some("+8801700000000")
         );
         assert!(phone_variants(Some("+8801700000000")).contains(&"01700000000".to_string()));
+        assert_eq!(
+            normalize_phone(Some("০১৭০০-০০০০০০")).as_deref(),
+            Some("+8801700000000")
+        );
+        assert!(phone_variants(Some("০১৭০০০০০০০০")).contains(&"+8801700000000".to_string()));
         assert_eq!(parse_poisha("123.405"), Some(12341));
         assert_eq!(parse_poisha("0.01"), Some(1));
         assert_eq!(

@@ -4,7 +4,9 @@
 //! SKU freeze). Auto-discount ALL-scope evaluate (legs 8/9),
 //! attribution snapshot (leg 14), DiscountApplication rows (leg 22).
 //! Scoped/cart-line discounts, session-fallback attribution,
-//! physical allocation + tracking remain — see ORDERS-COVERAGE.md.
+//! tracking remain — see ORDERS-COVERAGE.md. Leg 23 physical
+//! allocation (INVENTORY_CONTROLLED, IM on) lives in
+//! create_physical.rs.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -21,6 +23,9 @@ use uuid::Uuid;
 
 use super::create::{OrderActor, Prepared};
 use super::create_leads;
+use super::create_physical::{
+    PhysicalKey, inventory_management_enabled, reserve_physical, should_allocate_physical,
+};
 use super::create_pricing;
 use super::create_repo as repo;
 use super::create_response;
@@ -418,7 +423,7 @@ pub(super) async fn write_order(
     let (website_cols, website_vals) = if tag_website.is_some() {
         (
             ", website_id, website_name_snapshot, website_logo_snapshot",
-            ",$49::uuid,$50,$51",
+            ",$50::uuid,$51,$52",
         )
     } else {
         ("", "")
@@ -435,13 +440,13 @@ pub(super) async fn write_order(
          \"customerLastName\", \"customerCity\", \"customerState\", \"customerZip\", \
          \"customerCountry\", \"paymentOptionType\", \"paymentStatus\", \"shippingCost\", \
          \"shippingCostSource\", \"partialAmount\", timeline, \"paymentProof\", \
-         \"ingestFlags\", \"createdAt\", \"updatedAt\"{website_cols}) \
+         \"ingestFlags\", \"createdAt\", \"updatedAt\", \"idempotencyKey\"{website_cols}) \
          VALUES ($1::uuid,$2,$3,$4,$5,$6::numeric,$7::numeric,$8,$9,$10::numeric,$11,$12::numeric, \
          $13::numeric,$14,$15::jsonb,$16,$17,$18::jsonb,$19::\"OrderSource\", \
          $20::\"SalesChannel\",$21,$22,$23,$24::\"SalesChannelV2\",$25,$26, \
          $27::\"AcquisitionType\",{NOW},$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40, \
          $41,$42,$43::\"PaymentOptionType\",$44::\"PaymentStatus\",$45::numeric,$46, \
-         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW}{website_vals})"
+         $47::numeric,$48::jsonb,'{{}}'::jsonb,'{{}}'::text[],{NOW},{NOW},$49{website_vals})"
     )))
     .bind(tid)
     .bind(&order_id)
@@ -518,7 +523,8 @@ pub(super) async fn write_order(
             None
         },
     )
-    .bind(timeline.to_string());
+    .bind(timeline.to_string())
+    .bind(&dto.idempotency_key);
     let order_query = match &tag_website {
         Some(site) => order_query
             .bind(site.website_id)
@@ -632,7 +638,9 @@ pub(super) async fn write_order(
         eff_monetary,
     )
     .await?;
-    // Leg 23: stock reserve (managed) + combo component snapshots.
+    // Leg 23: stock reserve (managed) + combo component snapshots
+    // + INVENTORY_CONTROLLED physical allocation (IM on only).
+    let mut im_enabled: Option<bool> = None;
     for (idx, item) in dto.items.iter().enumerate() {
         if item.is_manual == Some(true) {
             continue;
@@ -685,8 +693,27 @@ pub(super) async fn write_order(
                     .await
                     .map_err(repo::internal)?;
                 } else if sub.availability_mode.as_deref() == Some("INVENTORY_CONTROLLED") {
-                    tracing::error!("order create: physical allocation not yet ported");
-                    return Err(HttpError::internal());
+                    let im = match im_enabled {
+                        Some(v) => v,
+                        None => {
+                            let v = inventory_management_enabled(conn, tid).await?;
+                            im_enabled = Some(v);
+                            v
+                        }
+                    };
+                    if should_allocate_physical(sub.availability_mode.as_deref(), im) {
+                        reserve_physical(
+                            conn,
+                            tid,
+                            &order_id,
+                            PhysicalKey::ComboComponent(&snapshot_id),
+                            &sub.product_id,
+                            resolved_variant.as_deref(),
+                            total_qty,
+                            Some(sub.product_name.as_deref().unwrap_or(&sub.product_id)),
+                        )
+                        .await?;
+                    }
                 }
             }
         } else {
@@ -718,8 +745,27 @@ pub(super) async fn write_order(
                     .map_err(repo::internal)?;
                 }
                 Some("INVENTORY_CONTROLLED") => {
-                    tracing::error!("order create: physical allocation not yet ported");
-                    return Err(HttpError::internal());
+                    let im = match im_enabled {
+                        Some(v) => v,
+                        None => {
+                            let v = inventory_management_enabled(conn, tid).await?;
+                            im_enabled = Some(v);
+                            v
+                        }
+                    };
+                    if should_allocate_physical(Some("INVENTORY_CONTROLLED"), im) {
+                        reserve_physical(
+                            conn,
+                            tid,
+                            &order_id,
+                            PhysicalKey::Item(&item_ids[idx]),
+                            line.product_id.as_deref().unwrap_or_default(),
+                            line.variant_id.as_deref(),
+                            item.quantity,
+                            None,
+                        )
+                        .await?;
+                    }
                 }
                 _ => {}
             }

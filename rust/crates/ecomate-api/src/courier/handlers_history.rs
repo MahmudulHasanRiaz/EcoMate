@@ -20,7 +20,10 @@ const SCHEMA: i64 = 3;
 type Ctx = Option<Extension<TenantContext>>;
 
 pub(super) fn normalize_phone(raw: &str) -> String {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    let digits: String = ecomate_core::phone::fold_bangla_digits(raw)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
     if digits.len() <= 11 {
         if digits.len() == 10 {
             format!("0{digits}")
@@ -32,7 +35,10 @@ pub(super) fn normalize_phone(raw: &str) -> String {
     }
 }
 pub(super) fn to_bd_phone(raw: &str) -> String {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    let digits: String = ecomate_core::phone::fold_bangla_digits(raw)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
     let local = if digits.len() > 11 {
         &digits[digits.len() - 11..]
     } else {

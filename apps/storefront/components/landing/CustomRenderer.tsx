@@ -15,6 +15,7 @@ import {
   validateNavigateUrl,
 } from "@/lib/landing-sandbox";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from "@/lib/idempotency-key";
 import {
   captureIncompleteLead,
   collectCheckoutSignals,
@@ -177,6 +178,16 @@ export default function LandingCustomRenderer({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             ...validated.payload,
+            // Parent-minted idempotency key (the sandbox can
+            // never supply one): one per checkout attempt,
+            // reused on retry so the backend dedupes.
+            idempotencyKey: checkoutIdempotencyKey(
+              "landing-custom",
+              JSON.stringify({
+                items: (validated.payload as any).items,
+                phone: (validated.payload as any).guestPhone,
+              }),
+            ),
             ...(signals.attribution ? { attribution: signals.attribution } : {}),
             device: signals.device,
             ...(signals.trackingSessionId
@@ -186,6 +197,7 @@ export default function LandingCustomRenderer({
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body?.message || `Order failed (${res.status})`);
+        clearCheckoutIdempotencyKey("landing-custom");
         (window as any).EcoMate?.track?.("InitiateCheckout", { orderId: body?.id });
         // Slim receipt only — the full order row never enters the sandbox.
         return { id: body?.id, orderNumber: body?.orderNumber, total: body?.total };

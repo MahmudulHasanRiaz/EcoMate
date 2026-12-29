@@ -30,6 +30,9 @@ interface OrderContextValue {
   reset: () => void;
 }
 
+// TODO(delivery-census 2026-12-30): hardcoded 60 stays only until
+// config-less tenants are listed and filled; then the charge must
+// come from the delivery resolver (explicit 0 = free).
 const DEFAULT_DELIVERY: DeliveryZone = { label: "Inside Dhaka", charge: 60 };
 
 const OrderContext = createContext<OrderContextValue | null>(null);
