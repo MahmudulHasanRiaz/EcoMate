@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addableDefs, fromPuckData, puckField, toPuckData } from './editor-adapter'
+import { addableDefs, canvasDefs, fromPuckData, puckField, toPuckData } from './editor-adapter'
 import {
   defaultThemeDocument,
   validateThemeDocument,
@@ -78,6 +78,51 @@ describe('editor-adapter round-trip', () => {
     expect('heading' in back.sections[0].settings).toBe(false)
     expect(back.templateId).toBe('classic')
     expect(back.header?.variant).toBe('classic-bar')
+  })
+
+  it('page documents round-trip per page; other pages untouched', () => {
+    const doc = defaultThemeDocument('classic')
+    for (const page of ['product', 'category', 'cart'] as const) {
+      expect(fromPuckData(toPuckData(doc, page), page)).toEqual(doc)
+    }
+    const data = toPuckData(doc, 'product')
+    data.content.push({
+      type: 'faq',
+      props: { id: 'faq', variant: 'accordion', enabled: true, heading: 'জিজ্ঞাসা' },
+    })
+    const back = fromPuckData(data, 'product')
+    expect(back.pages?.product?.sections.map((s) => s.type))
+      .toEqual(['product-main', 'faq'])
+    expect(back.pages?.cart).toEqual(doc.pages?.cart)
+    expect(back.sections).toEqual(doc.sections)
+    expect(validateThemeDocument(back)).toEqual([])
+  })
+
+  it('engine main cannot be deleted, duplicated or disabled in canvas', () => {
+    const doc = defaultThemeDocument('classic')
+    const deleted = toPuckData(doc, 'cart')
+    deleted.content = []
+    const restored = fromPuckData(deleted, 'cart')
+    expect(restored.pages?.cart?.sections).toEqual([
+      { id: 'cart-main', type: 'cart-main', variant: 'classic', enabled: true, settings: {} },
+    ])
+    const dup = toPuckData(doc, 'product')
+    dup.content.push({ ...dup.content[0], props: { ...dup.content[0].props, enabled: false } })
+    dup.content[0].props.enabled = false
+    const guarded = fromPuckData(dup, 'product')
+    expect(guarded.pages?.product?.sections).toHaveLength(1)
+    expect(guarded.pages?.product?.sections[0].enabled).toBe(true)
+    expect(validateThemeDocument(guarded)).toEqual([])
+  })
+
+  it('addable defs follow enabled_on per page', () => {
+    const product = addableDefs('theme', 'product').map((d) => d.type)
+    expect(product).toContain('product-rail')
+    expect(product).not.toContain('hero')
+    expect(product).not.toContain('product-main')
+    expect(canvasDefs('theme', 'product').map((d) => d.type)).toContain('product-main')
+    expect(addableDefs('theme', 'cart').map((d) => d.type)).not.toContain('category')
+    expect(addableDefs('theme', 'home').map((d) => d.type)).toContain('hero')
   })
 
   it('field mapping never yields a code/html field', () => {

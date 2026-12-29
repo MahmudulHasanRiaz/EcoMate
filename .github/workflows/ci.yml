@@ -161,6 +161,14 @@ jobs:
         run: |
           node scripts/saas/scalability-guards.mjs
           node --test scripts/saas/scalability-guards.test.mjs scripts/saas/scalability-load.test.mjs
+      # Theme schema single source (A1): admin TS, storefront TS
+      # and Rust tables are generated from
+      # packages/theme-schema/schema.json; hand-edited copies
+      # fail here. Fs-only, no install.
+      - name: Theme schema drift guard
+        run: |
+          node scripts/generate-theme-schema.mjs --check
+          node --test scripts/generate-theme-schema.test.mjs
 
   # Dependency + secret scans. Runs on every dispatch (repo-wide, no
   # service tick needed). Deliberately NOT in any build's `needs`: a new

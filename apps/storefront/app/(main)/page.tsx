@@ -17,7 +17,7 @@ import { resolveLiveTemplate } from "@/lib/design-templates/resolve";
 const EssentialCategoryGrid = nextDynamic(() => import("@/components/design-templates/essential/EssentialCategoryGrid"));
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
 import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
-import { serverFetch } from "@/lib/api-server";
+import { resolveThemeDocument } from "@/lib/design-templates/theme-doc-server";
 // Builder renderer chunk loads only for websites with a published
 // document (or signed draft preview); Classic downloads none of it.
 const SectionRenderer = nextDynamic(
@@ -128,19 +128,10 @@ export default async function HomePage({ searchParams }: {
   // Absent/invalid document falls through to the Classic path
   // below, unchanged.
   const previewToken = (await searchParams.catch(() => null))?.theme_preview;
-  let themeDoc = parseThemeDocument(config.themeDocument);
-  const template = resolveLiveTemplate(themeDoc ?? config.themeDocument, headerTemplateId);
+  const publishedDoc = parseThemeDocument(config.themeDocument);
+  const template = resolveLiveTemplate(publishedDoc ?? config.themeDocument, headerTemplateId);
   const isEssential = template.id === "essential";
-  if (previewToken) {
-    const websiteId = (await headers().catch(() => null))?.get("x-website-id");
-    if (websiteId) {
-      const draft = await serverFetch<{ document: unknown }>(
-        `/websites/${websiteId}/theme-preview?token=${encodeURIComponent(previewToken)}`,
-        { timeout: 10000 },
-      ).catch(() => null);
-      themeDoc = parseThemeDocument(draft?.document) ?? themeDoc;
-    }
-  }
+  const themeDoc = await resolveThemeDocument(config, previewToken);
   if (themeDoc) {
     return (
       <>

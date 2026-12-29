@@ -11,6 +11,7 @@ pub mod template_release;
 #[cfg(test)]
 mod tests;
 pub mod theme_document;
+pub mod theme_schema_generated;
 
 pub use errors::SettingsError;
 pub use model::{
@@ -37,8 +38,10 @@ pub use template_release::{
     update_policy, validate_publish, verify_candidate_preview_token,
 };
 pub use theme_document::{
-    MAX_BLOCKS, MAX_DOCUMENT_BYTES, MAX_REVISIONS, MAX_SECTIONS, SECTION_DEFS, SettingKind,
-    THEME_DOCUMENT_DRAFT_KEY, THEME_DOCUMENT_KEY, THEME_DOCUMENT_REVISIONS_KEY,
+    SettingKind, THEME_DOCUMENT_DRAFT_KEY, THEME_DOCUMENT_KEY, THEME_DOCUMENT_REVISIONS_KEY,
     contrast_ratio as theme_contrast_ratio, default_theme_document, migrate_homepage_sections,
     section_def, sign_preview_token, validate_theme_document, verify_preview_token,
+};
+pub use theme_schema_generated::{
+    MAX_BLOCKS, MAX_DOCUMENT_BYTES, MAX_REVISIONS, MAX_SECTIONS, SECTION_DEFS,
 };

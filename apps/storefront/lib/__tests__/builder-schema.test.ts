@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BLOCK_DEFS, SECTION_DEFS, defaultThemeDocument, enabledSections,
-  normalizeThemeDocument, parseThemeDocument, validateThemeDocument,
+  normalizeThemeDocument, pageSections, parseThemeDocument,
+  validateThemeDocument, withPageSections,
 } from "../design-templates/builder-schema";
 import { checkoutStyleFromDocument } from "../design-templates/checkout-style";
 
@@ -114,6 +115,61 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
                               { type: "evil", label: "x" }];
     doc.sections[1].blocks = [{ heading: "untyped" }];
     expect(validateThemeDocument(doc)).toHaveLength(3);
+  });
+
+  it("page documents: defaults are engine-only (zero visual change)", () => {
+    for (const id of ["classic", "essential", "food", "gur"]) {
+      const doc = defaultThemeDocument(id);
+      expect(validateThemeDocument(doc)).toEqual([]);
+      for (const page of ["product", "category", "cart"] as const) {
+        expect(pageSections(doc, page).map((s) => s.type)).toEqual([`${page}-main`]);
+        expect(enabledSections(doc, page)).toHaveLength(1);
+      }
+    }
+  });
+
+  it("pre-A2 document without pages validates and falls back to defaults", () => {
+    const doc: any = defaultThemeDocument("classic");
+    delete doc.pages;
+    expect(validateThemeDocument(doc)).toEqual([]);
+    expect(pageSections(doc, "product")[0].type).toBe("product-main");
+  });
+
+  it("enabled_on + engine rules per page", () => {
+    const doc = defaultThemeDocument("classic");
+    const withRail = withPageSections(doc, "product", [
+      ...pageSections(doc, "product"),
+      { id: "rel", type: "product-rail", variant: "grid", enabled: true,
+        settings: { heading: "Related", source: "popular", limit: 4, columns: 4 } },
+    ]);
+    expect(validateThemeDocument(withRail)).toEqual([]);
+    expect(withRail.sections).toEqual(doc.sections);
+
+    const heroOnProduct: any = defaultThemeDocument("classic");
+    heroOnProduct.pages.product.sections.push(
+      { id: "h", type: "hero", variant: "split", enabled: true, settings: {} });
+    expect(validateThemeDocument(heroOnProduct)
+      .some((e) => e.includes("not allowed on product page"))).toBe(true);
+
+    const noEngine: any = defaultThemeDocument("classic");
+    noEngine.pages.cart.sections = [];
+    expect(validateThemeDocument(noEngine)
+      .some((e) => e.includes("exactly one cart-main"))).toBe(true);
+
+    const disabledEngine: any = defaultThemeDocument("classic");
+    disabledEngine.pages.product.sections[0].enabled = false;
+    expect(validateThemeDocument(disabledEngine)
+      .some((e) => e.includes("cannot be disabled"))).toBe(true);
+
+    const engineOnHome: any = defaultThemeDocument("classic");
+    engineOnHome.sections.push(
+      { id: "pm", type: "product-main", variant: "classic", enabled: true, settings: {} });
+    expect(validateThemeDocument(engineOnHome)
+      .some((e) => e.includes("not allowed on home page"))).toBe(true);
+
+    const unknownPage: any = defaultThemeDocument("classic");
+    unknownPage.pages.checkout = { sections: [] };
+    expect(validateThemeDocument(unknownPage).length).toBeGreaterThan(0);
   });
 
   it("enabledSections hides disabled and hero-none", () => {

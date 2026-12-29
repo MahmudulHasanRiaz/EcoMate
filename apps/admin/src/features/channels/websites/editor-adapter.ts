@@ -5,15 +5,22 @@
  * Puck is only the editor shell; if it is replaced, this file is
  * the only mapping that changes and no stored data migrates.
  *
- * Mapping:
- * - sections[] -> Puck content[] ({ type, props: { id, variant,
- *   enabled, ...settings, blocks? } }); settings flatten into
- *   props so Puck fields edit them directly. No setting key in
- *   the registry collides with id/variant/enabled/blocks.
+ * Mapping (page documents, A2): the canvas edits ONE page
+ * composition at a time — home `sections`, or
+ * `pages.<page>.sections` for product/category/cart.
+ * - that page's sections[] -> Puck content[] ({ type, props:
+ *   { id, variant, enabled, ...settings, blocks? } }); settings
+ *   flatten into props so Puck fields edit them directly. No
+ *   setting key in the registry collides with
+ *   id/variant/enabled/blocks.
  * - everything else (schema, docType, template, revision, tokens,
- *   header/footer/productCard/checkout groups, publish stamps) rides in
- *   root.props.ecomate untouched — header/footer/card are pinned
- *   groups edited outside the canvas, never canvas sections.
+ *   header/footer/productCard/checkout groups, other pages, publish
+ *   stamps) rides in root.props.ecomate untouched —
+ *   header/footer/card are pinned groups edited outside the
+ *   canvas, never canvas sections.
+ * - the engine main section of a sub-page can be reordered but
+ *   never deleted/duplicated/disabled: fromPuckData restores
+ *   exactly one, enabled, whatever the canvas did.
  *
  * Round-trip is lossless for valid documents (enabled omitted is
  * normalised to explicit true — same meaning, validator-equal).
@@ -21,6 +28,10 @@
  */
 import {
   SECTION_DEFS,
+  engineTypeForPage,
+  pageSections,
+  withPageSections,
+  type PageId,
   type SectionDef,
   type SettingKind,
   type ThemeDocument,
@@ -39,10 +50,12 @@ export interface PuckDataLike {
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 
-export function toPuckData(doc: ThemeDocument): PuckDataLike {
-  const { sections, ...rest } = doc
+export function toPuckData(doc: ThemeDocument, page: PageId = 'home'): PuckDataLike {
+  // Whole document rides in root props; canvas content is the
+  // selected page's composition only.
+  const rest = doc
   return {
-    content: sections.map((s) => ({
+    content: pageSections(doc, page).map((s) => ({
       type: s.type,
       props: {
         id: s.id,
@@ -56,7 +69,7 @@ export function toPuckData(doc: ThemeDocument): PuckDataLike {
   }
 }
 
-export function fromPuckData(data: PuckDataLike): ThemeDocument {
+export function fromPuckData(data: PuckDataLike, page: PageId = 'home'): ThemeDocument {
   const sections: ThemeSection[] = (data.content ?? []).map((item) => {
     const { id, variant, enabled, blocks, ...settings } = item.props ?? {}
     // Puck may leave cleared fields as undefined; EcoMate schema
@@ -82,21 +95,54 @@ export function fromPuckData(data: PuckDataLike): ThemeDocument {
     }
     return section
   })
-  return {
-    ...(clone(data.root?.props?.ecomate ?? {}) as Omit<ThemeDocument, 'sections'>),
-    sections,
-  } as ThemeDocument
+  const base = clone(data.root?.props?.ecomate ?? {}) as ThemeDocument
+  if (page === 'home') return { ...base, sections }
+  // Engine main guard: exactly one, enabled, whatever the
+  // canvas did (delete/duplicate/disable are undone here; the
+  // section can still be dragged around the composition).
+  const engineType = engineTypeForPage(page)
+  let engineSeen = false
+  const guarded = sections.filter((s) => {
+    if (s.type !== engineType) return true
+    if (engineSeen) return false
+    engineSeen = true
+    s.enabled = true
+    return true
+  })
+  if (!engineSeen) {
+    guarded.unshift({
+      id: engineType, type: engineType, variant: 'classic',
+      enabled: true, settings: {},
+    })
+  }
+  return withPageSections(base, page, guarded)
 }
 
-/** Canvas-addable section types: pinned groups (header/footer/
- *  product-card), newsletter (no subscribe endpoint yet) and
- *  order-form (landing-only) never enter the theme canvas. */
-export function addableDefs(docType: 'theme' | 'landing'): SectionDef[] {
+/** Canvas-addable section types for one page (enabled_on):
+ *  pinned groups (header/footer/product-card), the engine main,
+ *  newsletter (no subscribe endpoint yet) and order-form
+ *  (landing-only) never enter the drawer. */
+export function addableDefs(
+  docType: 'theme' | 'landing',
+  page: PageId = 'home',
+): SectionDef[] {
   return SECTION_DEFS.filter((d) =>
     docType === 'landing'
       ? d.landing
-      : !['header', 'footer', 'product-card', 'checkout', 'order-form', 'newsletter'].includes(d.type),
+      : d.pages.includes(page) && !d.engine && d.type !== 'newsletter',
   )
+}
+
+/** Types the canvas must be able to render for one page:
+ *  addable types plus that page's engine main section. */
+export function canvasDefs(
+  docType: 'theme' | 'landing',
+  page: PageId = 'home',
+): SectionDef[] {
+  const addable = addableDefs(docType, page)
+  if (docType === 'landing' || page === 'home') return addable
+  const engine = SECTION_DEFS.find((d) => d.type === engineTypeForPage(page))
+  return engine ? [...addable, engine] : addable
 }
 
 export type EditorLang = 'en' | 'bn'

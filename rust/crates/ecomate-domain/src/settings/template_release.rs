@@ -358,6 +358,48 @@ pub fn candidate_document(current: Option<&Value>, template_id: &str, version: &
             }
         }
     }
+    // Page documents (A2): merchant sections added around the
+    // engine main survive a template switch when the new
+    // template's page document does not already carry that
+    // id+type; the engine main itself always comes from the new
+    // template. Sections the merchant disabled stay disabled.
+    for page in ["product", "category", "cart"] {
+        let old_page_sections: Vec<Value> = current
+            .get("pages")
+            .and_then(|pages| pages.get(page))
+            .and_then(|page_doc| page_doc.get("sections"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if old_page_sections.is_empty() {
+            continue;
+        }
+        if let Some(sections) = doc
+            .get_mut("pages")
+            .and_then(|pages| pages.get_mut(page))
+            .and_then(|page_doc| page_doc.get_mut("sections"))
+            .and_then(Value::as_array_mut)
+        {
+            for old in &old_page_sections {
+                let (Some(id), Some(kind)) = (
+                    old.get("id").and_then(Value::as_str),
+                    old.get("type").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                if kind == format!("{page}-main") {
+                    continue;
+                }
+                let exists = sections.iter().any(|s| {
+                    s.get("id").and_then(Value::as_str) == Some(id)
+                        && s.get("type").and_then(Value::as_str) == Some(kind)
+                });
+                if !exists && sections.len() < super::theme_schema_generated::MAX_SECTIONS {
+                    sections.push(old.clone());
+                }
+            }
+        }
+    }
     // Header/footer/card settings carry over only when the
     // variant is unchanged; a new variant starts from its own
     // defaults (its settings schema may differ).

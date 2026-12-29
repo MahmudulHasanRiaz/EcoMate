@@ -3,6 +3,14 @@ import { fetchProductCardsServer, getBrandsServer, getCategoriesServer, getTagsS
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
 import { getMetaStoreName, metaBaseUrl, prettySlug } from "@/lib/archive-meta";
 import ArchivePageClient from "./ArchivePageClient";
+import nextDynamic from "next/dynamic";
+import { resolveThemeDocument } from "@/lib/design-templates/theme-doc-server";
+// Page-document composition (A2): category page sections wrap
+// the engine archive core.
+const PageSectionRenderer = nextDynamic(() =>
+  import("@/components/design-templates/builder/SectionRenderer")
+    .then((m) => m.PageSectionRenderer),
+);
 
 // Force dynamic rendering so storefront config (hideOosFromArchive) is always fresh
 export const dynamic = 'force-dynamic';
@@ -17,6 +25,7 @@ type ProductsSearchParams = {
   maxPrice?: string;
   sort?: string;
   page?: string;
+  theme_preview?: string;
 };
 
 function withQuery(path: string, sp: ProductsSearchParams): string {
@@ -160,6 +169,11 @@ export default async function ProductsPage({
   // filter navigation runs inside a React transition — remounting here
   // would throw away the visible grid (and scroll/focus) on every change.
   return (
+    <PageSectionRenderer
+      doc={await resolveThemeDocument(config, sp.theme_preview)}
+      config={config}
+      page="category"
+    >
     <ArchivePageClient
       initialItems={data}
       initialCursor={meta.nextCursor}
@@ -171,5 +185,6 @@ export default async function ProductsPage({
       filters={sp}
       hasStock={hideOos || undefined}
     />
+    </PageSectionRenderer>
   );
 }

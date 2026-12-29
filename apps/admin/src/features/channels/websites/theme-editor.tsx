@@ -12,8 +12,9 @@ import { Label } from '@/components/ui/label'
 import { themeApi } from './api'
 import type { EditorLang } from './editor-adapter'
 import {
-  sectionDef, validateThemeDocument,
-  type ThemeDocument, type ThemeSection,
+  PAGE_DEFS, pageDef, pageSections, sectionDef, validateThemeDocument,
+  withPageSections,
+  type PageId, type ThemeDocument, type ThemeSection,
 } from './theme-schema'
 
 /**
@@ -79,6 +80,8 @@ export function ThemeEditor({ websiteId, domain }: {
   const [previewedRevision, setPreviewedRevision] = useState(-1)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [viewport, setViewport] = useState<Viewport>('desktop')
+  // Page document being edited (A2): home/product/category/cart.
+  const [page, setPage] = useState<PageId>('home')
   const [confirmPublish, setConfirmPublish] = useState(false)
   const [open, setOpen] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -170,14 +173,23 @@ export function ThemeEditor({ websiteId, domain }: {
   const canPublish = errors.length === 0 && !dirty.current
     && previewedRevision === savedRevision && savedRevision > 0
 
+  const sections = pageSections(doc, page)
   const patchSection = (id: string, patch: Partial<ThemeSection>) =>
-    update({ ...doc, sections: doc.sections.map((s) => (s.id === id ? { ...s, ...patch } : s)) })
+    update(withPageSections(
+      doc, page, sections.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+    ))
   const move = (index: number, dir: -1 | 1) => {
     const target = index + dir
-    if (target < 0 || target >= doc.sections.length) return
-    const sections = [...doc.sections]
-    ;[sections[index], sections[target]] = [sections[target], sections[index]]
-    update({ ...doc, sections })
+    if (target < 0 || target >= sections.length) return
+    const next = [...sections]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    update(withPageSections(doc, page, next))
+  }
+  const switchPage = (next: PageId) => {
+    if (next === page) return
+    setPage(next)
+    // Puck data is initial-only: remount with the new page.
+    setEditorKey((k) => k + 1)
   }
 
   const openPreview = async () => {
@@ -193,7 +205,11 @@ export function ThemeEditor({ websiteId, domain }: {
       }
       const { token } = await themeApi.previewToken(websiteId)
       const host = domain ? `https://${domain}` : ''
-      setPreviewUrl(`${host}/?theme_preview=${encodeURIComponent(token)}`)
+      // Preview opens the page being edited (product preview
+      // lands on the archive until the theme API carries a
+      // sample product slug; the token works on any PDP URL).
+      const path = pageDef(page).previewPath
+      setPreviewUrl(`${host}${path}?theme_preview=${encodeURIComponent(token)}`)
       setPreviewedRevision(revision)
       setPreviewOpen(true)
     } catch (e: any) {
@@ -260,6 +276,18 @@ export function ThemeEditor({ websiteId, domain }: {
           <span className='text-xs text-muted-foreground'>
             {save.isPending ? t.saving : dirty.current ? t.unsaved : `${t.draft} r${savedRevision}`}
           </span>
+          <div className='flex flex-wrap items-center gap-1' role='tablist'
+            aria-label={lang === 'bn' ? 'পেজ' : 'Page'}>
+            {PAGE_DEFS.map((p) => (
+              <Button key={p.id} size='sm' type='button' role='tab'
+                aria-selected={page === p.id}
+                variant={page === p.id ? 'default' : 'outline'}
+                className='h-8 rounded-[4px]'
+                onClick={() => switchPage(p.id)}>
+                {p.label[lang]}
+              </Button>
+            ))}
+          </div>
           <div className='ml-auto flex flex-wrap items-center gap-1'>
             {(['en', 'bn'] as const).map((l) => (
               <Button key={l} size='sm' type='button'
@@ -376,7 +404,7 @@ export function ThemeEditor({ websiteId, domain }: {
               /* Mobile (§13): preview + small edits, no drag canvas.
                  The Puck chunk is not even downloaded here. */
               <div className='space-y-1.5'>
-                {doc.sections.map((section, i) => (
+                {sections.map((section, i) => (
                   <div key={section.id}
                     className={`rounded-[4px] border px-2 py-1.5 ${section.enabled === false ? 'opacity-50' : ''}`}>
                     <div className='flex items-center gap-1'>
@@ -392,12 +420,14 @@ export function ThemeEditor({ websiteId, domain }: {
                         aria-label={t.moveDown} onClick={() => move(i, 1)}>
                         <ChevronDown className='h-4 w-4' />
                       </Button>
-                      <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
-                        aria-label={section.enabled === false ? t.show : t.hide}
-                        onClick={() => patchSection(section.id, { enabled: section.enabled === false })}>
-                        {section.enabled === false
-                          ? <EyeOff className='h-4 w-4' /> : <Eye className='h-4 w-4' />}
-                      </Button>
+                      {!sectionDef(section.type)?.engine && (
+                        <Button size='sm' variant='ghost' className='h-8 w-8 rounded-[4px] p-0'
+                          aria-label={section.enabled === false ? t.show : t.hide}
+                          onClick={() => patchSection(section.id, { enabled: section.enabled === false })}>
+                          {section.enabled === false
+                            ? <EyeOff className='h-4 w-4' /> : <Eye className='h-4 w-4' />}
+                        </Button>
+                      )}
                     </div>
                     {sectionDef(section.type)?.settings.heading && (
                       <Input className='mt-1 h-9 rounded-[4px]'
@@ -421,7 +451,7 @@ export function ThemeEditor({ websiteId, domain }: {
                     {t.loading}
                   </div>
                 }>
-                  <PuckEditor key={editorKey} doc={doc} lang={lang}
+                  <PuckEditor key={editorKey} doc={doc} lang={lang} page={page}
                     onChange={onPuckChange} onPreview={openPreview} />
                 </Suspense>
               </div>

@@ -55,6 +55,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      # Theme schema single source (A1): generated Rust tables
+      # must match packages/theme-schema/schema.json.
+      - name: Theme schema drift guard
+        working-directory: .
+        run: node scripts/generate-theme-schema.mjs --check
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy (deny warnings)

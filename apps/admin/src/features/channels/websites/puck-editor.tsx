@@ -4,10 +4,10 @@ import { Puck, type Config, type Data } from '@puckeditor/core'
 // packages; EcoMate is Anek Bangla self-hosted only.
 import '@puckeditor/core/no-external.css'
 import {
-  addableDefs, fieldLabel, fromPuckData, puckField, toPuckData,
+  addableDefs, canvasDefs, fieldLabel, fromPuckData, puckField, toPuckData,
   type EditorLang,
 } from './editor-adapter'
-import type { ThemeDocument } from './theme-schema'
+import type { PageId, ThemeDocument } from './theme-schema'
 
 /**
  * Puck editor shell (plan §12) — admin-only, lazy-loaded by
@@ -146,9 +146,15 @@ function SectionPreview({ type, label, props, templateId }: {
   )
 }
 
-function buildConfig(docType: 'theme' | 'landing', lang: EditorLang, templateId: string): Config {
+function buildConfig(
+  docType: 'theme' | 'landing', lang: EditorLang, templateId: string, page: PageId,
+): Config {
   const components: Record<string, unknown> = {}
-  for (const def of addableDefs(docType)) {
+  // Canvas renders addable types plus the page engine main;
+  // the drawer (categories below) lists addable types only, so
+  // the engine main can be reordered, never added/deleted here
+  // (adapter restores it regardless).
+  for (const def of canvasDefs(docType, page)) {
     const fields: Record<string, unknown> = {
       variant: {
         type: 'select',
@@ -196,7 +202,7 @@ function buildConfig(docType: 'theme' | 'landing', lang: EditorLang, templateId:
     categories: {
       sections: {
         title: lang === 'bn' ? 'সেকশন' : 'Sections',
-        components: addableDefs(docType).map((d) => d.type),
+        components: addableDefs(docType, page).map((d) => d.type),
       },
     },
     root: {
@@ -206,16 +212,20 @@ function buildConfig(docType: 'theme' | 'landing', lang: EditorLang, templateId:
   } as Config
 }
 
-export default function PuckEditor({ doc, lang, onChange, onPreview }: {
+export default function PuckEditor({ doc, lang, page, onChange, onPreview }: {
   doc: ThemeDocument
   lang: EditorLang
+  page: PageId
   onChange: (doc: ThemeDocument) => void
   onPreview: () => void
 }) {
   // Puck data is initial-only; parent remounts (key) on template
-  // switch / discard / rollback / conflict reload.
-  const data = useMemo(() => toPuckData(doc) as unknown as Data, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const config = useMemo(() => buildConfig(doc.docType, lang, doc.templateId), [doc.docType, lang, doc.templateId])
+  // switch / page switch / discard / rollback / conflict reload.
+  const data = useMemo(() => toPuckData(doc, page) as unknown as Data, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const config = useMemo(
+    () => buildConfig(doc.docType, lang, doc.templateId, page),
+    [doc.docType, lang, doc.templateId, page],
+  )
   return (
     <Puck
       config={config}
@@ -229,7 +239,7 @@ export default function PuckEditor({ doc, lang, onChange, onPreview }: {
         { width: 390, label: lang === 'bn' ? 'মোবাইল' : 'Mobile' },
       ]}
       iframe={{ syncHostStyles: false }}
-      onChange={(next) => onChange(fromPuckData(next as never))}
+      onChange={(next) => onChange(fromPuckData(next as never, page))}
       onPublish={() => onPreview()}
     />
   )

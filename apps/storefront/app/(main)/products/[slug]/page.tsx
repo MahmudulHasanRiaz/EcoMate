@@ -9,6 +9,14 @@ import { sanitizeProductHTML } from "@/lib/sanitize-product";
 import { stringifyForScript } from "@/lib/safe-json";
 import { publicMediaUrl, canonicalSiteUrl } from "@/lib/site-url";
 import ProductDetailClient from "@/components/ProductDetailClient";
+import nextDynamic from "next/dynamic";
+import { resolveThemeDocument } from "@/lib/design-templates/theme-doc-server";
+// Page-document composition (A2) loads only when a document
+// adds sections around the engine PDP core.
+const PageSectionRenderer = nextDynamic(() =>
+  import("@/components/design-templates/builder/SectionRenderer")
+    .then((m) => m.PageSectionRenderer),
+);
 
 // Tenant-scoped render: the root layout forces dynamic so one host's PDP can
 // never be served to another. Per-fetch Data Cache entries stay warm and are
@@ -111,8 +119,12 @@ function ProductUnavailable() {
   );
 }
 
-export default async function ProductPage(props: { params: Promise<{ slug: string }> }) {
+export default async function ProductPage(props: {
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<{ theme_preview?: string }>;
+}) {
   const { slug } = await props.params;
+  const previewToken = (await props.searchParams?.catch(() => null))?.theme_preview;
   try {
     // generateMetadata above already fetched this slug in the same request —
     // React cache() dedupes it to a single backend hit.
@@ -140,8 +152,10 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
     // guide button for charts that don't exist (Fix 2).
     let sizeChartFlag = false;
     let reviewsEntitled = false;
+    let themeConfig: Awaited<ReturnType<typeof getStorefrontConfigServer>> | null = null;
     try {
       const cfg = await getStorefrontConfigServer();
+      themeConfig = cfg;
       // Licence gates: size chart needs admin_size_charts on top of the
       // tenant toggle; reviews need storefront_reviews.
       sizeChartFlag =
@@ -229,7 +243,13 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: stringifyForScript(breadcrumbJsonLd) }}
         />
-        <ProductDetailClient product={product} initialRelatedItems={relatedItems} initialReviews={initialReviews} sanitizedDescription={sanitizedDescription} sanitizedSpecifications={sanitizedSpecifications} sizeGuideAvailable={hasSizeChart} customizationEnabled={customizationEnabled} />
+        <PageSectionRenderer
+          doc={await resolveThemeDocument(themeConfig, previewToken)}
+          config={themeConfig}
+          page="product"
+        >
+          <ProductDetailClient product={product} initialRelatedItems={relatedItems} initialReviews={initialReviews} sanitizedDescription={sanitizedDescription} sanitizedSpecifications={sanitizedSpecifications} sizeGuideAvailable={hasSizeChart} customizationEnabled={customizationEnabled} />
+        </PageSectionRenderer>
       </>
     );
   } catch (err) {

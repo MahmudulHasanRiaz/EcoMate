@@ -6,8 +6,12 @@
  * render nothing here — the document was already validated by
  * Rust on publish and re-validated by parseThemeDocument.
  *
- * Used for the EcoMate Website home (theme doc) and, with an
- * order-form slot, landing compositions (same registry, S5).
+ * Used for the EcoMate Website home (theme doc), landing
+ * compositions with an order-form slot (same registry, S5), and
+ * page documents (A2): product/category/cart compositions wrap
+ * the engine core, which renders through the engine main
+ * section slot — logic stays the engine's, order/presence of
+ * composable sections is the document's.
  */
 import { Fragment, Suspense, type ReactNode } from "react";
 import nextDynamic from "next/dynamic";
@@ -24,7 +28,7 @@ import {
 } from "@/lib/api/products-server";
 import { hasPlanFeature } from "@/lib/api/storefront-config";
 import {
-  enabledSections, type ThemeDocument, type ThemeSection,
+  enabledSections, type PageId, type ThemeDocument, type ThemeSection,
 } from "@/lib/design-templates/builder-schema";
 
 // Variant chunk: only downloaded when a published/preview
@@ -77,16 +81,21 @@ async function Brands() {
 }
 
 export default function SectionRenderer({
-  doc, config, orderForm,
+  doc, config, orderForm, page = "home", engineMain,
 }: {
   doc: ThemeDocument;
   config: any;
   /** Landing S5: engine COD order form slot (never document code). */
   orderForm?: ReactNode;
+  /** Page composition to render (A2 page documents). */
+  page?: PageId;
+  /** Engine core for sub-pages (PDP/archive/cart), rendered at
+   *  the engine main section's position in the composition. */
+  engineMain?: ReactNode;
 }) {
   const density = doc.tokens?.density === "compact" ? "compact" : "comfortable";
   const cardVariant = doc.productCard?.variant;
-  const sections = enabledSections(doc);
+  const sections = enabledSections(doc, page);
   return (
     <>
       {sections.map((section) => {
@@ -128,6 +137,12 @@ export default function SectionRenderer({
           case "order-form":
             // Engine slot only; absent slot = hidden (config truth).
             return orderForm ? <Fragment key={key}>{orderForm}</Fragment> : null;
+          case "product-main":
+          case "category-main":
+          case "cart-main":
+            // Engine core slot; absent slot = page renders its
+            // core outside the composition (never duplicated).
+            return engineMain ? <Fragment key={key}>{engineMain}</Fragment> : null;
           case "banner":
           case "faq":
           case "rich-text":
@@ -141,5 +156,28 @@ export default function SectionRenderer({
         }
       })}
     </>
+  );
+}
+
+/**
+ * Page-document renderer (A2): renders the page composition
+ * around the engine core. No document, or a composition with
+ * only the engine main section, renders the core exactly as
+ * today (zero visual change proof for Classic).
+ */
+export function PageSectionRenderer({
+  doc, config, page, children,
+}: {
+  doc: ThemeDocument | null;
+  config: any;
+  page: Exclude<PageId, "home">;
+  children: ReactNode;
+}) {
+  if (!doc) return <>{children}</>;
+  const sections = enabledSections(doc, page);
+  const onlyEngine = sections.length === 1 && sections[0].type === `${page}-main`;
+  if (onlyEngine) return <>{children}</>;
+  return (
+    <SectionRenderer doc={doc} config={config} page={page} engineMain={children} />
   );
 }

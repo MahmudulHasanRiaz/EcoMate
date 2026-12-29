@@ -1,24 +1,51 @@
 /**
- * Section-builder schema (Builder S3 editor copy) — mirror of
- * the Rust authority
- * `rust/crates/ecomate-domain/src/settings/theme_document.rs`.
- * Rust validates on save/publish; this mirror generates the
- * this editor form; the storefront copy re-checks at render time so an
- * invalid document can never render (defence in depth: invalid
- * = Classic path, zero visual change).
+ * Theme/section-builder schema logic — SINGLE SOURCE (A1).
+ * Canonical file: `packages/theme-schema/theme-schema.logic.ts`;
+ * `scripts/generate-theme-schema.mjs` copies it verbatim to the
+ * admin editor (`theme-schema.ts`) and the storefront
+ * (`builder-schema.ts`), and generates the registry data
+ * (`theme-schema.generated.ts`) from
+ * `packages/theme-schema/schema.json` for both, plus the Rust
+ * validation tables (`theme_schema_generated.rs`). Rust is the
+ * authority on save/publish; this logic generates the editor
+ * form and re-checks at render time (invalid = Classic path,
+ * zero visual change). Hand-editing a generated copy fails the
+ * CI drift check.
+ *
+ * Page documents (A2, Shopify JSON-template model): home is the
+ * top-level `sections`; product/category/cart compositions live
+ * in `pages.<page>.sections`. Each page document carries exactly
+ * one engine main section (`product-main` / `category-main` /
+ * `cart-main`) — the engine core (gallery/buy, grid/filters,
+ * cart lines/totals) whose logic is never document-controlled;
+ * composable sections sit around it. Section types declare
+ * `pages` (enabled_on): a type may only sit on its pages.
+ * A4: checkout is a pinned template group with full design
+ * variants (page + popup); fields, validation, totals and
+ * payment logic stay 100% engine-owned — a variant only
+ * rearranges/restyles engine regions. Checkout is never a
+ * canvas section; cart/account are not section types.
+ * A6: blocks are reusable theme blocks (BLOCK_DEFS) accepted
+ * by named sections; legacy untyped faq/banner blocks migrate
+ * by inference (normalizeThemeDocument), never break.
  *
  * Declarative only: no merchant JS/CSS/HTML, nesting cap 2
- * (section -> block), 20 sections, 12 blocks, Anek Bangla only.
- * A4 (Boss 2026-12-29, WooCommerce model): checkout is a pinned
- * template group with full design variants (page + popup);
- * fields, validation, totals and payment logic stay 100%
- * engine-owned — a variant only rearranges/restyles engine
- * regions, it can never add/remove/reorder fields. Checkout is
- * still never a canvas section; cart/account stay token-only.
- * A6: blocks are reusable theme blocks (BLOCK_DEFS) accepted by
- * named sections; legacy untyped faq/banner blocks migrate by
- * inference (normalizeThemeDocument), never break.
+ * (section -> block), 20 sections/page, 12 blocks, Anek Bangla.
  */
+import {
+  BLOCK_DEFS as RAW_BLOCK_DEFS,
+  DEFAULT_DOCUMENTS as RAW_DEFAULT_DOCUMENTS,
+  LEGACY_BLOCK_TYPE as RAW_LEGACY_BLOCK_TYPE,
+  MAX_BLOCKS,
+  MAX_DOCUMENT_BYTES,
+  MAX_SECTIONS,
+  PAGE_DEFS as RAW_PAGE_DEFS,
+  SECTION_DEFS as RAW_SECTION_DEFS,
+  TEMPLATE_IDS as RAW_TEMPLATE_IDS,
+  TOKEN_KINDS as RAW_TOKEN_KINDS,
+} from "./theme-schema.generated";
+
+export { MAX_BLOCKS, MAX_DOCUMENT_BYTES, MAX_SECTIONS };
 
 export type SettingKind =
   | { kind: "text"; max: number }
@@ -30,14 +57,29 @@ export type SettingKind =
   | { kind: "imageRef" }
   | { kind: "ref" };
 
+export type PageId = "home" | "product" | "category" | "cart";
+/** Pages with their own document under `pages` (home = top-level). */
+export type SubPageId = Exclude<PageId, "home">;
+
+export interface PageDef {
+  id: PageId;
+  label: { en: string; bn: string };
+  previewPath: string;
+}
+
 export interface SectionDef {
   type: string;
   variants: readonly string[];
   settings: Readonly<Record<string, SettingKind>>;
   blockSettings?: Readonly<Record<string, SettingKind>>;
+  landing: boolean;
   /** A6: reusable theme-block types this section accepts. */
   acceptsBlocks?: readonly string[];
-  landing: boolean;
+  /** enabled_on: pages this type may sit on ([] = pinned group
+   *  or landing-only, never a page canvas section). */
+  pages: readonly PageId[];
+  /** Engine main section: exactly one per page document. */
+  engine?: boolean;
   label: { en: string; bn: string };
 }
 
@@ -49,99 +91,36 @@ export interface BlockDef {
   label: { en: string; bn: string };
 }
 
-const text = (max: number): SettingKind => ({ kind: "text", max });
-const bool: SettingKind = { kind: "bool" };
-const range = (min: number, max: number): SettingKind => ({ kind: "range", min, max });
-const en = (values: readonly string[]): SettingKind => ({ kind: "enum", values });
-const href: SettingKind = { kind: "href" };
-const imageRef: SettingKind = { kind: "imageRef" };
-const ref: SettingKind = { kind: "ref" };
-
-export const MAX_SECTIONS = 20;
-export const MAX_BLOCKS = 12;
-export const MAX_DOCUMENT_BYTES = 64 * 1024;
-
-export const SECTION_DEFS: readonly SectionDef[] = [
-  { type: "header", variants: ["classic-bar", "search-first", "minimal-center", "mega-menu", "food-bar"],
-    settings: { showSearch: bool, showCategories: bool, sticky: bool }, landing: false,
-    label: { en: "Header", bn: "হেডার" } },
-  { type: "footer", variants: ["classic", "compact-contact", "mega-links", "food"],
-    settings: { showContact: bool, showSocial: bool }, landing: false,
-    label: { en: "Footer", bn: "ফুটার" } },
-  { type: "hero", variants: ["slideshow", "split", "search-hero", "banner-strip", "none", "timeline"],
-    settings: { heading: text(120), subheading: text(240), ctaLabel: text(60), ctaHref: href, imageRef },
-    landing: true, label: { en: "Hero", bn: "হিরো" } },
-  { type: "category", variants: ["image-row", "grid-icons", "chips-scroll", "mega-grid", "snap-row"],
-    settings: { heading: text(120), limit: range(1, 24) }, landing: true,
-    label: { en: "Categories", bn: "ক্যাটাগরি" } },
-  { type: "product-rail", variants: ["carousel", "grid", "list-compact", "featured-large", "food-grid"],
-    settings: { heading: text(120), source: en(["featured", "new_arrivals", "popular", "category"]),
-      categoryId: ref, limit: range(1, 24), columns: range(2, 5) }, landing: true,
-    label: { en: "Products", bn: "পণ্য" } },
-  { type: "product-card", variants: ["fashion-large", "compact-price", "list-row", "badge-heavy", "food"],
-    settings: { showBadge: bool, showRating: bool }, landing: false,
-    label: { en: "Product card", bn: "পণ্যের কার্ড" } },
-  { type: "banner", variants: ["full-bleed", "split-2", "strip"],
-    settings: { heading: text(120), imageRef, href },
-    blockSettings: { heading: text(120), imageRef, href },
-    acceptsBlocks: ["banner-tile"], landing: true,
-    label: { en: "Banner", bn: "ব্যানার" } },
-  { type: "brand-row", variants: ["classic-brands", "logo-strip"],
-    settings: { heading: text(120) }, landing: false, label: { en: "Brands", bn: "ব্র্যান্ড" } },
-  { type: "combo-deals", variants: ["classic-combo", "grid"],
-    settings: { heading: text(120) }, landing: false, label: { en: "Combos", bn: "কম্বো" } },
-  { type: "testimonials", variants: ["classic", "cards"],
-    settings: { heading: text(120) }, landing: true, label: { en: "Reviews", bn: "রিভিউ" } },
-  { type: "faq", variants: ["accordion", "list"],
-    settings: { heading: text(120) },
-    blockSettings: { question: text(200), answer: text(1000) },
-    acceptsBlocks: ["faq-item"], landing: true,
-    label: { en: "FAQ", bn: "জিজ্ঞাসা" } },
-  { type: "rich-text", variants: ["plain", "centered"],
-    settings: { heading: text(120), body: text(2000) },
-    // Editor field union for accepted blocks; validation is per
-    // block type against BLOCK_DEFS, never this union.
-    blockSettings: { heading: text(120), body: text(2000),
-      question: text(200), answer: text(1000), label: text(60), href },
-    acceptsBlocks: ["text-block", "cta-block", "faq-item"], landing: true,
-    label: { en: "Text", bn: "লেখা" } },
-  { type: "newsletter", variants: ["inline", "card"],
-    settings: { heading: text(120), buttonLabel: text(60) }, landing: false,
-    label: { en: "Newsletter", bn: "নিউজলেটার" } },
-  { type: "order-form", variants: ["cod"],
-    settings: { productId: ref, showNote: bool, showEmail: bool }, landing: true,
-    label: { en: "Order form", bn: "অর্ডার ফর্ম" } },
-  // A4 pinned group only (never a canvas section): full checkout
-  // design variants, engine fields/logic untouched. `popup` styles
-  // the payment popup checkout surface the same way.
-  { type: "checkout", variants: ["classic-split", "single-column", "summary-first"],
-    settings: { popup: en(["center", "bottom-sheet", "full-screen"]) }, landing: false,
-    label: { en: "Checkout", bn: "চেকআউট" } },
-];
-
-export const BLOCK_DEFS: readonly BlockDef[] = [
-  { type: "faq-item", settings: { question: text(200), answer: text(1000) },
-    label: { en: "Question", bn: "প্রশ্ন" } },
-  { type: "banner-tile", settings: { heading: text(120), imageRef, href },
-    label: { en: "Banner tile", bn: "ব্যানার টাইল" } },
-  { type: "text-block", settings: { heading: text(120), body: text(2000) },
-    label: { en: "Text block", bn: "লেখা ব্লক" } },
-  { type: "cta-block", settings: { label: text(60), href },
-    label: { en: "Button", bn: "বাটন" } },
-];
+export const TEMPLATE_IDS: readonly string[] = RAW_TEMPLATE_IDS;
+export const BLOCK_DEFS: readonly BlockDef[] =
+  RAW_BLOCK_DEFS as unknown as readonly BlockDef[];
+/** Legacy untyped blocks (pre-A6) infer their type from the section. */
+export const LEGACY_BLOCK_TYPE: Readonly<Record<string, string>> =
+  RAW_LEGACY_BLOCK_TYPE;
 
 export function blockDef(type: string): BlockDef | undefined {
   return BLOCK_DEFS.find((d) => d.type === type);
 }
-
-/** Legacy untyped blocks (pre-A6) infer their type from the section. */
-export const LEGACY_BLOCK_TYPE: Readonly<Record<string, string>> = {
-  faq: "faq-item",
-  banner: "banner-tile",
-};
+export const PAGE_DEFS: readonly PageDef[] =
+  RAW_PAGE_DEFS as unknown as readonly PageDef[];
+export const SECTION_DEFS: readonly SectionDef[] =
+  RAW_SECTION_DEFS as unknown as readonly SectionDef[];
+export const TOKEN_KINDS: Readonly<Record<string, SettingKind>> =
+  RAW_TOKEN_KINDS as unknown as Readonly<Record<string, SettingKind>>;
+const DEFAULT_DOCUMENTS: Readonly<Record<string, ThemeDocument>> =
+  RAW_DEFAULT_DOCUMENTS as unknown as Readonly<Record<string, ThemeDocument>>;
 
 export function sectionDef(type: string): SectionDef | undefined {
   return SECTION_DEFS.find((d) => d.type === type);
+}
+
+export function pageDef(page: PageId): PageDef {
+  return PAGE_DEFS.find((p) => p.id === page) ?? PAGE_DEFS[0];
+}
+
+/** Engine main section type for a sub-page (`product-main`, …). */
+export function engineTypeForPage(page: SubPageId): string {
+  return `${page}-main`;
 }
 
 export interface ThemeSection {
@@ -172,19 +151,14 @@ export interface ThemeDocument {
   productCard?: { variant: string; settings: Record<string, unknown> };
   /** A4 pinned checkout design (variant + popup style). */
   checkout?: { variant: string; settings: Record<string, unknown> };
+  /** Home composition. */
   sections: ThemeSection[];
+  /** Product/category/cart compositions (A2). Absent on
+   *  documents saved before A2 = template default page docs. */
+  pages?: Partial<Record<SubPageId, { sections: ThemeSection[] }>>;
   publishedAt?: string;
   publishedBy?: string;
 }
-
-const TOKEN_KINDS: Record<string, SettingKind> = {
-  primary: { kind: "color" }, primaryDark: { kind: "color" },
-  accent: { kind: "color" }, text: { kind: "color" },
-  bg: { kind: "color" }, border: { kind: "color" },
-  radiusCardPx: range(0, 24),
-  density: en(["comfortable", "compact"]),
-  fontFamily: en(["Anek Bangla"]),
-};
 
 function settingOk(kind: SettingKind, value: unknown): boolean {
   switch (kind.kind) {
@@ -224,7 +198,14 @@ function checkSettings(
   }
 }
 
-function checkSection(path: string, section: any, landing: boolean, errors: string[], pinned = false): void {
+type SectionContext = PageId | "landing" | "group";
+
+function checkSection(
+  path: string,
+  section: any,
+  context: SectionContext,
+  errors: string[],
+): void {
   if (!section || typeof section !== "object" || Array.isArray(section)) {
     errors.push(`${path}: must be an object`);
     return;
@@ -238,7 +219,8 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
     errors.push(`${path}.id: invalid id`);
   }
   const type = typeof section.type === "string" ? section.type : "";
-  if (["cart", "account"].includes(type) || (type === "checkout" && !pinned)) {
+  if (["cart", "account"].includes(type)
+    || (type === "checkout" && context !== "group")) {
     // Checkout design lives in the pinned group (A4); it is never
     // a canvas section, so fields/logic cannot be rearranged away.
     errors.push(`${path}.type: ${type} is not a section`);
@@ -249,13 +231,23 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
     errors.push(`${path}.type: unknown section type ${JSON.stringify(type)}`);
     return;
   }
-  if (landing && !def.landing) errors.push(`${path}.type: ${type} not allowed on landing`);
-  if (!landing && type === "order-form") errors.push(`${path}.type: order-form is landing-only`);
+  if (context === "landing") {
+    if (!def.landing) errors.push(`${path}.type: ${type} not allowed on landing`);
+  } else if (context !== "group") {
+    if (type === "order-form") {
+      errors.push(`${path}.type: order-form is landing-only`);
+    } else if (!def.pages.includes(context)) {
+      errors.push(`${path}.type: ${type} not allowed on ${context} page`);
+    }
+  }
   if (!def.variants.includes(section.variant)) {
     errors.push(`${path}.variant: unknown variant ${JSON.stringify(section.variant)} for ${type}`);
   }
   if (section.enabled !== undefined && typeof section.enabled !== "boolean") {
     errors.push(`${path}.enabled: must be boolean`);
+  }
+  if (def.engine && section.enabled === false) {
+    errors.push(`${path}.enabled: ${type} cannot be disabled`);
   }
   if (section.settings !== undefined) {
     if (!section.settings || typeof section.settings !== "object" || Array.isArray(section.settings)) {
@@ -298,6 +290,45 @@ function checkSection(path: string, section: any, landing: boolean, errors: stri
   }
 }
 
+function checkSectionList(
+  path: string,
+  sections: unknown,
+  context: SectionContext,
+  errors: string[],
+): void {
+  if (!Array.isArray(sections)) {
+    errors.push(`${path}: must be an array`);
+    return;
+  }
+  if (sections.length > MAX_SECTIONS) {
+    errors.push(`${path}: over ${MAX_SECTIONS} sections`);
+  }
+  const ids = new Set<string>();
+  let orderForms = 0;
+  let engineCount = 0;
+  sections.forEach((section: any, i: number) => {
+    checkSection(`${path}[${i}]`, section, context, errors);
+    if (typeof section?.id === "string") {
+      if (ids.has(section.id)) {
+        errors.push(`${path}[${i}].id: duplicate id ${JSON.stringify(section.id)}`);
+      }
+      ids.add(section.id);
+    }
+    if (section?.type === "order-form") orderForms += 1;
+    if (context !== "home" && context !== "landing" && context !== "group"
+      && section?.type === engineTypeForPage(context)) {
+      engineCount += 1;
+    }
+  });
+  if (orderForms > 1) errors.push(`${path}: at most one order-form`);
+  if (context !== "home" && context !== "landing" && context !== "group"
+    && engineCount !== 1) {
+    errors.push(
+      `${path}: exactly one ${engineTypeForPage(context)} section required`,
+    );
+  }
+}
+
 /** Validate a document; returns every problem (empty = valid). */
 export function validateThemeDocument(doc: unknown): string[] {
   const errors: string[] = [];
@@ -310,7 +341,8 @@ export function validateThemeDocument(doc: unknown): string[] {
   const obj = doc as Record<string, any>;
   for (const key of Object.keys(obj)) {
     if (!["schema", "docType", "templateId", "templateVersion", "revision", "tokens",
-      "header", "footer", "productCard", "checkout", "sections", "publishedAt", "publishedBy"].includes(key)) {
+      "header", "footer", "productCard", "checkout", "sections", "pages",
+      "publishedAt", "publishedBy"].includes(key)) {
       errors.push(`${key}: unknown key`);
     }
   }
@@ -318,7 +350,7 @@ export function validateThemeDocument(doc: unknown): string[] {
   const docType = obj.docType ?? "theme";
   if (!["theme", "landing"].includes(docType)) errors.push("docType: must be theme or landing");
   const landing = docType === "landing";
-  if (!["classic", "essential", "food", "gur"].includes(obj.templateId)) {
+  if (!TEMPLATE_IDS.includes(obj.templateId)) {
     errors.push(`templateId: unknown template ${JSON.stringify(obj.templateId)}`);
   }
   if (obj.tokens !== undefined) {
@@ -329,24 +361,35 @@ export function validateThemeDocument(doc: unknown): string[] {
     if (obj[group] !== undefined) {
       if (landing) errors.push(`${group}: not allowed on landing`);
       const type = group === "productCard" ? "product-card" : group;
-      checkSection(group, { id: type, type, ...obj[group] }, false, errors, true);
+      checkSection(group, { id: type, type, ...obj[group] }, "group", errors);
     }
   }
-  if (!Array.isArray(obj.sections)) {
-    errors.push("sections: must be an array");
-  } else {
-    if (obj.sections.length > MAX_SECTIONS) errors.push(`sections: over ${MAX_SECTIONS} sections`);
-    const ids = new Set<string>();
-    let orderForms = 0;
-    obj.sections.forEach((section: any, i: number) => {
-      checkSection(`sections[${i}]`, section, landing, errors);
-      if (typeof section?.id === "string") {
-        if (ids.has(section.id)) errors.push(`sections[${i}].id: duplicate id ${JSON.stringify(section.id)}`);
-        ids.add(section.id);
+  checkSectionList("sections", obj.sections, landing ? "landing" : "home", errors);
+  if (obj.pages !== undefined) {
+    if (landing) errors.push("pages: not allowed on landing");
+    if (!obj.pages || typeof obj.pages !== "object" || Array.isArray(obj.pages)) {
+      errors.push("pages: must be an object");
+    } else {
+      for (const [page, pageDoc] of Object.entries(obj.pages as Record<string, any>)) {
+        if (!["product", "category", "cart"].includes(page)) {
+          errors.push(`pages.${page}: unknown page`);
+          continue;
+        }
+        if (!pageDoc || typeof pageDoc !== "object" || Array.isArray(pageDoc)) {
+          errors.push(`pages.${page}: must be an object`);
+          continue;
+        }
+        for (const key of Object.keys(pageDoc)) {
+          if (key !== "sections") errors.push(`pages.${page}.${key}: unknown key`);
+        }
+        checkSectionList(
+          `pages.${page}.sections`,
+          pageDoc.sections,
+          page as SubPageId,
+          errors,
+        );
       }
-      if (section?.type === "order-form") orderForms += 1;
-    });
-    if (orderForms > 1) errors.push("sections: at most one order-form");
+    }
   }
   return errors;
 }
@@ -356,109 +399,63 @@ export function parseThemeDocument(doc: unknown): ThemeDocument | null {
   return validateThemeDocument(doc).length === 0 ? (doc as ThemeDocument) : null;
 }
 
-/** Default composition; Classic mirrors today's home exactly. */
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+/** Default composition; Classic mirrors today's pages exactly. */
 export function defaultThemeDocument(templateId: string): ThemeDocument {
-  if (templateId === "food" || templateId === "gur") {
-    // Food Lover website / Gur Lover landing composition (Boss
-    // 2026-12-29): timeline hero, snap categories, food rails.
-    // Content is tenant config (hero slides, catalogue, brand);
-    // absent config hides the section, never a placeholder.
-    return {
-      schema: 1, docType: "theme", templateId, templateVersion: "1.0.0",
-      revision: 0, tokens: { density: "comfortable", fontFamily: "Anek Bangla" },
-      header: { variant: "food-bar", settings: { showSearch: true, showCategories: true, sticky: true } },
-      footer: { variant: "food", settings: { showContact: true, showSocial: true } },
-      productCard: { variant: "food", settings: { showBadge: true } },
-      checkout: { variant: "single-column", settings: { popup: "bottom-sheet" } },
-      sections: [
-        { id: "hero", type: "hero", variant: "timeline", enabled: true,
-          settings: { heading: "খাঁটি খাবার, সরাসরি আপনার ঘরে",
-            subheading: "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য। ক্যাশ অন ডেলিভারিতে সারাদেশে অর্ডার করুন।",
-            ctaLabel: "এখনই অর্ডার করুন", ctaHref: "/products" } },
-        { id: "categories", type: "category", variant: "snap-row", enabled: true,
-          settings: { heading: "ক্যাটাগরি থেকে বেছে নিন", limit: 12 } },
-        { id: "best-sellers", type: "product-rail", variant: "food-grid", enabled: true,
-          settings: { heading: "সবচেয়ে জনপ্রিয়", source: "popular", limit: 8, columns: 4 } },
-        { id: "banner", type: "banner", variant: "full-bleed", enabled: true,
-          settings: { heading: "সরাসরি উৎস থেকে, মাঝখানে কেউ নেই", href: "/products" } },
-        { id: "new-arrivals", type: "product-rail", variant: "food-grid", enabled: true,
-          settings: { heading: "নতুন এসেছে", source: "new_arrivals", limit: 8, columns: 4 } },
-        { id: "editorial", type: "rich-text", variant: "centered", enabled: true,
-          settings: { heading: "কেন আমাদের খাবার?",
-            body: "আমরা নিজেরা উৎস থেকে সংগ্রহ করি, যাচাই করে প্যাক করি, তারপর আপনার দরজায় পৌঁছে দিই। কোনো ভেজাল নয়, কোনো লুকোচুরি নয় — যা দেখছেন, ঠিক সেটাই পাবেন।" } },
-        { id: "featured", type: "product-rail", variant: "food-grid", enabled: true,
-          settings: { heading: "বিশেষ সংগ্রহ", source: "featured", limit: 8, columns: 4 } },
-        { id: "reviews", type: "testimonials", variant: "cards", enabled: true,
-          settings: { heading: "ক্রেতারা যা বলছেন" } },
-        { id: "faq", type: "faq", variant: "accordion", enabled: true,
-          settings: { heading: "সাধারণ জিজ্ঞাসা" },
-          blocks: [
-            { question: "ডেলিভারি পেতে কতদিন লাগবে?",
-              answer: "ঢাকার ভিতরে সাধারণত ১–২ দিন, ঢাকার বাইরে ২–৩ দিন। অর্ডারের পর আমরা ফোনে নিশ্চিত করে পাঠিয়ে দিই।" },
-            { question: "পেমেন্ট কীভাবে করব?",
-              answer: "ক্যাশ অন ডেলিভারি — পণ্য হাতে পেয়ে মূল্য পরিশোধ করুন।" },
-            { question: "পণ্যে সমস্যা থাকলে কী হবে?",
-              answer: "ডেলিভারির সময় পণ্য যাচাই করে নিন। কোনো সমস্যা থাকলে সঙ্গে সঙ্গে আমাদের জানান, আমরা সমাধান করে দেব।" },
-          ] },
-      ],
-    };
-  }
-  if (templateId === "essential") {
-    return {
-      schema: 1, docType: "theme", templateId: "essential", templateVersion: "1.0.0",
-      revision: 0, tokens: { density: "compact", fontFamily: "Anek Bangla" },
-      header: { variant: "search-first", settings: { showSearch: true } },
-      footer: { variant: "classic", settings: {} },
-      productCard: { variant: "compact-price", settings: {} },
-      checkout: { variant: "classic-split", settings: { popup: "center" } },
-      sections: [
-        { id: "categories", type: "category", variant: "grid-icons", enabled: true, settings: { limit: 12 } },
-        { id: "featured", type: "product-rail", variant: "grid", enabled: true,
-          settings: { heading: "Featured Products", source: "featured", limit: 10, columns: 5 } },
-        { id: "hero", type: "hero", variant: "slideshow", enabled: true, settings: {} },
-        { id: "combos", type: "combo-deals", variant: "classic-combo", enabled: true, settings: {} },
-      ],
-    };
-  }
+  return clone(DEFAULT_DOCUMENTS[templateId] ?? DEFAULT_DOCUMENTS.classic);
+}
+
+/** Sections composing one page. A document saved before page
+ *  documents existed falls back to the template default page
+ *  composition (engine main only = today's page, unchanged). */
+export function pageSections(doc: ThemeDocument, page: PageId): ThemeSection[] {
+  if (page === "home") return doc.sections;
+  const own = doc.pages?.[page]?.sections;
+  if (own) return own;
+  return clone(defaultThemeDocument(doc.templateId).pages?.[page]?.sections ?? []);
+}
+
+/** New document with one page's composition replaced. */
+export function withPageSections(
+  doc: ThemeDocument,
+  page: PageId,
+  sections: ThemeSection[],
+): ThemeDocument {
+  if (page === "home") return { ...doc, sections };
   return {
-    schema: 1, docType: "theme", templateId: "classic", templateVersion: "1.0.0",
-    revision: 0, tokens: { density: "comfortable", fontFamily: "Anek Bangla" },
-    header: { variant: "classic-bar", settings: { showSearch: true } },
-    footer: { variant: "classic", settings: {} },
-    productCard: { variant: "fashion-large", settings: {} },
-    checkout: { variant: "classic-split", settings: { popup: "center" } },
-    sections: [
-      { id: "hero", type: "hero", variant: "slideshow", enabled: true, settings: {} },
-      { id: "categories", type: "category", variant: "image-row", enabled: true, settings: {} },
-      { id: "featured", type: "product-rail", variant: "grid", enabled: true,
-        settings: { heading: "Featured Products", source: "featured", limit: 4, columns: 4 } },
-      { id: "brands", type: "brand-row", variant: "classic-brands", enabled: true, settings: {} },
-      { id: "new-arrivals", type: "product-rail", variant: "grid", enabled: true,
-        settings: { heading: "New Arrivals", source: "new_arrivals", limit: 4, columns: 4 } },
-      { id: "combos", type: "combo-deals", variant: "classic-combo", enabled: true, settings: {} },
-      { id: "popular", type: "product-rail", variant: "grid", enabled: true,
-        settings: { heading: "Popular Items", source: "popular", limit: 4, columns: 4 } },
-      { id: "reviews", type: "testimonials", variant: "classic", enabled: true, settings: {} },
-    ],
+    ...doc,
+    pages: { ...doc.pages, [page]: { sections } },
   };
 }
 
-/** Enabled sections in document order (empty/disabled = hidden). */
-export function enabledSections(doc: ThemeDocument): ThemeSection[] {
-  return doc.sections.filter((s) => s.enabled !== false && s.variant !== "none");
+/** Enabled sections of one page in document order. */
+export function enabledSections(
+  doc: ThemeDocument,
+  page: PageId = "home",
+): ThemeSection[] {
+  return pageSections(doc, page).filter(
+    (s) => s.enabled !== false && s.variant !== "none",
+  );
 }
 
 /** A6 migration: legacy untyped blocks gain their inferred type;
  *  a missing checkout group gains the Classic design. Pure: the
  *  input document is never mutated, stored docs keep validating
- *  with or without this pass. */
+ *  with or without this pass. Page documents included. */
 export function normalizeThemeDocument(doc: ThemeDocument): ThemeDocument {
-  const next: ThemeDocument = JSON.parse(JSON.stringify(doc));
+  const next: ThemeDocument = clone(doc);
   next.checkout ??= { variant: "classic-split", settings: { popup: "center" } };
-  for (const section of next.sections ?? []) {
-    for (const block of section.blocks ?? []) {
-      block.type ??= LEGACY_BLOCK_TYPE[section.type];
-      if (block.type === undefined) delete block.type;
+  const lists = [
+    next.sections ?? [],
+    ...Object.values(next.pages ?? {}).map((p) => p?.sections ?? []),
+  ];
+  for (const sections of lists) {
+    for (const section of sections) {
+      for (const block of section.blocks ?? []) {
+        block.type ??= LEGACY_BLOCK_TYPE[section.type];
+        if (block.type === undefined) delete block.type;
+      }
     }
   }
   return next;
