@@ -5,8 +5,34 @@ import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { hasPlanFeature } from '@/lib/api/storefront-config';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { useTemplateLanguage } from '@/lib/template-language';
 
 type Section = 'profile' | 'orders' | 'addresses' | 'hr' | 'referral';
+
+/**
+ * My HR is employee self-service (salary, payslips, leave): it shows only
+ * when the tenant is HR-entitled AND this login is linked to an Employee
+ * record. An Employee row alone (e.g. a shadow/test record on an owner or
+ * customer login) must not expose HR on a store whose plan has no HR.
+ */
+export function canViewMyHr(
+  user: { isEmployee?: boolean; role?: string } | null | undefined,
+  config: { planFeatures?: string[] } | null | undefined,
+): boolean {
+  return Boolean(user?.isEmployee || user?.role === 'employee')
+    && hasPlanFeature(config, 'admin_hr');
+}
+
+const LABELS = {
+  en: {
+    profile: 'Profile Overview', orders: 'My Orders', addresses: 'Saved Addresses',
+    wishlist: 'Wishlist', referral: 'Refer a Friend', hr: 'My HR', logout: 'Log Out',
+  },
+  bn: {
+    profile: 'প্রোফাইল', orders: 'আমার অর্ডার', addresses: 'সংরক্ষিত ঠিকানা',
+    wishlist: 'উইশলিস্ট', referral: 'বন্ধুকে রেফার করুন', hr: 'আমার HR', logout: 'লগ আউট',
+  },
+} as const;
 
 function SidebarItem({
   icon, label, isActive, onClick,
@@ -41,6 +67,7 @@ export function Sidebar({
   const { user, logout } = useAuth();
   const { config } = useStorefrontConfig();
   const router = useRouter();
+  const t = LABELS[useTemplateLanguage()];
 
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 md:p-8">
@@ -68,17 +95,17 @@ export function Sidebar({
       </div>
 
       <div className="space-y-1">
-        <SidebarItem icon={<User size={18} />} label="Profile Overview" isActive={activeSection === 'profile'} onClick={() => onNavigate('profile')} />
-        <SidebarItem icon={<Package size={18} />} label="My Orders" isActive={activeSection === 'orders'} onClick={() => onNavigate('orders')} />
-        <SidebarItem icon={<MapPin size={18} />} label="Saved Addresses" isActive={activeSection === 'addresses'} onClick={() => onNavigate('addresses')} />
+        <SidebarItem icon={<User size={18} />} label={t.profile} isActive={activeSection === 'profile'} onClick={() => onNavigate('profile')} />
+        <SidebarItem icon={<Package size={18} />} label={t.orders} isActive={activeSection === 'orders'} onClick={() => onNavigate('orders')} />
+        <SidebarItem icon={<MapPin size={18} />} label={t.addresses} isActive={activeSection === 'addresses'} onClick={() => onNavigate('addresses')} />
         {hasPlanFeature(config, 'storefront_wishlist') && (
-          <SidebarItem icon={<Heart size={18} />} label="Wishlist" onClick={() => router.push('/wishlist')} />
+          <SidebarItem icon={<Heart size={18} />} label={t.wishlist} onClick={() => router.push('/wishlist')} />
         )}
         {hasPlanFeature(config, 'storefront_referral') && (
-          <SidebarItem icon={<UserPlus size={18} />} label="Refer a Friend" isActive={activeSection === 'referral'} onClick={() => onNavigate('referral')} />
+          <SidebarItem icon={<UserPlus size={18} />} label={t.referral} isActive={activeSection === 'referral'} onClick={() => onNavigate('referral')} />
         )}
-        {(user?.isEmployee || user?.role === 'employee') && (
-          <SidebarItem icon={<Briefcase size={18} />} label="My HR" isActive={activeSection === 'hr'} onClick={() => onNavigate('hr')} />
+        {canViewMyHr(user, config) && (
+          <SidebarItem icon={<Briefcase size={18} />} label={t.hr} isActive={activeSection === 'hr'} onClick={() => onNavigate('hr')} />
         )}
       </div>
 
@@ -87,7 +114,7 @@ export function Sidebar({
           onClick={logout}
           className="w-full flex items-center justify-between text-sm font-semibold text-gray-600 hover:text-red-500 transition-colors p-3 rounded-lg hover:bg-red-50"
         >
-          <span>Log Out</span>
+          <span>{t.logout}</span>
           <LogOut size={18} />
         </button>
       </div>
