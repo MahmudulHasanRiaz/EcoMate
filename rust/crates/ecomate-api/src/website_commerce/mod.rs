@@ -345,15 +345,31 @@ pub fn overlay_theme_document(
 /// website drops them, takes its own rows, and falls back to
 /// its registry name for store_name.
 pub const IDENTITY_KEYS: &[&str] = &[
-    "store_name", "store_logo", "store_tagline",
-    "storefront_favicon", "storefront_og_image",
-    "seo_title", "seo_description", "seo_keywords",
-    "brand_primary", "brand_primary_dark", "brand_accent",
-    "brand_bg", "brand_text", "brand_border", "brand_success",
-    "brand_danger", "brand_shadow_soft", "brand_shadow_strong",
-    "footer_copyright", "footer_description", "company_name",
-    "hero_slides", "hero_secondary_banner",
-    "hero_secondary_banner_alt", "about_us_text",
+    "store_name",
+    "store_logo",
+    "store_tagline",
+    "storefront_favicon",
+    "storefront_og_image",
+    "seo_title",
+    "seo_description",
+    "seo_keywords",
+    "brand_primary",
+    "brand_primary_dark",
+    "brand_accent",
+    "brand_bg",
+    "brand_text",
+    "brand_border",
+    "brand_success",
+    "brand_danger",
+    "brand_shadow_soft",
+    "brand_shadow_strong",
+    "footer_copyright",
+    "footer_description",
+    "company_name",
+    "hero_slides",
+    "hero_secondary_banner",
+    "hero_secondary_banner_alt",
+    "about_us_text",
     "theme_document",
 ];
 
@@ -444,7 +460,12 @@ mod tests {
         // (from_parts(false, ..) is None above); only ACTIVE +
         // uuid resolves, everything else falls back to default.
         let id = Uuid::new_v4();
-        let got = identity_from_parts(Some("ACTIVE"), Some(&id.to_string()), Some("Site".into()), false);
+        let got = identity_from_parts(
+            Some("ACTIVE"),
+            Some(&id.to_string()),
+            Some("Site".into()),
+            false,
+        );
         assert_eq!(got.map(|c| c.website_id), Some(id));
         for (status, wid) in [
             (None, Some(id.to_string())),
@@ -495,19 +516,27 @@ mod tests {
             ("store_logo".into(), "/features.png".into()),
             ("seo_title".into(), "Features".into()),
             ("currency".into(), "BDT".into()),
-        ].into_iter().collect();
+        ]
+        .into_iter()
+        .collect();
         overlay_identity_settings(&mut map, &[], Some("Food Lover"), false);
         assert_eq!(map["store_name"], "Food Lover");
         assert!(!map.contains_key("store_logo"));
         assert!(!map.contains_key("seo_title"));
         assert_eq!(map["currency"], "BDT");
         // Own row wins over registry name.
-        overlay_identity_settings(&mut map,
-            &[("store_name".into(), "ফুড লাভার".into())], Some("Food Lover"), false);
+        overlay_identity_settings(
+            &mut map,
+            &[("store_name".into(), "ফুড লাভার".into())],
+            Some("Food Lover"),
+            false,
+        );
         assert_eq!(map["store_name"], "ফুড লাভার");
         // Default website keeps legacy tenant-level branding.
         let mut map2: BTreeMap<String, String> =
-            [("store_name".into(), "Features Test Store".into())].into_iter().collect();
+            [("store_name".into(), "Features Test Store".into())]
+                .into_iter()
+                .collect();
         overlay_identity_settings(&mut map2, &[], Some("features-test-store"), true);
         assert_eq!(map2["store_name"], "Features Test Store");
     }
