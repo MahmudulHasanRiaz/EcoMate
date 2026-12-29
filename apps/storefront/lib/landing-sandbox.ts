@@ -124,6 +124,10 @@ export function slimLandingProducts(products: unknown): SlimProduct[] {
 
 // Parent-known delivery zones (same defaults TemplateRenderer uses).
 // The iframe may name a zone; it may never name the charge.
+// TODO(delivery-census 2026-12-30): hardcoded 60/120 charges stay
+// only until config-less tenants are listed and filled; then keep
+// the zone labels and drop the charges (backend derives, explicit
+// 0 = free).
 export const DELIVERY_ZONES: Record<string, { label: string; charge: number }> = {
   inside_dhaka: { label: "ঢাকার ভিতরে", charge: 60 },
   outside_dhaka: { label: "ঢাকার বাইরে", charge: 120 },

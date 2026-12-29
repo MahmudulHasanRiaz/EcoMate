@@ -469,20 +469,23 @@ export function CheckoutFormSection({ section }: SectionProps) {
     district: district || undefined,
     shippingZones: config?.shippingZones || [],
     districtCharges: config?.districtCharges || {},
-    defaultCharge: config?.delivery?.charge || 0,
+    defaultCharge: config?.delivery?.charge ?? null,
     freeDeliveryMin: config?.delivery?.freeDeliveryMin || 0,
     subtotal,
   });
+  // TODO(delivery-census 2026-12-30): legacy 60/120 fallback stays
+  // ONLY until config-less tenants are listed and filled; then
+  // remove it and block ordering with no rate. An explicit free
+  // charge (0) is configured and must never reach this fallback.
   const legacyZones = section.deliveryZones || [
     { label: "ঢাকার ভিতরে", charge: 60 },
     { label: "ঢাকার বাইরে", charge: 120 },
   ];
   const [legacyZone, setLegacyZone] = useState(legacyZones[0]);
   const hasShippingConfig =
-    shippingOptions.length > 0 ||
-    (config?.delivery?.charge || 0) > 0 ||
-    Object.keys(config?.districtCharges || {}).length > 0 ||
-    (config?.shippingZones || []).length > 0;
+    typeof config?.deliveryConfigured === "boolean"
+      ? config.deliveryConfigured
+      : resolved.configured;
   const deliveryCharge = hasShippingConfig ? resolved.charge : legacyZone.charge;
   const total = subtotal + deliveryCharge;
 

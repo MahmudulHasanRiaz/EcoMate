@@ -83,3 +83,118 @@ pub(super) async fn check_overlap(
     }
     Ok(())
 }
+
+/// One scope's effective delivery scalars (General, or one
+/// website after its Class C overrides are applied).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DeliveryScope {
+    pub mode: Option<String>,
+    pub charge: Option<String>,
+    pub district_charges: Option<String>,
+}
+
+/// Delivery-rate state for last-rate guards (Boss 2026-12-30):
+/// General scope, per-website effective scopes (only when the
+/// website-commerce flag is on — overrides are inert while dark
+/// and `WebsiteSetting` may not exist pre-DDL), and the
+/// tenant-wide option/zone counts.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DeliveryState {
+    pub general: DeliveryScope,
+    /// (website, effective scope, keys the website itself overrides)
+    pub websites: Vec<(Uuid, DeliveryScope, Vec<String>)>,
+    pub active_options: i64,
+    pub active_custom_zones: i64,
+}
+
+impl DeliveryState {
+    /// Every scope a tenant-wide change can affect.
+    pub(crate) fn scopes(&self) -> impl Iterator<Item = &DeliveryScope> {
+        std::iter::once(&self.general).chain(self.websites.iter().map(|(_, s, _)| s))
+    }
+}
+
+/// Serialise delivery-rate writes per tenant so two concurrent
+/// deletes cannot both pass the last-rate count check.
+pub(crate) async fn lock_delivery_rate(conn: &mut PgConnection, t: Uuid) -> Result<(), HttpError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('delivery-rate:' || $1, 0))")
+        .bind(t.to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(|_| HttpError::internal())?;
+    Ok(())
+}
+
+pub(crate) async fn delivery_state(
+    conn: &mut PgConnection,
+    t: Uuid,
+    include_website_overrides: bool,
+) -> Result<DeliveryState, HttpError> {
+    let internal = |_: sqlx::Error| HttpError::internal();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT key, value FROM "SystemSetting"
+           WHERE tenant_id = $1::uuid
+             AND key IN ('shipping_mode','delivery_charge','district_charges')"#,
+    )
+    .bind(t)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let mut general = DeliveryScope::default();
+    for (key, value) in rows {
+        match key.as_str() {
+            "shipping_mode" => general.mode = Some(value),
+            "delivery_charge" => general.charge = Some(value),
+            "district_charges" => general.district_charges = Some(value),
+            _ => {}
+        }
+    }
+    let (active_options, active_custom_zones): (i64, i64) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) FROM "ShippingOption"
+               WHERE tenant_id = $1::uuid AND "isActive" = true),
+             (SELECT count(*) FROM "ShippingZoneGroup"
+               WHERE tenant_id = $1::uuid AND "isActive" = true
+                 AND type = 'custom_amount' AND amount IS NOT NULL)"#,
+    )
+    .bind(t)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let mut websites: Vec<(Uuid, DeliveryScope, Vec<String>)> = Vec::new();
+    if include_website_overrides {
+        let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+            r#"SELECT website_id, key, value FROM "WebsiteSetting"
+               WHERE tenant_id = $1::uuid
+                 AND key IN ('shipping_mode','delivery_charge','district_charges')
+               ORDER BY website_id"#,
+        )
+        .bind(t)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(internal)?;
+        for (website_id, key, value) in rows {
+            if !websites.iter().any(|(id, _, _)| *id == website_id) {
+                websites.push((website_id, general.clone(), Vec::new()));
+            }
+            let Some((_, scope, overridden)) =
+                websites.iter_mut().find(|(id, _, _)| *id == website_id)
+            else {
+                continue;
+            };
+            overridden.push(key.clone());
+            match key.as_str() {
+                "shipping_mode" => scope.mode = Some(value),
+                "delivery_charge" => scope.charge = Some(value),
+                "district_charges" => scope.district_charges = Some(value),
+                _ => {}
+            }
+        }
+    }
+    Ok(DeliveryState {
+        general,
+        websites,
+        active_options,
+        active_custom_zones,
+    })
+}

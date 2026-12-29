@@ -422,7 +422,7 @@ export default function CheckoutPage() {
   const hasFullPayment = (checkoutCfg?.paymentOptions?.FULL_PAYMENT !== false) && gateways.some(g => g.code !== 'cash' && g.enabled);
   const hasPartialPayment = (checkoutCfg?.paymentOptions?.PARTIAL_PAYMENT !== false) && gateways.some(g => g.code !== 'cash' && g.enabled);
 
-  const { charge: deliveryCharge, noDeliveryError } = resolveDeliveryCharge({
+  const { charge: deliveryCharge, configured: deliveryConfigured, noDeliveryError } = resolveDeliveryCharge({
     shippingMode: config.shippingMode,
     shippingOptions: config.shippingOptions,
     selectedShippingOptionId,
@@ -488,7 +488,7 @@ export default function CheckoutPage() {
   const validPhone = !user ? normalizePhone(guestPhone) : true;
   const showPhoneError = !user && guestPhone.length > 0 && !validPhone;
   const phoneOk = !user ? (guestPhone.length === 0 || validPhone) : true;
-  const canSubmit = coItems.length > 0 && !submitting && (user || (guestName.length > 0 && phoneOk)) && !noDeliveryError && Object.keys(fieldErrors).length === 0;
+  const canSubmit = coItems.length > 0 && !submitting && (user || (guestName.length > 0 && phoneOk)) && !noDeliveryError && deliveryConfigured && Object.keys(fieldErrors).length === 0;
 
   useEffect(() => { try { sessionStorage.setItem('checkout_guestName', guestName); } catch {} }, [guestName]);
   useEffect(() => { try { sessionStorage.setItem('checkout_guestPhone', guestPhone); } catch {} }, [guestPhone]);
@@ -781,6 +781,11 @@ export default function CheckoutPage() {
     if (config.shippingMode === 'options' && config.shippingOptions?.length > 0 && !selectedShippingOptionId) {
       errors.shippingOption = 'Please select a delivery option';
     }
+    if (!deliveryConfigured) {
+      // No rate set: never promise Free, never place the order
+      // (backend rejects it too — shown charge = cut charge).
+      errors.shippingOption = 'Delivery charge is not set for this store yet. Please contact the store.';
+    }
     if (!user) {
       if (!guestName.trim()) {
         errors.guestName = 'Please enter your name';
@@ -1000,7 +1005,9 @@ export default function CheckoutPage() {
         <div className="flex justify-between items-center text-gray-500">
           <span>Shipping</span>
           <span className="font-bold text-gray-800">
-            {config.shippingMode === 'options' ? (
+            {!deliveryConfigured ? (
+              <span className="text-gray-400 italic font-normal">Not set yet — contact the store</span>
+            ) : config.shippingMode === 'options' ? (
               selectedShippingOptionId ? (
                 deliveryCharge === 0 ? 'Free' : `${s}${deliveryCharge.toLocaleString('en-US', {minimumFractionDigits: 2})}`
               ) : (

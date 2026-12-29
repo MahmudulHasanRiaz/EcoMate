@@ -1,4 +1,7 @@
 //! Thin shipping handlers (Node shipping.service.ts).
+//! Last-rate guard (Boss 2026-12-30): the final active option /
+//! custom zone that a store's delivery rate depends on cannot be
+//! deleted or deactivated — free delivery is an explicit 0.
 use super::dto::*;
 use super::repo;
 use crate::tenant_middleware::TenantContext;
@@ -6,6 +9,9 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
+use ecomate_domain::settings::{
+    LAST_DELIVERY_RATE_MESSAGE, option_removal_blocked, zone_removal_blocked,
+};
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -108,6 +114,33 @@ pub async fn update_option(
     let amount = dto.amount.as_ref().map(amount_text).transpose()?;
     let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
+            if dto.is_active == Some(false) {
+                repo::lock_delivery_rate(conn, t).await.map_err(ApiError)?;
+                let cur: Option<(bool,)> = sqlx::query_as(
+                    r#"SELECT o."isActive" FROM "ShippingOption" o
+                       WHERE o.tenant_id=$1::uuid AND o.id=$2"#,
+                )
+                .bind(t)
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(repo::db_err)?;
+                let target_active = cur
+                    .ok_or_else(|| ApiError::not_found("Shipping option not found"))?
+                    .0;
+                let state = repo::delivery_state(conn, t, crate::website_commerce::enabled())
+                    .await
+                    .map_err(ApiError)?;
+                if state.scopes().any(|scope| {
+                    option_removal_blocked(
+                        scope.mode.as_deref(),
+                        state.active_options,
+                        target_active,
+                    )
+                }) {
+                    return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
+                }
+            }
             let sql = format!(
                 r#"UPDATE "ShippingOption" AS o SET
                      name=CASE WHEN $3 THEN $4 ELSE o.name END,
@@ -166,6 +199,28 @@ pub async fn delete_option(
                 return Err(ApiError::conflict(
                     "Cannot delete: shipping option is in use by active orders",
                 ));
+            }
+            repo::lock_delivery_rate(conn, t).await.map_err(ApiError)?;
+            let target_active: Option<(bool,)> = sqlx::query_as(
+                r#"SELECT o."isActive" FROM "ShippingOption" o
+                   WHERE o.tenant_id=$1::uuid AND o.id=$2"#,
+            )
+            .bind(t)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            let state = repo::delivery_state(conn, t, crate::website_commerce::enabled())
+                .await
+                .map_err(ApiError)?;
+            if state.scopes().any(|scope| {
+                option_removal_blocked(
+                    scope.mode.as_deref(),
+                    state.active_options,
+                    target_active.map(|r| r.0).unwrap_or(false),
+                )
+            }) {
+                return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
             }
             let sql = format!(
                 r#"DELETE FROM "ShippingOption" AS o
@@ -282,8 +337,9 @@ pub async fn update_zone(
     let dto_amount = dto.amount.as_ref().map(amount_text).transpose()?;
     let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
-            let cur: Option<(String, Option<String>)> = sqlx::query_as(
-                r#"SELECT z.type, trim_scale(z.amount)::text FROM "ShippingZoneGroup" z
+            let cur: Option<(String, Option<String>, bool)> = sqlx::query_as(
+                r#"SELECT z.type, trim_scale(z.amount)::text, z."isActive"
+                   FROM "ShippingZoneGroup" z
                    WHERE z.tenant_id=$1::uuid AND z.id=$2"#,
             )
             .bind(t)
@@ -291,12 +347,13 @@ pub async fn update_zone(
             .fetch_optional(&mut *conn)
             .await
             .map_err(repo::db_err)?;
-            let (cur_type, cur_amount) =
+            let (cur_type, cur_amount, cur_active) =
                 cur.ok_or_else(|| ApiError::not_found("Zone group not found"))?;
             if let Some(d) = &dto.districts {
                 repo::check_overlap(conn, t, d, Some(id)).await?;
             }
             // Node resolve(): type/amount resolution verbatim.
+            let cur_is_custom = cur_type == "custom_amount";
             let resolved_type = new_type.clone().unwrap_or(cur_type);
             let resolved_amount = if resolved_type == "no_delivery" {
                 None
@@ -307,6 +364,27 @@ pub async fn update_zone(
             };
             if resolved_type == "custom_amount" && resolved_amount.is_none() {
                 return Err(ApiError::bad("Amount is required for custom_amount zones"));
+            }
+            // Last-rate guard: deactivating or re-typing the final
+            // active custom zone a store depends on is refused.
+            let stays_rate =
+                resolved_type == "custom_amount" && dto.is_active.unwrap_or(cur_active);
+            if cur_active && cur_is_custom && !stays_rate {
+                repo::lock_delivery_rate(conn, t).await.map_err(ApiError)?;
+                let state = repo::delivery_state(conn, t, crate::website_commerce::enabled())
+                    .await
+                    .map_err(ApiError)?;
+                if state.scopes().any(|scope| {
+                    zone_removal_blocked(
+                        scope.mode.as_deref(),
+                        scope.charge.as_deref(),
+                        scope.district_charges.as_deref(),
+                        state.active_custom_zones,
+                        true,
+                    )
+                }) {
+                    return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
+                }
             }
             let sql = format!(
                 r#"UPDATE "ShippingZoneGroup" AS z SET
@@ -353,6 +431,35 @@ pub async fn delete_zone(
     let id = uuid(&p1)?;
     let row = with_tenant(&s.db, t, TxOptions::default(), |conn| {
         Box::pin(async move {
+            repo::lock_delivery_rate(conn, t).await.map_err(ApiError)?;
+            let cur: Option<(String, bool)> = sqlx::query_as(
+                r#"SELECT z.type, z."isActive" FROM "ShippingZoneGroup" z
+                   WHERE z.tenant_id=$1::uuid AND z.id=$2"#,
+            )
+            .bind(t)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::db_err)?;
+            if let Some((cur_type, cur_active)) = cur
+                && cur_active
+                && cur_type == "custom_amount"
+            {
+                let state = repo::delivery_state(conn, t, crate::website_commerce::enabled())
+                    .await
+                    .map_err(ApiError)?;
+                if state.scopes().any(|scope| {
+                    zone_removal_blocked(
+                        scope.mode.as_deref(),
+                        scope.charge.as_deref(),
+                        scope.district_charges.as_deref(),
+                        state.active_custom_zones,
+                        true,
+                    )
+                }) {
+                    return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
+                }
+            }
             let sql = format!(
                 r#"DELETE FROM "ShippingZoneGroup" AS z
                    WHERE z.tenant_id=$1::uuid AND z.id=$2 RETURNING {} AS j"#,
