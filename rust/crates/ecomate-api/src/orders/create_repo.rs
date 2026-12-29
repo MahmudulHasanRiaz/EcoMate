@@ -19,6 +19,15 @@ pub(super) fn internal<E>(_e: E) -> HttpError {
 /// Map PG unique/FK violations to Node coded shapes (P2002/P2003).
 pub(super) fn map_pg(e: sqlx::Error) -> HttpError {
     if let sqlx::Error::Database(db) = &e {
+        // Constraint name is the root-cause evidence (2026-12-29
+        // staging COD duplicate was undiagnosable from the toast
+        // alone); log it, never leak it to the client.
+        tracing::error!(
+            code = db.code().as_deref().unwrap_or(""),
+            constraint = db.constraint().unwrap_or(""),
+            table = db.table().unwrap_or(""),
+            "orders.create db error"
+        );
         match db.code().as_deref() {
             Some("23505") => return HttpError::coded_db("P2002", "Orders.create"),
             Some("23503") => return HttpError::coded_db("P2003", "Orders.create"),
@@ -394,12 +403,30 @@ pub(super) async fn coupon_for_update(
 }
 
 /// Mint counter seq (leg 16, rollback un-burns).
+///
+/// Self-healing (2026-12-29 staging COD duplicate): seeded /
+/// imported orders can carry displayIds ahead of the counter
+/// (counter row absent or behind). Minting counter+1 then
+/// collides on the displayId unique, the tx rolls back and
+/// un-burns the increment, so every retry mints the SAME seq
+/// and fails identically forever. Seed from the tenant's max
+/// existing display seq for the date so the mint always lands
+/// past every existing order.
 pub(super) async fn mint_counter(conn: &mut PgConnection, tid: &str, date: &str) -> R<i64> {
     let seq: i64 = sqlx::query_scalar(
         "INSERT INTO \"OrderCounter\" (tenant_id, date, family, seq) \
-         VALUES ($1::uuid, $2, 'ORD', 1) \
+         VALUES ($1::uuid, $2, 'ORD', \
+           GREATEST(1, (SELECT COALESCE(MAX( \
+             substring(o.\"displayId\" from '([0-9]+)$')::bigint), 0) + 1 \
+             FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
+              AND o.\"displayId\" ~ ('^ORD-' || $2 || '-[0-9]+$')))) \
          ON CONFLICT (tenant_id, date, family) \
-         DO UPDATE SET seq = \"OrderCounter\".seq + 1 RETURNING seq",
+         DO UPDATE SET seq = GREATEST(\"OrderCounter\".seq + 1, \
+           (SELECT COALESCE(MAX( \
+             substring(o.\"displayId\" from '([0-9]+)$')::bigint), 0) + 1 \
+             FROM \"Order\" o WHERE o.tenant_id = $1::uuid \
+              AND o.\"displayId\" ~ ('^ORD-' || $2 || '-[0-9]+$'))) \
+         RETURNING seq",
     )
     .bind(tid)
     .bind(date)
@@ -407,4 +434,90 @@ pub(super) async fn mint_counter(conn: &mut PgConnection, tid: &str, date: &str)
     .await
     .map_err(map_pg)?;
     Ok(seq)
+}
+
+#[cfg(test)]
+mod pg_tests {
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_order_create_counter_heal_and_concurrent_mint() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let schema = format!("order_create_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        // Old-DB shape: seeded orders ahead of a behind counter,
+        // displayId unique tenant-composite. Real tables in a
+        // scratch schema so concurrent connections share them.
+        for stmt in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("SET search_path TO {schema}"),
+            "CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, \
+             family text, seq bigint, PRIMARY KEY (tenant_id, date, family))"
+                .to_string(),
+            "CREATE TABLE \"Order\" (tenant_id uuid, id text, \
+             \"displayId\" text, UNIQUE (tenant_id, \"displayId\"))"
+                .to_string(),
+            "INSERT INTO \"Order\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','o1','ORD-261229-0001'),\
+             ('11111111-1111-1111-1111-111111111111','o2','ORD-261229-0007'),\
+             ('22222222-2222-2222-2222-222222222222','o3','ORD-261229-0001')"
+                .to_string(),
+            // Counter behind existing orders (seq 2 < max 7).
+            "INSERT INTO \"OrderCounter\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','261229','ORD',2)"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let tid = "11111111-1111-1111-1111-111111111111";
+        // Heal: next mint jumps past max existing (7), not 3.
+        let seq = super::mint_counter(&mut conn, tid, "261229")
+            .await
+            .expect("healed mint");
+        assert_eq!(seq, 8);
+        // Concurrent mints + order inserts on separate
+        // connections: all distinct, none collides.
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let url = url.clone();
+            let schema = schema.clone();
+            handles.push(tokio::spawn(async move {
+                let mut c = sqlx::PgConnection::connect(&url).await.expect("connect");
+                sqlx::query(sqlx::AssertSqlSafe(format!("SET search_path TO {schema}")))
+                    .execute(&mut c)
+                    .await
+                    .expect("search_path");
+                let s = super::mint_counter(&mut c, tid, "261229")
+                    .await
+                    .expect("concurrent mint");
+                sqlx::query("INSERT INTO \"Order\" VALUES ($1::uuid, $2, $3)")
+                    .bind(tid)
+                    .bind(format!("o{s}"))
+                    .bind(format!("ORD-261229-{s:04}"))
+                    .execute(&mut c)
+                    .await
+                    .expect("order insert with minted displayId");
+                s
+            }));
+        }
+        let mut seen = std::collections::HashSet::from([seq]);
+        for h in handles {
+            let s = h.await.expect("join");
+            assert!(seen.insert(s), "duplicate seq {s}");
+        }
+        // Other tenant mints past ITS max (1), independent seq.
+        let seq2 = super::mint_counter(&mut conn, "22222222-2222-2222-2222-222222222222", "261229")
+            .await
+            .expect("tenant2 mint");
+        assert_eq!(seq2, 2);
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .expect("cleanup");
+    }
 }

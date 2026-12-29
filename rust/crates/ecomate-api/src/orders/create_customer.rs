@@ -44,7 +44,8 @@ pub(super) async fn link_phone(
     }
     sqlx::query(
         "INSERT INTO \"CustomerPhone\" (tenant_id, id, \"customerProfileId\", phone, source, \"createdAt\") \
-         VALUES ($1::uuid, $2, $3, $4, $5, now() AT TIME ZONE 'UTC')",
+         VALUES ($1::uuid, $2, $3, $4, $5, now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tid)
     .bind(uuid::Uuid::new_v4().to_string())
@@ -171,7 +172,7 @@ pub(super) async fn find_or_create_customer(
         sqlx::query(
             "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
              VALUES ($1::uuid,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
-             ON CONFLICT (id) DO UPDATE SET phone = EXCLUDED.phone",
+             ON CONFLICT DO NOTHING",
         )
         .bind(tid)
         .bind(&id)
@@ -195,9 +196,10 @@ pub(super) async fn find_or_create_customer(
     // Synthetic email domain: Node getEmailDomain() not yet extracted;
     // placeholder domain documented as unknown in coverage.
     let synthetic = format!("cust_{phone_key}@customer.ecomate.local");
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO \"User\" (tenant_id, id, \"firstName\", \"lastName\", username, email, \"phoneNumber\", \"createdAt\", \"updatedAt\") \
-         VALUES ($1::uuid,$2,$3,$4,$5,$6,$7, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+         VALUES ($1::uuid,$2,$3,$4,$5,$6,$7, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tid)
     .bind(&id)
@@ -209,9 +211,34 @@ pub(super) async fn find_or_create_customer(
     .execute(&mut *conn)
     .await
     .map_err(map_pg)?;
+    if inserted.rows_affected() == 0 {
+        // A unique (email/username/phone, any shape incl. legacy
+        // global) already owns this identity: adopt that row
+        // instead of failing the order with P2002.
+        let existing = sqlx::query(
+            "SELECT u.id FROM \"User\" u WHERE u.tenant_id = $1::uuid \
+             AND (u.\"phoneNumber\" = $2 OR u.email = $3 OR u.username = $4) \
+             LIMIT 1",
+        )
+        .bind(tid)
+        .bind(phone)
+        .bind(email.unwrap_or(&synthetic))
+        .bind(format!("cust_{phone_key}"))
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(internal)?;
+        if let Some(r) = existing {
+            let existing_id: String = r.get("id");
+            ensure_customer_profile(&mut *conn, tid, &existing_id, None, phone, name, email)
+                .await?;
+            let _ = link_phone(&mut *conn, tid, &existing_id, phone, "primary").await;
+            return Ok(existing_id);
+        }
+    }
     sqlx::query(
         "INSERT INTO \"UserSettings\" (tenant_id, id, \"userId\", \"createdAt\", \"updatedAt\") \
-         VALUES ($1::uuid,$2,$3, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+         VALUES ($1::uuid,$2,$3, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tid)
     .bind(uuid::Uuid::new_v4().to_string())
@@ -221,7 +248,8 @@ pub(super) async fn find_or_create_customer(
     .map_err(map_pg)?;
     sqlx::query(
         "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
-         VALUES ($1::uuid,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+         VALUES ($1::uuid,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tid)
     .bind(&id)
@@ -305,9 +333,10 @@ pub(super) async fn ensure_customer_profile(
     if existing.is_some() {
         return Ok(());
     }
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
-         VALUES ($1::uuid,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC')",
+         VALUES ($1::uuid,$2,$3,$4,$5, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
     )
     .bind(tid)
     .bind(id)
@@ -317,6 +346,22 @@ pub(super) async fn ensure_customer_profile(
     .execute(&mut *conn)
     .await
     .map_err(map_pg)?;
+    if inserted.rows_affected() == 0 {
+        // Phone/email unique owned by another profile (any
+        // shape): still create this customer's profile row with
+        // null contact fields instead of failing the order.
+        sqlx::query(
+            "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+             VALUES ($1::uuid,$2,NULL,$3,NULL, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(tid)
+        .bind(id)
+        .bind(name)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_pg)?;
+    }
     Ok(())
 }
 

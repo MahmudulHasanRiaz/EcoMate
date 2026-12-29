@@ -67,6 +67,8 @@ jobs:
         run: cargo test -p ecomate-api --locked pg_inbox_customer_summary -- --ignored
       - name: order edit-lock real-Postgres proof (acquire/race/expiry)
         run: cargo test -p ecomate-api --locked pg_order_edit_lock -- --ignored
+      - name: order-create counter heal real-Postgres proof (concurrent mint)
+        run: cargo test -p ecomate-api --locked pg_order_create_counter -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit
