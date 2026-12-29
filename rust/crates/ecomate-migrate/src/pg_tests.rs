@@ -955,7 +955,7 @@ async fn pg_mint_counter_backfill_all() {
     ] {
         client.query(stmt, &[]).await.expect("fixture table");
     }
-    for (tbl, col, vals) in [
+    for (tbl, _col, vals) in [
         (
             "\"Order\"",
             "\"displayId\"",
