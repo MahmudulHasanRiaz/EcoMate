@@ -1252,7 +1252,7 @@ export default function WebsiteChatWidget() {
   const storeName = config.store?.name || "Chat with us";
 
   return (
-    <div className="fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(8.5rem+env(safe-area-inset-bottom))] z-[70] md:bottom-[calc(max(1.5rem,env(safe-area-inset-bottom))+4.25rem)] flex flex-col items-end gap-2 md:right-[max(1.5rem,env(safe-area-inset-right))]">
+    <div className={`fixed right-[max(1rem,env(safe-area-inset-right))] z-[70] flex flex-col items-end gap-2 md:right-[max(1.5rem,env(safe-area-inset-right))] ${supportPresent ? "bottom-[calc(var(--ecomate-chat-bottom-mobile)+4.25rem+env(safe-area-inset-bottom))] md:bottom-[calc(max(1.5rem,env(safe-area-inset-bottom))+4.25rem)]" : "bottom-[calc(var(--ecomate-chat-bottom-mobile)+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))]"}`}>
       {open && (
         <section
           aria-label="Live chat"

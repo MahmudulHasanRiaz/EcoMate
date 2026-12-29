@@ -100,7 +100,7 @@ export default function FloatingWidgets() {
       {/* Floating Chat Button — hidden on PDP mobile, and hidden entirely
           when no contact channel is configured (never a dead-end X). */}
       {chatOptions.length > 0 && (
-      <div className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
+      <div className={`fixed bottom-[calc(var(--ecomate-chat-bottom-mobile)+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
         <AnimatePresence>
           {isChatOpen && (
             <motion.div 

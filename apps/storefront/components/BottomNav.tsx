@@ -13,7 +13,7 @@ export default function BottomNav({ variant }: { variant?: string } = {}) {
   if (pathname && (pathname.startsWith('/checkout') || pathname.startsWith('/products/'))) return null;
 
   return (
-    <div className="fixed bottom-4 left-0 right-0 z-50 md:hidden flex justify-center pointer-events-none px-4 pb-safe">
+    <div className="fixed bottom-[calc(var(--ecomate-mobile-dock-offset)+env(safe-area-inset-bottom))] left-0 right-0 z-50 md:hidden flex justify-center pointer-events-none px-4">
       <nav data-dock-variant={dock ? "food" : "classic"} className={`${dock ? "bg-[#737373]/60 text-white rounded-[8px] h-16 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.25)]" : "bg-white/95 border border-gray-100/80 rounded-[4px] h-[52px] shadow-[0_8px_30px_rgba(0,0,0,0.12)]"} backdrop-blur-md w-full max-w-sm pointer-events-auto flex items-center justify-around`}>
           <Link 
             href="/"

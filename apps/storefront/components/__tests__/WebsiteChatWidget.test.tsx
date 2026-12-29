@@ -212,6 +212,7 @@ describe('WebsiteChatWidget', () => {
     const wrapper = button.parentElement as HTMLDivElement;
     expect(wrapper.className).toContain('items-end');
     expect(wrapper.className).toContain('safe-area-inset-right');
+    expect(wrapper.className).toContain('--ecomate-chat-bottom-mobile');
     expect(wrapper.className).not.toContain('left-');
     expect(document.documentElement.dataset.ecomateLiveChat).toBe('1');
     act(() => root.unmount());

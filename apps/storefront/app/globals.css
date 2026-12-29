@@ -62,6 +62,15 @@
   --color-brand-border: #E5E7EB;
   --brand-shadow-soft: 0 8px 25px color-mix(in srgb, var(--color-brand-blue) 15%, transparent);
   --brand-shadow-strong: 0 15px 45px -5px color-mix(in srgb, var(--color-brand-blue) 35%, transparent);
+  /* Mobile bottom stack — single source for every template: the dock
+     floats --dock-offset above the safe area, the tallest dock variant
+     (food-bar h-16; classic is 52px) is --dock-height, and floating
+     chat sits --floating-gap above the dock top, never touching it.
+     Chat bottom = 1rem + 4rem + 0.75rem = 5.75rem (+ safe area). */
+  --ecomate-mobile-dock-offset: 1rem;
+  --ecomate-mobile-dock-height: 4rem;
+  --ecomate-floating-gap: 0.75rem;
+  --ecomate-chat-bottom-mobile: calc(var(--ecomate-mobile-dock-offset) + var(--ecomate-mobile-dock-height) + var(--ecomate-floating-gap));
 }
 
 @layer utilities {

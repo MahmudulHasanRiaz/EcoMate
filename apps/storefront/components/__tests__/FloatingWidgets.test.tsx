@@ -117,6 +117,9 @@ describe('FloatingWidgets contact branding', () => {
     const html = renderWidget().innerHTML;
     expect(html).not.toContain('--ecomate-live-chat-offset');
     expect(html).toContain('safe-area-inset-right');
+    // Clears the mobile dock (offset + tallest dock + gap), never touches it.
+    expect(html).toContain('--ecomate-chat-bottom-mobile');
+    expect(html).not.toContain('4.25rem+env(safe-area-inset-bottom)');
     delete document.documentElement.dataset.ecomateLiveChat;
   });
 });
