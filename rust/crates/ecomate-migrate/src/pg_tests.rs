@@ -1169,7 +1169,11 @@ async fn pg_website_default_backfill_heal() {
     let domains: Vec<&str> = rows.iter().filter_map(|r| r.name.as_deref()).collect();
     assert_eq!(
         domains,
-        vec!["d1:w-a:PRIMARY", "d2:w-a:SUBDOMAIN_FALLBACK", "d3:null:null"]
+        vec![
+            "d1:w-a:PRIMARY",
+            "d2:w-a:SUBDOMAIN_FALLBACK",
+            "d3:null:null"
+        ]
     );
     // Idempotent second run.
     let again = run_command(
