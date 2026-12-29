@@ -1203,7 +1203,7 @@ pub(crate) async fn operate_physical(
         // Node row pick: decrement w/o bin prefers quantity>0 row, else
         // bin-null row; other ops bin-null row. (binLocationId unused by
         // the money cascades.)
-        let base = r#"SELECT id,quantity,"reservedQuantity" FROM "PhysicalInventory"
+        let base = r#"SELECT id,quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
                       WHERE tenant_id=$1::uuid AND "productId"=$2
                         AND "variantId" IS NOT DISTINCT FROM $3
                         AND "warehouseId"=$4"#;
@@ -1731,7 +1731,7 @@ async fn claim_reservation(
         return Ok(None);
     };
     let alloc_sql = format!(
-        r#"SELECT "physicalInventoryId",quantity FROM "{alloc_table}"
+        r#"SELECT "physicalInventoryId",quantity::bigint FROM "{alloc_table}"
            WHERE tenant_id=$1::uuid AND "reservationId"=$2 ORDER BY id ASC"#
     );
     let allocs: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(alloc_sql.as_str()))
@@ -1981,7 +1981,7 @@ pub(crate) async fn restore_costing_consumption(
         return Ok(());
     }
     let consumption: Option<(String, String, i64, String, i64)> = sqlx::query_as(
-        r#"SELECT c.id,c."costingLotId",c.quantity,c."unitCost"::text,
+        r#"SELECT c.id,c."costingLotId",c.quantity::bigint,c."unitCost"::text,
                   COALESCE((SELECT SUM(r.quantity) FROM "CostingLotRestoration" r
                             WHERE r.tenant_id=$1::uuid AND r."consumptionId"=c.id),0)::bigint
            FROM "CostingLotConsumption" c
@@ -2151,7 +2151,7 @@ async fn restore_physical_for_claim(
             .await
             .map_err(db_err)?;
             let pi: Option<(i64, i64)> = sqlx::query_as(
-                r#"SELECT quantity,"reservedQuantity" FROM "PhysicalInventory"
+                r#"SELECT quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
                    WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
             )
             .bind(t)
@@ -2393,7 +2393,7 @@ pub(crate) async fn restore_for_return_items(
         Option<String>,
         Option<bool>,
     )> = sqlx::query_as(
-        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity,
+        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity::bigint,
                   i."isManual",i."managedStockDeducted",i."managedStockReserved",
                   p."availabilityMode"::text,p."manageStock"
            FROM "OrderItem" i
@@ -2768,7 +2768,7 @@ pub(crate) async fn damage_write_off(
             bad("No warehouse is set for this product — cannot write off damaged stock.")
         })?;
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        r#"SELECT quantity,"reservedQuantity" FROM "PhysicalInventory"
+        r#"SELECT quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
            WHERE tenant_id=$1::uuid AND "productId"=$2
              AND "variantId" IS NOT DISTINCT FROM $3 AND "warehouseId"=$4"#,
     )
@@ -2974,7 +2974,7 @@ async fn restore_costing_lots(
     reference_id: &str,
 ) -> CoreResult<()> {
     let rows: Vec<(String, String, i64, String, i64)> = sqlx::query_as(
-        r#"SELECT c.id,c."costingLotId",c.quantity,c."unitCost"::text,
+        r#"SELECT c.id,c."costingLotId",c.quantity::bigint,c."unitCost"::text,
              COALESCE((SELECT SUM(x.quantity) FROM "CostingLotRestoration" x
                        WHERE x.tenant_id=$1::uuid AND x."consumptionId"=c.id),0)::bigint
            FROM "CostingLotConsumption" c
@@ -3100,7 +3100,7 @@ async fn restore_physical_for_order(
         return Ok(());
     }
     let alloc_sql = format!(
-        r#"SELECT "physicalInventoryId",quantity FROM "{alloc}"
+        r#"SELECT "physicalInventoryId",quantity::bigint FROM "{alloc}"
            WHERE tenant_id=$1::uuid AND "reservationId"=$2 ORDER BY id ASC"#
     );
     let allocs: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(alloc_sql.as_str()))
@@ -3184,7 +3184,7 @@ async fn restore_physical_for_order(
             release_applied = !rel.is_empty();
         }
         let pi: Option<(i64, i64)> = sqlx::query_as(
-            r#"SELECT quantity,"reservedQuantity" FROM "PhysicalInventory"
+            r#"SELECT quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
                WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
         )
         .bind(t)
@@ -3389,7 +3389,7 @@ pub(crate) async fn restore_for_order(
         Option<String>,
         Option<bool>,
     )> = sqlx::query_as(
-        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity,
+        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity::bigint,
              i."isManual",i."managedStockReserved",i."managedStockDeducted",
              p.id,p."availabilityMode"::text,p."manageStock"
            FROM "OrderItem" i

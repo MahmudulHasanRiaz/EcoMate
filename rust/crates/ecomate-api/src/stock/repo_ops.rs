@@ -114,7 +114,7 @@ pub(super) async fn release_reservation(
     performed_by: &str,
 ) -> Result<Value, ApiError> {
     let record: Option<(String, String, i64)> = sqlx::query_as(
-        r#"SELECT "productId","warehouseId","reservedQuantity"
+        r#"SELECT "productId","warehouseId","reservedQuantity"::bigint
            FROM "PhysicalInventory" WHERE tenant_id=$1::uuid AND id=$2 LIMIT 1"#,
     )
     .bind(t)
@@ -320,7 +320,7 @@ pub(super) async fn create_manual_reservation(
     // Lock every bin row for the target first: concurrent reserves (and
     // the idempotency re-check below) serialise on these rows.
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
-        r#"SELECT id,quantity,"reservedQuantity" FROM "PhysicalInventory"
+        r#"SELECT id,quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
            WHERE tenant_id=$1::uuid AND "productId"=$2
              AND "variantId" IS NOT DISTINCT FROM $3 AND "warehouseId"=$4
            ORDER BY "updatedAt" ASC, id ASC FOR UPDATE"#,

@@ -18,7 +18,7 @@ pub(super) async fn reserve_managed(
     order_id: &str,
 ) -> Result<(), HttpError> {
     let prow = sqlx::query(
-        "SELECT p.stock, p.\"reservedStock\" FROM \"Product\" p \
+        "SELECT p.stock::bigint AS stock, p.\"reservedStock\"::bigint AS \"reservedStock\" FROM \"Product\" p \
          WHERE p.tenant_id = $1::uuid AND p.id = $2 FOR UPDATE",
     )
     .bind(tid)
@@ -29,7 +29,7 @@ pub(super) async fn reserve_managed(
     let Some(prow) = prow else { return Ok(()) };
     let (stock, reserved) = if let Some(vid) = variant_id {
         let vrow = sqlx::query(
-            "SELECT v.stock, v.\"reservedStock\" FROM \"ProductVariant\" v \
+            "SELECT v.stock::bigint AS stock, v.\"reservedStock\"::bigint AS \"reservedStock\" FROM \"ProductVariant\" v \
              WHERE v.tenant_id = $1::uuid AND v.id = $2 FOR UPDATE",
         )
         .bind(tid)
@@ -37,12 +37,20 @@ pub(super) async fn reserve_managed(
         .fetch_optional(&mut *conn)
         .await
         .map_err(|_| HttpError::internal())?;
-        match vrow {
-            Some(v) => (v.get::<i64, _>("stock"), v.get::<i64, _>("reservedStock")),
-            None => (prow.get("stock"), prow.get("reservedStock")),
-        }
+        let row = vrow.as_ref().unwrap_or(&prow);
+        (
+            row.try_get::<i64, _>("stock")
+                .map_err(|_| HttpError::internal())?,
+            row.try_get::<i64, _>("reservedStock")
+                .map_err(|_| HttpError::internal())?,
+        )
     } else {
-        (prow.get("stock"), prow.get("reservedStock"))
+        (
+            prow.try_get::<i64, _>("stock")
+                .map_err(|_| HttpError::internal())?,
+            prow.try_get::<i64, _>("reservedStock")
+                .map_err(|_| HttpError::internal())?,
+        )
     };
     if let Some(vid) = variant_id {
         sqlx::query(

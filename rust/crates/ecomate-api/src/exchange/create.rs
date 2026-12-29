@@ -305,7 +305,7 @@ async fn reserve_allocated(
     }
     // Eligible rows FOR UPDATE, then oldest updatedAt first.
     let mut eligible: Vec<(String, Option<String>, i64, i64, String)> = sqlx::query_as(
-        r#"SELECT id,"binLocationId",quantity,"reservedQuantity",
+        r#"SELECT id,"binLocationId",quantity::bigint,"reservedQuantity"::bigint,
              to_char("updatedAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
            FROM "PhysicalInventory"
            WHERE tenant_id=$1::uuid AND "productId"=$2 AND "warehouseId"=$3
@@ -512,7 +512,7 @@ async fn verify_stock_for_order(
         Option<String>,
         Option<String>,
     )> = sqlx::query_as(
-        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity,
+        r#"SELECT i.id,i."productId",i."variantId",i."comboId",i.quantity::bigint,
              i."isManual",i."managedStockReserved",p.id,
              p."availabilityMode"::text,p."manageStock",p."warehouseId",p.name
            FROM "OrderItem" i
@@ -908,7 +908,7 @@ pub(super) async fn create_from_order(
         Option<String>,
         Option<String>,
     )> = sqlx::query_as(
-        r#"SELECT id,"productId","variantId",quantity,"isManual",
+        r#"SELECT id,"productId","variantId",quantity::bigint,"isManual",
              "manualName","comboId" FROM "OrderItem"
            WHERE tenant_id=$1::uuid AND "orderId"=$2
            ORDER BY "createdAt" ASC, id ASC"#,

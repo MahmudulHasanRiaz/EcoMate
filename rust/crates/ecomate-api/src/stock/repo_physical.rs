@@ -33,7 +33,7 @@ async fn apply_physical(
     decrement: bool,
     field: &str,
 ) -> Result<Snapshot, ApiError> {
-    let base = r#"SELECT id,quantity,"reservedQuantity" FROM "PhysicalInventory"
+    let base = r#"SELECT id,quantity::bigint,"reservedQuantity"::bigint FROM "PhysicalInventory"
                   WHERE tenant_id=$1::uuid AND "productId"=$2
                     AND "variantId" IS NOT DISTINCT FROM $3 AND "warehouseId"=$4"#;
     let existing: Option<(String, i64, i64)> = if decrement && p.bin_location_id.is_none() {

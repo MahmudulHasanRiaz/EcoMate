@@ -50,7 +50,13 @@ pub(super) async fn initial_status(
     .fetch_optional(&mut *conn)
     .await
     .map_err(internal)?;
-    Ok(row.map(|r| (r.get("id"), r.get("name"))))
+    match row {
+        Some(r) => Ok(Some((
+            r.try_get("id").map_err(internal)?,
+            r.try_get("name").map_err(internal)?,
+        ))),
+        None => Ok(None),
+    }
 }
 
 /// SystemSetting key -> value for the given keys.
@@ -69,10 +75,14 @@ pub(super) async fn settings(
     .fetch_all(&mut *conn)
     .await
     .map_err(internal)?;
-    Ok(rows
-        .iter()
-        .map(|r| (r.get::<String, _>("key"), r.get::<String, _>("value")))
-        .collect())
+    rows.iter()
+        .map(|r| {
+            Ok((
+                r.try_get::<String, _>("key").map_err(internal)?,
+                r.try_get::<String, _>("value").map_err(internal)?,
+            ))
+        })
+        .collect()
 }
 
 /// Guest payment catalog: (options, gateways) raw rows.
@@ -98,18 +108,29 @@ pub(super) async fn guest_payment_catalog(
     .map_err(internal)?;
     Ok((
         opts.iter()
-            .map(|r| (r.get("type"), r.get("enabled")))
-            .collect(),
+            .map(|r| {
+                Ok((
+                    r.try_get("type").map_err(internal)?,
+                    r.try_get("enabled").map_err(internal)?,
+                ))
+            })
+            .collect::<R<Vec<_>>>()?,
         gws.iter()
             .map(|r| {
-                (
-                    r.get("code"),
-                    r.get("enabled"),
-                    r.get::<Option<String>, _>("pot").unwrap_or_default(),
-                    r.get::<Option<String>, _>("gtype").unwrap_or_default(),
-                )
+                Ok((
+                    r.try_get("code").map_err(internal)?,
+                    r.try_get("enabled").map_err(internal)?,
+                    r.try_get::<Option<String>, _>("pot")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                    r.try_get::<Option<String>, _>("gtype")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                ))
             })
-            .collect(),
+            .collect::<R<Vec<_>>>()?,
     ))
 }
 
@@ -196,21 +217,25 @@ pub(super) async fn products(
         query = query.bind(website_id);
     }
     let rows = query.fetch_all(&mut *conn).await.map_err(internal)?;
-    Ok(rows
-        .iter()
-        .map(|r| ProductRow {
-            id: r.get("id"),
-            base_price: r.get("bp"),
-            sale_price: r.try_get("sp").ok().flatten(),
-            is_active: r.get("isActive"),
-            availability_mode: r.get("am"),
-            name: r.get("name"),
-            stock: r.get("stock"),
-            reserved: r.get("reservedStock"),
-            manage_stock: r.try_get("manageStock").unwrap_or(false),
-            customizations: r.try_get("customizations").ok().flatten(),
+    // try_get, never get: a legacy column type drift (INT4
+    // stock on old DBs) must be a handled 500, not a panic
+    // that kills the request task (2026-12-29 staging).
+    rows.iter()
+        .map(|r| {
+            Ok(ProductRow {
+                id: r.try_get("id").map_err(internal)?,
+                base_price: r.try_get("bp").map_err(internal)?,
+                sale_price: r.try_get("sp").ok().flatten(),
+                is_active: r.try_get("isActive").map_err(internal)?,
+                availability_mode: r.try_get("am").map_err(internal)?,
+                name: r.try_get("name").map_err(internal)?,
+                stock: r.try_get("stock").map_err(internal)?,
+                reserved: r.try_get("reservedStock").map_err(internal)?,
+                manage_stock: r.try_get("manageStock").unwrap_or(false),
+                customizations: r.try_get("customizations").ok().flatten(),
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Catalog variant row (leg 2).
@@ -235,7 +260,7 @@ pub(super) async fn variants(
     }
     let rows = sqlx::query(
         "SELECT v.id, v.price::text AS price, v.\"salePrice\"::text AS sp, \
-         v.\"isActive\", v.\"productId\", v.stock, v.\"reservedStock\" \
+         v.\"isActive\", v.\"productId\", v.stock::bigint AS stock, v.\"reservedStock\"::bigint AS \"reservedStock\" \
          FROM \"ProductVariant\" v WHERE v.tenant_id = $1::uuid AND v.id = ANY($2::text[])",
     )
     .bind(tid)
@@ -243,18 +268,19 @@ pub(super) async fn variants(
     .fetch_all(&mut *conn)
     .await
     .map_err(internal)?;
-    Ok(rows
-        .iter()
-        .map(|r| VariantRow {
-            id: r.get("id"),
-            price: r.try_get("price").ok().flatten(),
-            sale_price: r.try_get("sp").ok().flatten(),
-            is_active: r.get("isActive"),
-            product_id: r.get("productId"),
-            stock: r.get("stock"),
-            reserved: r.get("reservedStock"),
+    rows.iter()
+        .map(|r| {
+            Ok(VariantRow {
+                id: r.try_get("id").map_err(internal)?,
+                price: r.try_get("price").ok().flatten(),
+                sale_price: r.try_get("sp").ok().flatten(),
+                is_active: r.try_get("isActive").map_err(internal)?,
+                product_id: r.try_get("productId").map_err(internal)?,
+                stock: r.try_get("stock").map_err(internal)?,
+                reserved: r.try_get("reservedStock").map_err(internal)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Combo + components (legs 3/23 share shape).
@@ -297,9 +323,9 @@ pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -
     .await
     .map_err(internal)?;
     let comps = sqlx::query(
-        "SELECT ci.id, ci.\"comboId\", ci.\"productId\", ci.\"variantId\", ci.quantity, \
+        "SELECT ci.id, ci.\"comboId\", ci.\"productId\", ci.\"variantId\", ci.quantity::bigint AS quantity, \
          p.type AS pt, p.\"availabilityMode\"::text AS am, p.name AS pn, \
-         p.stock, p.\"reservedStock\", p.\"manageStock\" \
+         p.stock::bigint AS stock, p.\"reservedStock\"::bigint AS \"reservedStock\", p.\"manageStock\" \
          FROM \"ComboItem\" ci LEFT JOIN \"Product\" p \
            ON p.id = ci.\"productId\" AND p.tenant_id = $1::uuid \
          WHERE ci.tenant_id = $1::uuid AND ci.\"comboId\" = ANY($2::text[]) \
@@ -312,23 +338,25 @@ pub(super) async fn combos(conn: &mut PgConnection, tid: &str, ids: &[String]) -
     .map_err(internal)?;
     let mut out: Vec<ComboRow> = rows
         .iter()
-        .map(|r| ComboRow {
-            id: r.get("id"),
-            base_price: r.get("bp"),
-            sale_price: r.try_get("sp").ok().flatten(),
-            is_active: r.get("isActive"),
-            name: r.get("name"),
-            components: vec![],
+        .map(|r| {
+            Ok(ComboRow {
+                id: r.try_get("id").map_err(internal)?,
+                base_price: r.try_get("bp").map_err(internal)?,
+                sale_price: r.try_get("sp").ok().flatten(),
+                is_active: r.try_get("isActive").map_err(internal)?,
+                name: r.try_get("name").map_err(internal)?,
+                components: vec![],
+            })
         })
-        .collect();
+        .collect::<R<Vec<_>>>()?;
     for r in &comps {
-        let combo_id: String = r.get("comboId");
+        let combo_id: String = r.try_get("comboId").map_err(internal)?;
         if let Some(c) = out.iter_mut().find(|c| c.id == combo_id) {
             c.components.push(ComboComponent {
-                combo_item_id: r.get("id"),
-                product_id: r.get("productId"),
+                combo_item_id: r.try_get("id").map_err(internal)?,
+                product_id: r.try_get("productId").map_err(internal)?,
                 variant_id: r.try_get("variantId").ok().flatten(),
-                quantity: r.get("quantity"),
+                quantity: r.try_get("quantity").map_err(internal)?,
                 product_type: r.try_get("pt").ok().flatten(),
                 availability_mode: r.try_get("am").ok().flatten(),
                 product_name: r.try_get("pn").ok().flatten(),
@@ -346,7 +374,7 @@ fn products_sql(website: bool) -> (String, bool) {
         return (
             "SELECT p.id, p.\"basePrice\"::text AS bp, p.\"salePrice\"::text AS sp, \
              p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
-             p.stock, p.\"reservedStock\", p.\"manageStock\", \
+             p.stock::bigint AS stock, p.\"reservedStock\"::bigint AS \"reservedStock\", p.\"manageStock\", \
              p.customizations::text AS customizations \
              FROM \"Product\" p WHERE p.tenant_id = $1::uuid AND p.id = ANY($2::text[])"
                 .to_string(),
@@ -359,7 +387,7 @@ fn products_sql(website: bool) -> (String, bool) {
                WHEN wo.price_override IS NOT NULL THEN NULL \
                ELSE p.\"salePrice\" END)::text AS sp, \
          p.\"isActive\", p.\"availabilityMode\"::text AS am, p.name, p.type, \
-         p.stock, p.\"reservedStock\", p.\"manageStock\", \
+         p.stock::bigint AS stock, p.\"reservedStock\"::bigint AS \"reservedStock\", p.\"manageStock\", \
          p.customizations::text AS customizations \
          FROM \"Product\" p \
          LEFT JOIN \"ProductWebsiteOverride\" wo \
@@ -515,6 +543,84 @@ mod pg_tests {
             .await
             .expect("tenant2 mint");
         assert_eq!(seq2, 2);
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .expect("cleanup");
+    }
+
+    /// Old-DB shape (2026-12-29 staging panic): Prisma Int
+    /// columns are INT4, code decodes i64. Without ::bigint
+    /// casts sqlx Row::get panicked at create_repo stock.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_order_create_stock_int4_old_shape() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let schema = format!("order_stock_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("SET search_path TO {schema}"),
+            "CREATE TABLE \"Product\" (tenant_id uuid, id text, \
+             \"basePrice\" numeric, \"salePrice\" numeric, \"isActive\" boolean, \
+             \"availabilityMode\" text, name text, type text, \
+             stock integer, \"reservedStock\" integer, \
+             \"manageStock\" boolean, customizations jsonb)"
+                .to_string(),
+            "CREATE TABLE \"ProductVariant\" (tenant_id uuid, id text, \
+             price numeric, \"salePrice\" numeric, \"isActive\" boolean, \
+             \"productId\" text, stock integer, \"reservedStock\" integer)"
+                .to_string(),
+            "CREATE TABLE \"Combo\" (tenant_id uuid, id text, \
+             \"basePrice\" numeric, \"salePrice\" numeric, \
+             \"isActive\" boolean, name text)"
+                .to_string(),
+            "CREATE TABLE \"ComboItem\" (tenant_id uuid, id text, \
+             \"comboId\" text, \"productId\" text, \"variantId\" text, \
+             quantity integer, \"createdAt\" timestamptz DEFAULT now())"
+                .to_string(),
+            "INSERT INTO \"Product\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','p1',100,NULL,true,\
+             'MANAGED_STOCK','P','simple',7,2,true,NULL)"
+                .to_string(),
+            "INSERT INTO \"ProductVariant\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','v1',100,NULL,true,'p1',5,1)"
+                .to_string(),
+            "INSERT INTO \"Combo\" VALUES \
+             ('11111111-1111-1111-1111-111111111111','c1',100,NULL,true,'C')"
+                .to_string(),
+            "INSERT INTO \"ComboItem\" (tenant_id,id,\"comboId\",\"productId\",quantity) \
+             VALUES ('11111111-1111-1111-1111-111111111111','ci1','c1','p1',3)"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let tid = "11111111-1111-1111-1111-111111111111";
+        let products = super::products(&mut conn, tid, &["p1".to_string()], None)
+            .await
+            .expect("products INT4 stock");
+        assert_eq!((products[0].stock, products[0].reserved), (7, 2));
+        let variants = super::variants(&mut conn, tid, &["v1".to_string()])
+            .await
+            .expect("variants INT4 stock");
+        assert_eq!((variants[0].stock, variants[0].reserved), (5, 1));
+        let combos = super::combos(&mut conn, tid, &["c1".to_string()])
+            .await
+            .expect("combos INT4 quantity/stock");
+        assert_eq!(combos[0].components[0].quantity, 3);
+        assert_eq!(
+            (
+                combos[0].components[0].stock,
+                combos[0].components[0].reserved
+            ),
+            (7, 2)
+        );
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&mut conn)
             .await
