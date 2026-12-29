@@ -38,7 +38,8 @@ pub use oauth::{
 pub use password::verify_scrypt_password;
 pub use symmetric::{parse_envelope, symmetric_decrypt, symmetric_decrypt_versioned};
 pub use totp::{
-    base32_decode, base32_encode, hotp, hotp_bytes, otpauth_url, totp_key_bytes, verify_totp, verify_totp_bytes,
+    base32_decode, base32_encode, hotp, hotp_bytes, otpauth_url, totp_key_bytes, verify_totp,
+    verify_totp_bytes,
 };
 
 #[cfg(test)]

@@ -248,8 +248,8 @@ fn iso_ms_shape() {
 use std::collections::HashSet;
 
 use crate::formats::{
-    JwtError, base32_decode, create_email_verification_token, generate_backup_codes,
-    handoff_code_shape_ok, hash_handoff_code, oauth_state_identifier, base32_encode, otpauth_url,
+    JwtError, base32_decode, base32_encode, create_email_verification_token, generate_backup_codes,
+    handoff_code_shape_ok, hash_handoff_code, oauth_state_identifier, otpauth_url,
     pkce_s256_challenge, totp_key_bytes, verify_email_verification_token, verify_totp_bytes,
 };
 use crate::origin::{
