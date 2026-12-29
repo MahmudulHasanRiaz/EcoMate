@@ -11,9 +11,13 @@
  *                  t:<t>:w:<w>:<tag>                (one website)
  *                  t:<t>:w:<w>:tpl:<id>@<ver>:<tag> (exact render)
  *
- * Legacy single-website requests (no website identity yet) keep
- * the tenant-only namespace/tag, so existing behaviour is
- * unchanged until the registry publishes website identity.
+ * The website segment is ALWAYS present. A tenant-only key
+ * was the isolation hole: whichever website warmed the cache
+ * first served its config/products to the tenant's other
+ * websites. Unresolved identity (registry outage) falls back
+ * to a host-scoped segment (api-server passes `host:<host>`),
+ * never a shared tenant-only entry. A resolved Classic
+ * default website produces the identical namespace as before.
  */
 export interface CacheIdentity {
   tenantScope: string;
@@ -38,10 +42,8 @@ export function templateScope(identity: CacheIdentity): string {
 export function cacheNamespaceParams(identity: CacheIdentity): string {
   const params = new URLSearchParams();
   params.set("__tenant", identity.tenantScope);
-  if (identity.websiteId) {
-    params.set("__website", identity.websiteId);
-    params.set("__template", templateScope(identity));
-  }
+  params.set("__website", segment(identity.websiteId, "unresolved"));
+  params.set("__template", templateScope(identity));
   return params.toString();
 }
 
@@ -56,13 +58,12 @@ export function scopedCacheTags(
   tag: string,
 ): string[] {
   if (tag.startsWith("t:")) return [tag];
-  const tags = [`t:${identity.tenantScope}:${tag}`];
-  if (identity.websiteId) {
-    tags.push(`t:${identity.tenantScope}:w:${identity.websiteId}:${tag}`);
-    tags.push(
-      `t:${identity.tenantScope}:w:${identity.websiteId}:tpl:${templateScope(identity)}:${tag}`,
-    );
-  }
+  const website = segment(identity.websiteId, "unresolved");
+  const tags = [
+    `t:${identity.tenantScope}:${tag}`,
+    `t:${identity.tenantScope}:w:${website}:${tag}`,
+    `t:${identity.tenantScope}:w:${website}:tpl:${templateScope(identity)}:${tag}`,
+  ];
   return tags;
 }
 

@@ -369,7 +369,13 @@ pub async fn purge_all(
             .or_else(|| c.canonical_host.clone())
     });
     let website_origin = ecomate_domain::tenancy::website_origin(canonical_host.as_deref());
-    let is_default_website = ctx.as_ref().is_none_or(|Extension(c)| c.is_default_website);
+    // Legacy tenant with no website record still purges via
+    // the stored storefront_url; a resolved non-default
+    // website never does. (is_default_website is real now:
+    // false when no website record exists.)
+    let is_default_website = ctx
+        .as_ref()
+        .is_none_or(|Extension(c)| c.is_default_website || c.website_id.is_none());
     let website_identity = ctx.as_ref().and_then(|Extension(c)| {
         c.website_id.as_deref().map(|id| {
             (
