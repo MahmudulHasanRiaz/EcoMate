@@ -57,3 +57,21 @@
 @media (min-width: 768px) { .dock { display: none; } }
 .dock a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 2px; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }
+/* Rebuild 2026-12-29: original editorial rhythm — warm bands,
+   amber highlight headings, brown banner, cream editorial. */
+.snapFallback { display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; font-size: 2rem; font-weight: 800; color: #ab3819;
+  background: linear-gradient(150deg, #fde9b8, #fbbb14); }
+.snapImg { border: 2px solid #f3e3c2; }
+.viewAll { font-size: .9rem; font-weight: 800; color: #ab3819; white-space: nowrap; }
+.bannerBand { background: linear-gradient(120deg, #3d1c0c, #2a1205); color: #fff; padding: 44px 0; }
+.bannerLink { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.bannerTitle { font-size: clamp(1.5rem, 4vw, 2.6rem); font-weight: 800; line-height: 1.2; max-width: 42rem; }
+.bannerCta { display: inline-flex; align-items: center; min-height: 48px; padding: 0 26px;
+  border-radius: 999px; background: #fbbb14; color: #1a0e04; font-weight: 800; }
+.editorial { background: #f4eee3; padding: 56px 0; }
+.editorialInner { max-width: 52rem; margin: 0 auto; text-align: center; }
+.editorialTitle { font-size: clamp(1.6rem, 4vw, 2.6rem); font-weight: 800; color: #2a1205; }
+.editorialBody { margin-top: 16px; font-size: 1.05rem; line-height: 1.85; color: #5b4632; }
+.hero { background: radial-gradient(1100px 520px at 85% -10%, #6b3410 0%, transparent 55%), linear-gradient(160deg, #3d1c0c, #2a1205); }
+.foodSection:nth-of-type(even) { background: #fffdf6; }

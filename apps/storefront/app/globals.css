@@ -447,3 +447,9 @@ footer[data-footer-variant="food"] a:hover { color: #fbbb14; }
 html[data-template="food"] [data-cart-drawer] { background: #f6f6f6; }
 html[data-template="food"] [data-cart-drawer] .bg-brand-blue { background-color: #fbbb14; color: #1a0e04; }
 html[data-template="food"] [data-cart-drawer] .text-brand-blue { color: #b45309; }
+/* Food template: whole surface warm — no Classic blue anywhere. */
+html[data-template="food"] body { background: #f6f6f6; }
+html[data-template="food"] .bg-brand-blue { background-color: #fbbb14; color: #1a0e04; }
+html[data-template="food"] .text-brand-blue { color: #b45309; }
+html[data-template="food"] .border-brand-blue { border-color: #fbbb14; }
+html[data-template="food"] header[data-header-variant="food-bar"] a:hover { color: #ab3819; }

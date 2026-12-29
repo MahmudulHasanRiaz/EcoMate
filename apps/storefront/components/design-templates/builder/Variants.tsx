@@ -92,7 +92,7 @@ export async function CategoryVariant({ section }: { section: ThemeSection }) {
           <div className={food.snapRow}>
             {visible.map((c: any) => (
               <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={food.snapItem}>
-                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="96px" /> : null}</span>
+                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="96px" /> : <span className={food.snapFallback} aria-hidden>{String(c.name).trim().charAt(0)}</span>}</span>
                 <span className={food.snapName}>{c.name}</span>
               </Link>
             ))}
@@ -150,7 +150,7 @@ export function ProductRailVariant({
         <div className={food.foodWrap}>
           <div className={food.foodHead}>
             {s.heading ? <h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2> : <span />}
-            <Link href="/products" className={food.snapName}>View All</Link>
+            <Link href="/products" className={food.viewAll}>সব দেখুন →</Link>
           </div>
           <div className={food.foodGrid} data-card-variant={cardVariant || "food"}>
             {products.map((product, index) => (
@@ -205,6 +205,17 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
     : [{ heading: s.heading, imageRef: s.imageRef, href: s.href }];
   const visible = blocks.filter((b: any) => b?.imageRef || b?.heading);
   if (!visible.length) return null;
+  if (section.variant === "full-bleed" && !visible[0]?.imageRef) {
+    const b: any = visible[0];
+    const inner = <span className={food.bannerTitle}>{b.heading}</span>;
+    return (
+      <section className={food.bannerBand}>
+        <div className={food.foodWrap}>
+          {b.href ? <Link href={b.href} className={food.bannerLink}>{inner}<span className={food.bannerCta}>সব পণ্য দেখুন →</span></Link> : inner}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={styles.section}>
       <div className={`${styles.wrap} ${section.variant === "split-2" ? styles.split2 : ""}`}>
@@ -234,9 +245,9 @@ export function FaqVariant({ section }: { section: ThemeSection }) {
   const blocks = (section.blocks ?? []).filter((b: any) => b?.question && b?.answer);
   if (!blocks.length) return null;
   return (
-    <section className={styles.section}>
-      <div className={styles.wrap}>
-        {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
+    <section className={food.foodSection}>
+      <div className={food.foodWrap}>
+        {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2></div> : null}
         {blocks.map((b: any, i: number) =>
           section.variant === "list" ? (
             <div key={i} className={styles.faqItem}>
@@ -259,13 +270,12 @@ export function FaqVariant({ section }: { section: ThemeSection }) {
 export function RichTextVariant({ section }: { section: ThemeSection }) {
   const s = section.settings as Settings;
   if (!s.heading && !s.body) return null;
-  const centered = section.variant === "centered" ? styles.centered : "";
   return (
-    <section className={styles.section}>
-      <div className={styles.wrap}>
-        <div className={`${styles.richText} ${centered}`}>
-          {s.heading ? <h2 className={styles.heading}>{s.heading}</h2> : null}
-          {s.body ? <p>{s.body}</p> : null}
+    <section className={food.editorial}>
+      <div className={food.foodWrap}>
+        <div className={food.editorialInner}>
+          {s.heading ? <h2 className={food.editorialTitle}>{s.heading}</h2> : null}
+          {s.body ? <p className={food.editorialBody}>{s.body}</p> : null}
         </div>
       </div>
     </section>

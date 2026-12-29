@@ -54,6 +54,7 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
             </div>
           ) : null}
         </div>
+        {usable.some((s) => s.image) ? (
         <div className={styles.panels}>
           {(usable.length ? usable : [{ image: "", title }]).map((s, i) => (
             <button key={i} type="button" aria-label={s.title || `Slide ${i + 1}`}
@@ -69,6 +70,7 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
           <button type="button" aria-label="Next slide" className={`${styles.tapZone} ${styles.tapNext}`}
             onClick={() => setActive((a) => (a + 1) % Math.max(usable.length, 1))} />
         </div>
+        ) : null}
       </div>
     </section>
   );
