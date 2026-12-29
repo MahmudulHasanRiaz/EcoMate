@@ -36,7 +36,22 @@ fn internal_actor(state: &PlatformState, headers: &HeaderMap) -> Result<Actor, A
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    Ok(Actor { user_id, role })
+    let name = headers
+        .get("x-actor-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let email = headers
+        .get("x-actor-email")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    Ok(Actor {
+        user_id,
+        role,
+        name,
+        email,
+    })
 }
 
 fn require_enabled() -> Result<(), ApiError> {

@@ -39,8 +39,13 @@ fn not_found(m: impl Into<String>) -> ApiError {
 /// Admin gate; re-checked here (defense in depth).
 #[derive(Debug, Clone)]
 pub struct Actor {
+    /// Central (Better Auth) user id forwarded by tenant-api.
+    /// A tenant owner/admin usually has NO PlatformUser row, so
+    /// audit recording must not FK-depend on one (record.rs).
     pub user_id: String,
     pub role: String,
+    pub name: String,
+    pub email: String,
 }
 
 impl Actor {
@@ -63,7 +68,14 @@ async fn audit(
     website_id: &str,
     after: Value,
 ) -> Result<(), ApiError> {
-    let event = AuditEvent::tenant(tenant_id, "Website", website_id).with_after(after);
+    let mut event = AuditEvent::tenant(tenant_id, "Website", website_id).with_after(after);
+    event.tenant_actor = true;
+    if !actor.name.is_empty() {
+        event.actor_name = Some(actor.name.clone());
+    }
+    if !actor.email.is_empty() {
+        event.actor_email = Some(actor.email.clone());
+    }
     record(conn, &actor.user_id, action, &event).await
 }
 

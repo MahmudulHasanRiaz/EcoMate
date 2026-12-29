@@ -273,7 +273,7 @@ async fn platform_call(
     suffix: &str,
     method: reqwest::Method,
     body: Option<Value>,
-    actor: Option<(&str, &str)>,
+    actor: Option<&LifecycleActor>,
 ) -> Result<Value, ApiError> {
     let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
     let secret = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
@@ -302,10 +302,16 @@ async fn platform_call(
             ),
         )
         .header("x-platform-service-token", &secret);
-    if let Some((user_id, role)) = actor {
+    if let Some(actor) = actor {
         req = req
-            .header("x-actor-user-id", user_id)
-            .header("x-actor-role", role);
+            .header("x-actor-user-id", &actor.central_user_id)
+            .header("x-actor-role", actor.role)
+            .header("x-actor-email", &actor.email);
+        // Header values are ASCII-only; a Bangla display name
+        // would fail the request, email still identifies actor.
+        if actor.name.is_ascii() && !actor.name.is_empty() {
+            req = req.header("x-actor-name", &actor.name);
+        }
     }
     if let Some(body) = body {
         req = req
@@ -358,19 +364,43 @@ fn check_flag_propagation(view: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Actor forwarded to saas-api for audit. The id MUST be the
+/// central (Better Auth) user id, never the tenant profile id:
+/// platform AuditLog.actorId references PlatformUser (central
+/// id invariant), so a tenant profile id FK-failed the whole
+/// website-create tx (staging 2026-12-29).
+struct LifecycleActor {
+    central_user_id: String,
+    role: &'static str,
+    name: String,
+    email: String,
+}
+
 fn require_lifecycle_manager(
     user: &Option<Extension<AuthUser>>,
-) -> Result<(String, &'static str), ApiError> {
-    match user
-        .as_ref()
-        .map(|Extension(u)| (u.user_id.clone(), u.role))
-    {
-        Some((id, UserRole::Superadmin)) => Ok((id, "superadmin")),
-        Some((id, UserRole::Admin)) => Ok((id, "admin")),
-        _ => Err(ApiError::forbidden(
+) -> Result<LifecycleActor, ApiError> {
+    let Some(Extension(u)) = user.as_ref() else {
+        return Err(ApiError::forbidden(
             "Only the owner or an admin may manage EcoMate Websites",
-        )),
-    }
+        ));
+    };
+    let role = match u.role {
+        UserRole::Superadmin => "superadmin",
+        UserRole::Admin => "admin",
+        _ => {
+            return Err(ApiError::forbidden(
+                "Only the owner or an admin may manage EcoMate Websites",
+            ));
+        }
+    };
+    Ok(LifecycleActor {
+        central_user_id: u.central_user_id.clone(),
+        role,
+        name: format!("{} {}", u.first_name, u.last_name)
+            .trim()
+            .to_string(),
+        email: u.email.clone(),
+    })
 }
 
 /// GET /api/websites/entitlement — lifecycle state for the UI
@@ -381,17 +411,24 @@ pub async fn website_entitlement(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
-    let actor = user
-        .as_ref()
-        .map(|Extension(u)| (u.user_id.clone(), u.role.as_str().to_string()));
+    let actor = user.as_ref().map(|Extension(u)| LifecycleActor {
+        central_user_id: u.central_user_id.clone(),
+        role: match u.role {
+            UserRole::Superadmin => "superadmin",
+            UserRole::Admin => "admin",
+            _ => "staff",
+        },
+        name: format!("{} {}", u.first_name, u.last_name)
+            .trim()
+            .to_string(),
+        email: u.email.clone(),
+    });
     let view = platform_call(
         t,
         "/entitlement",
         reqwest::Method::GET,
         None,
-        actor
-            .as_ref()
-            .map(|(id, role)| (id.as_str(), role.as_str())),
+        actor.as_ref(),
     )
     .await?;
     check_flag_propagation(&view)?;
@@ -406,8 +443,8 @@ pub async fn create_website(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
-    let (id, role) = require_lifecycle_manager(&user)?;
-    let view = platform_call(t, "", reqwest::Method::POST, Some(body), Some((&id, role))).await?;
+    let actor = require_lifecycle_manager(&user)?;
+    let view = platform_call(t, "", reqwest::Method::POST, Some(body), Some(&actor)).await?;
     Ok(Json(view))
 }
 
@@ -419,14 +456,14 @@ async fn website_action(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
-    let (id, role) = require_lifecycle_manager(&user)?;
+    let actor = require_lifecycle_manager(&user)?;
     let website_id = parse_website_id(&website_id)?;
     let view = platform_call(
         t,
         &format!("/{website_id}/{action}"),
         reqwest::Method::POST,
         None,
-        Some((&id, role)),
+        Some(&actor),
     )
     .await?;
     Ok(Json(view))
@@ -469,14 +506,14 @@ pub async fn delete_website(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
-    let (actor_id, role) = require_lifecycle_manager(&user)?;
+    let actor = require_lifecycle_manager(&user)?;
     let website_id = parse_website_id(&id)?;
     let view = platform_call(
         t,
         &format!("/{website_id}"),
         reqwest::Method::DELETE,
         Some(body),
-        Some((&actor_id, role)),
+        Some(&actor),
     )
     .await?;
     Ok(Json(view))
@@ -490,13 +527,13 @@ pub async fn choose_survivors(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     require_website_feature(&ctx)?;
-    let (id, role) = require_lifecycle_manager(&user)?;
+    let actor = require_lifecycle_manager(&user)?;
     let view = platform_call(
         t,
         "/choose-survivors",
         reqwest::Method::POST,
         Some(body),
-        Some((&id, role)),
+        Some(&actor),
     )
     .await?;
     Ok(Json(view))

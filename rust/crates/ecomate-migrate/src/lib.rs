@@ -387,6 +387,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261227210000_ecomate_website_naming",
             "20261228023000_ecomate_website_naming_lowercase",
             "20261228160000_website_lifecycle",
+            "20261229140000_auditlog_actor_fk_heal",
         )),
         other => err(format!(
             "no embedded migrations for app \"{other}\" (embedded: backend, platform-api; use --dir for filesystem discovery)"

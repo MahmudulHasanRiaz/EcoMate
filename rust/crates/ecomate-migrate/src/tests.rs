@@ -166,6 +166,7 @@ fn embedded_checksums_match_node_and_files() {
             "288067ede6e86430b255c1a102b7a9e5c24f1071be4f8443fe9c5c5bb75b14e3",
             "b708f676abbeaa24dcb5cb8baa2bda1129df0beed8a0967927330366fbade152",
             "e7e0dcc96b2b98e696d0012d0731dd5380a5e9acdd1b902537d9b8d67a16b5df", // 20261228160000_website_lifecycle (Phase 5)
+            "82e007de644a3f77d49fe6c47493ebf735ab54f19fdb82e7e5c284b8ec20be40", // 20261229140000_auditlog_actor_fk_heal
         ]
     );
 }
