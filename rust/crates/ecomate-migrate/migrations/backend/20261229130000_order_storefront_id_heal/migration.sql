@@ -33,7 +33,7 @@ BEGIN
   IF NEW.storefront_id IS NULL THEN
     NEW.storefront_id := COALESCE(
       NEW.website_id::text,
-      md5(NEW.tenant_id::text || ':default-website')
+      (md5(NEW.tenant_id::text || ':default-website')::uuid)::text
     );
   END IF;
   RETURN NEW;
@@ -46,7 +46,7 @@ RETURNS trigger AS $fn$
 BEGIN
   IF NEW.storefront_id IS NULL THEN
     NEW.storefront_id :=
-      md5(NEW.tenant_id::text || ':default-website');
+      (md5(NEW.tenant_id::text || ':default-website')::uuid)::text;
   END IF;
   RETURN NEW;
 END;
@@ -116,14 +116,14 @@ BEGIN
         IF has_website THEN
           EXECUTE format(
             'UPDATE %I SET storefront_id = COALESCE(website_id::text, '
-            'md5(tenant_id::text || '':default-website''))::%s '
+            '(md5(tenant_id::text || '':default-website'')::uuid)::text)::%s '
             'WHERE tenant_id = $1 AND storefront_id IS NULL',
             spec.tbl, col_type
           ) USING t;
         ELSE
           EXECUTE format(
             'UPDATE %I SET storefront_id = '
-            'md5(tenant_id::text || '':default-website'')::%s '
+            '(md5(tenant_id::text || '':default-website'')::uuid)::text::%s '
             'WHERE tenant_id = $1 AND storefront_id IS NULL',
             spec.tbl, col_type
           ) USING t;
