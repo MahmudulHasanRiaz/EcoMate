@@ -437,10 +437,8 @@ pub async fn change_plan(
     // trial ends now, status ACTIVE, fresh period (paid.rs
     // conversion shape). Changing within the trial plan keeps
     // the trial running.
-    let converts_trial = subscription
-        .as_ref()
-        .is_some_and(|s| s.status == "TRIAL")
-        && plan_slug != "trial";
+    let converts_trial =
+        subscription.as_ref().is_some_and(|s| s.status == "TRIAL") && plan_slug != "trial";
     let period_start = now;
     let period_end = add_interval_ms(period_start, &interval, interval_days);
     let sql = format!(
