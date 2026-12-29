@@ -180,7 +180,8 @@ pub async fn list_releases(
     let view = state
         .read(&op, "websites.template-releases.read", |conn| {
             Box::pin(async move {
-                let releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
+                let releases =
+                    effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 Ok::<_, ApiError>(console_view(&releases))
             })
         })
@@ -228,7 +229,8 @@ pub async fn publish_release(
     let view = state
         .write(&op, "websites.template-releases.publish", |conn| {
             Box::pin(async move {
-                let mut releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
+                let mut releases =
+                    effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 releases.retain(|r| {
                     !(r.get("templateId").and_then(Value::as_str) == Some(&template_id)
                         && r.get("version").and_then(Value::as_str) == Some(&version))
@@ -278,7 +280,8 @@ pub async fn deprecate_release(
     let view = state
         .write(&op, "websites.template-releases.deprecate", |conn| {
             Box::pin(async move {
-                let mut releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
+                let mut releases =
+                    effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 let mut found = false;
                 for row in releases.iter_mut() {
                     if row.get("templateId").and_then(Value::as_str) == Some(&template_id)
@@ -316,7 +319,8 @@ pub async fn internal_published(
     let view = state
         .system_read("websites.template-releases.internal-read", |conn| {
             Box::pin(async move {
-                let releases = effective_releases(&load_releases(conn).await?, theme_builder_enabled());
+                let releases =
+                    effective_releases(&load_releases(conn).await?, theme_builder_enabled());
                 Ok::<_, ApiError>(published_view(&releases))
             })
         })
