@@ -627,6 +627,7 @@ mod idempotency_pg_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    #[allow(clippy::expect_used)]
     fn dto(key: Option<&str>) -> super::super::dto::CreateOrderDto {
         serde_json::from_value(json!({
             "items": [{
