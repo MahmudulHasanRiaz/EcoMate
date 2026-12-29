@@ -151,7 +151,7 @@ fn embedded_checksums_match_node_and_files() {
             "9ab7b666cd4d79c7fa8088e5fbc27c122c4f2d643187cf2c4fd96d5ef15db34e", // 20261228160000_phase7 (Phase 7)
             "a645e9fc9abf1166d6251921173564b76d519f20ff028139aaba169bf96ce7c2", // 20261228220000_pageview (Phase 7 gap)
             "3fc7a0bf45c6105382b1a91becc9a6f5d01fe27fbb01d4e2655f7721fb3b9811", // 20261229050000_order_edit_lock_heal
-            "d841295a26a7e8dfa32fcd458b54fd5aa6d976f194be55cef194fa1049127a98", // 20261229120000_order_create_unique_heal
+            "8ab25a8e14d84f41a5dfb5bb18fce43fb95df40ca431eb6574029730107d1588", // 20261229120000_order_create_unique_heal
         ]
     );
     let platform = embedded_migrations("platform-api").unwrap();

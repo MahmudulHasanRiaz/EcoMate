@@ -133,11 +133,24 @@ ALTER TABLE "OrderCounter"
 DO $$
 DECLARE
   was_forced boolean;
+  order_was_forced boolean;
+  t uuid;
 BEGIN
   SELECT relforcerowsecurity INTO was_forced
   FROM pg_class WHERE oid = to_regclass('public."OrderCounter"');
   IF was_forced THEN
     ALTER TABLE "OrderCounter" NO FORCE ROW LEVEL SECURITY;
+  END IF;
+  -- The backfill reads "Order" across tenants; under FORCE RLS
+  -- with no tenant context the owner sees zero rows, so lift it
+  -- for this window too and restore below.
+  order_was_forced := false;
+  IF to_regclass('public."Order"') IS NOT NULL THEN
+    SELECT relforcerowsecurity INTO order_was_forced
+    FROM pg_class WHERE oid = to_regclass('public."Order"');
+    IF order_was_forced THEN
+      ALTER TABLE "Order" NO FORCE ROW LEVEL SECURITY;
+    END IF;
   END IF;
 
   -- Collapse duplicate counter rows (keep max seq) so the
@@ -152,21 +165,39 @@ BEGIN
     ON "OrderCounter" (tenant_id, date, family);
 
   -- Backfill seq from existing ORD displayIds per tenant/date.
+  -- Per-tenant loop with tx-local context (20261227193000
+  -- pattern): the tenant_id_guard trigger on "OrderCounter"
+  -- raises 'tenant context missing' on INSERT/UPDATE without
+  -- app.tenant_id and stamps NEW.tenant_id from it, so a
+  -- cross-tenant INSERT...SELECT can never apply (staging
+  -- 2026-12-29: this migration rolled back on exactly that).
   IF to_regclass('public."Order"') IS NOT NULL THEN
-    INSERT INTO "OrderCounter" (tenant_id, date, family, seq)
-    SELECT o.tenant_id,
-           substring(o."displayId" from '^ORD-([0-9]{6})-[0-9]+$'),
-           'ORD',
-           MAX(substring(o."displayId" from '([0-9]+)$')::bigint)
-    FROM "Order" o
-    WHERE o."displayId" ~ '^ORD-[0-9]{6}-[0-9]+$'
-      AND o.tenant_id IS NOT NULL
-    GROUP BY o.tenant_id,
-             substring(o."displayId" from '^ORD-([0-9]{6})-[0-9]+$')
-    ON CONFLICT (tenant_id, date, family)
-    DO UPDATE SET seq = GREATEST("OrderCounter".seq, EXCLUDED.seq);
+    FOR t IN
+      SELECT DISTINCT o.tenant_id
+      FROM "Order" o
+      WHERE o."displayId" ~ '^ORD-[0-9]{6}-[0-9]+$'
+        AND o.tenant_id IS NOT NULL
+    LOOP
+      PERFORM set_config('app.tenant_id', t::text, true);
+      INSERT INTO "OrderCounter" (tenant_id, date, family, seq)
+      SELECT o.tenant_id,
+             substring(o."displayId" from '^ORD-([0-9]{6})-[0-9]+$'),
+             'ORD',
+             MAX(substring(o."displayId" from '([0-9]+)$')::bigint)
+      FROM "Order" o
+      WHERE o."displayId" ~ '^ORD-[0-9]{6}-[0-9]+$'
+        AND o.tenant_id = t
+      GROUP BY o.tenant_id,
+               substring(o."displayId" from '^ORD-([0-9]{6})-[0-9]+$')
+      ON CONFLICT (tenant_id, date, family)
+      DO UPDATE SET seq = GREATEST("OrderCounter".seq, EXCLUDED.seq);
+    END LOOP;
+    PERFORM set_config('app.tenant_id', '', true);
   END IF;
 
+  IF order_was_forced THEN
+    ALTER TABLE "Order" FORCE ROW LEVEL SECURITY;
+  END IF;
   IF was_forced THEN
     ALTER TABLE "OrderCounter" FORCE ROW LEVEL SECURITY;
   END IF;

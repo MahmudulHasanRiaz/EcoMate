@@ -525,3 +525,141 @@ async fn pg_order_edit_lock_heal_old_db() {
         drop_scratch(&admin, &db).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "needs throwaway Postgres (rust-ci service)"]
+async fn pg_order_create_unique_heal_tenant_context() {
+    // Staging 2026-12-29 shape: FORCE RLS + tenant_id_guard
+    // trigger (raises 'tenant context missing' without
+    // app.tenant_id) on "Order"/"OrderCounter", counter behind
+    // existing displayIds, legacy single-column unique on
+    // displayId. The first cut of this heal backfilled with a
+    // cross-tenant INSERT...SELECT and rolled back on the
+    // guard; the per-tenant set_config loop must apply clean.
+    let heal: Vec<Migration> = embedded_migrations("backend")
+        .expect("embedded")
+        .into_iter()
+        .filter(|m| m.name == "20261229120000_order_create_unique_heal")
+        .collect();
+    assert_eq!(heal.len(), 1);
+    let (mut client, admin, db) = scratch_client().await;
+    client
+        .query(
+            "CREATE FUNCTION enforce_tenant_id() RETURNS trigger AS $fn$ \
+             DECLARE ctx text; \
+             BEGIN \
+               ctx := NULLIF(current_setting('app.tenant_id', true), ''); \
+               IF ctx IS NULL OR ctx = '' THEN \
+                 RAISE EXCEPTION 'tenant context missing'; \
+               END IF; \
+               NEW.tenant_id := ctx::uuid; \
+               RETURN NEW; \
+             END; $fn$ LANGUAGE plpgsql; \
+             CREATE TABLE \"Order\" (tenant_id uuid, \"displayId\" text); \
+             CREATE UNIQUE INDEX \"Order_displayId_key\" \
+               ON \"Order\" (\"displayId\"); \
+             CREATE TABLE \"OrderCounter\" (tenant_id uuid, date text, \
+               family text, seq bigint NOT NULL DEFAULT 0); \
+             INSERT INTO \"Order\" VALUES \
+               ('11111111-1111-1111-1111-111111111111', 'ORD-261229-0003'), \
+               ('11111111-1111-1111-1111-111111111111', 'ORD-261229-0007'), \
+               ('22222222-2222-2222-2222-222222222222', 'ORD-261229-0005'); \
+             INSERT INTO \"OrderCounter\" VALUES \
+               ('11111111-1111-1111-1111-111111111111', '261229', 'ORD', 1), \
+               ('11111111-1111-1111-1111-111111111111', '261229', 'ORD', 2); \
+             ALTER TABLE \"Order\" ENABLE ROW LEVEL SECURITY; \
+             ALTER TABLE \"Order\" FORCE ROW LEVEL SECURITY; \
+             CREATE POLICY tenant_isolation ON \"Order\" \
+               USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid) \
+               WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid); \
+             CREATE TRIGGER tenant_id_guard BEFORE INSERT OR UPDATE \
+               ON \"Order\" FOR EACH ROW EXECUTE FUNCTION enforce_tenant_id(); \
+             ALTER TABLE \"OrderCounter\" ENABLE ROW LEVEL SECURITY; \
+             ALTER TABLE \"OrderCounter\" FORCE ROW LEVEL SECURITY; \
+             CREATE POLICY tenant_isolation ON \"OrderCounter\" \
+               USING (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid) \
+               WITH CHECK (tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid); \
+             CREATE TRIGGER tenant_id_guard BEFORE INSERT OR UPDATE \
+               ON \"OrderCounter\" FOR EACH ROW \
+               EXECUTE FUNCTION enforce_tenant_id()",
+            &[],
+        )
+        .await
+        .expect("staging-shape fixture");
+    // No tenant context on the runner connection, as in staging.
+    let summary = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("heal applies under FORCE RLS + guard trigger");
+    assert_eq!(
+        summary.newly_applied,
+        vec!["20261229120000_order_create_unique_heal"]
+    );
+    // Backfill landed per tenant (counter was behind at 2,
+    // duplicate rows collapsed, tenant B row created).
+    for (tenant, want) in [
+        ("11111111-1111-1111-1111-111111111111", "7"),
+        ("22222222-2222-2222-2222-222222222222", "5"),
+    ] {
+        client
+            .query(
+                &format!("SELECT set_config('app.tenant_id', '{tenant}', false)"),
+                &[],
+            )
+            .await
+            .expect("tenant ctx");
+        let rows = client
+            .query(
+                "SELECT seq::text AS name FROM \"OrderCounter\" \
+                 WHERE date = '261229' AND family = 'ORD'",
+                &[],
+            )
+            .await
+            .expect("counter readback");
+        assert_eq!(rows.len(), 1, "one counter row for {tenant}");
+        assert_eq!(rows[0].name.as_deref(), Some(want));
+    }
+    // FORCE restored and guard still fail-closed without context.
+    client
+        .query("SELECT set_config('app.tenant_id', '', false)", &[])
+        .await
+        .expect("clear ctx");
+    let rows = client
+        .query(
+            "SELECT relname AS name FROM pg_class \
+             WHERE relname IN ('Order', 'OrderCounter') \
+               AND relforcerowsecurity",
+            &[],
+        )
+        .await
+        .expect("force readback");
+    assert_eq!(rows.len(), 2, "FORCE RLS restored on both tables");
+    let err = client
+        .query(
+            "INSERT INTO \"OrderCounter\" VALUES \
+             ('11111111-1111-1111-1111-111111111111', '261230', 'ORD', 1)",
+            &[],
+        )
+        .await
+        .expect_err("guard still raises without tenant context");
+    assert!(
+        err.to_string().contains("tenant context missing"),
+        "unexpected error: {err}"
+    );
+    // Idempotent second run.
+    let again = run_command(
+        &mut client,
+        &heal,
+        &RunOptions::new(Command::Up, "backend"),
+        &|_| {},
+    )
+    .await
+    .expect("up again");
+    assert!(again.newly_applied.is_empty());
+    client.close().await;
+    drop_scratch(&admin, &db).await;
+}
