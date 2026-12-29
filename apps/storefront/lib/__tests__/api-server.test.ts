@@ -39,7 +39,11 @@ describe('serverFetch cache tags (P4)', () => {
     await serverFetch('/products', { revalidate: 60, tags: ['products'] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1]).toMatchObject({
-      next: { revalidate: 60, tags: ['t:unresolved:products'] },
+      next: { revalidate: 60, tags: [
+          't:unresolved:products',
+          't:unresolved:w:unresolved:products',
+          't:unresolved:w:unresolved:tpl:classic@unversioned:products',
+        ] },
     });
   });
 
@@ -50,7 +54,11 @@ describe('serverFetch cache tags (P4)', () => {
       timeout: 30000,
     } as any);
     expect(fetchMock.mock.calls[0][1]).toMatchObject({
-      next: { revalidate: 60, tags: ['t:unresolved:config'] },
+      next: { revalidate: 60, tags: [
+          't:unresolved:config',
+          't:unresolved:w:unresolved:config',
+          't:unresolved:w:unresolved:tpl:classic@unversioned:config',
+        ] },
     });
   });
 

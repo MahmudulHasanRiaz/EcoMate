@@ -44,11 +44,17 @@ describe('serverFetch tenant-scoped Data Cache tags', () => {
       next: { revalidate: 60, tags: ['config'] },
     } as any);
 
+    // Tag hierarchy: tenant fan-out, host-scoped website (no
+    // x-website-id in this request), exact template render.
     expect(fetchMock.mock.calls[0][1].next.tags).toEqual([
       't:tenant-1111:products',
+      't:tenant-1111:w:host-acme.ecomate.bd:products',
+      't:tenant-1111:w:host-acme.ecomate.bd:tpl:classic@unversioned:products',
     ]);
     expect(fetchMock.mock.calls[1][1].next.tags).toEqual([
       't:tenant-1111:config',
+      't:tenant-1111:w:host-acme.ecomate.bd:config',
+      't:tenant-1111:w:host-acme.ecomate.bd:tpl:classic@unversioned:config',
     ]);
     // The tenant is also part of the URL: Next's Data Cache key is the URL,
     // not the request headers.
@@ -75,6 +81,8 @@ describe('serverFetch tenant-scoped Data Cache tags', () => {
     await serverFetch('/products', { tags: ['products'] });
     expect(fetchMock.mock.calls[0][1].next.tags).toEqual([
       't:acme:products',
+      't:acme:w:host-acme.ecomate.bd:products',
+      't:acme:w:host-acme.ecomate.bd:tpl:classic@unversioned:products',
     ]);
   });
 
@@ -84,6 +92,8 @@ describe('serverFetch tenant-scoped Data Cache tags', () => {
     await serverFetch('/products', { tags: ['products'] });
     expect(fetchMock.mock.calls[0][1].next.tags).toEqual([
       't:unresolved:products',
+      't:unresolved:w:unresolved:products',
+      't:unresolved:w:unresolved:tpl:classic@unversioned:products',
     ]);
   });
 
