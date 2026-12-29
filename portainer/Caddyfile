@@ -95,7 +95,10 @@
 # Accept-Encoding to upstreams, so nginx gzip never fired and the
 # console login shipped 1.6MB uncompressed JS. Encode at the edge.
 (compress) {
-	encode zstd gzip
+	encode {
+		zstd fastest
+		gzip 5
+	}
 }
 
 (internal_metrics_block) {

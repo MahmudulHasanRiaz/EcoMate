@@ -2617,8 +2617,11 @@ services:
       replicas: ${CADDY_REPLICAS:-1}
       resources:
         limits:
-          cpus: '0.5'
-          memory: 256M
+          # TTFB fix (2026-12-29): edge was capped at 0.5 CPU while
+          # terminating TLS + zstd for prod AND staging hosts; new
+          # connections queued ~1.1s TTFB even for /api/health.
+          cpus: '1.0'
+          memory: 512M
         reservations:
           memory: 64M
 
