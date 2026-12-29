@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { TEMPLATES, classic, essential, food, gur } from "../design-templates/registry";
-import { passesAA, resolveTemplate, tokenCssVars, updatePolicy, variantFor } from "../design-templates/resolve";
+import { passesAA, resolveLiveTemplate, resolveTemplate, tokenCssVars, updatePolicy, variantFor } from "../design-templates/resolve";
 
 describe("design templates", () => {
   it("classic is default and unknown ids fall back", () => {
     expect(resolveTemplate()).toBe(classic);
     expect(resolveTemplate("nope")).toBe(classic);
     expect(resolveTemplate(" Essential ")).toBe(essential);
+  });
+  it("published document template wins over stale registry header", () => {
+    expect(resolveLiveTemplate({ templateId: "food" }, "classic")).toBe(food);
+    expect(resolveLiveTemplate({ templateId: "gur" }, "classic")).toBe(gur);
+    expect(resolveLiveTemplate(null, "essential")).toBe(essential);
+    expect(resolveLiveTemplate({ templateId: "nope" }, "classic")).toBe(classic);
+    expect(resolveLiveTemplate(undefined, null)).toBe(classic);
   });
   it("every template: Anek Bangla, checkout token-only, preview mandatory, AA", () => {
     for (const t of TEMPLATES) {

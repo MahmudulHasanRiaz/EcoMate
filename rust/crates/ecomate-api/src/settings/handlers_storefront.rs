@@ -56,7 +56,17 @@ pub async fn storefront(
     // so menu, homepage, footer and category presentation all
     // resolve for the resolved website in one place. Dark
     // (no context) = map untouched, no extra query.
-    if let Some(site) = website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c)) {
+    // Published theme document is per-website identity, not a
+    // Phase 4 commerce override: it must resolve for the host's
+    // website even when WEBSITE_COMMERCE_ENABLED is off (second
+    // website published Food Lover but live host rendered the
+    // tenant Classic document, 2026-12-29). Full settings overlay
+    // stays commerce-gated; theme_document alone is flag-free,
+    // and a resolved website never inherits another website's
+    // (tenant-level) document.
+    let commerce_site = website_commerce::resolve_context(ctx.as_ref().map(|Extension(c)| c));
+    let identity_site = website_commerce::resolve_identity(ctx.as_ref().map(|Extension(c)| c));
+    if let Some(site) = commerce_site.or(identity_site) {
         let website_rows = with_tenant(&s.db, t, ro(), |conn| {
             Box::pin(async move {
                 website_commerce::load_website_settings(conn, t, site.website_id)
@@ -65,7 +75,12 @@ pub async fn storefront(
             })
         })
         .await?;
-        website_commerce::overlay_website_settings(&mut map, &website_rows);
+        if website_commerce::enabled() {
+            map.remove("theme_document");
+            website_commerce::overlay_website_settings(&mut map, &website_rows);
+        } else {
+            website_commerce::overlay_theme_document(&mut map, &website_rows);
+        }
     }
     // Shipping/payment sub-reads: Node logs + defaults on failure.
     let shipping_options: Value = with_tenant(&s.db, t, ro(), |conn| {

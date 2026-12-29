@@ -199,6 +199,45 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 
+/// POST /api/internal/tenants/{tenantId}/websites/{websiteId}/template-sync
+/// Service-token only; tenant-api calls after publish/rollback
+/// (its writer gate already ran). Not lifecycle-gated: template
+/// publish is theme-builder gated on the tenant side.
+pub async fn template_sync(
+    State(state): State<PlatformState>,
+    headers: HeaderMap,
+    Path((tenant_id, website_id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> HandlerResult {
+    let _actor = internal_actor(&state, &headers)?;
+    let tenant_id = parse_uuid(&tenant_id)?;
+    let website_id = parse_uuid(&website_id)?;
+    let template_id = body
+        .get("templateId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let version = body
+        .get("templateVersion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    if ecomate_domain::settings::catalog_template_by_id(&template_id).is_none() {
+        return Err(ApiError(HttpError::bad_request("unknown template")));
+    }
+    let view = state
+        .system_write("websites.template-sync", |conn| {
+            Box::pin(async move {
+                repo::sync_template(conn, &tenant_id, &website_id, &template_id, version.as_deref())
+                    .await
+            })
+        })
+        .await?;
+    Ok(Json(view))
+}
+
 async fn set_enabled(
     state: PlatformState,
     headers: HeaderMap,

@@ -803,6 +803,35 @@ async fn owned_website(
 
 /// Disable (public off, data/settings kept, not billed) or
 /// enable (entitlement-checked) a website.
+/// Sync the registry template column after a theme publish /
+/// rollback (tenant DB document is source of truth; this column
+/// feeds host resolution + cache identity, so it must not lag
+/// at the create-time 'classic'). Catalog-validated by caller.
+pub async fn sync_template(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    website_id: &str,
+    template_id: &str,
+    template_version: Option<&str>,
+) -> Result<Value, ApiError> {
+    let updated = sqlx::query(
+        r#"UPDATE "Website" SET "templateId" = $3,
+             "templateVersion" = $4, "updatedAt" = now()
+           WHERE id::text = $1 AND "tenantId"::text = $2"#,
+    )
+    .bind(website_id)
+    .bind(tenant_id)
+    .bind(template_id)
+    .bind(template_version)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if updated.rows_affected() == 0 {
+        return Err(not_found("EcoMate Website not found"));
+    }
+    Ok(json!({"ok": true, "templateId": template_id, "templateVersion": template_version}))
+}
+
 pub async fn set_enabled(
     conn: &mut PgConnection,
     tenant_id: &str,

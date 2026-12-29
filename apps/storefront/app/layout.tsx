@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Script from "next/script";
 import { Anek_Bangla, Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
-import { resolveTemplate, tokenCssVars } from "@/lib/design-templates/resolve";
+import { resolveLiveTemplate, tokenCssVars } from "@/lib/design-templates/resolve";
 import "./globals.css";
 import { CartProvider } from "@/context/CartContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -170,7 +170,7 @@ export default async function RootLayout({
   };
 
   const requestHeaders = await headers().catch(() => null);
-  const template = resolveTemplate(requestHeaders?.get("x-template-id"));
+  const template = resolveLiveTemplate(initialConfig?.themeDocument, requestHeaders?.get("x-template-id"));
   return (
     <html
       lang="en"

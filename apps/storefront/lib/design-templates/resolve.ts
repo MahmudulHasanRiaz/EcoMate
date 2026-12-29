@@ -6,6 +6,27 @@ export function resolveTemplate(id?: string | null): TemplateManifest {
   return TEMPLATES.find((t) => t.id === (id ?? "").trim().toLowerCase()) ?? DEFAULT_TEMPLATE;
 }
 
+/**
+ * Published theme document is the source of truth for the live
+ * template: the registry Website.templateId column can lag a
+ * publish (it is synced best-effort), so a document naming a
+ * known template wins over the x-template-id header. No/invalid
+ * document = header, then Classic.
+ */
+export function resolveLiveTemplate(
+  themeDocument: unknown,
+  headerTemplateId?: string | null,
+): TemplateManifest {
+  const docId =
+    themeDocument && typeof themeDocument === "object"
+      ? (themeDocument as { templateId?: unknown }).templateId
+      : null;
+  if (typeof docId === "string" && TEMPLATES.some((t) => t.id === docId.trim().toLowerCase())) {
+    return resolveTemplate(docId);
+  }
+  return resolveTemplate(headerTemplateId);
+}
+
 /** Variant for a section type, falling back to the Classic variant. */
 export function variantFor(t: TemplateManifest, type: SectionType): string {
   return t.variants[type] ?? DEFAULT_TEMPLATE.variants[type] ?? `classic-${type}`;

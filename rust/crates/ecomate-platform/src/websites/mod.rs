@@ -54,6 +54,10 @@ pub fn router(state: PlatformState) -> Router {
             post(handlers::choose_survivors),
         )
         .route(
+            "/api/internal/tenants/{tenantId}/websites/{websiteId}/template-sync",
+            post(handlers::template_sync),
+        )
+        .route(
             "/api/internal/tenants/{tenantId}/websites/{websiteId}/disable",
             post(handlers::disable),
         )

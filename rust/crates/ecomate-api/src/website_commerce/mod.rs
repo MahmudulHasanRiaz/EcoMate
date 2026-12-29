@@ -310,6 +310,25 @@ pub fn overlay_website_settings(
     }
 }
 
+/// Flag-free theme overlay: only the published theme document
+/// moves from WebsiteSetting into the config map, and the
+/// tenant-level document is dropped first so a website with no
+/// published document renders Classic instead of inheriting
+/// another website's template.
+pub fn overlay_theme_document(
+    general: &mut BTreeMap<String, String>,
+    website_rows: &[(String, String)],
+) {
+    general.remove("theme_document");
+    for (key, value) in website_rows {
+        if key == "theme_document" {
+            if let Some(value) = sanitise_website_setting_value(key, value) {
+                general.insert(key.clone(), value);
+            }
+        }
+    }
+}
+
 /// One query for a website's settings rows (plan scalability
 /// #7: no per-key loop). Caller runs it inside `with_tenant`
 /// so RLS + the explicit tenant predicate both apply.
@@ -468,6 +487,30 @@ mod tests {
         assert_eq!(map["currency"], "BDT");
         assert!(!map.contains_key("mystery_key"));
         assert_eq!(map["store_name"], "");
+    }
+
+    #[test]
+    fn theme_overlay_is_per_website_and_never_inherits() {
+        let mut map: BTreeMap<String, String> = [
+            ("theme_document".into(), "{\"templateId\":\"classic\"}".into()),
+            ("menu_config".into(), "{\"v\":\"general\"}".into()),
+        ]
+        .into_iter()
+        .collect();
+        overlay_theme_document(
+            &mut map,
+            &[
+                ("theme_document".into(), "{\"templateId\":\"food\"}".into()),
+                ("menu_config".into(), "{\"v\":\"site-b\"}".into()),
+            ],
+        );
+        assert_eq!(map["theme_document"], "{\"templateId\":\"food\"}");
+        // Commerce-gated keys do not move with the theme overlay.
+        assert_eq!(map["menu_config"], "{\"v\":\"general\"}");
+        // No published document on this website = no document,
+        // never the tenant/other website's.
+        overlay_theme_document(&mut map, &[]);
+        assert!(!map.contains_key("theme_document"));
     }
 
     #[test]

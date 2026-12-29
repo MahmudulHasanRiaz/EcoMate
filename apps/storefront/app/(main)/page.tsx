@@ -12,7 +12,7 @@ import { hasPlanFeature } from "@/lib/api/storefront-config";
 import Link from "next/link";
 import nextDynamic from "next/dynamic";
 import { headers } from "next/headers";
-import { resolveTemplate } from "@/lib/design-templates/resolve";
+import { resolveLiveTemplate } from "@/lib/design-templates/resolve";
 // Essential variant chunk (JS+CSS) loads only for Essential websites.
 const EssentialCategoryGrid = nextDynamic(() => import("@/components/design-templates/essential/EssentialCategoryGrid"));
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
@@ -107,8 +107,7 @@ export async function generateMetadata({ searchParams }: {
 export default async function HomePage({ searchParams }: {
   searchParams: Promise<{ theme_preview?: string }>;
 }) {
-  const template = resolveTemplate((await headers().catch(() => null))?.get("x-template-id"));
-  const isEssential = template.id === "essential";
+  const headerTemplateId = (await headers().catch(() => null))?.get("x-template-id");
   const config = await getStorefrontConfigServer().catch((err) => {
     console.error('Homepage config fetch failed:', err);
     return null;
@@ -130,6 +129,8 @@ export default async function HomePage({ searchParams }: {
   // below, unchanged.
   const previewToken = (await searchParams.catch(() => null))?.theme_preview;
   let themeDoc = parseThemeDocument(config.themeDocument);
+  const template = resolveLiveTemplate(themeDoc ?? config.themeDocument, headerTemplateId);
+  const isEssential = template.id === "essential";
   if (previewToken) {
     const websiteId = (await headers().catch(() => null))?.get("x-website-id");
     if (websiteId) {

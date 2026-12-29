@@ -707,6 +707,41 @@ async fn purge_theme_cache(t: Uuid, website_id: Uuid) -> &'static str {
     }
 }
 
+/// Best-effort registry template sync after publish/rollback:
+/// platform Website.templateId feeds host resolution + cache
+/// identity and must not lag at create-time 'classic'. Failure
+/// is reported in the response, never silent; the published
+/// document still renders (storefront prefers it over header).
+async fn sync_registry_template(t: Uuid, website_id: Uuid, doc: &Value) -> &'static str {
+    let base = std::env::var("PLATFORM_API_URL").unwrap_or_default();
+    let secret = std::env::var("INTERNAL_SERVICE_SECRET").unwrap_or_default();
+    if base.is_empty() || secret.is_empty() {
+        return "not-configured";
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return "failed";
+    };
+    let sent = client
+        .post(format!(
+            "{}/internal/tenants/{t}/websites/{website_id}/template-sync",
+            base.trim_end_matches('/')
+        ))
+        .header("x-platform-service-token", &secret)
+        .json(&json!({
+            "templateId": doc.get("templateId"),
+            "templateVersion": doc.get("templateVersion"),
+        }))
+        .send()
+        .await;
+    match sent {
+        Ok(res) if res.status().is_success() => "sent",
+        _ => "failed",
+    }
+}
+
 /// GET /api/websites/{id}/theme — editor state. Disabled gate
 /// returns `{enabled:false}` so the admin hides the editor
 /// entirely (config truth: absent = hidden, never locked).
@@ -858,8 +893,10 @@ pub async fn publish_theme(
     )
     .await?;
     let purge = purge_theme_cache(t, website_id).await;
+    let registry_sync = sync_registry_template(t, website_id, &published).await;
     Ok(Json(json!({
         "ok": true,
+        "registrySync": registry_sync,
         "revision": doc_revision(&published),
         "cacheTag": format!("t:{t}:w:{website_id}:config"),
         "purge": purge,
@@ -940,8 +977,9 @@ pub async fn rollback_theme(
     )
     .await?;
     let purge = purge_theme_cache(t, website_id).await;
+    let registry_sync = sync_registry_template(t, website_id, &target).await;
     Ok(Json(
-        json!({ "ok": true, "revision": target_revision, "purge": purge }),
+        json!({ "ok": true, "revision": target_revision, "purge": purge, "registrySync": registry_sync }),
     ))
 }
 
