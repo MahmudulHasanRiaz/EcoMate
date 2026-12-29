@@ -3,7 +3,9 @@
 //! stored symmetric-encrypted; the HMAC-SHA1 key is the secret string's
 //! UTF-8 bytes directly (NOT base32-decoded) unless the decrypted secret
 //! carries the `base32:` import prefix. 6 digits, 30 s period,
-//! verify window ±1, otpauth URL carries the raw secret string.
+//! verify window ±1. The otpauth secret param MUST be RFC 4648 base32
+//! of the HMAC key bytes: authenticator apps base32-decode it, and a
+//! raw BA secret (lowercase, `-`, `_`) renders as dashes with no code.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
@@ -104,13 +106,39 @@ pub fn base32_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// otpauth URL exactly as BA `createOTP(...).url(issuer, account)`:
-/// `otpauth://totp/{issuer}:{account}?secret={raw}&issuer={issuer}
-/// &digits=6&period=30` (AUTH-FORMATS §7; issuer/account URI-encoded
-/// as encodeURIComponent, secret raw).
+/// RFC 4648 base32 encode, no padding (authenticator secret form).
+pub fn base32_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::with_capacity(input.len().div_ceil(5) * 8);
+    for chunk in input.chunks(5) {
+        let mut buf = [0u8; 5];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let n = u64::from_be_bytes([0, 0, 0, buf[0], buf[1], buf[2], buf[3], buf[4]]);
+        let chars = match chunk.len() {
+            1 => 2,
+            2 => 4,
+            3 => 5,
+            4 => 7,
+            _ => 8,
+        };
+        for i in 0..chars {
+            out.push(ALPHABET[((n >> (35 - 5 * i)) & 31) as usize] as char);
+        }
+    }
+    out
+}
+
+/// otpauth URL with the secret param as base32 of the exact HMAC key
+/// bytes `totp_key_bytes` resolves, so an authenticator decoding it
+/// derives the same key the server verifies with. Imported `base32:`
+/// secrets pass their encoded form through (prefix stripped).
 pub fn otpauth_url(issuer: &str, account: &str, raw_secret: &str) -> String {
+    let secret = match raw_secret.strip_prefix("base32:") {
+        Some(encoded) => encoded.trim_end_matches('=').to_uppercase(),
+        None => base32_encode(raw_secret.as_bytes()),
+    };
     format!(
-        "otpauth://totp/{}:{}?secret={raw_secret}&issuer={}&digits=6&period=30",
+        "otpauth://totp/{}:{}?secret={secret}&issuer={}&digits=6&period=30",
         encode_uri_component(issuer),
         encode_uri_component(account),
         encode_uri_component(issuer),

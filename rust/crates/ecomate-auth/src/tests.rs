@@ -249,7 +249,7 @@ use std::collections::HashSet;
 
 use crate::formats::{
     JwtError, base32_decode, create_email_verification_token, generate_backup_codes,
-    handoff_code_shape_ok, hash_handoff_code, oauth_state_identifier, otpauth_url,
+    handoff_code_shape_ok, hash_handoff_code, oauth_state_identifier, base32_encode, otpauth_url,
     pkce_s256_challenge, totp_key_bytes, verify_email_verification_token, verify_totp_bytes,
 };
 use crate::origin::{
@@ -327,7 +327,30 @@ fn backup_codes_and_otpauth_shapes() {
             "user@example.com",
             "aB3dEf7hIJKlMnOpQrStUvWxYz012345"
         ),
-        "otpauth://totp/EcoMate:user%40example.com?secret=aB3dEf7hIJKlMnOpQrStUvWxYz012345&issuer=EcoMate&digits=6&period=30"
+        "otpauth://totp/EcoMate:user%40example.com?secret=MFBDGZCFMY3WQSKKJNWE23SPOBIXEU3UKV3FO6CZPIYDCMRTGQ2Q&issuer=EcoMate&digits=6&period=30"
+    );
+    // Authenticator contract: secret param is base32 (A-Z2-7 only) and
+    // decodes back to the exact HMAC key bytes the server verifies.
+    let uri = otpauth_url("EcoMate", "user@example.com", "aB3-_xYz09");
+    let secret = uri
+        .split("secret=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    assert!(
+        secret
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+    );
+    assert_eq!(base32_decode(secret).unwrap(), b"aB3-_xYz09");
+    assert_eq!(base32_encode(b"foo"), "MZXW6");
+    assert_eq!(base32_encode(b"f"), "MY");
+    // Imported base32 secret: prefix stripped, encoded form passed on.
+    assert!(
+        otpauth_url("EcoMate", "u@e.com", "base32:JBSWY3DPEHPK3PXP")
+            .contains("secret=JBSWY3DPEHPK3PXP&")
     );
 }
 
