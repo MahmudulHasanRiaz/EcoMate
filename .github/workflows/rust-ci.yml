@@ -78,6 +78,8 @@ jobs:
         run: cargo test -p ecomate-db --locked pg_mint_counter_behind -- --ignored
       - name: order-create INT4 stock real-Postgres proof (old DB shape)
         run: cargo test -p ecomate-api --locked pg_order_create_stock_int4 -- --ignored
+      - name: INVENTORY_CONTROLLED allocation real-Postgres proof (order create leg 23)
+        run: cargo test -p ecomate-api --locked pg_inventory_controlled -- --ignored
       - name: entitlement TEXT[] real-Postgres proof
         run: cargo test -p ecomate-platform --locked pg_entitlement_text_array -- --ignored
       - name: plan-change trial conversion real-Postgres proof

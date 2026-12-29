@@ -4,7 +4,9 @@
 //! SKU freeze). Auto-discount ALL-scope evaluate (legs 8/9),
 //! attribution snapshot (leg 14), DiscountApplication rows (leg 22).
 //! Scoped/cart-line discounts, session-fallback attribution,
-//! physical allocation + tracking remain — see ORDERS-COVERAGE.md.
+//! tracking remain — see ORDERS-COVERAGE.md. Leg 23 physical
+//! allocation (INVENTORY_CONTROLLED, IM on) lives in
+//! create_physical.rs.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -21,6 +23,9 @@ use uuid::Uuid;
 
 use super::create::{OrderActor, Prepared};
 use super::create_leads;
+use super::create_physical::{
+    PhysicalKey, inventory_management_enabled, reserve_physical, should_allocate_physical,
+};
 use super::create_pricing;
 use super::create_repo as repo;
 use super::create_response;
@@ -632,7 +637,9 @@ pub(super) async fn write_order(
         eff_monetary,
     )
     .await?;
-    // Leg 23: stock reserve (managed) + combo component snapshots.
+    // Leg 23: stock reserve (managed) + combo component snapshots
+    // + INVENTORY_CONTROLLED physical allocation (IM on only).
+    let mut im_enabled: Option<bool> = None;
     for (idx, item) in dto.items.iter().enumerate() {
         if item.is_manual == Some(true) {
             continue;
@@ -685,8 +692,27 @@ pub(super) async fn write_order(
                     .await
                     .map_err(|_| HttpError::internal())?;
                 } else if sub.availability_mode.as_deref() == Some("INVENTORY_CONTROLLED") {
-                    tracing::error!("order create: physical allocation not yet ported");
-                    return Err(HttpError::internal());
+                    let im = match im_enabled {
+                        Some(v) => v,
+                        None => {
+                            let v = inventory_management_enabled(conn, tid).await?;
+                            im_enabled = Some(v);
+                            v
+                        }
+                    };
+                    if should_allocate_physical(sub.availability_mode.as_deref(), im) {
+                        reserve_physical(
+                            conn,
+                            tid,
+                            &order_id,
+                            PhysicalKey::ComboComponent(&snapshot_id),
+                            &sub.product_id,
+                            resolved_variant.as_deref(),
+                            total_qty,
+                            Some(sub.product_name.as_deref().unwrap_or(&sub.product_id)),
+                        )
+                        .await?;
+                    }
                 }
             }
         } else {
@@ -718,8 +744,27 @@ pub(super) async fn write_order(
                     .map_err(|_| HttpError::internal())?;
                 }
                 Some("INVENTORY_CONTROLLED") => {
-                    tracing::error!("order create: physical allocation not yet ported");
-                    return Err(HttpError::internal());
+                    let im = match im_enabled {
+                        Some(v) => v,
+                        None => {
+                            let v = inventory_management_enabled(conn, tid).await?;
+                            im_enabled = Some(v);
+                            v
+                        }
+                    };
+                    if should_allocate_physical(Some("INVENTORY_CONTROLLED"), im) {
+                        reserve_physical(
+                            conn,
+                            tid,
+                            &order_id,
+                            PhysicalKey::Item(&item_ids[idx]),
+                            line.product_id.as_deref().unwrap_or_default(),
+                            line.variant_id.as_deref(),
+                            item.quantity,
+                            None,
+                        )
+                        .await?;
+                    }
                 }
                 _ => {}
             }
