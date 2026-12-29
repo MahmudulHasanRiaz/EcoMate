@@ -129,6 +129,7 @@ struct Target {
     plan_id: String,
     plan_version_id: String,
     plan_name: String,
+    plan_slug: String,
     price_poisha: i128,
     currency: String,
     interval: String,
@@ -141,7 +142,7 @@ struct Target {
 async fn fetch_target(conn: &mut PgConnection, plan_version_id: &str) -> Result<Target, ApiError> {
     let row = fetch_json_one(
         conn,
-        "SELECT jsonb_build_object('planId', pv.\"planId\", 'planName', p.name, \
+        "SELECT jsonb_build_object('planId', pv.\"planId\", 'planName', p.name, 'planSlug', p.slug, \
            'price', pv.price::text, 'currency', pv.currency, \
            'interval', pv.interval::text, 'intervalDays', pv.\"intervalDays\", \
            'features', pv.features, 'limits', pv.limits, 'pricing', pv.pricing, \
@@ -160,6 +161,7 @@ async fn fetch_target(conn: &mut PgConnection, plan_version_id: &str) -> Result<
         plan_id: row["planId"].as_str().unwrap_or_default().to_string(),
         plan_version_id: plan_version_id.to_string(),
         plan_name: row["planName"].as_str().unwrap_or_default().to_string(),
+        plan_slug: row["planSlug"].as_str().unwrap_or_default().to_string(),
         price_poisha: parse_poisha(row["price"].as_str().unwrap_or("0")),
         currency: row["currency"].as_str().unwrap_or("BDT").to_string(),
         interval: row["interval"].as_str().unwrap_or("MONTHLY").to_string(),
@@ -656,18 +658,35 @@ async fn apply_plan_change(
             .map_err(db_err)?;
         }
     }
+    let period_end = add_interval(now, interval_of(&target.interval), target.interval_days);
+    let period_end_wall = wall_of(period_end);
+    // Immediate change from TRIAL to a non-trial plan converts:
+    // trial ends now, ACTIVE, fresh period. Trial-plan switch
+    // keeps the trial running.
+    let converts_trial = sub
+        .as_ref()
+        .is_some_and(|s| s["status"].as_str() == Some("TRIAL"))
+        && target.plan_slug != "trial";
     sqlx::query(
-        "UPDATE \"Tenant\" SET \"planVersionId\" = $1, \"updatedAt\" = $2::timestamp \
-         WHERE id::text = $3::text",
+        "UPDATE \"Tenant\" SET \"planVersionId\" = $1, \
+         status = CASE WHEN $4 THEN 'ACTIVE'::\"TenantStatus\" ELSE status END, \
+         \"trialEndsAt\" = CASE WHEN $4 THEN NULL ELSE \"trialEndsAt\" END, \
+         \"graceEndsAt\" = CASE WHEN $4 THEN NULL ELSE \"graceEndsAt\" END, \
+         \"suspendedAt\" = CASE WHEN $4 THEN NULL ELSE \"suspendedAt\" END, \
+         \"currentPeriodStart\" = CASE WHEN $4 THEN $2::timestamp \
+                                      ELSE \"currentPeriodStart\" END, \
+         \"currentPeriodEnd\" = CASE WHEN $4 THEN $5::timestamp \
+                                    ELSE \"currentPeriodEnd\" END, \
+         \"updatedAt\" = $2::timestamp WHERE id::text = $3::text",
     )
     .bind(&target.plan_version_id)
     .bind(&now_wall)
     .bind(tenant_id)
+    .bind(converts_trial)
+    .bind(&period_end_wall)
     .execute(&mut *conn)
     .await
     .map_err(db_err)?;
-    let period_end = add_interval(now, interval_of(&target.interval), target.interval_days);
-    let period_end_wall = wall_of(period_end);
     let snapshot = json!({
         "features": target.features,
         "limits": target.limits,
@@ -675,7 +694,8 @@ async fn apply_plan_change(
     });
     let is_trial = sub
         .as_ref()
-        .is_some_and(|s| s["status"].as_str() == Some("TRIAL"));
+        .is_some_and(|s| s["status"].as_str() == Some("TRIAL"))
+        && !converts_trial;
     let subscription_id = match &sub_id {
         Some(id) => {
             if is_trial {
@@ -696,6 +716,13 @@ async fn apply_plan_change(
             } else {
                 sqlx::query(
                     "UPDATE \"Subscription\" SET \"planVersionId\" = $1, \
+                     status = CASE WHEN $7 THEN 'ACTIVE'::\"SubscriptionStatus\" \
+                                   ELSE status END, \
+                     \"trialEndsAt\" = CASE WHEN $7 THEN NULL ELSE \"trialEndsAt\" END, \
+                     \"cancelAtPeriodEnd\" = CASE WHEN $7 THEN false \
+                                                 ELSE \"cancelAtPeriodEnd\" END, \
+                     \"canceledAt\" = CASE WHEN $7 THEN NULL ELSE \"canceledAt\" END, \
+                     \"endedAt\" = CASE WHEN $7 THEN NULL ELSE \"endedAt\" END, \
                      \"pendingPlanVersionId\" = NULL, \
                      \"pendingPlanEffectiveAt\" = NULL, \
                      \"currentPeriodStart\" = $2::timestamp, \
@@ -709,6 +736,7 @@ async fn apply_plan_change(
                 .bind(snapshot.to_string())
                 .bind(&now_wall)
                 .bind(id)
+                .bind(converts_trial)
                 .execute(&mut *conn)
                 .await
                 .map_err(db_err)?;

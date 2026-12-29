@@ -265,11 +265,12 @@ pub async fn change_plan(
         Value,
         Option<i64>,
         String,
+        String,
     )> = sqlx::query_as(
         r#"SELECT pv.id, pv."planId", pv.price::text, pv.interval::text,
              pv."intervalDays", to_jsonb(pv.features), pv.limits,
              (extract(epoch from (pv."archivedAt" AT TIME ZONE 'UTC')) * 1000)::bigint,
-             p.name
+             p.name, p.slug
            FROM "PlanVersion" pv JOIN "Plan" p ON p.id::text = pv."planId"::text
            WHERE pv.id = $1 LIMIT 1"#,
     )
@@ -287,6 +288,7 @@ pub async fn change_plan(
         limits,
         archived,
         plan_name,
+        plan_slug,
     ) = version.ok_or_else(|| ApiError::not_found("Plan version"))?;
     if archived.is_some() {
         return Err(bad("This plan version is archived"));
@@ -431,8 +433,26 @@ pub async fn change_plan(
             .await?;
         }
     }
+    // Immediate change from TRIAL to a non-trial plan converts:
+    // trial ends now, status ACTIVE, fresh period (paid.rs
+    // conversion shape). Changing within the trial plan keeps
+    // the trial running.
+    let converts_trial = subscription
+        .as_ref()
+        .is_some_and(|s| s.status == "TRIAL")
+        && plan_slug != "trial";
+    let period_start = now;
+    let period_end = add_interval_ms(period_start, &interval, interval_days);
     let sql = format!(
         r#"UPDATE "Tenant" AS t SET "planVersionId" = $1,
+             status = CASE WHEN $4 THEN 'ACTIVE'::"TenantStatus" ELSE t.status END,
+             "trialEndsAt" = CASE WHEN $4 THEN NULL ELSE t."trialEndsAt" END,
+             "graceEndsAt" = CASE WHEN $4 THEN NULL ELSE t."graceEndsAt" END,
+             "suspendedAt" = CASE WHEN $4 THEN NULL ELSE t."suspendedAt" END,
+             "currentPeriodStart" = CASE WHEN $4 THEN $5::timestamp
+                                          ELSE t."currentPeriodStart" END,
+             "currentPeriodEnd" = CASE WHEN $4 THEN $6::timestamp
+                                        ELSE t."currentPeriodEnd" END,
              "updatedAt" = $2::timestamp WHERE t.id = $3
            RETURNING {} AS j"#,
         tenant_json()
@@ -441,6 +461,9 @@ pub async fn change_plan(
         .bind(&pv_id)
         .bind(wall_ms(now))
         .bind(tenant_id.to_string())
+        .bind(converts_trial)
+        .bind(wall_ms(period_start))
+        .bind(wall_ms(period_end))
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -450,7 +473,7 @@ pub async fn change_plan(
             "features": features, "limits": limits,
             "changedAt": iso_ms(now),
         });
-        if s.status == "TRIAL" {
+        if s.status == "TRIAL" && !converts_trial {
             sqlx::query(
                 r#"UPDATE "Subscription" SET "planVersionId" = $1,
                      "pendingPlanVersionId" = NULL,
@@ -466,10 +489,15 @@ pub async fn change_plan(
             .await
             .map_err(db_err)?;
         } else {
-            let period_start = now;
-            let period_end = add_interval_ms(period_start, &interval, interval_days);
             sqlx::query(
                 r#"UPDATE "Subscription" SET "planVersionId" = $1,
+                     status = CASE WHEN $7 THEN 'ACTIVE'::"SubscriptionStatus"
+                                   ELSE status END,
+                     "trialEndsAt" = CASE WHEN $7 THEN NULL ELSE "trialEndsAt" END,
+                     "cancelAtPeriodEnd" = CASE WHEN $7 THEN false
+                                                 ELSE "cancelAtPeriodEnd" END,
+                     "canceledAt" = CASE WHEN $7 THEN NULL ELSE "canceledAt" END,
+                     "endedAt" = CASE WHEN $7 THEN NULL ELSE "endedAt" END,
                      "pendingPlanVersionId" = NULL,
                      "pendingPlanEffectiveAt" = NULL,
                      "currentPeriodStart" = $2::timestamp,
@@ -483,6 +511,7 @@ pub async fn change_plan(
             .bind(snapshot.to_string())
             .bind(wall_ms(now))
             .bind(s.id.to_string())
+            .bind(converts_trial)
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -619,4 +648,100 @@ pub async fn change_plan(
         obj.insert("keptAddOns".into(), kept);
     }
     Ok((out, slug, true))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// Console plan change TRIAL -> non-trial plan must convert
+    /// (ACTIVE, trialEndsAt NULL, fresh period), not leave the
+    /// tenant in Trial forever. Trial -> trial plan keeps trial.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_plan_change_converts_trial() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        let tenant = Uuid::new_v4();
+        let trial_pv = Uuid::new_v4();
+        let free_pv = Uuid::new_v4();
+        let sub = Uuid::new_v4();
+        for stmt in [
+            "CREATE TYPE pg_temp.\"TenantStatus\" AS ENUM ('TRIAL','ACTIVE')".to_string(),
+            "CREATE TYPE pg_temp.\"SubscriptionStatus\" AS ENUM ('TRIAL','ACTIVE')".to_string(),
+            "CREATE TEMP TABLE \"Tenant\" (id text, slug text, name text, \
+             status \"TenantStatus\", \"isSystem\" bool, \"ownerEmail\" text, \
+             \"ownerPhone\" text, \"mediaRetentionDays\" int, \"planVersionId\" text, \
+             \"trialEndsAt\" timestamp, \"currentPeriodStart\" timestamp, \
+             \"currentPeriodEnd\" timestamp, \"graceEndsAt\" timestamp, \
+             \"suspendedAt\" timestamp, \"deletedAt\" timestamp, \
+             \"createdAt\" timestamp, \"updatedAt\" timestamp)"
+                .to_string(),
+            "CREATE TEMP TABLE \"Plan\" (id text, name text, slug text)".to_string(),
+            "CREATE TEMP TABLE \"PlanVersion\" (id text, \"planId\" text, price numeric, \
+             currency text, interval text, \"intervalDays\" int, features text[], \
+             limits jsonb, pricing jsonb, \"archivedAt\" timestamp)"
+                .to_string(),
+            "CREATE TEMP TABLE \"Subscription\" (id text, \"tenantId\" text, \
+             \"planVersionId\" text, status \"SubscriptionStatus\", \
+             \"currentPeriodStart\" timestamp, \"currentPeriodEnd\" timestamp, \
+             \"trialEndsAt\" timestamp, \"pendingPlanVersionId\" text, \
+             \"pendingPlanEffectiveAt\" timestamp, \"entitlementsSnapshot\" jsonb, \
+             \"cancelAtPeriodEnd\" bool, \"canceledAt\" timestamp, \
+             \"endedAt\" timestamp, \"updatedAt\" timestamp)"
+                .to_string(),
+            "INSERT INTO \"Plan\" VALUES ('p-trial','Trial','trial'),('p-free','Free','free')"
+                .to_string(),
+            format!(
+                "INSERT INTO \"PlanVersion\" VALUES \
+                 ('{trial_pv}','p-trial',0,'BDT','MONTHLY',NULL,ARRAY[]::text[],'{{}}','{{}}',NULL),\
+                 ('{free_pv}','p-free',0,'BDT','MONTHLY',NULL,ARRAY[]::text[],'{{}}','{{}}',NULL)"
+            ),
+            format!(
+                "INSERT INTO \"Tenant\" VALUES ('{tenant}','t1','T1','TRIAL',false,\
+                 'o@example.com',NULL,NULL,'{trial_pv}','2027-01-01','2026-12-01',\
+                 '2027-01-01',NULL,NULL,NULL,'2026-12-01','2026-12-01')"
+            ),
+            format!(
+                "INSERT INTO \"Subscription\" VALUES ('{sub}','{tenant}','{trial_pv}',\
+                 'TRIAL','2026-12-01','2027-01-01','2027-01-01',NULL,NULL,NULL,\
+                 false,NULL,NULL,'2026-12-01')"
+            ),
+        ] {
+            sqlx::query(&stmt).execute(&mut conn).await.expect("setup");
+        }
+        let prepared = crate::metered::Prepared {
+            now_ms: 1_767_225_600_000, // 2026-01-01T00:00:00Z
+            required: false,
+            close_out: None,
+            snapshot: None,
+            tax_rate_text: "0".into(),
+            tax_inclusive: false,
+        };
+        let dto = ChangePlan {
+            plan_version_id: free_pv,
+            effective_at: "immediate".into(),
+            keep_add_on_ids: None,
+            coupon_code: None,
+        };
+        let (out, _slug, _changed) = change_plan(&mut conn, tenant, &dto, &prepared)
+            .await
+            .expect("change plan");
+        assert_eq!(out["status"], "ACTIVE");
+        assert!(out["trialEndsAt"].is_null());
+        let row: (String, bool, String, bool) = sqlx::query_as(
+            "SELECT status::text, \"trialEndsAt\" IS NULL, \"planVersionId\", \
+             \"currentPeriodStart\" = '2026-01-01'::timestamp FROM \"Subscription\"",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .expect("sub row");
+        assert_eq!(row.0, "ACTIVE");
+        assert!(row.1);
+        assert_eq!(row.2, free_pv.to_string());
+        assert!(row.3);
+    }
 }

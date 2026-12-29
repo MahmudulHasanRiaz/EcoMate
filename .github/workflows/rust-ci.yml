@@ -71,6 +71,8 @@ jobs:
         run: cargo test -p ecomate-api --locked pg_order_create_counter -- --ignored
       - name: entitlement TEXT[] real-Postgres proof
         run: cargo test -p ecomate-platform --locked pg_entitlement_text_array -- --ignored
+      - name: plan-change trial conversion real-Postgres proof
+        run: cargo test -p ecomate-platform --locked pg_plan_change_converts_trial -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit
