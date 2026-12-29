@@ -126,7 +126,11 @@ export interface WebsiteEntitlement {
 /** Owner/Admin only (superadmin = Owner). Staff never see
  *  lifecycle controls; the API enforces the same rule. */
 export function canManageWebsites(role: string | null | undefined): boolean {
-  return role === 'superadmin' || role === 'admin'
+  // Owner is stored as `superadmin` in role values, but some
+  // surfaces surface the `owner` alias (see lib/mfa-policy) —
+  // both must see lifecycle controls; API re-checks anyway.
+  const r = role?.trim().toLowerCase()
+  return r === 'superadmin' || r === 'owner' || r === 'admin'
 }
 
 /** DNS-label slug suggestion from a website name. */

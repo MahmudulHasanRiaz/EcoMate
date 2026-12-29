@@ -78,6 +78,8 @@ describe('lifecycle (Phase 5)', () => {
   it('only Owner/Admin manage websites', () => {
     expect(canManageWebsites('superadmin')).toBe(true)
     expect(canManageWebsites('admin')).toBe(true)
+    expect(canManageWebsites('owner')).toBe(true)
+    expect(canManageWebsites('Owner')).toBe(true)
     expect(canManageWebsites('employee')).toBe(false)
     expect(canManageWebsites('cashier')).toBe(false)
     expect(canManageWebsites(null)).toBe(false)

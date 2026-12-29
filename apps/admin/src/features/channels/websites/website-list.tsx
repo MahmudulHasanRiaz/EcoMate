@@ -31,10 +31,14 @@ export function EcoMateWebsiteList() {
   const websites = (data ?? []).filter((w) => w.status !== 'DELETED')
   const role = useAuthStore((st) => st.auth.user?.role)
   const manager = canManageWebsites(role)
-  const { data: entitlement } = useQuery({
+  const {
+    data: entitlement, isError: entitlementError,
+    refetch: refetchEntitlement,
+  } = useQuery({
     queryKey: ['website-entitlement'],
     queryFn: websitesApi.entitlement,
     enabled: manager,
+    retry: 1,
   })
   const lifecycle = manager && entitlement?.enabled === true
 
@@ -50,6 +54,13 @@ export function EcoMateWebsiteList() {
           {lifecycle && entitlement && (
             <span className='ml-auto'>
               <AddWebsiteButton entitlement={entitlement} />
+            </span>
+          )}
+          {manager && entitlementError && !entitlement && (
+            <span className='ml-auto'>
+              <Button size='sm' variant='outline'
+                className='h-8 rounded-[4px]'
+                onClick={() => refetchEntitlement()}>Retry</Button>
             </span>
           )}
         </div>

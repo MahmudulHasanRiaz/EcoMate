@@ -333,6 +333,33 @@ async fn platform_call(
     Ok(parsed)
 }
 
+fn lifecycle_flag(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("true" | "1" | "yes" | "on")
+    )
+}
+
+/// Flag propagation guard: tenant-api and saas-api must agree.
+/// Staging 2026-12-29: stack env true reached tenant-api only
+/// (stale stack compose lacked the saas-api line), entitlement
+/// silently reported enabled:false and the create button
+/// vanished with no error. Mismatch now fails loud (503) so
+/// the admin shows Retry instead of a missing control.
+fn check_flag_propagation(view: &Value) -> Result<(), ApiError> {
+    let tenant_on = lifecycle_flag(
+        std::env::var("WEBSITE_LIFECYCLE_ENABLED").ok().as_deref(),
+    );
+    let platform_on = view.get("enabled").and_then(Value::as_bool) == Some(true);
+    if tenant_on && !platform_on {
+        return Err(ApiError(ecomate_core::error::HttpError::new(
+            503,
+            "WEBSITE_LIFECYCLE_ENABLED is on for tenant-api but              not propagated to saas-api; redeploy both services              from the same compose",
+        )));
+    }
+    Ok(())
+}
+
 fn require_lifecycle_manager(
     user: &Option<Extension<AuthUser>>,
 ) -> Result<(String, &'static str), ApiError> {
@@ -369,6 +396,7 @@ pub async fn website_entitlement(
             .map(|(id, role)| (id.as_str(), role.as_str())),
     )
     .await?;
+    check_flag_propagation(&view)?;
     Ok(Json(view))
 }
 
@@ -1292,5 +1320,13 @@ mod lifecycle_permission_tests {
         // No AuthUser (staff/customer session shapes are covered
         // by role match): only Superadmin/Admin pass.
         assert!(require_lifecycle_manager(&None).is_err());
+    }
+
+    #[test]
+    fn lifecycle_flag_values() {
+        assert!(lifecycle_flag(Some("true")));
+        assert!(lifecycle_flag(Some(" ON ")));
+        assert!(!lifecycle_flag(Some("false")));
+        assert!(!lifecycle_flag(None));
     }
 }
