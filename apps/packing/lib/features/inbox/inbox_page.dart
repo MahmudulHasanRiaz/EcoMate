@@ -1105,22 +1105,6 @@ class _InboxPageState extends State<InboxPage> {
       }());
       settle(await completer.future);
       _armQueuedPoll();
-        return;
-      }
-      // Bounded: a stalled send must land in failed+retry, never
-      // a pending clock forever (Boss round-4 photo send).
-      final json = await _api
-          .sendMessageHttp(
-            conversationId: conversationId,
-            body: optimistic.body,
-            internalNote: optimistic.isNote,
-            clientMessageId: optimistic.clientMessageId!,
-            replyToMessageId: optimistic.replyToMessageId,
-            attachment: attachment?.toJson(),
-          )
-          .timeout(const Duration(seconds: 25));
-      settle(messageFromJson(json));
-      _armQueuedPoll();
     } catch (error) {
       // Failed bubble stays with its idempotency key; tap retries
       // the same key, so a retry can never double-send. The server
