@@ -1,0 +1,32 @@
+{
+  "id": "bazaar",
+  "version": "1.0.0",
+  "nameBn": "বাজার",
+  "pages": [
+    "home",
+    "product",
+    "checkout"
+  ],
+  "sections": [
+    {
+      "type": "bazaar-rail",
+      "label": "স্টোরি রেল"
+    },
+    {
+      "type": "bazaar-list",
+      "label": "পণ্যের লিস্ট"
+    },
+    {
+      "type": "bazaar-deal",
+      "label": "আজকের ডিল"
+    }
+  ],
+  "checkout": {
+    "mode": "popup",
+    "style": "bottom-sheet"
+  },
+  "budgets": {
+    "jsGzipKb": 170,
+    "cssGzipKb": 50
+  }
+}

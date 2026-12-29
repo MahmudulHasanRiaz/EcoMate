@@ -1,0 +1,5 @@
+node_modules/
+.next/
+src/app/theme-internal/
+src/app/dyn-internal/
+src/themes/dummy-*/
