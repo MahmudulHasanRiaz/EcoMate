@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { EcoMateLoader } from '@/components/EcoMateLoader';
 import { useAuth } from '@/context/AuthContext';
+import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import apiClient from '@/lib/api-client';
 import {
   DEFAULT_CENTRAL_AUTH_HOST,
@@ -25,7 +26,7 @@ import { SocialSignIn } from '@/components/auth/SocialSignIn';
 import { AuthCardFooter } from '@/components/auth/AuthCardFooter';
 import { OtpCodeInput } from '@/components/auth/OtpCodeInput';
 import { useResendCooldown } from '@/components/auth/use-resend-cooldown';
-import { Sidebar } from './Sidebar';
+import { Sidebar, canViewMyHr } from './Sidebar';
 import { ProfileSection } from './sections/ProfileSection';
 import { OrdersSection } from './sections/OrdersSection';
 import { AddressesSection } from './sections/AddressesSection';
@@ -140,6 +141,7 @@ export default function AccountPage() {
     verifyBackupCode,
     clearTwoFactor,
   } = useAuth();
+  const { config } = useStorefrontConfig();
   const [activeSection, setActiveSection] = useState<Section>('profile');
   // Deep-linkable sections: #orders / #addresses / #hr / #referral,
   // synced both ways so back/forward and shared links land correctly.
@@ -1032,7 +1034,7 @@ export default function AccountPage() {
   }
 
   const renderSection = () => {
-    const canViewHr = user?.isEmployee || user?.role === 'employee';
+    const canViewHr = canViewMyHr(user, config);
     switch (activeSection) {
       case 'profile': return <ProfileSection />;
       case 'orders': return <OrdersSection />;

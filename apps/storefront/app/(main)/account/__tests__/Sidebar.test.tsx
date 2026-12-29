@@ -10,6 +10,11 @@ vi.mock('@/context/AuthContext', () => ({
   useAuth: vi.fn(),
 }));
 
+const configMock = vi.fn();
+vi.mock('@/context/StorefrontConfigContext', () => ({
+  useStorefrontConfig: () => configMock(),
+}));
+
 import { useAuth } from '@/context/AuthContext';
 
 const mockUseAuth = vi.mocked(useAuth);
@@ -29,6 +34,8 @@ function renderFor(user: any) {
 describe('Sidebar My HR gating (dual-role G-10)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    document.documentElement.removeAttribute('data-template');
+    configMock.mockReturnValue({ config: { planFeatures: ['admin_hr'] } });
   });
 
   it('renders My HR when user.isEmployee is true (manager/cashier with Employee record)', () => {
@@ -49,5 +56,18 @@ describe('Sidebar My HR gating (dual-role G-10)', () => {
   it('hides My HR for role cashier in older payloads that do not carry isEmployee', () => {
     renderFor({ firstName: 'A', lastName: 'B', email: 'a@b.c', role: 'cashier' });
     expect(screen.queryByRole('button', { name: /My HR/i })).toBeNull();
+  });
+
+  it('hides My HR when the plan has no HR entitlement, even with an Employee record', () => {
+    configMock.mockReturnValue({ config: { planFeatures: ['storefront'] } });
+    renderFor({ firstName: 'A', lastName: 'B', email: 'a@b.c', role: 'owner', isEmployee: true });
+    expect(screen.queryByRole('button', { name: /My HR/i })).toBeNull();
+  });
+
+  it('labels the sidebar in Bangla on the Food template, English elsewhere', async () => {
+    document.documentElement.dataset.template = 'food';
+    renderFor({ firstName: 'A', lastName: 'B', email: 'a@b.c', role: 'customer', isEmployee: false });
+    expect(await screen.findByRole('button', { name: /আমার অর্ডার/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /My Orders/i })).toBeNull();
   });
 });

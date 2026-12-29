@@ -13,6 +13,7 @@ import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { hasPlanFeature } from '@/lib/api/storefront-config';
 import { useCatalogImageStyle } from '@/lib/utils/image-ratio';
 import { useAuth } from '@/context/AuthContext';
+import { useTemplateLanguage } from '@/lib/template-language';
 import { trackAddToCart } from '@/lib/tracking';
 import { resolveCatalogId } from '@/lib/catalog-id';
 
@@ -22,6 +23,7 @@ export default function WishlistPage() {
   const { config } = useStorefrontConfig();
   const { user } = useAuth();
   const router = useRouter();
+  const bn = useTemplateLanguage() === 'bn';
 
   // These must be declared ABOVE the licence early-return below.
   // `useStorefrontConfig` resolves asynchronously, so the first render almost
@@ -91,9 +93,9 @@ export default function WishlistPage() {
           <div>
             <div className="flex items-center gap-3 mb-2 underline decoration-brand-blue decoration-4 underline-offset-8">
               <Heart size={32} className="text-brand-blue fill-brand-blue/10" />
-              <h1 className="text-3xl md:text-5xl font-black text-gray-900 tracking-tighter uppercase">My Wishlist</h1>
+              <h1 className="text-3xl md:text-5xl font-black text-gray-900 tracking-tighter uppercase">{bn ? 'আমার উইশলিস্ট' : 'My Wishlist'}</h1>
             </div>
-            <p className="text-gray-500 font-medium text-sm md:text-base mt-6">{ids.length} items saved. Prices and availability are subject to change.</p>
+            <p className="text-gray-500 font-medium text-sm md:text-base mt-6">{bn ? `${ids.length}টি পণ্য সেভ করা আছে। দাম ও স্টক বদলাতে পারে।` : `${ids.length} items saved. Prices and availability are subject to change.`}</p>
           </div>
           <button onClick={() => router.push('/')} className="hidden md:flex items-center gap-2 text-xs font-black uppercase tracking-widest text-gray-400 hover:text-brand-blue transition-colors">
             Back to Shopping <ArrowRight size={14} />
@@ -147,9 +149,9 @@ export default function WishlistPage() {
             <div className="w-24 h-24 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-8">
               <Heart size={48} className="text-gray-200" />
             </div>
-            <h3 className="text-3xl font-black text-gray-900 mb-4 tracking-tight uppercase">Your wishlist is empty</h3>
-            <p className="text-gray-500 mb-10 leading-relaxed font-medium">Curate your perfect tech setup. Add items you love to find them later.</p>
-            <button onClick={() => router.push('/')} className="bg-brand-blue hover:bg-black text-white px-12 py-4 rounded-full font-bold transition-all shadow-xl shadow-brand-blue/20 uppercase text-xs tracking-widest">Start Curating</button>
+            <h3 className="text-3xl font-black text-gray-900 mb-4 tracking-tight uppercase">{bn ? 'আপনার উইশলিস্ট খালি' : 'Your wishlist is empty'}</h3>
+            <p className="text-gray-500 mb-10 leading-relaxed font-medium">{bn ? 'পছন্দের পণ্য এখানে সেভ করে রাখুন, পরে সহজে খুঁজে পাবেন।' : 'Save items you love here to find them later.'}</p>
+            <button onClick={() => router.push('/')} className="bg-brand-blue hover:bg-black text-white px-12 py-4 rounded-full font-bold transition-all shadow-xl shadow-brand-blue/20 uppercase text-xs tracking-widest">{bn ? 'কেনাকাটা শুরু করুন' : 'Start Shopping'}</button>
           </div>
         )}
       </div>
