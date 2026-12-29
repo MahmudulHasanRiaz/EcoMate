@@ -206,12 +206,11 @@ pub async fn record(
     .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
-    let stored_actor_id: Option<&str> =
-        if actor_id.is_empty() || (actor_fk && !is_platform_user) {
-            None
-        } else {
-            Some(actor_id)
-        };
+    let stored_actor_id: Option<&str> = if actor_id.is_empty() || (actor_fk && !is_platform_user) {
+        None
+    } else {
+        Some(actor_id)
+    };
     let entity = event
         .entity
         .clone()
