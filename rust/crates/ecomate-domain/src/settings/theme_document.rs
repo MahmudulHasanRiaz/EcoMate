@@ -273,10 +273,7 @@ pub const SECTION_DEFS: &[SectionDef] = &[
     SectionDef {
         kind: "checkout",
         variants: &["classic-split", "single-column", "summary-first"],
-        settings: &[(
-            "popup",
-            Enum(&["center", "bottom-sheet", "full-screen"]),
-        )],
+        settings: &[("popup", Enum(&["center", "bottom-sheet", "full-screen"]))],
         block_settings: &[],
         accepts_blocks: &[],
         landing: false,
@@ -417,7 +414,13 @@ fn check_settings(
 
 /// Validate one section object (`{id,type,variant,enabled,
 /// settings,blocks?}`) against the registry.
-fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<String>, pinned: bool) {
+fn check_section(
+    path: &str,
+    section: &Value,
+    landing: bool,
+    errors: &mut Vec<String>,
+    pinned: bool,
+) {
     let Some(obj) = section.as_object() else {
         errors.push(format!("{path}: must be an object"));
         return;
@@ -499,13 +502,9 @@ fn check_section(path: &str, section: &Value, landing: bool, errors: &mut Vec<St
                 match resolved {
                     None => errors.push(format!("{bp}.type: block type required")),
                     Some(bt) => match block_def(bt) {
-                        None => errors.push(format!(
-                            "{bp}.type: unknown block type {bt:?}"
-                        )),
+                        None => errors.push(format!("{bp}.type: unknown block type {bt:?}")),
                         Some(bdef) if !def.accepts_blocks.contains(&bt) => {
-                            errors.push(format!(
-                                "{bp}.type: {bt} not accepted by {kind}"
-                            ));
+                            errors.push(format!("{bp}.type: {bt} not accepted by {kind}"));
                         }
                         Some(bdef) => {
                             check_settings(&bp, bdef.settings, &settings, errors);
@@ -657,7 +656,13 @@ pub fn validate_theme_document(doc: &Value) -> Result<(), Vec<String>> {
             let mut ids: Vec<&str> = Vec::new();
             let mut order_forms = 0;
             for (i, section) in sections.iter().enumerate() {
-                check_section(&format!("sections[{i}]"), section, landing, &mut errors, false);
+                check_section(
+                    &format!("sections[{i}]"),
+                    section,
+                    landing,
+                    &mut errors,
+                    false,
+                );
                 if let Some(id) = section.get("id").and_then(Value::as_str) {
                     if ids.contains(&id) {
                         errors.push(format!("sections[{i}].id: duplicate id {id:?}"));
@@ -827,10 +832,12 @@ pub fn migrate_homepage_sections(legacy: &Value, template_id: &str) -> Value {
 /// type; a missing checkout group gains the Classic design.
 /// Stored documents validate with or without this pass.
 pub fn normalize_theme_document(doc: &mut Value) {
-    let Some(obj) = doc.as_object_mut() else { return };
-    obj.entry("checkout").or_insert_with(|| {
-        json!({ "variant": "classic-split", "settings": { "popup": "center" } })
-    });
+    let Some(obj) = doc.as_object_mut() else {
+        return;
+    };
+    obj.entry("checkout").or_insert_with(
+        || json!({ "variant": "classic-split", "settings": { "popup": "center" } }),
+    );
     if let Some(sections) = obj.get_mut("sections").and_then(Value::as_array_mut) {
         for section in sections {
             let kind = section
