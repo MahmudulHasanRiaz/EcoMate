@@ -684,7 +684,7 @@ mod idempotency_pg_tests {
             .expect("scratch connect");
         // Post-migration shape of every table the staff manual
         // create path touches (guest/catalog legs stay empty).
-        sqlx::query(
+        sqlx::raw_sql(
             "CREATE TYPE \"OrderSource\" AS ENUM ('MANUAL', 'ECOMMERCE'); \
              CREATE TYPE \"SalesChannel\" AS ENUM ('WEBSITE', 'MESSAGING'); \
              CREATE TYPE \"SalesChannelV2\" AS ENUM ('WEBSITE', 'MESSAGING'); \
