@@ -211,12 +211,17 @@ pub async fn create_order_handler(
     Extension(ctx): Extension<Arc<TenantContext>>,
     actor: Option<Extension<super::create::OrderActor>>,
     headers: axum::http::HeaderMap,
-    Json(dto): Json<super::dto::CreateOrderDto>,
+    Json(mut dto): Json<super::dto::CreateOrderDto>,
 ) -> Response {
     let tid = match tenant_uuid_pub(&ctx) {
         Ok(t) => t,
         Err(e) => return err_response_pub(&e, "/api/orders"),
     };
+    // Idempotency-Key header (POS/API convention) overrides the
+    // body field; storefront/landing send the body field.
+    if let Some(key) = headers.get("idempotency-key").and_then(|v| v.to_str().ok()) {
+        dto.idempotency_key = Some(key.to_string());
+    }
     let ip = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())

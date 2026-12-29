@@ -33,6 +33,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLanding } from '@/components/shell/useLanding';
 import { ChatIcon, CloseIcon } from './BrandIcons';
+import { foldBanglaDigits } from '@/lib/signup-validation';
 
 const CONVERSATION_KEY = 'ecomate.landingChat.conversationId';
 const TOKEN_KEY = 'ecomate.landingChat.visitorToken';
@@ -145,7 +146,7 @@ const COPY = {
 
 /** Same BD-mobile rule the backend enforces; returns +880 form. */
 function normalizeBdPhone(input: string): string | null {
-  const cleaned = input.replace(/[^\d+]/g, '');
+  const cleaned = foldBanglaDigits(input).replace(/[^\d+]/g, '');
   let digits = '';
   if (cleaned.startsWith('+8801') && cleaned.length === 14)
     digits = cleaned.slice(1);

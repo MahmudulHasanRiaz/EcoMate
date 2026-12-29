@@ -63,6 +63,16 @@ async fn create_tx_body(
     client_ip: &str,
     user_agent: &str,
 ) -> Result<Value, HttpError> {
+    // Leg -1: idempotency lock + replay, before any write. A
+    // concurrent submit with the same key blocks on the
+    // advisory lock until this transaction commits, then
+    // replays this order instead of inserting a duplicate.
+    if let Some(key) = prep.dto.idempotency_key.clone()
+        && let Some(order) =
+            super::create_idempotency::lock_and_find_replay(&mut *conn, tid, &key).await?
+    {
+        return Ok(order);
+    }
     // Leg 0: deferred customer writes, atomic with the order.
     // A failure anywhere below rolls these back too — no partial
     // customer survives a failed create.

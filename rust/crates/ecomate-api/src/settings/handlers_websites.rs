@@ -15,7 +15,9 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_db::with_tenant;
 use ecomate_domain::settings::{
-    SettingScope, is_secret_setting_key, redact_secret_settings, validate_setting_write,
+    LAST_DELIVERY_RATE_MESSAGE, SettingScope, delivery_configured, is_delivery_setting_key,
+    is_secret_setting_key, redact_secret_settings, validate_delivery_setting_value,
+    validate_setting_write,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -168,6 +170,65 @@ fn require_settings_writer(user: &Option<Extension<AuthUser>>) -> Result<(), Api
     }
 }
 
+/// Delivery override guard (Boss 2026-12-30): the website's
+/// effective scope after the proposed set/clear must not lose
+/// its last rate. `next_value` None = clear (fall back to
+/// General). Mode writes must land on a configured mode; other
+/// writes block only a configured -> unconfigured transition so
+/// an already-unconfigured legacy store can still be repaired.
+async fn guard_delivery_override(
+    conn: &mut sqlx::PgConnection,
+    t: Uuid,
+    website_id: Uuid,
+    key: &str,
+    next_value: Option<&str>,
+) -> Result<(), ApiError> {
+    crate::shipping::lock_delivery_rate(conn, t)
+        .await
+        .map_err(ApiError)?;
+    let state = crate::shipping::delivery_state(conn, t, true)
+        .await
+        .map_err(ApiError)?;
+    let current = state
+        .websites
+        .iter()
+        .find(|(id, _, _)| *id == website_id)
+        .map(|(_, scope, _)| scope.clone())
+        .unwrap_or_else(|| state.general.clone());
+    let mut next = current.clone();
+    let general_value = match key {
+        "shipping_mode" => state.general.mode.clone(),
+        "delivery_charge" => state.general.charge.clone(),
+        "district_charges" => state.general.district_charges.clone(),
+        _ => None,
+    };
+    let effective = next_value.map(str::to_string).or(general_value);
+    match key {
+        "shipping_mode" => next.mode = effective,
+        "delivery_charge" => next.charge = effective,
+        "district_charges" => next.district_charges = effective,
+        _ => {}
+    }
+    let configured = |scope: &crate::shipping::DeliveryScope| {
+        delivery_configured(
+            scope.mode.as_deref(),
+            scope.charge.as_deref(),
+            scope.district_charges.as_deref(),
+            state.active_options,
+            state.active_custom_zones,
+        )
+    };
+    let blocked = if key == "shipping_mode" && next_value.is_some() {
+        !configured(&next)
+    } else {
+        configured(&current) && !configured(&next)
+    };
+    if blocked {
+        return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
+    }
+    Ok(())
+}
+
 /// PUT /api/websites/{id}/settings/{key} — B value or C override.
 /// Allowlist-validated (Phase 1 registry): A keys and unknown keys
 /// are rejected in website scope.
@@ -208,8 +269,15 @@ pub async fn set_website_setting(
     if is_secret_setting_key(&key) && value.is_empty() {
         return Ok(Json(json!({ "ok": true, "unchanged": true })));
     }
+    if is_delivery_setting_key(&key) {
+        value = value.trim().to_string();
+        validate_delivery_setting_value(&key, &value).map_err(ApiError::bad)?;
+    }
     with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
+            if is_delivery_setting_key(&key) {
+                guard_delivery_override(conn, t, website_id, &key, Some(&value)).await?;
+            }
             sqlx::query(
                 r#"INSERT INTO "WebsiteSetting" (tenant_id, website_id, key, value, updated_at)
                    VALUES ($1::uuid, $2::uuid, $3, $4, now())
@@ -246,6 +314,9 @@ pub async fn clear_website_setting(
         .map_err(|e| ApiError::bad(e.to_string()))?;
     with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
+            if is_delivery_setting_key(&key) {
+                guard_delivery_override(conn, t, website_id, &key, None).await?;
+            }
             sqlx::query(
                 r#"DELETE FROM "WebsiteSetting"
                    WHERE tenant_id = $1::uuid AND website_id = $2::uuid AND key = $3"#,

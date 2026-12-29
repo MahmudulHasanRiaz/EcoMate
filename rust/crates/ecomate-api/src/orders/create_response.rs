@@ -25,7 +25,8 @@ pub(super) async fn build_response(
         "SELECT o.id, o.\"displayId\", o.subtotal::text AS subtotal, \
          o.\"shippingCharge\"::text AS shipping, o.discount::text AS discount, \
          o.\"discountType\", o.\"autoDiscount\"::text AS auto, o.total::text AS total, \
-         o.\"paymentStatus\"::text AS ps, o.\"customerId\", o.\"guestName\", o.\"guestPhone\" \
+         o.\"paymentStatus\"::text AS ps, o.\"customerId\", o.\"guestName\", o.\"guestPhone\", \
+         o.\"viewToken\" \
          FROM \"Order\" o WHERE o.tenant_id = $1::uuid AND o.id = $2 LIMIT 1",
     )
     .bind(tid)
@@ -63,6 +64,7 @@ pub(super) async fn build_response(
         "customerId": row.try_get::<Option<String>, _>("customerId").ok().flatten(),
         "guestName": row.try_get::<Option<String>, _>("guestName").ok().flatten(),
         "guestPhone": row.try_get::<Option<String>, _>("guestPhone").ok().flatten(),
+        "viewToken": row.try_get::<Option<String>, _>("viewToken").ok().flatten(),
         "items": items_json,
     });
     if !prep.warnings.is_empty() {

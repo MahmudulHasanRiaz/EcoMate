@@ -10,9 +10,10 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::settings::{
-    MASKED_CLIENT_SECRET, SMTP_PASS_MASK, SettingFamilyEntitlements, is_secret_setting_key,
-    redact_secret_settings, should_persist_setting, strip_unentitled_families,
-    validate_block_minimum, validate_wp_mode,
+    LAST_DELIVERY_RATE_MESSAGE, MASKED_CLIENT_SECRET, SMTP_PASS_MASK, SettingFamilyEntitlements,
+    delivery_configured, is_delivery_setting_key, is_secret_setting_key, redact_secret_settings,
+    should_persist_setting, strip_unentitled_families, validate_block_minimum,
+    validate_delivery_setting_value, validate_wp_mode,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -258,6 +259,84 @@ pub async fn set_key(
             .await
             .map_err(|e| ApiError(e.0))?;
         return Ok(Json(json!({"key": key, "value": masked.to_string()})));
+    }
+    // Delivery keys (Boss 2026-12-30): value validation + last-rate
+    // guard in one locked tx. Free delivery is an explicit 0; the
+    // rate cannot be cleared, and a mode/district change may not
+    // leave any affected store (General or a website without its
+    // own override) without a rate.
+    if is_delivery_setting_key(&key) {
+        value = value.trim().to_string();
+        validate_delivery_setting_value(&key, &value).map_err(ApiError::bad)?;
+        let (k, v) = (key.clone(), value.clone());
+        with_tenant(&s.db, t, rw(), |conn| {
+            Box::pin(async move {
+                crate::shipping::lock_delivery_rate(conn, t)
+                    .await
+                    .map_err(ApiError)?;
+                let state =
+                    crate::shipping::delivery_state(conn, t, crate::website_commerce::enabled())
+                        .await
+                        .map_err(ApiError)?;
+                // Proposed General scope; website scopes keep their
+                // own override for this key, so only scopes whose
+                // effective value actually changes are re-checked.
+                let apply = |scope: &crate::shipping::DeliveryScope| {
+                    let mut next = scope.clone();
+                    match k.as_str() {
+                        "shipping_mode" => next.mode = Some(v.clone()),
+                        "delivery_charge" => next.charge = Some(v.clone()),
+                        "district_charges" => next.district_charges = Some(v.clone()),
+                        _ => {}
+                    }
+                    next
+                };
+                let configured = |scope: &crate::shipping::DeliveryScope| {
+                    delivery_configured(
+                        scope.mode.as_deref(),
+                        scope.charge.as_deref(),
+                        scope.district_charges.as_deref(),
+                        state.active_options,
+                        state.active_custom_zones,
+                    )
+                };
+                // General always changes. A website scope changes
+                // only where it has no override of its own for
+                // this key.
+                let general_next = apply(&state.general);
+                let mut blocked = match k.as_str() {
+                    // Switching mode must land on a configured mode.
+                    "shipping_mode" => !configured(&general_next),
+                    // Emptying the district map must not strand a
+                    // store that was configured through it.
+                    "district_charges" => configured(&state.general) && !configured(&general_next),
+                    _ => false,
+                };
+                if !blocked && matches!(k.as_str(), "shipping_mode" | "district_charges") {
+                    for (_, scope, overridden) in &state.websites {
+                        if overridden.iter().any(|key| key == &k) {
+                            continue;
+                        }
+                        let next = apply(scope);
+                        let scope_blocked = if k == "shipping_mode" {
+                            !configured(&next)
+                        } else {
+                            configured(scope) && !configured(&next)
+                        };
+                        if scope_blocked {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                }
+                if blocked {
+                    return Err(ApiError::conflict(LAST_DELIVERY_RATE_MESSAGE));
+                }
+                repo::upsert_setting(conn, t, &k, &v).await
+            })
+        })
+        .await?;
+        return Ok(Json(json!({"key": key, "value": value})));
     }
     // Legacy destinations: empty token keeps the stored token for
     // the same immutable id (masked reads round-trip safely).

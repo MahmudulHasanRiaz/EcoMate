@@ -543,6 +543,22 @@ export async function proxy(request: NextRequest) {
   // x-tenant-host to the backend, which trusts the override only with the
   // internal secret.
   const requestHeaders = new Headers(request.headers);
+  // Identity headers are proxy-issued only. Strip any
+  // client-supplied copies first, or a visitor could spoof
+  // x-website-id/x-tenant-id on a host whose verdict carries
+  // none and read another website's cached identity.
+  for (const name of [
+    "x-tenant-host",
+    "x-tenant-id",
+    "x-tenant-slug",
+    "x-website-id",
+    "x-website-canonical-host",
+    "x-website-is-default",
+    "x-template-id",
+    "x-template-version",
+  ]) {
+    requestHeaders.delete(name);
+  }
   if (normalisedHost) requestHeaders.set("x-tenant-host", normalisedHost);
   if (resolved?.tenantId) requestHeaders.set("x-tenant-id", resolved.tenantId);
   if (resolved?.websiteId) requestHeaders.set("x-website-id", resolved.websiteId);

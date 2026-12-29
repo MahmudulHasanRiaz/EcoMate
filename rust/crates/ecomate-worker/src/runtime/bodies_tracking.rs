@@ -41,7 +41,10 @@ fn hashed(v: Option<&Value>) -> Option<String> {
 
 fn hashed_phone(v: Option<&Value>) -> Option<String> {
     let raw = v.and_then(Value::as_str)?;
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = ecomate_core::phone::fold_bangla_digits(raw)
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
     if digits.is_empty() {
         return None;
     }

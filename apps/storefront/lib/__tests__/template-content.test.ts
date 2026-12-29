@@ -24,7 +24,8 @@ describe('hasRealShippingConfig', () => {
     expect(hasRealShippingConfig(null)).toBe(false);
     expect(hasRealShippingConfig(undefined)).toBe(false);
     expect(hasRealShippingConfig({})).toBe(false);
-    expect(hasRealShippingConfig({ shippingZones: [], districtCharges: {}, shippingOptions: [], delivery: { charge: 0 } })).toBe(false);
+    expect(hasRealShippingConfig({ shippingZones: [], districtCharges: {}, shippingOptions: [], delivery: { charge: null } })).toBe(false);
+    expect(hasRealShippingConfig({ deliveryConfigured: false, delivery: { charge: null } })).toBe(false);
   });
 
   it('true when zones, district charges, options, or a default charge exist', () => {
@@ -32,5 +33,8 @@ describe('hasRealShippingConfig', () => {
     expect(hasRealShippingConfig({ districtCharges: { Dhaka: 60 } })).toBe(true);
     expect(hasRealShippingConfig({ shippingOptions: [{ id: 'o1' }] })).toBe(true);
     expect(hasRealShippingConfig({ delivery: { charge: 60 } })).toBe(true);
+    // Explicit free delivery (0) is a real config, not absence.
+    expect(hasRealShippingConfig({ delivery: { charge: 0 } })).toBe(true);
+    expect(hasRealShippingConfig({ deliveryConfigured: true, delivery: { charge: 0 } })).toBe(true);
   });
 });

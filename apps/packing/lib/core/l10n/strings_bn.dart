@@ -69,6 +69,8 @@ class BnStrings extends AppStrings {
   @override
   String get noAccess => 'অ্যাক্সেস নেই';
   @override
+  String get serverUnavailable => 'সার্ভার পাওয়া যাচ্ছে না';
+  @override
   String get noAccessMessage =>
       'এই অর্গানাইজেশনের জন্য আপনার অ্যাকাউন্ট এই অ্যাপ ব্যবহার করতে পারবে না। '
       'অর্গানাইজেশনের মালিকের কাছে অ্যাক্সেস চান, অথবা অর্গানাইজেশন বদলান।';
@@ -926,6 +928,15 @@ class BnStrings extends AppStrings {
   String get inboxNoMedia => 'এখনো কোনো ছবি বা ভিডিও নেই';
   @override
   String get inboxLinkCopied => 'লিংক কপি হয়েছে';
+  @override
+  String get inboxViewOnly =>
+      'এই চ্যাট দেখতে পারবেন, কিন্তু মেসেজ পাঠানোর অনুমতি আপনার নেই।';
+  @override
+  String get inboxOpenFailed => 'ফাইলটি খোলা যায়নি।';
+  @override
+  String get inboxVideoFailed => 'ভিডিওটি চালানো যায়নি।';
+  @override
+  String get inboxOpenExternally => 'বাইরে খুলুন';
   @override
   String inboxOrderCreatedId(String id) => 'অর্ডার $id তৈরি হয়েছে।';
   @override

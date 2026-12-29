@@ -210,6 +210,8 @@ fn phone_validator_and_config_fail_closed() {
     assert!(!valid_bd_phone("+8801212345678"));
     assert!(!valid_bd_phone("01712345678"));
     assert!(!valid_bd_phone("+880171234567"));
+    assert!(valid_bd_phone("+৮৮০১৭১২৩৪৫৬৭৮"));
+    assert!(!valid_bd_phone("০১৭১২৩৪৫৬৭৮"));
     let empty = HashMap::new();
     assert!(AuthConfig::from_env_map(&empty).is_err());
     let mut env = HashMap::new();

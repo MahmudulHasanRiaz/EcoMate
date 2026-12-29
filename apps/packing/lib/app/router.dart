@@ -332,6 +332,10 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate>
     if (failure != null) {
       return NoAccessPage(
         appName: widget.flavor.displayName,
+        title: failure.localizedTitle(strings),
+        icon: failure.isServerUnavailable
+            ? Icons.cloud_off_outlined
+            : Icons.lock_outline,
         message: failure.localizedMessage(strings),
         diagnostic: failure.diagnosticLine,
         onRetry: _retry,
@@ -378,6 +382,7 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate>
       appName: widget.flavor.displayName,
       modules: modules,
       authRepository: widget.authRepository,
+      permissions: access.permissions,
     );
   }
 }

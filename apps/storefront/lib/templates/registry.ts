@@ -26,7 +26,7 @@ export interface PreFormattedPageDefinition {
     // Live delivery charge / free-delivery minimum from the storefront
     // config (renderPreFormattedPage). Only the shipping-policy template
     // reads them; every other template ignores them.
-    deliveryCharge?: number;
+    deliveryCharge?: number | null;
     freeDeliveryMin?: number;
   }>;
 }

@@ -18,3 +18,9 @@ pub fn routes(state: DeliveryAreasState) -> Router {
         )
         .with_state(state)
 }
+
+/// All 64 district names (onboarding delivery zones pin the
+/// outside-Dhaka rate to every district but Dhaka).
+pub(crate) fn district_names() -> Vec<&'static str> {
+    repo::BD_DISTRICTS.iter().map(|d| d.name).collect()
+}

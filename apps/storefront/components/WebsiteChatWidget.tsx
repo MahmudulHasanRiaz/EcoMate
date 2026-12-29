@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CornerUpLeft, ImagePlus, MessageCircle, Mic, Pencil, Send, SmilePlus, Trash2, X } from "lucide-react";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
+import { foldBanglaDigits } from "@/lib/phone-utils";
 
 /**
  * Website live chat (Unified Inbox). Renders nothing unless the public
@@ -97,7 +98,7 @@ interface IntroMessage { id: string; body: string; mine: boolean }
 
 /** Same BD-mobile rule the backend enforces; returns +880 form. */
 function normalizeBdPhone(input: string): string | null {
-  const cleaned = input.replace(/[^\d+]/g, "");
+  const cleaned = foldBanglaDigits(input).replace(/[^\d+]/g, "");
   let digits = "";
   if (cleaned.startsWith("+8801") && cleaned.length === 14) digits = cleaned.slice(1);
   else if (cleaned.startsWith("8801") && cleaned.length === 13) digits = cleaned;

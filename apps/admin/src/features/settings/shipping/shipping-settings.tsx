@@ -13,6 +13,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Plus, Save, Trash2, Search, AlertTriangle } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import {
+  isDeliveryConfigured,
+  parseConfirmedCharges,
+  SUGGESTED_INSIDE_DHAKA,
+  SUGGESTED_OUTSIDE_DHAKA,
+} from './delivery-confirmation'
 
 interface ShippingOption {
   id: string; name: string; amount: number; isActive: boolean; sortOrder: number;
@@ -83,33 +89,39 @@ export function ShippingSettings() {
   useEffect(() => {
     if (sysSettings) {
       setShippingMode(sysSettings['shipping_mode'] || 'auto_district')
-      setDeliveryCharge(sysSettings['delivery_charge'] || '0')
-      setFreeDeliveryMin(sysSettings['free_delivery_min'] || '0')
+      // Absent stays empty: unset is not free delivery (explicit 0 is).
+      setDeliveryCharge(sysSettings['delivery_charge'] ?? '')
+      setFreeDeliveryMin(sysSettings['free_delivery_min'] ?? '')
     }
   }, [sysSettings])
 
   const generalDirty = !!sysSettings && (
     shippingMode !== (sysSettings['shipping_mode'] || 'auto_district') ||
-    deliveryCharge !== (sysSettings['delivery_charge'] || '0') ||
-    freeDeliveryMin !== (sysSettings['free_delivery_min'] || '0')
+    deliveryCharge !== (sysSettings['delivery_charge'] ?? '') ||
+    freeDeliveryMin !== (sysSettings['free_delivery_min'] ?? '')
   )
 
   const saveGeneralMut = useMutation({
     mutationFn: async () => {
-      await api.updateSystemSetting('shipping_mode', shippingMode)
+      if (deliveryCharge.trim() === '' || Number.isNaN(Number(deliveryCharge)) || Number(deliveryCharge) < 0) {
+        throw new Error('Delivery charge is required — set 0 for free delivery')
+      }
+      // Charge before mode: switching mode must land on a
+      // configured rate (backend last-rate guard).
       await api.updateSystemSetting('delivery_charge', deliveryCharge)
-      await api.updateSystemSetting('free_delivery_min', freeDeliveryMin)
+      await api.updateSystemSetting('free_delivery_min', freeDeliveryMin.trim() === '' ? '0' : freeDeliveryMin)
+      await api.updateSystemSetting('shipping_mode', shippingMode)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['system-settings'] })
       toast.success('General settings saved')
     },
+    onError: (e: any) => toast.error(e.response?.data?.message || e.message || 'Failed to save general settings'),
   })
 
   const { data: options = [], isLoading: optsLoading } = useQuery({
     queryKey: ['shipping-options'],
     queryFn: api.listOptions,
-    enabled: activeTab === 'options',
   })
 
   const [optDialog, setOptDialog] = useState(false)
@@ -124,6 +136,7 @@ export function ShippingSettings() {
   const updateOptMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: any }) => api.updateOption(id, d),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['shipping-options'] }); toast.success('Option updated') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to update shipping option'),
   })
   const deleteOptMut = useMutation({
     mutationFn: (id: string) => api.deleteOption(id),
@@ -137,7 +150,6 @@ export function ShippingSettings() {
   const { data: zones = [], isLoading: zonesLoading } = useQuery({
     queryKey: ['shipping-zones'],
     queryFn: api.listZones,
-    enabled: activeTab === 'zones',
   })
 
   const [zoneDialog, setZoneDialog] = useState(false)
@@ -160,6 +172,7 @@ export function ShippingSettings() {
   const updateZoneMut = useMutation({
     mutationFn: ({ id, d }: { id: string; d: any }) => api.updateZone(id, d),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['shipping-zones'] }); toast.success('Zone group updated') },
+    onError: (e: any) => toast.error(e.response?.data?.message || 'Failed to update zone group'),
   })
   const deleteZoneMut = useMutation({
     mutationFn: (id: string) => api.deleteZone(id),
@@ -178,10 +191,81 @@ export function ShippingSettings() {
     d.name.toLowerCase().includes(districtSearch.toLowerCase())
   )
 
+  // Onboarding confirmation (Boss 2026-12-30): shown until a rate
+  // is configured. 60/120 are editable suggestions; 0 = free.
+  const [insideDhaka, setInsideDhaka] = useState(SUGGESTED_INSIDE_DHAKA)
+  const [outsideDhaka, setOutsideDhaka] = useState(SUGGESTED_OUTSIDE_DHAKA)
+  const deliveryConfigured = !!sysSettings && isDeliveryConfigured({
+    shippingMode: sysSettings['shipping_mode'],
+    deliveryCharge: sysSettings['delivery_charge'],
+    districtCharges: sysSettings['district_charges'],
+    activeOptions: (options as ShippingOption[]).filter(o => o.isActive).length,
+    activeCustomZones: (zones as ShippingZoneGroup[]).filter(z => z.isActive && z.type === 'custom_amount' && z.amount != null).length,
+  })
+  const confirmDeliveryMut = useMutation({
+    mutationFn: async () => {
+      const charges = parseConfirmedCharges(insideDhaka, outsideDhaka)
+      if (!charges) {
+        throw new Error('Enter both charges — set 0 for free delivery')
+      }
+      if ((zones as ShippingZoneGroup[]).length === 0) {
+        await api.createZone({
+          label: 'Inside Dhaka', type: 'custom_amount',
+          amount: charges.insideDhaka, districts: ['Dhaka'],
+        })
+        await api.createZone({
+          label: 'Outside Dhaka', type: 'custom_amount',
+          amount: charges.outsideDhaka,
+          districts: BD_DISTRICTS.map(d => d.name).filter(n => n !== 'Dhaka'),
+        })
+        await api.updateSystemSetting('delivery_charge', String(charges.insideDhaka))
+      } else {
+        // Existing zone groups would overlap new ones; pin Dhaka
+        // in the district map and carry the outside rate as the
+        // default charge instead.
+        await api.updateSystemSetting('district_charges', JSON.stringify({ Dhaka: charges.insideDhaka }))
+        await api.updateSystemSetting('delivery_charge', String(charges.outsideDhaka))
+      }
+      await api.updateSystemSetting('shipping_mode', 'auto_district')
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['system-settings'] })
+      queryClient.invalidateQueries({ queryKey: ['shipping-zones'] })
+      toast.success('Delivery charge confirmed')
+    },
+    onError: (e: any) => toast.error(e.response?.data?.message || e.message || 'Failed to confirm delivery charge'),
+  })
+
   return (
     <div className="p-6 space-y-6">
       <UnsavedChangesGuard isDirty={generalDirty} />
       <h1 className="text-2xl font-bold">Shipping Settings</h1>
+
+      {!!sysSettings && !optsLoading && !zonesLoading && !deliveryConfigured && (
+        <Card>
+          <CardHeader><CardTitle>Confirm your delivery charge</CardTitle></CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Customers cannot place orders until a delivery charge is set.
+              The amounts below are suggestions — change them to your rates,
+              or set 0 for free delivery.
+            </p>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label>Inside Dhaka (৳){insideDhaka.trim() === '0' ? ' — Free delivery' : ''}</Label>
+                <Input type="number" step="0.01" min="0" value={insideDhaka} onChange={e => setInsideDhaka(e.target.value)} />
+              </div>
+              <div>
+                <Label>Outside Dhaka (৳){outsideDhaka.trim() === '0' ? ' — Free delivery' : ''}</Label>
+                <Input type="number" step="0.01" min="0" value={outsideDhaka} onChange={e => setOutsideDhaka(e.target.value)} />
+              </div>
+            </div>
+            <Button onClick={() => confirmDeliveryMut.mutate()} disabled={confirmDeliveryMut.isPending}>
+              <Save className="h-4 w-4 mr-1" /> Confirm delivery charge
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="flex gap-2 border-b pb-2">
         <button onClick={() => setActiveTab('general')} className={`px-4 py-2 text-sm font-medium rounded-t ${activeTab === 'general' ? 'border-b-2 border-primary text-primary' : 'text-muted-foreground'}`}>General</button>
@@ -207,8 +291,8 @@ export function ShippingSettings() {
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
-              <div><Label>Default Delivery Charge (৳)</Label><Input type="number" step="0.01" value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} /></div>
-              <div><Label>Free Delivery Minimum (৳)</Label><Input type="number" step="0.01" value={freeDeliveryMin} onChange={e => setFreeDeliveryMin(e.target.value)} /></div>
+              <div><Label>Default Delivery Charge (৳){deliveryCharge.trim() === '0' ? ' — Free delivery' : ''}</Label><Input type="number" step="0.01" min="0" value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} placeholder="Required — 0 for free" /></div>
+              <div><Label>Free Delivery Minimum (৳)</Label><Input type="number" step="0.01" min="0" value={freeDeliveryMin} onChange={e => setFreeDeliveryMin(e.target.value)} placeholder="0 = no threshold" /></div>
             </div>
             <Button onClick={() => saveGeneralMut.mutate()} disabled={saveGeneralMut.isPending}><Save className="h-4 w-4 mr-1" /> Save General Settings</Button>
           </CardContent>

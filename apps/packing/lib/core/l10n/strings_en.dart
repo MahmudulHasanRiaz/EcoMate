@@ -67,6 +67,8 @@ class EnStrings extends AppStrings {
   @override
   String get noAccess => 'No access';
   @override
+  String get serverUnavailable => 'Server unavailable';
+  @override
   String get noAccessMessage =>
       'Your account cannot use this app for this organization. '
       'Ask the organization owner for access, or switch organization.';
@@ -907,6 +909,15 @@ class EnStrings extends AppStrings {
   String get inboxNoMedia => 'No photos or videos yet';
   @override
   String get inboxLinkCopied => 'Link copied';
+  @override
+  String get inboxViewOnly =>
+      'You can view this chat, but you do not have permission to send messages.';
+  @override
+  String get inboxOpenFailed => 'Could not open this file.';
+  @override
+  String get inboxVideoFailed => 'Could not play this video.';
+  @override
+  String get inboxOpenExternally => 'Open externally';
   @override
   String inboxOrderCreatedId(String id) => 'Order $id created.';
   @override

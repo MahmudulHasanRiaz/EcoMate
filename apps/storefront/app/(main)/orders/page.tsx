@@ -28,6 +28,7 @@ import { useRouter } from 'next/navigation';
 import { formatPrice } from '@/lib/utils';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { hasPlanFeature } from '@/lib/api/storefront-config';
+import { foldBanglaDigits } from '@/lib/phone-utils';
 
 interface OrderItem {
   id: string;
@@ -134,7 +135,7 @@ export function formatTime(iso: string) {
 }
 
 export function isPhoneNumber(input: string): boolean {
-  const cleaned = input.replace(/[^\d+]/g, '');
+  const cleaned = foldBanglaDigits(input).replace(/[^\d+]/g, '');
   return (
     (cleaned.startsWith('+8801') && cleaned.length === 14) ||
     (cleaned.startsWith('8801') && cleaned.length === 13) ||
@@ -329,7 +330,7 @@ export default function OrdersPage() {
     setOrdersList(null);
     try {
       if (isPhoneNumber(trimmed)) {
-        const { data } = await apiClient.get<OrderData[]>(`/orders/public/phone/${encodeURIComponent(trimmed)}`);
+        const { data } = await apiClient.get<OrderData[]>(`/orders/public/phone/${encodeURIComponent(foldBanglaDigits(trimmed))}`);
         if (!data || data.length === 0) {
           setError('No orders found for this phone number.');
         } else if (data.length === 1) {

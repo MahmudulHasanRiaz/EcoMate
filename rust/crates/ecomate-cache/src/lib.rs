@@ -20,6 +20,13 @@ use serde::{Serialize, de::DeserializeOwned};
 pub const CRATE_NAME: &str = "ecomate-cache";
 /// Pub/sub channel for cache invalidation broadcasts (all replicas).
 pub const INVALIDATE_CHANNEL: &str = "ecomate:cache:invalidate";
+/// Pub/sub channel carrying inbox realtime events produced outside
+/// the tenant-api process (worker QUEUED -> SENT/FAILED settle).
+/// Payload is the same event JSON `publish_inbox_event` consumes;
+/// every tenant-api replica subscribes and fans out to its own
+/// sockets, so the sender's tick clears on settle instead of
+/// waiting for the client's refetch poll.
+pub const INBOX_EVENT_CHANNEL: &str = "ecomate:inbox:event";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
@@ -343,6 +350,48 @@ impl Cache {
             pubsub.subscribe(*ch).await?;
         }
         Ok(pubsub)
+    }
+
+    /// Best-effort distributed lock (`SET NX PX`): true when this
+    /// caller holds `key` under `token` for `ttl`. Used to serialise
+    /// inbox provider sends per conversation once the inbox-send
+    /// queue runs concurrent jobs; expiry is the crash heal, so
+    /// callers must finish (or re-check state) well inside `ttl`.
+    pub async fn try_lock(
+        &self,
+        key: &str,
+        token: &str,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let mut conn = self.conn.clone();
+        let reply: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg(token)
+            .arg("NX")
+            .arg("PX")
+            .arg(ttl.as_millis() as u64)
+            .query_async(&mut conn)
+            .await?;
+        Ok(reply.is_some())
+    }
+
+    /// Release a lock only if `token` still owns it (compare-and-del,
+    /// so an expired-then-reacquired lock is never stolen back).
+    pub async fn unlock(&self, key: &str, token: &str) -> Result<(), CacheError> {
+        let mut conn = self.conn.clone();
+        // Plain EVAL: redis::Script needs the `script` feature,
+        // which this workspace deliberately does not enable.
+        let _: i64 = redis::cmd("EVAL")
+            .arg(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then \
+                 return redis.call('del', KEYS[1]) else return 0 end",
+            )
+            .arg(1)
+            .arg(key)
+            .arg(token)
+            .query_async(&mut conn)
+            .await?;
+        Ok(())
     }
 
     fn flight_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {

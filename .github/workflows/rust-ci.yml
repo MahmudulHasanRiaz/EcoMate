@@ -80,6 +80,8 @@ jobs:
         run: cargo test -p ecomate-api --locked pg_order_create_stock_int4 -- --ignored
       - name: INVENTORY_CONTROLLED allocation real-Postgres proof (order create leg 23)
         run: cargo test -p ecomate-api --locked pg_inventory_controlled -- --ignored
+      - name: order-create idempotency real-Postgres proof (double-submit)
+        run: cargo test -p ecomate-api --locked pg_order_create_idempotency -- --ignored
       - name: entitlement TEXT[] real-Postgres proof
         run: cargo test -p ecomate-platform --locked pg_entitlement_text_array -- --ignored
       - name: plan-change trial conversion real-Postgres proof
