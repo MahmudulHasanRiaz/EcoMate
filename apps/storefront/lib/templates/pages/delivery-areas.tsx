@@ -175,7 +175,7 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
                     </div>
                     <div className="text-[12px] text-gray-500 space-y-1">
                       <p className="flex items-center gap-1">
-                        <Truck size={12} /> {isNoDelivery ? 'No delivery to these districts' : amount === 0 ? 'Free delivery' : `${symbol}${amount.toLocaleString()} delivery`}
+                        <Truck size={12} /> {isNoDelivery ? 'No delivery to these districts' : amount == null ? 'Delivery charge not set yet' : amount === 0 ? 'Free delivery' : `${symbol}${amount.toLocaleString()} delivery`}
                       </p>
                     </div>
                   </div>
