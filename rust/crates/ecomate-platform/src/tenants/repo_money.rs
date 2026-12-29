@@ -709,7 +709,10 @@ mod tests {
                  false,NULL,NULL,'2026-12-01')"
             ),
         ] {
-            sqlx::query(&stmt).execute(&mut conn).await.expect("setup");
+            sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
         }
         let prepared = crate::metered::Prepared {
             now_ms: 1_767_225_600_000, // 2026-01-01T00:00:00Z
