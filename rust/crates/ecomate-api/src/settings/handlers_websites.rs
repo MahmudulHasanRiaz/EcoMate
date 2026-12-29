@@ -347,9 +347,7 @@ fn lifecycle_flag(raw: Option<&str>) -> bool {
 /// vanished with no error. Mismatch now fails loud (503) so
 /// the admin shows Retry instead of a missing control.
 fn check_flag_propagation(view: &Value) -> Result<(), ApiError> {
-    let tenant_on = lifecycle_flag(
-        std::env::var("WEBSITE_LIFECYCLE_ENABLED").ok().as_deref(),
-    );
+    let tenant_on = lifecycle_flag(std::env::var("WEBSITE_LIFECYCLE_ENABLED").ok().as_deref());
     let platform_on = view.get("enabled").and_then(Value::as_bool) == Some(true);
     if tenant_on && !platform_on {
         return Err(ApiError(ecomate_core::error::HttpError::new(
