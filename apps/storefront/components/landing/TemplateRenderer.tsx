@@ -48,9 +48,83 @@ interface SectionProps {
   products?: any[];
 }
 
+// Gur Lover design tokens (original khejurer-gur page): cream paper,
+// brown ink, terracotta accent, olive, marigold CTA with hard shadow.
+const GUR = {
+  bg: "bg-[#f4eee3] text-[#462615]",
+  card: "bg-[#fffdf6] shadow-[0_16px_48px_rgba(58,29,15,.08)]",
+  cta: "bg-[#fbd772] text-[#18328a] font-extrabold rounded-full shadow-[0_6px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all",
+};
+const bn = (n: number) => Number(n || 0).toLocaleString("bn-BD");
+function GurStep({ n }: { n: string }) {
+  return (
+    <span aria-hidden="true" className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#ab3819] text-lg font-extrabold text-[#fffdf6]">
+      {n}
+    </span>
+  );
+}
+function scrollToCheckout() {
+  document.getElementById("checkout")?.scrollIntoView({ behavior: "smooth" });
+}
+
 function HeroSection({ section }: SectionProps) {
-  if (section.variant === "gur" || section.variant === "food") {
-    const gur = section.variant === "gur";
+  if (section.variant === "gur") {
+    // Original hero: brand badge, big title, basket of gur, the four
+    // packs fanned with name labels, free-jhola offer strip, 3D CTA.
+    const packs: string[] = (section.images || []).filter(Boolean).slice(0, 5);
+    const labels: any[] = section.items || [];
+    return (
+      <section className={GUR.bg}>
+        <div className="max-w-[1080px] mx-auto px-5 pt-12 pb-16 text-center">
+          {section.badgeText ? (
+            <span className="inline-block bg-[#ffe066] text-[#462615] font-bold px-4 py-1.5 rounded-full text-sm -rotate-2">
+              {section.badgeText}
+            </span>
+          ) : null}
+          <h1 className="mt-5 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
+            {section.title || "খেজুরের গুড়"}
+          </h1>
+          {section.image ? (
+            <div className="relative mx-auto mt-6 h-56 w-72 md:h-72 md:w-96">
+              <Image src={section.image} alt={section.title || ""} fill className="object-contain" sizes="384px" priority />
+            </div>
+          ) : null}
+          {packs.length ? (
+            <div className="mt-2 flex justify-center items-start">
+              {packs.map((src: string, i: number) => (
+                <figure key={i} className="w-20 md:w-36" style={{ transform: `rotate(${(i - (packs.length - 1) / 2) * 5}deg)`, marginInline: i ? "-8px" : 0, zIndex: i }}>
+                  <span className="relative block aspect-[3/4] bg-[#fffdf6] p-1.5 pb-4 rounded-[3px] shadow-[0_10px_22px_-10px_rgba(88,43,19,.27)]">
+                    <Image src={src} alt={labels[i]?.title || ""} fill className="object-cover p-1.5 pb-4" sizes="144px" />
+                  </span>
+                  {labels[i]?.title ? (
+                    <figcaption className="mt-2 text-sm md:text-base font-extrabold leading-tight">{labels[i].title}</figcaption>
+                  ) : null}
+                </figure>
+              ))}
+            </div>
+          ) : null}
+          {section.subtitle ? (
+            <p className="mx-auto mt-9 w-fit max-w-full rounded-full bg-[#495322] px-5 py-2.5 text-sm md:text-base font-bold text-[#fffdf6]">
+              {section.subtitle}
+            </p>
+          ) : null}
+          {section.offerEndsAt || section.stockCount ? (
+            <div className="flex flex-wrap justify-center gap-4 mt-8">
+              {section.offerEndsAt && <CountdownTimer targetDate={section.offerEndsAt} />}
+              {section.stockCount ? <StockIndicator count={section.stockCount} /> : null}
+            </div>
+          ) : null}
+          {section.ctaText ? (
+            <button onClick={scrollToCheckout} className={`mt-8 inline-block px-10 py-4 text-lg ${GUR.cta}`}>
+              {section.ctaText}
+            </button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
+  if (section.variant === "food") {
+    const gur = false;
     const fan: string[] = (section.images || []).filter(Boolean).slice(0, 5);
     return (
       <section className={gur ? "bg-[#f4eee3] text-[#462615]" : "bg-[#2a1205] text-white"}>
@@ -141,6 +215,28 @@ function FeaturesSection({ section }: SectionProps) {
     { text: "২৪/৭ গ্রাহক সাপোর্ট", icon: "🎧" },
     { text: "নিরাপদ পেমেন্ট", icon: "🛡️" },
   ];
+  if (section.variant === "gur" && section.layout === "chips") {
+    // Recipe chips + responsible-info note (original: গুড় দিয়ে যা বানাবেন).
+    return (
+      <section className={`py-14 md:py-20 ${GUR.bg}`}>
+        <div className="max-w-3xl mx-auto px-5 text-center">
+          <h2 className="text-3xl md:text-4xl font-extrabold">{section.title || "গুড় দিয়ে যা বানাবেন"}</h2>
+          <ul className="mt-8 flex flex-wrap justify-center gap-3">
+            {items.map((item: any, i: number) => (
+              <li key={i} className="rounded-full bg-[#fffdf6] px-5 py-2.5 text-base md:text-lg font-bold shadow-[0_8px_20px_-10px_rgba(88,43,19,.35)]">
+                {item.text || item.title}
+              </li>
+            ))}
+          </ul>
+          {section.subtitle ? (
+            <p className="mx-auto mt-8 w-fit rounded-[3px] border-l-4 border-[#ab3819] bg-[#fffdf6] px-5 py-3 font-semibold">
+              {section.subtitle}
+            </p>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
   if (section.variant === "gur") {
     // Notebook facts: ruled paper, red margin, hand-list rows.
     return (
@@ -182,6 +278,89 @@ function FeaturesSection({ section }: SectionProps) {
 function DynamicProductSection({ section, products = [] }: SectionProps) {
   const { items, updateItem } = useOrder();
   const fireAddToCart = useLandingAddToCart();
+
+  if (section.variant === "gur") {
+    // Step ১ of the original order form: product rows with price,
+    // compare-at strike and a quantity stepper. No assigned
+    // products = hidden (absent is invisible, never a placeholder).
+    if (products.length === 0) return null;
+    const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-3xl mx-auto px-5">
+          <div className="flex items-center gap-3">
+            <GurStep n="১" />
+            <div>
+              <h2 className="text-3xl md:text-4xl font-extrabold leading-tight">{section.title || "গুড় বেছে নিন"}</h2>
+              {section.subtitle ? <p className="font-semibold opacity-80">{section.subtitle}</p> : null}
+            </div>
+          </div>
+          <ul className="mt-10 space-y-4">
+            {products.map((prod: any) => {
+              const variants = prod.variants?.filter((v: any) => v.isActive) || [];
+              const firstVariant = variants[0];
+              const price = parseFloat(String(firstVariant?.price || prod.salePrice || prod.basePrice || prod.price || 0));
+              const compare = parseFloat(String(prod.basePrice || 0));
+              const qty = qtyOf(prod.id);
+              const setQty = (next: number) => {
+                updateItem(prod.id, {
+                  productName: prod.name,
+                  productImage: prod.images?.[0],
+                  variantId: firstVariant?.id,
+                  variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
+                  price,
+                  maxStock: firstVariant?.stock ?? prod.stock ?? 999,
+                  quantity: Math.max(0, Math.min(next, 99)),
+                });
+                if (next > qty) fireAddToCart(prod);
+              };
+              return (
+                <li key={prod.id} className={`flex gap-4 rounded-[3px] p-4 transition-shadow ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
+                  {prod.images?.[0] ? (
+                    <span className="relative block h-24 w-24 shrink-0 overflow-hidden rounded-[3px] md:h-28 md:w-28">
+                      <Image src={prod.images[0]} alt={prod.name} fill className="object-cover" sizes="112px" />
+                    </span>
+                  ) : null}
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-extrabold text-base md:text-lg leading-tight">{prod.name}</h3>
+                    <p className="mt-1 text-xl font-extrabold text-[#ab3819]">
+                      ৳{bn(price)}
+                      {compare > price ? <s className="ml-2 text-sm font-semibold text-[#462615]/50">৳{bn(compare)}</s> : null}
+                    </p>
+                    {variants.length > 1 ? (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {variants.map((v: any) => {
+                          const isSelected = items.find((i) => i.productId === prod.id)?.variantId === v.id;
+                          return (
+                            <button key={v.id} type="button" aria-pressed={isSelected}
+                              onClick={() => updateItem(prod.id, {
+                                variantId: v.id,
+                                variantLabel: v.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
+                                price: parseFloat(String(v.price || prod.salePrice || prod.basePrice || 0)),
+                                maxStock: v.stock ?? 999,
+                                quantity: isSelected ? 0 : 1,
+                              })}
+                              className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold ${isSelected ? "bg-[#495322] text-[#fffdf6]" : "bg-[#f4eee3]"}`}>
+                              {v.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / ")}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1 self-center rounded-full bg-[#f4eee3] p-1">
+                    <button type="button" aria-label="কমান" onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95">{qty > 0 ? "−" : ""}</button>
+                    <span className="w-8 text-center font-extrabold">{bn(qty)}</span>
+                    <button type="button" aria-label="বাড়ান" onClick={() => setQty(qty + 1)} className="h-10 w-10 rounded-full bg-[#fbd772] text-xl font-bold shadow-sm active:scale-95">+</button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </section>
+    );
+  }
 
   if (products.length === 0) {
     return (
@@ -548,12 +727,13 @@ export function CheckoutFormSection({ section }: SectionProps) {
 
     window.EcoMate?.track?.("Lead", { section: "checkout" });
 
+    const gurErr = section.variant === "gur";
     if (!name || !phone) {
-      setErrorMsg("Name and phone are required");
+      setErrorMsg(gurErr ? "নাম ও মোবাইল নম্বর দিন" : "Name and phone are required");
       return;
     }
     if (!address) {
-      setErrorMsg("Delivery address is required");
+      setErrorMsg(gurErr ? "সম্পূর্ণ ঠিকানা দিন" : "Delivery address is required");
       return;
     }
     if (checkoutCfg?.districtRequired && !district) {
@@ -595,7 +775,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
       }));
 
     if (orderItems.length === 0) {
-      setErrorMsg("Please select at least one product above");
+      setErrorMsg(gurErr ? "আগে গুড় বেছে নিন" : "Please select at least one product above");
       setStep("form");
       return;
     }
@@ -703,42 +883,52 @@ export function CheckoutFormSection({ section }: SectionProps) {
     );
   }
 
-  const inputCls = "w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal";
+  const gur = section.variant === "gur";
+  const inputCls = gur
+    ? "w-full px-5 py-4 rounded-[3px] border border-[#462615]/15 bg-[#fffdf6] focus:border-[#ab3819] focus:ring-4 focus:ring-[#ab3819]/10 outline-none transition-all text-base font-medium placeholder:font-normal placeholder:text-[#462615]/45"
+    : "w-full px-5 py-4 rounded-2xl border border-gray-200 bg-gray-50/50 focus:bg-white focus:border-[var(--brand-primary,#4f46e5)] focus:ring-4 focus:ring-[var(--brand-primary,#4f46e5)]/10 outline-none transition-all text-sm md:text-base font-medium placeholder:font-normal";
+  const money = (n: number) => (gur ? bn(n) : n.toLocaleString());
+  const summaryBlock = items.filter(i => i.quantity > 0).length > 0 ? (
+    <div className={gur ? "rounded-[3px] bg-[#fcf6e6] p-5 space-y-2" : "bg-gray-50 rounded-xl p-4 mb-6 space-y-2"}>
+      <h3 className={gur ? "flex items-center gap-3 text-xl font-extrabold mb-3" : "text-sm font-semibold text-gray-700 mb-2"}>
+        {gur ? <><GurStep n="৩" /> আপনার বিল</> : "Order Summary"}
+      </h3>
+      {items.filter(i => i.quantity > 0).map(item => (
+        <div key={item.productId} className="flex justify-between text-sm md:text-base">
+          <span className={gur ? "font-semibold" : "text-gray-600"}>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''} × {gur ? bn(item.quantity) : item.quantity}</span>
+          <span className="font-bold">৳{money(item.price * item.quantity)}</span>
+        </div>
+      ))}
+      <div className={`border-t pt-2 mt-2 space-y-1 ${gur ? "border-[#462615]/10" : ""}`}>
+        <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
+          <span>{gur ? "পণ্যের মোট" : "Subtotal"}</span>
+          <span>৳{money(subtotal)}</span>
+        </div>
+        <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
+          <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}</span>
+          <span className={gur && deliveryCharge === 0 ? "font-extrabold text-[#495322]" : ""}>{gur && deliveryCharge === 0 ? "ফ্রি" : `৳${money(deliveryCharge)}`}</span>
+        </div>
+        <div className={`flex justify-between font-extrabold border-t pt-2 ${gur ? "border-[#462615]/10 text-lg" : "text-sm text-gray-900 pt-1"}`}>
+          <span>{gur ? "সর্বমোট" : "Total"}</span>
+          <span>৳{money(total)}</span>
+        </div>
+        {gur ? <p className="text-sm font-semibold opacity-75">হাতে পেয়ে পরিশোধ করবেন</p> : null}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <section id="checkout" className={`py-20 md:py-32 relative ${section.variant === "gur" ? "bg-[#fcf6e6] text-[#462615]" : section.variant === "food" ? "bg-[#f6f6f6]" : "bg-gray-50"}`}>
       <div className="max-w-xl mx-auto px-6">
-        <div className="bg-white rounded-[4px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>
+        <div className={gur
+          ? "bg-[#fffdf6] rounded-[3px] shadow-[0_20px_60px_rgba(58,29,15,.10)] p-6 md:p-10 relative overflow-hidden"
+          : "bg-white rounded-[4px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden"}>
+          {!gur && <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>}
 
-          <h2 className="text-3xl md:text-4xl font-extrabold text-center text-gray-900 mb-3">{section.title || "Order Now"}</h2>
-          <p className="text-gray-500 text-center mb-8 font-medium">Fill in your details to place your order securely</p>
+          <h2 className={`text-3xl md:text-4xl font-extrabold text-center mb-3 ${gur ? "" : "text-gray-900"}`}>{section.title || "Order Now"}</h2>
+          <p className={`text-center mb-8 font-medium ${gur ? "opacity-75" : "text-gray-500"}`}>{gur ? (section.subtitle || "") : "Fill in your details to place your order securely"}</p>
 
-        {items.filter(i => i.quantity > 0).length > 0 && (
-          <div className="bg-gray-50 rounded-xl p-4 mb-6 space-y-2">
-            <h3 className="text-sm font-semibold text-gray-700 mb-2">Order Summary</h3>
-            {items.filter(i => i.quantity > 0).map(item => (
-              <div key={item.productId} className="flex justify-between text-sm">
-                <span className="text-gray-600">{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''} × {item.quantity}</span>
-                <span className="font-medium">৳{(item.price * item.quantity).toLocaleString()}</span>
-              </div>
-            ))}
-            <div className="border-t pt-2 mt-2 space-y-1">
-              <div className="flex justify-between text-sm text-gray-500">
-                <span>Subtotal</span>
-                <span>৳{subtotal.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between text-sm text-gray-500">
-                <span>Delivery</span>
-                <span>৳{deliveryCharge.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between text-sm font-bold text-gray-900 border-t pt-1">
-                <span>Total</span>
-                <span>৳{total.toLocaleString()}</span>
-              </div>
-            </div>
-          </div>
-        )}
+        {!gur && summaryBlock}
 
         {errorMsg && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl">{errorMsg}</div>
@@ -753,27 +943,33 @@ export function CheckoutFormSection({ section }: SectionProps) {
           onChange={(e) => scheduleLeadCapture(e.currentTarget)}
           onBlur={(e) => scheduleLeadCapture(e.currentTarget)}
         >
+          {gur ? (
+            <h3 className="flex items-center gap-3 text-xl font-extrabold"><GurStep n="২" /> কোথায় পাঠাব?</h3>
+          ) : null}
           <div className="space-y-4">
-            <input type="text" name="name" placeholder="Your Full Name" required className={inputCls} />
+            <input type="text" name="name" placeholder={gur ? "আপনার নাম" : "Your Full Name"} required className={inputCls} />
             <div className="relative">
-              <input type="tel" name="phone" placeholder="Phone Number (11 digits)" required
+              <input type="tel" name="phone" placeholder={gur ? "মোবাইল নম্বর" : "Phone Number (11 digits)"} required
                 onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))}
                 value={phoneRaw}
                 className={inputCls} />
+              {gur && !isValidPhone ? (
+                <p className="mt-1.5 text-sm font-medium opacity-70">এই নম্বরেই অর্ডার কনফার্ম করব।</p>
+              ) : null}
               {isValidPhone && (
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-green-500 text-xl bg-white rounded-full leading-none shadow-sm">✅</span>
               )}
             </div>
             {checkoutCfg?.emailEnabled !== false && (
               <input type="email" name="email"
-                placeholder={checkoutCfg?.emailRequired ? "Email (required)" : "Email (optional)"}
+                placeholder={gur ? "ইমেইল" : checkoutCfg?.emailRequired ? "Email (required)" : "Email (optional)"}
                 required={!!checkoutCfg?.emailRequired} className={inputCls} />
             )}
-            <textarea name="address" placeholder="Full Delivery Address" required rows={3}
+            <textarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
               className={`${inputCls} resize-none`} />
             {checkoutCfg?.districtEnabled !== false && (
               <input type="text" name="district"
-                placeholder={checkoutCfg?.districtRequired ? "District (required)" : "District"}
+                placeholder={gur ? "জেলা" : checkoutCfg?.districtRequired ? "District (required)" : "District"}
                 required={!!checkoutCfg?.districtRequired}
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
@@ -781,14 +977,14 @@ export function CheckoutFormSection({ section }: SectionProps) {
             )}
             {checkoutCfg?.thanaEnabled !== false && (
               <input type="text" name="thana"
-                placeholder={checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
+                placeholder={gur ? "থানা" : checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
                 required={!!checkoutCfg?.thanaRequired} className={inputCls} />
             )}
           </div>
 
           {shippingOptions.length > 0 ? (
             <div className="space-y-1.5">
-              <p className="text-xs text-gray-500 font-medium">Delivery Option</p>
+              <p className="text-xs text-gray-500 font-medium">{gur ? "ডেলিভারি অপশন" : "Delivery Option"}</p>
               <div className="grid grid-cols-2 gap-2">
                 {shippingOptions.map((o) => (
                   <button
@@ -809,7 +1005,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
             </div>
           ) : !hasShippingConfig ? (
             <div className="space-y-1.5">
-              <p className="text-xs text-gray-500 font-medium">Delivery Area</p>
+              <p className="text-xs text-gray-500 font-medium">{gur ? "ডেলিভারি এলাকা" : "Delivery Area"}</p>
               <div className="grid grid-cols-2 gap-2">
                 {legacyZones.map((z: any) => (
                   <button
@@ -834,7 +1030,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
           )}
 
           <div className="space-y-1.5">
-            <p className="text-xs text-gray-500 font-medium">Payment Method</p>
+            <p className="text-xs text-gray-500 font-medium">{gur ? "পেমেন্ট মাধ্যম" : "Payment Method"}</p>
             <div className="grid grid-cols-2 gap-2">
               {paymentChoices.map((g) => (
                 <label key={g.code} className="relative block cursor-pointer">
@@ -848,24 +1044,33 @@ export function CheckoutFormSection({ section }: SectionProps) {
               ))}
             </div>
             {selectedGateway?.paymentOptionType === "PARTIAL_PAYMENT" && (
-              <input type="number" name="partialAmount" min={1} placeholder="Advance amount (৳)"
+              <input type="number" name="partialAmount" min={1} placeholder={gur ? "অগ্রিম পরিমাণ (৳)" : "Advance amount (৳)"}
                 className={inputCls} />
             )}
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-xs text-gray-500 font-medium">Coupon Code (Optional)</p>
-            <input type="text" name="couponCode" placeholder="Enter code"
+            <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}</p>
+            <input type="text" name="couponCode" placeholder={gur ? "কোড লিখুন" : "Enter code"}
               className="w-full px-4 py-3.5 rounded-xl border border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all text-sm bg-white" />
           </div>
 
+          {gur && summaryBlock}
           <button
             type="submit"
             disabled={step === "submitting"}
-            className="w-full bg-[var(--brand-primary,#4f46e5)] text-white font-bold py-4 rounded-xl text-lg hover:brightness-90 transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-lg flex items-center justify-center gap-2"
+            className={gur
+              ? `w-full py-4 text-lg disabled:opacity-70 disabled:cursor-not-allowed ${GUR.cta}`
+              : "w-full bg-[var(--brand-primary,#4f46e5)] text-white font-bold py-4 rounded-xl text-lg hover:brightness-90 transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-lg flex items-center justify-center gap-2"}
           >
-            {step === "submitting" ? "Placing Order..." : section.submitText || "Place Order"}
+            {step === "submitting" ? (gur ? "অর্ডার হচ্ছে…" : "Placing Order...") : section.submitText || "Place Order"}
           </button>
+          {gur ? (
+            <p className="text-center text-sm font-semibold opacity-80">
+              ক্যাশ অন ডেলিভারি · পণ্য হাতে পেয়ে টাকা দেবেন
+              <span className="block font-medium opacity-75">কনফার্ম করতে আমরা আপনাকে ফোন করব।</span>
+            </p>
+          ) : null}
         </form>
         </div>
       </div>
@@ -874,6 +1079,62 @@ export function CheckoutFormSection({ section }: SectionProps) {
 }
 
 function TrustBadgesSection({ section }: SectionProps) {
+  if (section.variant === "gur") {
+    const items = (section.items || []).filter((b: any) => b.text || b.label);
+    const logos: string[] = (section.images || []).filter(Boolean);
+    if (section.layout === "media") {
+      // Press strip: merchant-uploaded logos only — absent = hidden,
+      // never invented outlet names.
+      if (!logos.length && !items.length) return null;
+      return (
+        <section className={`py-10 ${GUR.bg}`}>
+          <div className="max-w-5xl mx-auto px-5 text-center">
+            <h2 className="text-xl md:text-2xl font-extrabold">{section.title}</h2>
+            {logos.length ? (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-10 gap-y-4">
+                {logos.map((src: string, i: number) => (
+                  <span key={i} className="relative block h-10 w-32">
+                    <Image src={src} alt="" fill className="object-contain grayscale opacity-70" sizes="128px" />
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {items.length ? (
+              <p className="mt-4 font-semibold opacity-80">{items.map((b: any) => b.text || b.label).join(" · ")}</p>
+            ) : null}
+          </div>
+        </section>
+      );
+    }
+    if (section.layout === "signoff") {
+      return (
+        <section className="bg-[#462615] text-[#f4eee3] py-14">
+          <div className="max-w-3xl mx-auto px-5 text-center">
+            <h2 className="text-2xl md:text-3xl font-extrabold">{section.title}</h2>
+            {items.map((b: any, i: number) => (
+              <p key={i} className="mt-3 text-base md:text-lg font-semibold opacity-90">{b.text || b.label}</p>
+            ))}
+            {section.subtitle ? <p className="mt-5 text-sm opacity-70">{section.subtitle}</p> : null}
+          </div>
+        </section>
+      );
+    }
+    if (!items.length) return null;
+    return (
+      <section className={`py-10 ${GUR.bg}`}>
+        <div className="max-w-4xl mx-auto px-5">
+          {section.title ? <h3 className="text-center text-xl font-extrabold mb-6">{section.title}</h3> : null}
+          <div className="flex flex-wrap justify-center gap-3">
+            {items.map((b: any, i: number) => (
+              <p key={i} className="rounded-full bg-[#fffdf6] px-5 py-2.5 font-bold shadow-[0_8px_20px_-10px_rgba(88,43,19,.35)]">
+                {b.icon ? `${b.icon} ` : ""}{b.text || b.label}
+              </p>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
   const badges = section.items || [
     { icon: "🚚", label: "Free Delivery" },
     { icon: "💳", label: "Cash on Delivery" },
@@ -888,7 +1149,7 @@ function TrustBadgesSection({ section }: SectionProps) {
           {badges.map((b: any, i: number) => (
             <div key={i} className="bg-gray-50/50 rounded-2xl p-6 text-center hover:-translate-y-1 transition-transform duration-300 border border-gray-100/50">
               <div className="text-3xl mb-3">{b.icon}</div>
-              <p className="text-sm font-medium text-gray-700">{b.label}</p>
+              <p className="text-sm font-medium text-gray-700">{b.label || b.text}</p>
             </div>
           ))}
         </div>
@@ -898,6 +1159,34 @@ function TrustBadgesSection({ section }: SectionProps) {
 }
 
 function CTASection({ section }: SectionProps) {
+  if (section.variant === "gur") {
+    const asor = section.layout === "asor";
+    return (
+      <section className={`relative overflow-hidden ${asor ? "text-[#fffdf6]" : GUR.bg}`}>
+        {asor && section.image ? (
+          <>
+            <Image src={section.image} alt="" fill className="object-cover" sizes="100vw" />
+            <div className="absolute inset-0 bg-[#2a1608]/60" aria-hidden="true" />
+          </>
+        ) : null}
+        <div className="relative max-w-3xl mx-auto px-5 py-16 md:py-24 text-center">
+          {!asor && section.image ? (
+            <div className="relative mx-auto mb-6 h-20 w-20">
+              <Image src={section.image} alt="" fill className="object-contain" sizes="80px" />
+            </div>
+          ) : null}
+          {section.badgeText ? (
+            <span className="inline-block bg-[#ffe066] text-[#462615] font-bold px-4 py-1.5 rounded-full text-sm -rotate-2">{section.badgeText}</span>
+          ) : null}
+          <h2 className="mt-4 text-3xl md:text-5xl font-extrabold leading-tight">{section.title}</h2>
+          {section.subtitle ? <p className="mt-4 text-base md:text-lg font-semibold opacity-90">{section.subtitle}</p> : null}
+          {section.ctaText ? (
+            <button onClick={scrollToCheckout} className={`mt-8 inline-block px-10 py-4 text-lg ${GUR.cta}`}>{section.ctaText}</button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="py-20 bg-gradient-to-r from-[var(--brand-primary,#4f46e5)] to-purple-600 text-white">
       <div className="max-w-3xl mx-auto px-6 text-center">
@@ -914,7 +1203,7 @@ function CTASection({ section }: SectionProps) {
         </div>
         {section.ctaText && (
           <button
-            onClick={() => window.EcoMate?.track?.("ViewContent", { section: "cta" })}
+            onClick={() => { window.EcoMate?.track?.("ViewContent", { section: "cta" }); scrollToCheckout(); }}
             className="inline-block bg-white text-[color:var(--brand-primary,#4f46e5)] font-bold px-10 py-4 rounded-full text-lg hover:bg-gray-100 transition-all transform hover:scale-105 shadow-2xl"
           >
             {section.ctaText}
@@ -940,6 +1229,31 @@ function ImageGallerySection({ section }: SectionProps) {
     // start-index 2 only, once
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gur]);
+  if (gur && section.layout === "journey") {
+    // গুড়ের যাত্রা: time steps with a still per step.
+    const steps = section.items || [];
+    if (!steps.length) return null;
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-6xl mx-auto px-5">
+          <h2 className="text-3xl md:text-5xl font-extrabold text-center">{section.title || "গুড়ের যাত্রা"}</h2>
+          <ol className="mt-12 grid gap-8 md:grid-cols-3">
+            {steps.map((step: any, i: number) => (
+              <li key={i} className="text-center">
+                {images[i] ? (
+                  <span className="relative block aspect-[4/3] overflow-hidden rounded-[3px] bg-[#fffdf6] p-2 pb-6 shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)]" style={{ transform: `rotate(${i % 2 ? 1.2 : -1.2}deg)` }}>
+                    <Image src={images[i]} alt={step.text || step.title || ""} fill className="object-cover p-2 pb-6" sizes="(max-width: 768px) 100vw, 360px" />
+                  </span>
+                ) : null}
+                <p className="mt-5 inline-block rounded-full bg-[#ab3819] px-4 py-1 font-extrabold text-[#fffdf6]">{step.title}</p>
+                <p className="mt-2 text-lg font-bold">{step.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+    );
+  }
   if (images.length === 0) return null;
   if (gur) {
     const go = (i: number) => {
@@ -1039,6 +1353,36 @@ function VideoEmbedSection({ section }: SectionProps) {
 function TestimonialsSection({ section }: SectionProps) {
   const items = section.items || [];
   if (items.length === 0) return null;
+  if (section.variant === "gur") {
+    const q = items[0];
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-6xl mx-auto px-5">
+          {section.subtitle ? (
+            <p className="text-center text-sm font-extrabold tracking-wide text-[#ab3819]">{section.subtitle}</p>
+          ) : null}
+          <h2 className="mt-2 text-3xl md:text-5xl font-extrabold text-center">{section.title}</h2>
+          <div className="mt-12 grid items-center gap-8 md:grid-cols-2">
+            {section.image ? (
+              <span className="relative block aspect-[4/3] overflow-hidden rounded-[3px] bg-[#fffdf6] p-2 pb-6 shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)] -rotate-1">
+                <Image src={section.image} alt="" fill className="object-cover p-2 pb-6" sizes="(max-width: 768px) 100vw, 540px" />
+              </span>
+            ) : null}
+            <figure className={`rounded-[3px] p-7 md:p-9 ${GUR.card}`}>
+              <blockquote className="text-base md:text-lg leading-relaxed font-medium">“{q.text}”</blockquote>
+              <figcaption className="mt-5 font-extrabold text-[#ab3819]">— {q.name}</figcaption>
+              {items.slice(1).map((t: any, i: number) => (
+                <div key={i} className="mt-6 border-t border-[#462615]/10 pt-5">
+                  <blockquote className="leading-relaxed">“{t.text}”</blockquote>
+                  <p className="mt-2 font-bold">— {t.name}</p>
+                </div>
+              ))}
+            </figure>
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="py-16 bg-gray-50">
       <div className="max-w-4xl mx-auto px-6">
@@ -1065,6 +1409,30 @@ function TestimonialsSection({ section }: SectionProps) {
 function FAQSection({ section }: SectionProps) {
   const items = section.items || [];
   if (items.length === 0) return null;
+  if (section.variant === "gur") {
+    return (
+      <section className={`py-14 md:py-20 ${GUR.bg}`}>
+        <div className="max-w-3xl mx-auto px-5">
+          <h2 className="text-2xl md:text-3xl font-extrabold text-center">{section.title}</h2>
+          <div className={`mt-8 rounded-[3px] px-6 py-4 ${GUR.card}`}>
+            {items.map((faq: any, i: number) =>
+              faq.answer ? (
+                <details key={i} className="border-b border-[#462615]/10 py-4 last:border-0">
+                  <summary className="cursor-pointer font-bold">{faq.question}</summary>
+                  <p className="mt-2 leading-relaxed opacity-90">{faq.answer}</p>
+                </details>
+              ) : (
+                <p key={i} className="flex items-baseline gap-3 border-b border-[#462615]/10 py-4 font-semibold last:border-0">
+                  <span aria-hidden="true" className="text-[#495322]">✓</span>
+                  <span>{faq.question}</span>
+                </p>
+              ),
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="py-16 bg-white">
       <div className="max-w-3xl mx-auto px-6">
@@ -1086,7 +1454,73 @@ function FAQSection({ section }: SectionProps) {
 
 function ProductInfoSection({ section }: SectionProps) {
   const points = section.items || [];
+  const [selected, setSelected] = useState(0);
   if (points.length === 0) return null;
+  if (section.variant === "gur" && section.layout === "flavours") {
+    // এক বাক্সে পাঁচ স্বাদ: flavour wheel + tap a flavour to see it.
+    const images: string[] = section.images || [];
+    const active = points[Math.min(selected, points.length - 1)];
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-6xl mx-auto px-5">
+          <h2 className="text-3xl md:text-5xl font-extrabold text-center">{section.title}</h2>
+          {section.subtitle ? <p className="mt-3 text-center text-base md:text-lg font-bold text-[#495322]">{section.subtitle}</p> : null}
+          <div className="mt-12 grid items-center gap-10 md:grid-cols-2">
+            {section.image ? (
+              <div className="relative mx-auto aspect-square w-72 md:w-96">
+                <Image src={section.image} alt="" fill className="object-contain transition-transform duration-700" sizes="384px"
+                  style={{ transform: `rotate(${selected * 72}deg)` }} />
+              </div>
+            ) : null}
+            <div className={`rounded-[3px] p-6 md:p-8 ${GUR.card}`}>
+              {images[selected] ? (
+                <span className="relative block aspect-[4/3] overflow-hidden rounded-[3px]">
+                  <Image src={images[selected]} alt={active.title || ""} fill className="object-cover" sizes="(max-width: 768px) 100vw, 480px" />
+                </span>
+              ) : null}
+              <h3 className="mt-5 text-2xl md:text-3xl font-extrabold">{active.title}</h3>
+              {active.text ? <p className="mt-2 text-base md:text-lg font-semibold opacity-90">{active.text}</p> : null}
+            </div>
+          </div>
+          <div className="mt-10 flex flex-wrap justify-center gap-3" role="group" aria-label={section.title}>
+            {points.map((point: any, i: number) => (
+              <button key={i} type="button" aria-pressed={i === selected} onClick={() => setSelected(i)}
+                className={`rounded-full px-5 py-2.5 font-extrabold transition-all ${i === selected ? "bg-[#ab3819] text-[#fffdf6] shadow-[0_4px_0_#462615]" : "bg-[#fffdf6] shadow-[0_8px_20px_-10px_rgba(88,43,19,.35)]"}`}>
+                {point.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  if (section.variant === "gur") {
+    // কোন গুড় কিসে জমে? — image beside serving rows. Also the
+    // plain gur product-info composition for older pages.
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-6xl mx-auto px-5">
+          <h2 className="text-3xl md:text-5xl font-extrabold text-center">{section.title}</h2>
+          {section.subtitle ? <p className="mt-3 text-center text-lg font-extrabold text-[#ab3819]">{section.subtitle}</p> : null}
+          <div className={`mt-12 grid items-center gap-8 ${section.image ? "md:grid-cols-2" : ""}`}>
+            {section.image ? (
+              <span className="relative block aspect-[4/3] overflow-hidden rounded-[3px] bg-[#fffdf6] p-2 pb-6 shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)] rotate-1">
+                <Image src={section.image} alt={section.subtitle || section.title || ""} fill className="object-cover p-2 pb-6" sizes="(max-width: 768px) 100vw, 540px" />
+              </span>
+            ) : null}
+            <ul className={`rounded-[3px] px-7 py-3 ${GUR.card}`}>
+              {points.map((point: any, i: number) => (
+                <li key={i} className="flex items-baseline justify-between gap-4 border-b border-[#462615]/10 py-4 last:border-0">
+                  <span className="text-lg md:text-xl font-extrabold">{point.title}</span>
+                  {point.text ? <span className="text-right font-semibold opacity-85">{point.text}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="py-16 md:py-24 bg-white relative">
       <div className="max-w-4xl mx-auto px-6">
@@ -1220,7 +1654,7 @@ function MobileOrderBar({ gur = false }: { gur?: boolean }) {
             <p className="text-[11px] font-bold">
               {subtotal >= freeMin
                 ? "🎁 ফ্রি ডেলিভারি পেয়ে গেছেন!"
-                : `🎁 আরও ৳${(freeMin - subtotal).toLocaleString()} হলেই ফ্রি ডেলিভারি`}
+                : `🎁 আরও ৳${bn(freeMin - subtotal)} হলেই ফ্রি ডেলিভারি`}
             </p>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[#462615]/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
               <div className="h-full bg-[#495322] transition-all" style={{ width: `${pct}%` }} />
@@ -1230,7 +1664,7 @@ function MobileOrderBar({ gur = false }: { gur?: boolean }) {
         <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">
           <div>
             <p className="text-xs opacity-70">{count > 0 ? `${count}টি নির্বাচিত` : "ক্যাশ অন ডেলিভারি"}</p>
-            {subtotal > 0 && <p className="text-lg font-extrabold">৳{subtotal.toLocaleString()}</p>}
+            {subtotal > 0 && <p className="text-lg font-extrabold">৳{bn(subtotal)}</p>}
           </div>
           <a href="#checkout"
             className="bg-[#fbd772] text-[#18328a] font-extrabold px-7 py-3 rounded-full text-sm shadow-[0_5px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all">

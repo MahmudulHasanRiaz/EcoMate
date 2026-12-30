@@ -61,11 +61,16 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
     ],
   },
   {
-    // Gur Lover (Boss 2026-12-29): exact reference composition —
-    // cream fan hero, product story, album, notebook facts,
-    // memo order form. Sections carry variant:'gur'; the
-    // storefront renderer applies the Gur design. All copy,
-    // images and products are merchant config in the editor.
+    // Gur Lover (Boss 2026-12-29/30): landing-page template matching
+    // the original mangolover.com.bd/khejurer-gur composition —
+    // pack fan hero + offer strip, media strip, five-flavour box,
+    // gur journey timeline, uses, pitha asor, nutritionist quote,
+    // recipe chips, closing line, product picker, memo order form,
+    // delivery policy, sign-off. `layout` picks the Gur composition
+    // in the storefront renderer; every copy/image stays in the
+    // standard editable fields (title/subtitle/image/images/items)
+    // so the merchant edits it all in the landing editor. Products
+    // and prices are tenant config (featured-grid productIds).
     id: 'gur',
     label: 'Gur Lover',
     thumbnail: [
@@ -75,15 +80,20 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
       { kind: 'form', tone: '#462615' },
     ],
     sections: [
-      { type: 'hero', variant: 'gur', title: 'খেজুরের গুড়', subtitle: '', image: '', images: [], ctaText: 'অর্ডার করুন', badgeText: '', offerEndsAt: '', stockCount: 0 },
-      { type: 'product-info', variant: 'gur', title: 'কেন এই গুড়?', items: [{ title: 'খাঁটি খেজুরের রস', text: '' }, { title: 'কোনো চিনি মেশানো নয়', text: '' }] },
-      { type: 'featured-grid', variant: 'gur', title: 'গুড় বেছে নিন', productIds: [] },
-      { type: 'image-gallery', variant: 'gur', title: 'উঠোনের গল্প', images: [] },
-      { type: 'features', variant: 'gur', title: 'পুষ্টির কথা', items: [{ text: 'প্রাকৃতিক মিষ্টি', icon: '' }, { text: 'শীতে শক্তি', icon: '' }] },
-      { type: 'testimonials', variant: 'gur', title: 'ক্রেতাদের কথা', items: [] },
-      { type: 'faq', variant: 'gur', title: 'জিজ্ঞাসা', items: [{ question: 'ডেলিভারি কত দিনে?', answer: '' }] },
-      { type: 'trust-badges', variant: 'gur', title: '', items: [{ icon: '', label: 'ক্যাশ অন ডেলিভারি' }, { icon: '', label: 'সারাদেশে ডেলিভারি' }] },
-      { type: 'checkout-form', variant: 'gur', title: 'অর্ডার করুন', submitText: 'অর্ডার নিশ্চিত করুন', productId: '' },
+      { type: 'hero', variant: 'gur', layout: 'fan', title: 'খেজুরের গুড়', subtitle: 'যে কোনো ৪ কেজি গুড়ের সাথে ৫০০ গ্রাম ঝোলা গুড় ফ্রি', image: 'https://www.mangolover.com.bd/new-khejurer-gur/basket.webp', images: ['https://www.mangolover.com.bd/new-khejurer-gur/pack-foil.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/pack-brick.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/pack-jhola.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/pack-bij.webp'], items: [{ title: 'ফয়েল পাটালি', text: '' }, { title: 'ইট পাটালি', text: '' }, { title: 'ঝোলা গুড়', text: '' }, { title: 'বীজ গুড়', text: '' }], ctaText: 'অর্ডার করুন', badgeText: 'ম্যাংগো লাভার · রাজশাহী', offerEndsAt: '', stockCount: 0 },
+      // Media logos are merchant uploads: no logos = strip hidden.
+      { type: 'trust-badges', variant: 'gur', layout: 'media', title: 'সংবাদমাধ্যমে ম্যাংগো লাভার', images: [], items: [] },
+      { type: 'product-info', variant: 'gur', layout: 'flavours', title: 'এক বাক্সে পাঁচ স্বাদ', subtitle: 'প্রতিটি ৫০০ গ্রাম · সারা দেশে ডেলিভারি ফ্রি', image: 'https://www.mangolover.com.bd/new-khejurer-gur/wheel.webp', images: ['https://www.mangolover.com.bd/new-khejurer-gur/jar-jhola.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/jar-bij.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/bowl-danadar.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/patali-round.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/patali-foil.webp'], items: [{ title: 'ঝোলা গুড়', text: 'গরম চিতই পিঠা ডুবিয়ে খেতে' }, { title: 'বীজ গুড়', text: '' }, { title: 'দানাদার গুড়', text: '' }, { title: 'গোল পাটালি', text: '' }, { title: 'ফয়েল পাটালি', text: '' }] },
+      { type: 'image-gallery', variant: 'gur', layout: 'journey', title: 'গুড়ের যাত্রা', images: ['https://www.mangolover.com.bd/new-khejurer-gur/tree-still.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/village.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/boil-still.webp'], items: [{ title: 'ভোর ৪টা', text: 'গাছে ওঠা' }, { title: 'ভোর ৬টা', text: 'রস নিয়ে পথে' }, { title: 'সকাল ৮টা', text: 'উঠোনে রস জ্বাল' }] },
+      { type: 'product-info', variant: 'gur', layout: 'uses', title: 'কোন গুড় কিসে জমে?', subtitle: 'ঝোলা গুড়', image: 'https://www.mangolover.com.bd/new-khejurer-gur/uses-jhola.webp', items: [{ title: 'চিতই পিঠা', text: 'ডুবিয়ে' }, { title: 'ভাপা পিঠা', text: 'ওপরে ঢেলে' }, { title: 'রুটি-পরোটা', text: 'ছিঁড়ে ডুবিয়ে' }] },
+      { type: 'cta-footer', variant: 'gur', layout: 'asor', title: 'খেজুরতলায় পিঠার আসর', subtitle: 'কেউ পিঠা গড়ছেন, কেউ বসে পড়েছেন গরম পিঠা আর ঝোলা গুড় নিয়ে।', image: 'https://www.mangolover.com.bd/khejurer-gur/uthon/village.webp', ctaText: 'অর্ডার করুন', badgeText: '২.৫ কেজি কম্বো · ডেলিভারি ফ্রি — ৳৯৯০', offerEndsAt: '', stockCount: 0 },
+      { type: 'testimonials', variant: 'gur', layout: 'nutrition', title: 'খেজুরের গুড় নিয়ে পুষ্টিবিদের কথা', subtitle: 'দায়িত্বশীল তথ্য', image: 'https://www.mangolover.com.bd/khejurer-gur/gachhi.webp', items: [{ name: 'পুষ্টিবিদ মুরাদ পারভেজ', text: 'খেজুরের গুড় শুধু মিষ্টি নয়, এটি বাঙালির শীতকালীন ঐতিহ্যের এক অবিচ্ছেদ্য অংশ। ভাপা পিঠা, পায়েস কিংবা পাটিসাপটার স্বাদে এর জুড়ি নেই। তবে প্রাকৃতিক উৎস থেকে তৈরি হলেও গুড় মূলত চিনিসমৃদ্ধ একটি খাবার। তাই স্বাস্থ্যসচেতন জীবনযাপনে এর আসল স্বাদ উপভোগ করুন পরিমিত পরিমাণে।', rating: 0 }] },
+      { type: 'features', variant: 'gur', layout: 'chips', title: 'গুড় দিয়ে যা বানাবেন', subtitle: 'ডায়াবেটিস থাকলে চিকিৎসকের পরামর্শ মেনে চলুন', items: [{ icon: '', text: 'ভাপা পিঠা' }, { icon: '', text: 'পাটিসাপটা' }, { icon: '', text: 'চিতই' }, { icon: '', text: 'মোয়া' }, { icon: '', text: 'রসগোল্লা' }] },
+      { type: 'cta-footer', variant: 'gur', layout: 'closing', title: 'শিশির ভেজা ভোর, গুড়ের মিঠে ঘোর', subtitle: 'গাছ থেকে হাঁড়ি, হাঁড়ি থেকে বাড়ি — ম্যাংগো লাভারের খেজুরের গুড় এবার আপনার দোরগোড়ায়।', image: 'https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp', ctaText: 'অর্ডার করুন', badgeText: '', offerEndsAt: '', stockCount: 0 },
+      { type: 'featured-grid', variant: 'gur', layout: 'picker', title: 'গুড় বেছে নিন', subtitle: 'একাধিক নিতে পারেন', productIds: [] },
+      { type: 'checkout-form', variant: 'gur', title: 'অর্ডার করুন', subtitle: 'ম্যাংগো লাভার · রাজশাহী', submitText: 'অর্ডার নিশ্চিত করুন', productId: '' },
+      { type: 'faq', variant: 'gur', title: 'ডেলিভারি ও ফেরত নীতি', items: [{ question: 'পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।', answer: '' }, { question: 'ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিনে ডেলিভারি।', answer: '' }, { question: 'পণ্যে সমস্যা হলে ডেলিভারির ২৪ ঘণ্টার মধ্যে জানান।', answer: '' }] },
+      { type: 'trust-badges', variant: 'gur', layout: 'signoff', title: 'বিশ্বাসের সঙ্গে, ম্যাংগো লাভার', subtitle: 'নওহাটা, পবা, রাজশাহী', items: [{ icon: '', text: 'গুড় হাতে পেয়ে কেমন লাগল, জানাবেন আমাদের।' }, { icon: '', text: 'কল করুন: ০১৩০১-৬৩৬৪৬১' }] },
     ],
   },
   {
