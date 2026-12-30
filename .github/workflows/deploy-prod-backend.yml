@@ -106,8 +106,7 @@ jobs:
           set -euo pipefail
           args=(--tag "$IMAGE_TAG" --services "db-migrate,tenant-api,tenant-worker" --compose-file docker-compose.yml --expected-sha "$GITHUB_SHA" --env "ECOMATE_MIGRATE_PROD_APPROVED=$MIGRATE_PROD_APPROVED")
           manifest="/tmp/release-manifest/release-manifest-${IMAGE_TAG}.json"
-          for svc in db-migrate tenant-api tenant-worker; do
-            pin=$(node scripts/release-manifest.mjs pin --manifest "$manifest" --service "$svc")
+          while IFS= read -r pin; do
             args+=(--pin "$pin")
-          done
+          done < <(node scripts/release-manifest.mjs pins --manifest "$manifest" --tag "$IMAGE_TAG" --services "db-migrate,tenant-api,tenant-worker")
           node scripts/portainer-deploy.mjs "${args[@]}"
