@@ -77,5 +77,9 @@ describe("A3 food footer anatomy", () => {
     expect(container.innerHTML).not.toContain("bg-[#2a1205]");
     expect(container.innerHTML).not.toContain("text-gray-");
     expect(container.innerHTML).not.toContain("brand-blue");
+    // EcoMate attribution uses the Food tone: black/55 text and
+    // logo fill, never the Classic grey or EcoMate blue skin.
+    expect(container.innerHTML).toContain("text-black/55");
+    expect(container.innerHTML.toLowerCase()).not.toContain("#1446cb");
   });
 });

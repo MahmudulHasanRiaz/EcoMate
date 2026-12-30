@@ -149,7 +149,7 @@ export default function FoodFooter({ config, settings }: {
         </div>
       </div>
       <div className="relative z-10 border-t border-black/10">
-        <EcoMateAttribution storeName={store.name} tone="light" />
+        <EcoMateAttribution storeName={store.name} tone="food" />
       </div>
     </footer>
   );
