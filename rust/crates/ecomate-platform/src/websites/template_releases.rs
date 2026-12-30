@@ -28,12 +28,12 @@ const RELEASES_KEY: &str = "template_releases";
 
 /// Seed-published gallery releases so the staging gallery works
 /// without a console MFA publish. Every deployed catalog
-/// template is seeded — Classic included: seeding only Food/Gur
+/// template is seeded — Classic included: seeding only Food
 /// left the gallery with no Classic preset, so a merchant whose
 /// website had moved to Food could not apply Classic back from
 /// the gallery at all (Boss, 2026-12-30). Deltas are the
 /// measured per-template budget reports (Classic is the engine
-/// itself, delta 0; Essential 0.64/0.43; Food/Gur 1.4/1.7 KiB
+/// itself, delta 0; Essential 0.64/0.43; Food 1.4/1.7 KiB
 /// gzip, caps 15/10). Active only while THEME_BUILDER_ENABLED
 /// is true on saas-api (staging first; production stays dark
 /// until Boss review). An explicit console row (publish or
@@ -56,14 +56,7 @@ const SEEDED_RELEASES: &[(&str, &str, &str, f64, f64)] = &[
     (
         "food",
         "1.0.0",
-        "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
-        1.4,
-        1.7,
-    ),
-    (
-        "gur",
-        "1.0.0",
-        "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
+        "food budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
         1.4,
         1.7,
     ),
@@ -380,7 +373,35 @@ mod tests {
             .iter()
             .map(|t| t["templateId"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["classic", "essential", "food", "gur"]);
+        assert_eq!(ids, ["classic", "essential", "food"]);
+    }
+
+    #[test]
+    fn gur_landing_only_never_in_website_gallery() {
+        // Even a stale stored PUBLISHED gur row (seeded before
+        // Boss clarified Gur is landing-only) must not surface:
+        // published_view iterates the website catalog only.
+        let stored = vec![json!({
+            "templateId": "gur", "version": "1.0.0",
+            "status": "PUBLISHED",
+        })];
+        let on = effective_releases(&stored, true);
+        let view = published_view(&on);
+        let ids: Vec<&str> = view["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["templateId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["classic", "essential", "food"]);
+        let console = console_view(&on);
+        assert!(
+            console["templates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["templateId"] != "gur")
+        );
     }
 
     #[test]
@@ -397,6 +418,6 @@ mod tests {
             .iter()
             .map(|t| t["templateId"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["classic", "essential", "gur"]);
+        assert_eq!(ids, ["classic", "essential"]);
     }
 }

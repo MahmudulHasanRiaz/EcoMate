@@ -47,7 +47,11 @@ pub struct CatalogTemplate {
     pub density: &'static str,
 }
 
-/// Deployed catalog. Adding a template = code change here + the
+/// Deployed WEBSITE catalog. Gur Lover is deliberately absent:
+/// it is a landing-page template only (admin landing-templates,
+/// storefront landing variant "gur"), never a website template
+/// (Boss, 2026-12-30) — so it must not appear in the website
+/// gallery, console publish list, or apply path. Adding a template = code change here + the
 /// storefront registry + theme_document validation, budget gate
 /// in CI, staging deploy, then console publish. Anek Bangla is
 /// the Bangla face for every template (Boss, 2026-12-27);
@@ -89,19 +93,6 @@ pub const TEMPLATE_CATALOG: &[CatalogTemplate] = &[
         accent: "#F28C1B",
         text: "#1A0E04",
         bg: "#F6F6F6",
-        radius_px: 8,
-        density: "comfortable",
-    },
-    CatalogTemplate {
-        id: "gur",
-        version: "1.0.0",
-        name_en: "Gur Lover",
-        name_bn: "গুড় লাভার",
-        niche: "food",
-        primary: "#AB3819",
-        accent: "#495322",
-        text: "#462615",
-        bg: "#F4EEE3",
         radius_px: 8,
         density: "comfortable",
     },
@@ -307,8 +298,8 @@ pub fn catalog_json(t: &CatalogTemplate) -> Value {
 /// enabled state for sections that exist in both documents
 /// (same id + type). A variant the merchant explicitly chose in
 /// the builder (different from their current template's default
-/// variant for that section) also survives: applying Gur used
-/// to silently reset every builder variant to the Gur/Food
+/// variant for that section) also survives: applying Food used
+/// to silently reset every builder variant to the Food
 /// defaults. A variant that merely equals the old template's
 /// default is NOT carried, so applying Classic still restores
 /// the Classic anatomy instead of keeping Food variants.
@@ -575,14 +566,7 @@ mod tests {
         for t in TEMPLATE_CATALOG {
             assert!(validate_theme_document(&default_theme_document(t.id)).is_ok());
             assert!(contrast_ratio(t.text, t.bg) >= 4.5, "{}", t.id);
-            assert_eq!(
-                t.radius_px,
-                if t.id == "food" || t.id == "gur" {
-                    8
-                } else {
-                    4
-                }
-            );
+            assert_eq!(t.radius_px, if t.id == "food" { 8 } else { 4 });
         }
     }
 
@@ -607,6 +591,9 @@ mod tests {
         // Not deployed in this build: cannot publish.
         assert!(validate_publish("classic", "2.0.0", "ci run 123", 0.0, 0.0).is_err());
         assert!(validate_publish("nope", "1.0.0", "ci run 123", 0.0, 0.0).is_err());
+        // Gur Lover is landing-only: never publishable as a website template.
+        assert!(validate_publish("gur", "1.0.0", "ci run 123", 1.4, 1.7).is_err());
+        assert!(catalog_template_by_id("gur").is_none());
         // No budget report / over cap: publish blocked.
         assert!(validate_publish("classic", "1.0.0", "", 0.0, 0.0).is_err());
         assert!(validate_publish("classic", "1.0.0", "ci", 15.01, 0.0).is_err());
@@ -641,13 +628,13 @@ mod tests {
     #[test]
     fn candidate_keeps_merchant_builder_variants_not_template_defaults() {
         // Merchant on Classic explicitly chose hero "split" and
-        // header "minimal-center" in the builder; applying Gur
-        // must not reset those choices to the Gur/Food defaults,
-        // while untouched sections take the Gur composition.
+        // header "minimal-center" in the builder; applying Food
+        // must not reset those choices to the Food defaults,
+        // while untouched sections take the Food composition.
         let mut current = default_theme_document("classic");
         current["sections"][0]["variant"] = json!("split");
         current["header"]["variant"] = json!("minimal-center");
-        let candidate = candidate_document(Some(&current), "gur", "1.0.0");
+        let candidate = candidate_document(Some(&current), "food", "1.0.0");
         let hero = candidate["sections"]
             .as_array()
             .unwrap()
