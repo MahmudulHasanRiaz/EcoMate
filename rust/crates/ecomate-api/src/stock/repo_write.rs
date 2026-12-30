@@ -161,11 +161,23 @@ pub(crate) async fn operate_managed(
             on
         }
     };
+    // Atomic conditional guard mirroring the decrement checks
+    // below: scrap only when stock - reservedStock >= qty,
+    // release only when reservedStock >= qty; add is unguarded.
+    // The DB makes the final decision, not the earlier read.
+    let cond: Option<&'static str> = if !decrement {
+        None
+    } else if field == "reservedStock" {
+        Some(r#"r."reservedStock" >= $3"#)
+    } else {
+        Some(r#"r.stock - r."reservedStock" >= $3"#)
+    };
     let adjust = |table: &'static str, id: String, qty: i64| {
         let sign = if decrement { "-" } else { "+" };
+        let cond_sql = cond.map(|c| format!(" AND {c}")).unwrap_or_default();
         let sql = format!(
             r#"UPDATE "{table}" AS r SET "{field}"=r."{field}" {sign} $3,
-               "updatedAt"=clock_timestamp() WHERE r.tenant_id=$1::uuid AND r.id=$2"#
+               "updatedAt"=clock_timestamp() WHERE r.tenant_id=$1::uuid AND r.id=$2{cond_sql}"#
         );
         (sql, id, qty)
     };
@@ -186,13 +198,19 @@ pub(crate) async fn operate_managed(
             )));
         }
         let (sql, id, qty) = adjust("ProductVariant", vid.to_string(), p.qty);
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(t)
             .bind(id)
             .bind(qty)
             .execute(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+        if cond.is_some() && done.rows_affected() == 0 {
+            return Err(ApiError::bad(format!(
+                "Insufficient stock variant {vid}. Available: {a}, needed: {}.",
+                p.qty
+            )));
+        }
         if *manage && ptype == "simple" {
             let pa = avail(*pon, *pres);
             if decrement && pa < p.qty {
@@ -202,13 +220,19 @@ pub(crate) async fn operate_managed(
                 )));
             }
             let (sql, id, qty) = adjust("Product", p.product_id.to_string(), p.qty);
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(t)
                 .bind(id)
                 .bind(qty)
                 .execute(&mut *conn)
                 .await
                 .map_err(repo::db_err)?;
+            if cond.is_some() && done.rows_affected() == 0 {
+                return Err(ApiError::bad(format!(
+                    "Insufficient stock product {}. Available: {pa}, needed: {}.",
+                    p.product_id, p.qty
+                )));
+            }
         }
     } else {
         let Some((_, manage, mode, pon, pres)) = &product else {
@@ -228,13 +252,19 @@ pub(crate) async fn operate_managed(
             )));
         }
         let (sql, id, qty) = adjust("Product", p.product_id.to_string(), p.qty);
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(t)
             .bind(id)
             .bind(qty)
             .execute(&mut *conn)
             .await
             .map_err(repo::db_err)?;
+        if cond.is_some() && done.rows_affected() == 0 {
+            return Err(ApiError::bad(format!(
+                "Insufficient stock product {}. Available: {a}, needed: {}.",
+                p.product_id, p.qty
+            )));
+        }
     }
     finish_managed(conn, t, op, p, true).await
 }
