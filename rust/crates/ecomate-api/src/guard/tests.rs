@@ -379,8 +379,8 @@ fn route_meta_table_lookup() {
     // /api/files, or Meta gets 401 JSON and refuses the voice
     // note as an unsupported format (Boss 2026-12-31).
     for method in ["GET", "HEAD"] {
-        let named = lookup_route_meta(method, "/api/files/abc-voice.m4a")
-            .expect("named files meta");
+        let named =
+            lookup_route_meta(method, "/api/files/abc-voice.m4a").expect("named files meta");
         assert_eq!(named.path, "/api/files/:name");
         assert!(named.meta.public && named.meta.skip_tenant);
     }
