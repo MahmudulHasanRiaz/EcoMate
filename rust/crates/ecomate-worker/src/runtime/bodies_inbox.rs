@@ -74,11 +74,10 @@ fn settle_event(
 }
 
 /// Meta's fetcher reads the format from the URL path extension
-/// + Content-Type. Our file URLs are /api/files?key=...voice.m4a
-/// (no path extension) and Instagram refused the voice note as
-/// unsupported format. Rewrite to /api/files/voice.m4a?key=...
-/// (same handler, cosmetic name segment) using the extension
-/// already at the end of the key.
+/// and Content-Type. Our file URLs carry the name only in the
+/// key query, with no path extension, and Instagram refused the
+/// voice note as unsupported format. Rewrite to a path that
+/// ends with the file name (same handler, cosmetic segment).
 fn provider_media_url(url: &str) -> String {
     let Some(pos) = url.find("/api/files?") else {
         return url.to_string();
