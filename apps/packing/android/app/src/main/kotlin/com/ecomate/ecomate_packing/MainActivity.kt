@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -81,6 +83,67 @@ class MainActivity : FlutterActivity() {
                         Intent(this, SendForegroundService::class.java)
                     )
                     result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // In-app update bridge (Dart: app_update.dart): report the
+        // device ABI for split-APK choice and hand the downloaded
+        // APK to the system installer (update over this app).
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.ecomate.ecomate_packing/update"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "abi" -> result.success(
+                    when {
+                        Build.SUPPORTED_ABIS.any { it == "arm64-v8a" } -> "arm64"
+                        Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") } ->
+                            "armeabi-v7a"
+                        Build.SUPPORTED_ABIS.any { it == "x86_64" } -> "x86_64"
+                        else -> "arm64"
+                    }
+                )
+                "installApk" -> {
+                    val path = (call.arguments as? Map<*, *>)
+                        ?.get("path") as? String
+                    if (path == null) {
+                        result.success(false)
+                    } else if (Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        // One-time system grant for this app, then the
+                        // user taps Update again.
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.fromParts("package", packageName, null)
+                            )
+                        )
+                        result.success(false)
+                    } else {
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                this, "$packageName.fileprovider", File(path)
+                            )
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(
+                                        uri,
+                                        "application/vnd.android.package-archive"
+                                    )
+                                    addFlags(
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    )
+                                }
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
                 }
                 else -> result.notImplemented()
             }

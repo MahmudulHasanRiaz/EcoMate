@@ -114,6 +114,20 @@ class BnStrings extends AppStrings {
   @override
   String get signOutMessage => 'অর্ডার প্যাক করতে আবার সাইন ইন করতে হবে।';
   @override
+  String get updateAvailable => 'আপডেট আছে';
+  @override
+  String get updateNow => 'আপডেট করুন';
+  @override
+  String get checkForUpdate => 'আপডেট আছে কিনা দেখুন';
+  @override
+  String get upToDate => 'সর্বশেষ সংস্করণই আছে';
+  @override
+  String get updateCheckFailed => 'আপডেট যাচাই করা যায়নি';
+  @override
+  String get downloadingUpdate => 'আপডেট ডাউনলোড হচ্ছে…';
+  @override
+  String updateReady(String app) => 'নতুন $app তৈরি';
+  @override
   String get pickOrderFromQueue => 'কিউ থেকে একটি অর্ডার বেছে নিন';
   @override
   String get pickOrderFromQueueHint =>

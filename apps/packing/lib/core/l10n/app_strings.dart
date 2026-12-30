@@ -108,6 +108,13 @@ abstract class AppStrings {
   String get signOut;
   String get signOutTitle;
   String get signOutMessage;
+  String get updateAvailable;
+  String get updateNow;
+  String get checkForUpdate;
+  String get upToDate;
+  String get updateCheckFailed;
+  String get downloadingUpdate;
+  String updateReady(String app);
   String get pickOrderFromQueue;
   String get pickOrderFromQueueHint;
   String leaveWithoutPackingTitle();

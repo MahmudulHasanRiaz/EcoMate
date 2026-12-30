@@ -106,7 +106,7 @@ class NoAccessPage extends StatelessWidget {
     final theme = Theme.of(context);
     final strings = context.strings;
     return Scaffold(
-      appBar: AppBar(title: Text(appName)),
+      appBar: AppBar(title: AppBrandTitle(appName)),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(DesignTokens.pagePadding),

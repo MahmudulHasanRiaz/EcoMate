@@ -2,6 +2,8 @@
     <!-- Required for all API calls (auth, tenant lookup, packing). Without
          this the app renders but every network request fails. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- In-app update: install the downloaded APK over this app -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- EcoChat background send: short-lived dataSync foreground
          service so a tapped send/upload finishes after leaving
          the app (started from the foreground send tap, stopped
@@ -58,6 +60,15 @@
                 <data android:scheme="ecomate"/>
             </intent-filter>
         </activity>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <service
             android:name=".SendForegroundService"
             android:exported="false"

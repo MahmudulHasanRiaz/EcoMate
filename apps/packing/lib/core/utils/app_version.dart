@@ -46,7 +46,10 @@ class AppVersion {
   const AppVersion._();
 
   static const String version = '1.0.9';
-  static const int buildNumber = 15;
+  static const int buildNumber = int.fromEnvironment(
+    'BUILD_NUMBER',
+    defaultValue: 15,
+  );
 
   /// `EcoMate v1.0.3 (Build 9)` — shown muted under the auth card.
   static const String label = 'EcoMate v$version (Build $buildNumber)';

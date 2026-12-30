@@ -112,6 +112,20 @@ class EnStrings extends AppStrings {
   @override
   String get signOutMessage => 'You will need to sign in again to pack orders.';
   @override
+  String get updateAvailable => 'Update available';
+  @override
+  String get updateNow => 'Update';
+  @override
+  String get checkForUpdate => 'Check for update';
+  @override
+  String get upToDate => 'You are up to date';
+  @override
+  String get updateCheckFailed => 'Could not check for update';
+  @override
+  String get downloadingUpdate => 'Downloading update…';
+  @override
+  String updateReady(String app) => 'New $app is ready';
+  @override
   String get pickOrderFromQueue => 'Pick an order from the queue';
   @override
   String get pickOrderFromQueueHint =>

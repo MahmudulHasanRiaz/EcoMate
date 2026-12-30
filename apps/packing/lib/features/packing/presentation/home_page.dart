@@ -148,7 +148,7 @@ class _HomePageState extends State<HomePage> {
       value: _cubit,
       child: Scaffold(
         backgroundColor: PackingTokens.background(context),
-        appBar: AppBar(title: const Text('EcoMate')),
+        appBar: AppBar(title: const AppBrandTitle('EcoMate')),
         body: BlocBuilder<QueueCubit, QueueState>(
           builder: (context, state) {
             if (state.status == QueueStatus.error &&

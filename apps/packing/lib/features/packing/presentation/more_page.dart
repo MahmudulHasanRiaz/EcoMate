@@ -8,7 +8,9 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/app_flavor.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../update/app_update.dart';
 import '../../../core/l10n/app_strings.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
@@ -54,6 +56,8 @@ class MorePage extends StatelessWidget {
             title: Text(context.strings.languageTitle),
             trailing: const LanguageSwitch(),
           ),
+          const Divider(),
+          const AppUpdateTile(flavor: AppFlavor.packing),
           const Divider(),
 
           if (printerService != null && settingsStore != null)

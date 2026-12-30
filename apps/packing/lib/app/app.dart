@@ -11,14 +11,14 @@ import '../core/l10n/locale_controller.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/theme_controller.dart';
 import '../core/utils/logger.dart';
+import '../features/update/app_update.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'app_flavor.dart';
 import 'router.dart';
 
 /// Root navigator key — the desktop close guard shows its
 /// pending-sync dialog through this (native close has no context).
-final GlobalKey<NavigatorState> rootNavigatorKey =
-    GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 /// [MaterialApp] wiring: token-driven light/dark themes + router.
 ///
@@ -134,7 +134,12 @@ class _AppState extends State<App> {
       ],
       builder: (context, child) => StringsScope(
         strings: language.strings,
-        child: child ?? const SizedBox.shrink(),
+        child: Stack(
+          children: [
+            child ?? const SizedBox.shrink(),
+            AppUpdateBanner(flavor: widget.flavor),
+          ],
+        ),
       ),
       home: _StartupGate(restored: _restored, initialRoute: _initialRoute),
       onGenerateRoute: widget.router.onGenerateRoute,

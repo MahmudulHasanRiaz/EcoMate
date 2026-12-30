@@ -35,6 +35,35 @@ class EcoMateMark extends StatelessWidget {
   }
 }
 
+/// App name with the original EcoMate mark beside it (Boss
+/// 2026-12-30) — one clean header identity for every app:
+/// mark 22 + name, no extra decoration.
+class AppBrandTitle extends StatelessWidget {
+  const AppBrandTitle(this.name, {super.key, this.fontSize = 20});
+
+  final String name;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const EcoMateMark(size: 22),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// Animated EcoMate loader — the three V2 leaves assemble
 /// top-to-bottom (160 ms stagger), hold briefly as the complete
 /// solid logo, then release sequentially (1700 ms loop). The mark

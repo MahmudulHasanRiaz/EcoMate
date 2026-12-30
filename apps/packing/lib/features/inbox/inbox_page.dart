@@ -19,7 +19,10 @@ import '../../core/api/module_access_api.dart';
 import '../../core/api/tenant_api.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/auth/session_store.dart';
+import '../../app/app_flavor.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../shared/widgets/brand_mark.dart';
+import '../update/app_update.dart';
 import '../../core/l10n/locale_controller.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/utils/connectivity.dart';
@@ -1696,10 +1699,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         toolbarHeight: 52,
         centerTitle: false,
         titleSpacing: 16,
-        title: const Text(
-          'EcoChat',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-        ),
+        title: const AppBrandTitle('EcoChat'),
         actions: <Widget>[
           IconButton(
             tooltip: strings.inboxFilters,
@@ -2060,6 +2060,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                     );
                   },
                 ),
+              const AppUpdateTile(flavor: AppFlavor.inbox),
               const SizedBox(height: 8),
               ListTile(
                 contentPadding: EdgeInsets.zero,
