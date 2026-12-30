@@ -1,6 +1,7 @@
 'use client'
 
-import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, MessagesSquare, type LucideIcon } from 'lucide-react'
+import { Check, ChevronsUpDown, Package, ShieldCheck, Users, Boxes, MessagesSquare, Store, type LucideIcon } from 'lucide-react'
+import { getPosUrl } from '@/lib/utils'
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from '@tanstack/react-router'
 import {
@@ -67,6 +68,9 @@ export function TeamSwitcher() {
     { name: 'Packing Workspace', key: 'packing', route: '/op/packing', visible: canAccessPacking, logo: Boxes },
   ]
   const teams = allTeams.filter(t => t.visible)
+  // POS Terminal is an app shortcut, not a workspace/menu (mapping):
+  // shown only with the pos_system feature, opens the POS app.
+  const showPosShortcut = hasFeature('pos_system')
 
   const active = teams.find(t => t.key === activePanel) || teams[0]
 
@@ -159,6 +163,16 @@ export function TeamSwitcher() {
                   </DropdownMenuItem>
                 )
               })}
+              {showPosShortcut && (
+                <DropdownMenuItem asChild className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-raised hover:text-ink">
+                  <a href={getPosUrl()} target="_blank" rel="noopener noreferrer" onClick={() => { setOpen(false); setOpenMobile(false) }}>
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-sunken text-ink-muted">
+                      <Store className="size-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-semibold">POS Terminal</span>
+                  </a>
+                </DropdownMenuItem>
+              )}
             </div>
           </DropdownMenuContent>
         </DropdownMenu>

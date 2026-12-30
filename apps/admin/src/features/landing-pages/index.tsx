@@ -1532,7 +1532,7 @@ export function LandingPages() {
       {/* Media Library picker for section image fields (hero, gallery, review photos,
           video poster). The poster is only rendered by the storefront for native
           <video> sections; YouTube embeds ignore it (iframes have no poster). */}
-      <MediaPicker
+      <MediaPicker folder='landing-pages'
         open={pickerTarget !== null}
         onOpenChange={(v) => { if (!v) setPickerTarget(null) }}
         selected={pickerSelected}

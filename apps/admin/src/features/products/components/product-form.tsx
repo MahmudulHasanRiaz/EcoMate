@@ -1741,7 +1741,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   </SortableContext>
                 </DndContext>
               </div>
-              <MediaPicker
+              <MediaPicker folder='products'
                 open={galleryOpen}
                 onOpenChange={setGalleryOpen}
                 selected={images}
@@ -1968,7 +1968,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     </div>
                   )}
 
-                  <MediaPicker
+                  <MediaPicker folder='products'
                     open={variantPickerOpen}
                     onOpenChange={(v) => { setVariantPickerOpen(v); if (!v) setActiveVariantId(null) }}
                     selected={
@@ -2232,7 +2232,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     </Dialog>
 
     {variantImgGalleryOpen && variantImgMgr && (
-      <MediaPicker
+      <MediaPicker folder='products'
         open={variantImgGalleryOpen}
         onOpenChange={setVariantImgGalleryOpen}
         selected={variantImgMgr.images}

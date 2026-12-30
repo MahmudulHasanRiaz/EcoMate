@@ -1,10 +1,8 @@
 import { Link, useLocation } from '@tanstack/react-router'
 import {
-  Bookmark,
   CreditCard,
   Plug,
   Settings,
-  TrendingUp,
   UserRound,
   Zap,
 } from 'lucide-react'
@@ -45,15 +43,11 @@ import { HeaderUserMenu } from './header-user-menu'
 
 const EMPTY_PERMISSIONS: string[] = []
 
+// Configure-only: Saved Replies + Analytics & Performance are sidebar
+// menus now (workspace mapping), never Settings entries.
 const INBOX_SETTINGS_LINKS = [
   { title: 'Channels', url: '/inbox/channels', icon: Plug },
-  { title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark },
   { title: 'Auto Replies', url: '/inbox/auto-replies', icon: Zap },
-  {
-    title: 'Analytics & Performance',
-    url: '/inbox/performance',
-    icon: TrendingUp,
-  },
 ] as const
 
 function InboxSettingsGear() {
@@ -174,13 +168,13 @@ export function AppSidebar() {
     ? pendingGroups
     : sidebarData.navGroups
         .filter(
-          (g) => g.title !== 'Secondary' && (!g.panel || g.panel === activePanel),
+          (g) => g.title !== 'Footer' && (!g.panel || g.panel === activePanel),
         )
         .map((g) => ({ ...g, items: filterNavItems(g.items, features, permissions) }))
         .filter((g) => g.items.length > 0)
 
   const secondaryGroup = sidebarData.navGroups.find(
-    (g) => g.title === 'Secondary',
+    (g) => g.title === 'Footer',
   )
   const footerItems = secondaryGroup?.items.filter(
     (item) => !item.panel || item.panel === activePanel,

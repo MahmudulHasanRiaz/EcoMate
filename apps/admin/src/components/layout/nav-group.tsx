@@ -256,7 +256,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
           </a>
         ) : (
           <Link
-            to={item.url}
+            {...linkProps(item.url)}
             aria-current={isActive ? 'page' : undefined}
             onClick={() => setOpenMobile(false)}
             className="flex w-full items-center gap-2"
@@ -335,7 +335,7 @@ function SidebarMenuCollapsible({
                     isActive={isSubActive}
                     className="nav-sub-item min-h-[26px] h-auto py-1 px-2 text-[12px] font-medium rounded-md gap-2"
                   >
-                    <Link to={subItem.url} aria-current={isSubActive ? 'page' : undefined} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
+                    <Link {...linkProps(subItem.url)} aria-current={isSubActive ? 'page' : undefined} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
                       {subItem.icon && (
                         <span className="nav-chip" aria-hidden>
                           <subItem.icon className="size-3" />
@@ -405,7 +405,7 @@ function SidebarMenuCollapsedDropdown({
               return (
                 <DropdownMenuItem key={`${sub.title}-${sub.url}`} asChild className="focus:bg-surface-raised rounded-md">
                   <Link
-                    to={sub.url}
+                    {...linkProps(sub.url)}
                     className={cn(
                       'flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors',
                       isSubActive ? 'bg-primary-soft text-primary-ink font-semibold' : 'text-muted-foreground hover:text-foreground hover:bg-surface-raised'
@@ -466,7 +466,26 @@ function pathnameOf(href: string) {
  * boundary (/op/orders/123 activates /op/orders, never /op/orders-x). */
 function urlMatchesPath(url: unknown, pathname: string): url is string {
   if (typeof url !== 'string' || !url.startsWith('/')) return false
-  return pathname === url || pathname.startsWith(`${url}/`)
+  const path = url.split('?')[0]
+  return pathname === path || pathname.startsWith(`${path}/`)
+}
+
+/** Split a nav url with query (?folder=products, ?tab=queue) into
+ * router Link props — TanStack `to` is a pathname, search is separate. */
+function linkProps(url: string) {
+  const [to, query] = url.split('?')
+  if (!query) return { to }
+  return { to, search: Object.fromEntries(new URLSearchParams(query)) }
+}
+
+/** Query nav urls are active only when the href carries that query. */
+function urlMatchesHref(url: unknown, href: string): boolean {
+  if (typeof url !== 'string' || !url.startsWith('/')) return false
+  const [path, query] = url.split('?')
+  if (!urlMatchesPath(url, pathnameOf(href))) return false
+  if (!query) return true
+  const hrefParams = new URLSearchParams(href.split('?')[1] ?? '')
+  return [...new URLSearchParams(query)].every(([k, v]) => hrefParams.get(k) === v && pathnameOf(href) === path)
 }
 
 /** The one sub-item that owns the current route: longest matching URL. */
@@ -474,10 +493,9 @@ function activeSubUrl(
   href: string,
   items: { url: unknown }[],
 ): string | null {
-  const pathname = pathnameOf(href)
   let best: string | null = null
   for (const item of items) {
-    if (urlMatchesPath(item.url, pathname) && (!best || item.url.length > best.length)) {
+    if (urlMatchesHref(item.url, href) && (!best || (item.url as string).length > best.length)) {
       best = item.url as string
     }
   }
@@ -485,9 +503,6 @@ function activeSubUrl(
 }
 
 function checkIsActive(href: string, item: NavItem) {
-  const pathname = pathnameOf(href)
-  if (urlMatchesPath(item.url, pathname)) return true
-  // A group is active when one of its children owns the route. (The old
-  // first-segment fallback lit the first /op group for every page.)
-  return !!item.items?.some((i) => urlMatchesPath(i.url, pathname))
+  if (urlMatchesHref(item.url, href)) return true
+  return !!item.items?.some((i) => urlMatchesHref(i.url, href))
 }

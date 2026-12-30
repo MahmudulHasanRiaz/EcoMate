@@ -24,6 +24,10 @@ type Props = {
   multiple?: boolean
   /** Filter library to images only by default; pass 'all' to include videos. */
   accept?: 'image' | 'all'
+  /** Context-locked folder (workspace mapping): when set, the picker
+   * lists and uploads ONLY this folder — never Central. Callers pass
+   * their context: products / landing-pages / websites / hr / blog. */
+  folder?: string
 }
 
 type PendingUpload = {
@@ -65,6 +69,7 @@ export function MediaPicker({
   onSelect,
   multiple = true,
   accept = 'image',
+  folder,
 }: Props) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
@@ -82,7 +87,7 @@ export function MediaPicker({
 
   const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } =
     useInfiniteQuery({
-      queryKey: ['media', 'picker', accept, search],
+      queryKey: ['media', 'picker', accept, search, folder],
       queryFn: ({ pageParam }) =>
         mediaApi
           .list({
@@ -90,6 +95,7 @@ export function MediaPicker({
             perPage: 60,
             search: search || undefined,
             type: accept === 'image' ? 'image' : undefined,
+            folder,
           })
           .then((r) => r.data),
       initialPageParam: 1,
@@ -129,6 +135,7 @@ export function MediaPicker({
         setPending((prev) => [...prev, entry])
         try {
           const res = await uploadApi.file(file, {
+            folder,
             onProgress: (pct) =>
               setPending((prev) =>
                 prev.map((p) => (p.id === entry.id ? { ...p, progress: pct } : p)),
@@ -165,7 +172,7 @@ export function MediaPicker({
         setPending((prev) => prev.filter((p) => p.status === 'uploading'))
       }, 1500)
     },
-    [accept, multiple, queryClient],
+    [accept, multiple, queryClient, folder],
   )
 
   const handleInputChange = useCallback(
@@ -242,7 +249,7 @@ export function MediaPicker({
     if (!url) return
     setUrlBusy(true)
     try {
-      const res: { data: UploadResult } = await uploadApi.fromUrl(url)
+      const res: { data: UploadResult } = await uploadApi.fromUrl(url, { folder })
       toast.success('Downloaded to library')
       setUrlInput('')
       invalidate()

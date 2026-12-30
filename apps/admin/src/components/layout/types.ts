@@ -22,7 +22,7 @@ type BaseNavItem = {
   /** All-of gate: shown only when EVERY listed feature is entitled. */
   allFeatures?: string[]
   permissions?: string[]
-  panel?: 'operational' | 'monitoring' | 'hr' | 'inbox'
+  panel?: 'operational' | 'monitoring' | 'hr' | 'inbox' | 'packing'
   /** Presentational section label. No hue: one tenant brand accent only. */
   section?: string
 }
