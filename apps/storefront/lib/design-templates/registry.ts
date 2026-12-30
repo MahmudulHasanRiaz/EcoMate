@@ -72,8 +72,12 @@ export const food: TemplateManifest = {
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
-/** Gur Lover website form of the Gur landing design: cream/ink/
- * terracotta, same food engine variants, tenant assets only. */
+/** Gur Lover is a LANDING-page template only (Boss 2026-12-30):
+ * the landing preset/renderer variant "gur" is separate. This
+ * manifest stays only so a website already pinned to a gur
+ * document keeps rendering (grandfather); it is NOT in the
+ * website gallery catalog (Rust TEMPLATE_CATALOG) and cannot
+ * be published/applied to a website. */
 export const gur: TemplateManifest = {
   id: "gur", version: "1.0.0",
   name: { en: "Gur Lover", bn: "গুড় লাভার" }, niche: "food",
