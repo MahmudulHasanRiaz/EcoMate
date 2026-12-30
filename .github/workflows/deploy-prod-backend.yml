@@ -1,0 +1,117 @@
+name: Deploy Production Backend
+
+# Production tenant-api + tenant-worker (+ db-migrate) deploy with the
+# ECOMATE_MIGRATE_PROD_APPROVED stack env set in the same rollout.
+# Deploy SaaS has no input for that flag, and production db-migrate
+# fails closed on pending migrations without it. Run with
+# migrate_prod_approved=1 to approve a pending migration for this
+# deploy, then run again with 0 to clear the flag afterwards.
+# Same gates as Deploy SaaS production: dispatch from main only,
+# production_approval attests the exact image_tag passed staging,
+# digest pins come from that tag's release-manifest artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Staging-verified image tag (7-char short commit SHA)'
+        required: true
+        type: string
+      manifest_run_id:
+        description: 'Build Images run ID whose release-manifest artifact pins digests for this image_tag'
+        required: true
+        type: string
+      migrate_prod_approved:
+        description: 'Set ECOMATE_MIGRATE_PROD_APPROVED stack env (1 = approve pending migration this deploy, 0 = clear flag)'
+        required: true
+        type: choice
+        options:
+          - '1'
+          - '0'
+      production_approval:
+        description: 'I attest this exact image_tag was verified on staging and I approve deploying it to production'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-saas-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy production backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Validate inputs
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          MANIFEST_RUN_ID: ${{ inputs.manifest_run_id }}
+          PRODUCTION_APPROVAL: ${{ inputs.production_approval }}
+          SAAS_DEPLOY_ENABLED: ${{ vars.SAAS_DEPLOY_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::must be dispatched from main (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [ "$PRODUCTION_APPROVAL" != "true" ]; then
+            echo "::error::production_approval required: attest this exact image_tag was verified on staging"
+            exit 1
+          fi
+          if [ "$SAAS_DEPLOY_ENABLED" != "true" ]; then
+            echo "::error::SaaS deployment is disabled (SAAS_DEPLOY_ENABLED != true)"
+            exit 1
+          fi
+          if ! printf '%s' "$IMAGE_TAG" | grep -Eq '^[0-9a-f]{7}$'; then
+            echo "::error::image_tag must be a 7-char lowercase hex short SHA"
+            exit 1
+          fi
+          if ! printf '%s' "$MANIFEST_RUN_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::manifest_run_id must be a numeric Actions run ID"
+            exit 1
+          fi
+
+      - name: Download release manifest
+        uses: actions/download-artifact@v8
+        with:
+          name: release-manifest-${{ inputs.image_tag }}
+          path: /tmp/release-manifest
+          run-id: ${{ inputs.manifest_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Deploy production backend via Portainer API
+        env:
+          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
+          PORTAINER_USERNAME: ${{ secrets.PORTAINER_USERNAME }}
+          PORTAINER_PASSWORD: ${{ secrets.PORTAINER_PASSWORD }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          STACK_ID: ${{ vars.PROD_STACK_ID }}
+          ENDPOINT_ID: ${{ vars.PROD_ENDPOINT_ID }}
+          STACK_NAME: ${{ vars.PROD_STACK_NAME }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          MIGRATE_PROD_APPROVED: ${{ inputs.migrate_prod_approved }}
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        run: |
+          set -euo pipefail
+          args=(--stack-id "$STACK_ID" --endpoint-id "$ENDPOINT_ID" --stack-name "$STACK_NAME" --tag "$IMAGE_TAG" --services "db-migrate,tenant-api,tenant-worker" --compose docker-compose.yml --expected-sha "$GITHUB_SHA" --env "ECOMATE_MIGRATE_PROD_APPROVED=$MIGRATE_PROD_APPROVED")
+          manifest="/tmp/release-manifest/release-manifest-${IMAGE_TAG}.json"
+          for svc in db-migrate tenant-api tenant-worker; do
+            pin=$(node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const e=(m.services||[]).find(s=>s.service===process.argv[2]);if(!e||!/^sha256:[0-9a-f]{64}$/.test(e.digest||""))process.exit(1);process.stdout.write(e.digest)' "$manifest" "$svc") || { echo "::error::release manifest has no valid digest for $svc"; exit 1; }
+            args+=(--digest-pin "${svc}=${pin}")
+          done
+          node scripts/portainer-deploy.mjs "${args[@]}"
