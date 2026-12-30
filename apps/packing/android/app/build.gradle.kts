@@ -103,6 +103,16 @@ android {
 
     buildTypes {
         release {
+            // R8 keep rules: plugin classes (record etc.) must survive
+            // shrinking/obfuscation in the shipped dex — see
+            // proguard-rules.pro. Flutter defaults (minify/shrink on
+            // for release) stay as-is.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
@@ -144,3 +154,4 @@ kotlin {
 flutter {
     source = "../.."
 }
+
