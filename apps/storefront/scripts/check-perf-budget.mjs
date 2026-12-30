@@ -213,15 +213,48 @@ function main() {
     const htmlFiles = walk(appDir, '.html').filter(
       (f) => !/(^|\/)(_not-found|_global-error)\.html$/.test(f),
     );
+    // All-dynamic build (every route ƒ): no prerendered HTML exists,
+    // so font/HTML metrics are unmeasurable here — report INFO, and
+    // bound route JS from app-build-manifest instead (same source
+    // check-builder-budget.mjs uses). Exit 2 only when neither the
+    // HTML nor the manifest exists: a completed build must measure.
+    const manifestRoutes = [];
     if (htmlFiles.length === 0) {
-      console.error(`No prerendered HTML under ${appDir} — cannot measure. Was the build completed?`);
-      return 2;
+      const appManifestPath = path.join(nextDir, 'app-build-manifest.json');
+      // Next 16 Turbopack emits neither prerendered HTML for dynamic
+      // routes nor app-build-manifest.json; build-manifest.json
+      // (rootMainFiles) + static/chunks still bound every route, so
+      // measure those and report worst-route as INFO below.
+      const pages = existsSync(appManifestPath)
+        ? JSON.parse(readFileSync(appManifestPath, 'utf8')).pages ?? {}
+        : {};
+      for (const [route, files] of Object.entries(pages)) {
+        let gzip = 0;
+        for (const f of new Set(files)) {
+          if (!f.endsWith('.js')) continue;
+          const file = path.join(nextDir, f);
+          if (existsSync(file)) gzip += gzipSize(file).gzip;
+        }
+        if (gzip > 0) manifestRoutes.push({ route, jsGzip: gzip });
+      }
+      if (manifestRoutes.length === 0 && !existsSync(path.join(nextDir, 'build-manifest.json'))) {
+        console.error('No prerendered HTML, app-build-manifest.json or build-manifest.json — cannot measure. Was the build completed?');
+        return 2;
+      }
     }
     const measured = htmlFiles.map((f) => ({ route: routeLabel(nextDir, f), ...measureHtml(f, nextDir) }));
 
-    const maxFonts = Math.max(...measured.map((m) => m.fontPreloads));
-    addRow('font preloads (max over prerendered pages)', maxFonts, 'count', DEFAULTS.fontPreloads,
-      'plan target <=2; error tightened to target 2026-11-03 (P1 landed, 1 preload)');
+    if (measured.length > 0) {
+      const maxFonts = Math.max(...measured.map((m) => m.fontPreloads));
+      addRow('font preloads (max over prerendered pages)', maxFonts, 'count', DEFAULTS.fontPreloads,
+        'plan target <=2; error tightened to target 2026-11-03 (P1 landed, 1 preload)');
+    } else {
+      rows.push({
+        metric: 'font preloads / HTML size', value: 'n/a', unit: '',
+        warn: null, error: null, status: 'INFO',
+        note: 'all routes dynamic (no prerendered HTML); route JS from app-build-manifest',
+      });
+    }
 
     const keyRoutes = ['/', '/checkout', '/cart', '/products'];
     for (const r of keyRoutes) {
@@ -242,9 +275,18 @@ function main() {
         note: 'bounded by root-JS + worst-route metrics below; lab check = manual lhci job',
       });
     }
-    const worst = measured.reduce((a, b) => (b.jsGzip > a.jsGzip ? b : a));
-    addRow('initial JS gzip — worst prerendered route', Math.round(worst.jsGzip / KiB), 'KiB', DEFAULTS.routeJsGzipKiB,
-      `worst: ${worst.route}; plan target <=250 KiB not yet met — ratchet, see header`);
+    const routeSamples = measured.length > 0 ? measured : manifestRoutes;
+    if (routeSamples.length > 0) {
+      const worst = routeSamples.reduce((a, b) => (b.jsGzip > a.jsGzip ? b : a));
+      addRow(`initial JS gzip — worst ${measured.length > 0 ? 'prerendered' : 'manifest'} route`, Math.round(worst.jsGzip / KiB), 'KiB', DEFAULTS.routeJsGzipKiB,
+        `worst: ${worst.route}; plan target <=250 KiB not yet met — ratchet, see header`);
+    } else {
+      rows.push({
+        metric: 'initial JS gzip — worst route', value: 'n/a', unit: '',
+        warn: null, error: null, status: 'INFO',
+        note: 'Turbopack build has no per-route manifest; root JS + largest chunk below bound every route',
+      });
+    }
 
     // Root (every-route) JS from the build manifest.
     const manifestPath = path.join(nextDir, 'build-manifest.json');
@@ -268,9 +310,11 @@ function main() {
     }
     addRow('largest single chunk gzip', Math.round(largest.gzip / KiB), 'KiB', DEFAULTS.chunkGzipKiB, largest.file);
 
-    const maxHtml = Math.max(...measured.map((m) => m.htmlBytes));
-    addRow('HTML size — largest prerendered page', Math.round(maxHtml / KiB), 'KiB', DEFAULTS.htmlKiB,
-      measured.find((m) => m.htmlBytes === maxHtml)?.route ?? '');
+    if (measured.length > 0) {
+      const maxHtml = Math.max(...measured.map((m) => m.htmlBytes));
+      addRow('HTML size — largest prerendered page', Math.round(maxHtml / KiB), 'KiB', DEFAULTS.htmlKiB,
+        measured.find((m) => m.htmlBytes === maxHtml)?.route ?? '');
+    }
   }
 
   const failed = rows.filter((r) => r.status === 'FAIL');

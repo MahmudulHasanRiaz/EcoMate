@@ -22,13 +22,37 @@ describe('landing template gallery presets', () => {
     expect(payload.sections).toHaveLength(3)
   })
 
-  it('Gur Lover seeds 9 gur-variant sections ending in checkout', () => {
+  it('Gur Lover seeds the original khejurer-gur composition in order', () => {
     const gur = LANDING_TEMPLATES.find((t) => t.id === 'gur')!
     const sections = presetSections(gur)
-    expect(sections).toHaveLength(9)
+    expect(sections).toHaveLength(13)
     expect(sections.every((s) => s.variant === 'gur')).toBe(true)
-    expect(sections[0].type).toBe('hero')
-    expect(sections.at(-1)!.type).toBe('checkout-form')
+    expect(sections.map((s) => s.layout || s.type)).toEqual([
+      'fan', 'media', 'flavours', 'journey', 'uses', 'asor',
+      'nutrition', 'chips', 'closing', 'picker', 'checkout-form',
+      'faq', 'signoff',
+    ])
+    // Original copy, not starter placeholders.
+    expect(sections[0].title).toBe('খেজুরের গুড়')
+    expect(sections[0].subtitle).toContain('৫০০ গ্রাম ঝোলা গুড় ফ্রি')
+    expect(sections[0].images).toHaveLength(4)
+    expect(sections[2].items.map((i: any) => i.title)).toEqual([
+      'ঝোলা গুড়', 'বীজ গুড়', 'দানাদার গুড়', 'গোল পাটালি', 'ফয়েল পাটালি',
+    ])
+    expect(sections[3].items.map((i: any) => i.title)).toEqual([
+      'ভোর ৪টা', 'ভোর ৬টা', 'সকাল ৮টা',
+    ])
+    expect(sections[6].items[0].name).toContain('মুরাদ পারভেজ')
+    // Products/prices stay tenant config, never seeded ids.
+    expect(sections[9].productIds).toEqual([])
+    expect(sections[10].type).toBe('checkout-form')
+    // Media strip seeds no logos: hidden until merchant uploads.
+    expect(sections[1].images).toEqual([])
+    // Every flavour carries its original line; order heading lives
+    // on the picker so picker+checkout read as one memo block.
+    expect(sections[2].items.every((i: any) => i.text.length > 0)).toBe(true)
+    expect(sections[9].badgeText).toContain('রাজশাহী')
+    expect(sections[10].title).toBe('')
   })
 
   it('Food Lover seeds 5 food-variant sections', () => {

@@ -87,10 +87,32 @@ grepTree(join(root, "lib"), EDITOR_LEAK);
 const nextDir = argValue("--next-dir");
 if (nextDir) {
   const manifestPath = join(nextDir, "app-build-manifest.json");
+  // Next 16 Turbopack emits no app-build-manifest.json; fall back to
+  // build-manifest.json rootMainFiles (every-route first load) as the
+  // home-route proxy, same caps. Exit 2 only if neither exists.
   if (!existsSync(manifestPath)) {
-    console.error(`check-builder-budget: no app-build-manifest.json in ${nextDir}`);
-    process.exit(2);
-  }
+    const buildManifestPath = join(nextDir, "build-manifest.json");
+    if (!existsSync(buildManifestPath)) {
+      console.error(`check-builder-budget: no app-build-manifest.json or build-manifest.json in ${nextDir}`);
+      process.exit(2);
+    }
+    const rootFiles = JSON.parse(readFileSync(buildManifestPath, "utf8")).rootMainFiles ?? [];
+    let js = 0;
+    let css = 0;
+    for (const file of new Set(rootFiles)) {
+      const path = join(nextDir, file);
+      if (!existsSync(path)) continue;
+      const size = gzipSync(readFileSync(path)).length;
+      if (file.endsWith(".css")) css += size;
+      else if (file.endsWith(".js")) js += size;
+    }
+    console.log(
+      `route rootMainFiles (Turbopack fallback, every-route first load): JS ${(js / 1024).toFixed(1)} KiB gzip (cap ${MAX_JS / 1024}), ` +
+      `CSS ${(css / 1024).toFixed(1)} KiB gzip (cap ${MAX_CSS / 1024})`,
+    );
+    if (js > MAX_JS) fail(`rootMainFiles JS over ${MAX_JS / 1024} KB cap`);
+    if (css > MAX_CSS) fail(`rootMainFiles CSS over ${MAX_CSS / 1024} KB cap`);
+  } else {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const pages = manifest.pages ?? {};
   // Home + PLP + category are the builder routes; checkout is
@@ -118,6 +140,7 @@ if (nextDir) {
     );
     if (js > MAX_JS) fail(`${route} JS over ${MAX_JS / 1024} KB cap`);
     if (css > MAX_CSS) fail(`${route} CSS over ${MAX_CSS / 1024} KB cap`);
+  }
   }
 }
 
