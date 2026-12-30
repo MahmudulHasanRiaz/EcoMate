@@ -20,6 +20,10 @@ describe("A5 demo content seed", () => {
       expect(demo.categories).toHaveLength(8);
       expect(demo.products[0].name).toContain("বীজ গুড়");
       expect(demo.products.slice(0, 3).every((x) => x.image?.includes("card-"))).toBe(true);
+      // Katimon + Sundarbans honey carry their verified original
+      // product images; Honey Nut has no verified URL yet.
+      expect(demo.products[3].image).toContain("product-images");
+      expect(demo.products[5].image).toContain("product-images");
     }
   });
 

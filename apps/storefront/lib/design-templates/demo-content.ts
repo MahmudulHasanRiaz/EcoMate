@@ -52,9 +52,9 @@ const FOOD_DEMO: TemplateDemo = {
     { name: "খেজুরের বীজ গুড় | Date Palm Bij Gur", weight: "১ কেজি", price: 500, originalPrice: 620, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp" },
     { name: "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp" },
     { name: "খেজুরের ইট পাটালি গুড় | Date Palm Patali Jaggery", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp" },
-    { name: "কাটিমন আম | Katimon Mango", weight: "", price: 1080, originalPrice: 1280 },
+    { name: "কাটিমন আম | Katimon Mango", weight: "", price: 1080, originalPrice: 1280, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/ad6ce851-b1d2-4da5-bcef-f538554fffb6/7448932b-6923-4622-a3b8-787ab9fdc415/960.webp" },
     { name: "হানি নাট | Honey Nut", weight: "", price: 1100, originalPrice: 1100 },
-    { name: "সুন্দরবনের চাকের মধু | Sundarbans Natural Honey", weight: "", price: 1600, originalPrice: 1600 },
+    { name: "সুন্দরবনের চাকের মধু | Sundarbans Natural Honey", weight: "", price: 1600, originalPrice: 1600, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/4d3a76b0-89e7-4601-96e5-86a3b971791c/06e05182-e070-4f4f-8671-fe104d7c2f0a/960.webp" },
   ],
 };
 
