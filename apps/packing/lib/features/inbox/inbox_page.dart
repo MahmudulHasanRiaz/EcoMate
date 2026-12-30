@@ -523,9 +523,15 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     for (final timer in _retryTimers.values) {
       timer.cancel();
     }
-    // Pending entries stay persisted for the next mount/relaunch;
-    // the foreground-service notification must not outlive us.
-    unawaited(InboxBackgroundSend.stop());
+    // Pending entries stay persisted for the next mount/relaunch.
+    // The foreground service stops only when nothing is pending:
+    // disposing this page (org switch, route change) must not
+    // kill a send the user already tapped.
+    if (_inFlightSends.isEmpty &&
+        _retryTimers.isEmpty &&
+        _pendingSends.isEmpty) {
+      InboxBackgroundSend.stop();
+    }
     _eventSub?.cancel();
     _connectionSub?.cancel();
     _realtime?.leaveConversation();
@@ -1422,12 +1428,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   void _syncBackgroundService() {
     if (_inFlightSends.isNotEmpty || _retryTimers.isNotEmpty) {
       if (mounted) {
-        unawaited(
-          InboxBackgroundSend.start(title: context.strings.inboxSendingMessage),
-        );
+        InboxBackgroundSend.start(title: context.strings.inboxSendingMessage);
       }
     } else {
-      unawaited(InboxBackgroundSend.stop());
+      InboxBackgroundSend.stop();
     }
   }
 
@@ -1439,6 +1443,11 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     if (clientMessageId == null) return;
     if (_inFlightSends.contains(clientMessageId)) return;
     _inFlightSends.add(clientMessageId);
+    // Foreground service FIRST, synchronously in the send tap,
+    // before any await: Android 12+ refuses to start it once the
+    // user has left the app, which froze tapped sends in the
+    // background (Boss 2026-12-30).
+    _syncBackgroundService();
     final conversationId = optimistic.conversationId;
     void settle(InboxMessage next) {
       if (!mounted) return;
@@ -5550,6 +5559,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _snack('${strings.inboxUploadFailed} (${capMb}MB)');
       return;
     }
+    // Same rule as text: service starts in the tap, before the
+    // persist/upload awaits, so leaving mid-upload keeps it going.
+    InboxBackgroundSend.start(title: strings.inboxSendingMessage);
     // Optimistic bubble + persisted upload BEFORE the transfer:
     // leaving the app mid-upload keeps it going under the dataSync
     // foreground service, and process death retries from the
@@ -5572,7 +5584,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       filename,
       bytes,
     );
-    if (!mounted) return;
+    if (!mounted) {
+      _syncBackgroundService();
+      return;
+    }
     final pending = PendingInboxSend(
       orgKey: orgKey,
       conversationId: c.id,

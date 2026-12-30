@@ -18,6 +18,8 @@
 ///   connectivity regain / relaunch with the same idempotency key.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -65,33 +67,75 @@ abstract final class InboxBackgroundSend {
     'com.ecomate.ecomate_packing/background_send',
   );
 
+  // Desired vs actual, serialized: a fast send could finish (stop)
+  // while the platform start was still in flight — the old code
+  // then left the service running with a stuck notification, and
+  // a stop-then-start could equally lose the start. Every request
+  // now only flips [_desired]; one drain loop reconciles the
+  // platform state to it, in order.
+  static bool _desired = false;
   static bool _running = false;
+  static bool _draining = false;
+  static String _title = 'Sending message…';
 
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static Future<void> start({required String title}) async {
-    if (!_supported || _running) return;
-    try {
-      final ok = await _channel.invokeMethod<bool>('start', <String, String>{
-        'title': title,
-      });
-      _running = ok ?? false;
-    } on MissingPluginException {
-      _running = false;
-    } catch (error) {
-      Logger.debug('InboxBackgroundSend', 'start refused: $error');
-      _running = false;
-    }
+  /// Synchronous intent, safe to call in the send tap itself —
+  /// before any await. Android 12+ only allows starting a
+  /// foreground service while the app is foreground; starting it
+  /// after persisting/uploading meant a user who tapped send and
+  /// immediately left got ForegroundServiceStartNotAllowed and
+  /// the send froze with the process (Boss 2026-12-30).
+  static void start({required String title}) {
+    if (!_supported) return;
+    _title = title;
+    _desired = true;
+    _drain();
   }
 
-  static Future<void> stop() async {
-    if (!_supported || !_running) return;
-    _running = false;
-    try {
-      await _channel.invokeMethod<void>('stop');
-    } catch (_) {
-      // Service already gone (timeout/kill) — nothing to stop.
-    }
+  static void stop() {
+    if (!_supported) return;
+    _desired = false;
+    _drain();
+  }
+
+  static void _drain() {
+    if (_draining) return;
+    _draining = true;
+    unawaited(() async {
+      try {
+        while (_desired != _running) {
+          if (_desired) {
+            try {
+              final ok = await _channel.invokeMethod<bool>(
+                'start',
+                <String, String>{'title': _title},
+              );
+              _running = ok ?? false;
+              // Refused (background start / quota): do not spin;
+              // the persisted outbox retries on resume.
+              if (!_running) _desired = false;
+            } on MissingPluginException {
+              _running = false;
+              _desired = false;
+            } catch (error) {
+              Logger.debug('InboxBackgroundSend', 'start refused: $error');
+              _running = false;
+              _desired = false;
+            }
+          } else {
+            _running = false;
+            try {
+              await _channel.invokeMethod<void>('stop');
+            } catch (_) {
+              // Service already gone (timeout/kill).
+            }
+          }
+        }
+      } finally {
+        _draining = false;
+      }
+    }());
   }
 }

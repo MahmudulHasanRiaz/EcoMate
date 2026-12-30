@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
  * Short-lived dataSync foreground service for a user-initiated
@@ -21,6 +22,8 @@ import android.os.IBinder
  * dies, the Dart outbox retries on resume/relaunch.
  */
 class SendForegroundService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -38,6 +41,21 @@ class SendForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        // A foreground service keeps the process alive, but with
+        // the screen off the CPU can still sleep mid-upload and
+        // the Dart timers/socket freeze with it. Hold a partial
+        // wake lock for exactly the send window (10 min cap;
+        // Dart stops the service the moment the outbox drains).
+        if (wakeLock?.isHeld != true) {
+            val power = getSystemService(PowerManager::class.java)
+            wakeLock = power.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "EcoChat:background-send"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(10 * 60 * 1000L)
+            }
+        }
         // Not sticky: if the system kills us, Dart's persisted
         // outbox (not a zombie notification) owns the retry.
         return START_NOT_STICKY
@@ -45,8 +63,23 @@ class SendForegroundService : Service() {
 
     // Android 15 dataSync timeout: stop within the grace window.
     override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+            // Already released by timeout.
+        }
+        wakeLock = null
     }
 
     private fun buildNotification(title: String): Notification {

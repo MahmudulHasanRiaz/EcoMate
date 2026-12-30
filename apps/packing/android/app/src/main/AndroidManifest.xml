@@ -10,6 +10,12 @@
          when the persisted outbox drains). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- CPU stays awake only while a tapped send finishes in the
+         background; released with the service. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- "Sending…" foreground-service notification visibility
+         (Android 13+); the service runs regardless. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Inbox voice messages (record package) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- Inbox attach sheet recent-gallery grid (photo_manager) -->
@@ -72,6 +78,7 @@
         <service
             android:name=".SendForegroundService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
