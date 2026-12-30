@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, TxOptions, with_tenant};
 use ecomate_domain::inbox::{Channel, clean_keywords, validate_auto_reply};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::dto::{AddTagDto, AutoReplyDto, InboxActor, SavedReplyDto};
 use super::handlers::{

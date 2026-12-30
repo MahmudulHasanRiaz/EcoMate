@@ -2032,34 +2032,31 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 ),
               ),
               // Staff performance: owner/admin + view_inbox only,
-              // hidden otherwise (never locked).
-              if (_real &&
-                  inboxCanViewStaffPerformance(
-                    widget.permissions,
-                    GetIt.instance.isRegistered<AuthRepository>()
-                        // Role lives on the org membership
-                        // (currentRoles), not SessionUser.
-                        ? GetIt.instance<AuthRepository>().currentRoles
-                              .where(
-                                (r) =>
-                                    r == 'owner' ||
-                                    r == 'admin' ||
-                                    r == 'superadmin',
-                              )
-                              .firstOrNull
-                        : null,
-                  ))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.insights_outlined),
-                  title: Text(strings.staffPerfTitle),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => StaffPerformancePage(api: _api),
-                      ),
+              // hidden otherwise (never locked). Role from the
+              // ACTIVE org membership, not any org.
+              if (_real && GetIt.instance.isRegistered<AuthRepository>())
+                FutureBuilder<ActiveOrg?>(
+                  future: GetIt.instance<AuthRepository>().activeOrg,
+                  builder: (context, snapshot) {
+                    if (!inboxCanViewStaffPerformance(
+                      widget.permissions,
+                      snapshot.data?.role,
+                    )) {
+                      return const SizedBox.shrink();
+                    }
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.insights_outlined),
+                      title: Text(strings.staffPerfTitle),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => StaffPerformancePage(api: _api),
+                          ),
+                        );
+                      },
                     );
                   },
                 ),

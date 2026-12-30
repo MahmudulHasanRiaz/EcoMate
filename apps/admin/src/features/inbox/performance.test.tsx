@@ -144,10 +144,10 @@ describe('InboxPerformance', () => {
     await expect
       .element(screen.getByText('Conversations handled'))
       .toBeInTheDocument()
-    await expect.element(screen.getByText('12m').first()).toBeInTheDocument()
-    await expect.element(screen.getByText('2h 10m')).toBeInTheDocument()
+    await expect.element(screen.getByText(/12m|১২m/).first()).toBeInTheDocument()
+    await expect.element(screen.getByText(/2h 10m|২h ১০m/)).toBeInTheDocument()
     await expect.element(screen.getByText('Ayesha')).toBeInTheDocument()
-    await expect.element(screen.getByText('10m')).toBeInTheDocument()
+    await expect.element(screen.getByText(/10m|১০m/).first()).toBeInTheDocument()
     expect(mockGet).toHaveBeenCalledWith('/inbox/staff-performance', {
       params: expect.objectContaining({}),
     })

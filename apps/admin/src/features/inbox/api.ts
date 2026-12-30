@@ -210,22 +210,6 @@ export interface StaffPerformanceTeam {
   waitingUnassigned: number
 }
 
-export interface StaffPerformanceRow {
-  userId: string
-  name: string | null
-  handled: number
-  replies: number
-  resolved: number
-  medianFirstReplySeconds: number | null
-  medianHandlingSeconds: number | null
-  waitingNow: number
-  /** Legacy fields (one release). */
-  assigned: number
-  open: number
-  pending: number
-  avgFirstResponseMinutes: number | null
-}
-
 export interface StaffPerformanceReport {
   range: { from: string; to: string }
   team: StaffPerformanceTeam
@@ -412,11 +396,21 @@ export interface AutoReplyRule {
 }
 
 export interface StaffPerformanceRow {
+  userId: string
+  /** Legacy alias of userId. */
   id: string
-  name: string
-  assigned?: number
-  replies?: number
-  resolved?: number
+  name: string | null
+  handled: number
+  replies: number
+  resolved: number
+  medianFirstReplySeconds: number | null
+  medianHandlingSeconds: number | null
+  waitingNow: number
+  /** Legacy fields (one release). */
+  assigned: number
+  open: number
+  pending: number
+  avgFirstResponseMinutes: number | null
   avgResponseMinutes?: number
 }
 
@@ -2278,6 +2272,7 @@ export const inboxApi = {
           },
           staff: unwrapList(res.data, ['staff']).map((row) => ({
             userId: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
+            id: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
             name: asString(pick(row, ['name', 'staffName', 'userName'])) ?? null,
             handled: num(row.handled),
             replies: num(row.replies),
