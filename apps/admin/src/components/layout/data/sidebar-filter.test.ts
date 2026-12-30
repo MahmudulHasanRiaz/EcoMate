@@ -349,9 +349,11 @@ describe('filterNavItems', () => {
     expect(filterNavItems([analytics], [], ownPermissions)).toHaveLength(0)
   })
 
-  it('Orders hides plan-excluded Incomplete Leads + Reviews, shows them when entitled', () => {
+  it('Orders hides plan-excluded Incomplete Leads; Reviews lives in Admin Growth with its gate', () => {
     // Audit 2026-12-26: plan-excluded pages sat in nav while their
     // routes/pages self-gated. Nav must match (absent = hidden).
+    // Workspace mapping 2026-12-30: Reviews moved Orders -> Admin Growth,
+    // keeping the exact storefront_reviews feature gate.
     const orders = opGroup.items.find(i => i.title === 'Orders')!
     const titles = (features: string[]) => {
       const r = filterNavItems([orders], features, ownPermissions)
@@ -359,16 +361,20 @@ describe('filterNavItems', () => {
     }
     expect(titles(['admin_orders'])).toEqual(['All Orders', 'Returns', 'Exchanges'])
     expect(titles(['admin_orders', 'admin_incomplete_orders'])).toContain('Incomplete Leads')
-    expect(titles(['admin_orders', 'admin_incomplete_orders'])).not.toContain('Reviews')
-    expect(titles(['admin_orders', 'storefront_reviews'])).toContain('Reviews')
-    expect(titles(['admin_orders', 'storefront_reviews'])).not.toContain('Incomplete Leads')
-    expect(titles([EVERYTHING_FEATURE])).toEqual(
-      expect.arrayContaining(['Incomplete Leads', 'Reviews']),
-    )
+    expect(titles([EVERYTHING_FEATURE])).toContain('Incomplete Leads')
+    expect(titles([EVERYTHING_FEATURE])).not.toContain('Reviews')
+    const reviews = monitoringGroup.items.find(i => i.title === 'Reviews')!
+    expect(reviews).toBeDefined()
+    expect(reviews.feature).toBe('storefront_reviews')
+    expect(filterNavItems([reviews], [], ownPermissions)).toHaveLength(0)
+    expect(filterNavItems([reviews], ['storefront_reviews'], ownPermissions)).toHaveLength(1)
   })
 
-  it('monitoring Billing & Plan shows only with a billing permission', () => {
-    const billing = monitoringGroup.items.find(i => i.title === 'Billing & Plan')!
+  it('footer Billing & Plan shows only with a billing permission', () => {
+    // Workspace mapping 2026-12-30: Billing & Plan is a footer item
+    // (no System group), keeping its exact permission gate.
+    const footerGroup = sidebarData.navGroups.find(g => g.title === 'Footer')!
+    const billing = footerGroup.items.find(i => i.title === 'Billing & Plan')!
     expect(billing).toBeDefined()
     expect('url' in billing && billing.url).toBe('/mon/subscription')
     expect(billing.permissions).toEqual(['view_billing', 'manage_billing'])
