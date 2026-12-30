@@ -26,13 +26,48 @@ use ecomate_domain::settings::{ReleaseStatus, TEMPLATE_CATALOG, catalog_json, va
 /// PlatformSetting key holding the release-state JSON.
 const RELEASES_KEY: &str = "template_releases";
 
-/// Seed-published gallery releases (Food Lover + Gur Lover
-/// 1.0.0, measured budget JS 1.4 / CSS 1.7 KiB gzip) so the
-/// staging gallery works without a console MFA publish.
-/// Active only while THEME_BUILDER_ENABLED is true on saas-api
-/// (staging first; production stays dark until Boss review).
-/// An explicit console row (publish or deprecate) always wins.
-const SEEDED_RELEASES: &[(&str, &str)] = &[("food", "1.0.0"), ("gur", "1.0.0")];
+/// Seed-published gallery releases so the staging gallery works
+/// without a console MFA publish. Every deployed catalog
+/// template is seeded — Classic included: seeding only Food/Gur
+/// left the gallery with no Classic preset, so a merchant whose
+/// website had moved to Food could not apply Classic back from
+/// the gallery at all (Boss, 2026-12-30). Deltas are the
+/// measured per-template budget reports (Classic is the engine
+/// itself, delta 0; Essential 0.64/0.43; Food/Gur 1.4/1.7 KiB
+/// gzip, caps 15/10). Active only while THEME_BUILDER_ENABLED
+/// is true on saas-api (staging first; production stays dark
+/// until Boss review). An explicit console row (publish or
+/// deprecate) always wins.
+const SEEDED_RELEASES: &[(&str, &str, &str, f64, f64)] = &[
+    (
+        "classic",
+        "1.0.0",
+        "classic engine delta JS 0KiB CSS 0KiB gzip (caps 15/10)",
+        0.0,
+        0.0,
+    ),
+    (
+        "essential",
+        "1.0.0",
+        "essential budget JS 0.64KiB CSS 0.43KiB gzip (caps 15/10)",
+        0.64,
+        0.43,
+    ),
+    (
+        "food",
+        "1.0.0",
+        "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
+        1.4,
+        1.7,
+    ),
+    (
+        "gur",
+        "1.0.0",
+        "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
+        1.4,
+        1.7,
+    ),
+];
 
 fn theme_builder_enabled() -> bool {
     matches!(
@@ -50,7 +85,7 @@ fn theme_builder_enabled() -> bool {
 fn effective_releases(releases: &[Value], seed_enabled: bool) -> Vec<Value> {
     let mut out = releases.to_vec();
     if seed_enabled {
-        for (template_id, version) in SEEDED_RELEASES {
+        for (template_id, version, budget_ref, delta_js, delta_css) in SEEDED_RELEASES {
             if release_row(&out, template_id, version).is_none() {
                 out.push(json!({
                     "templateId": template_id,
@@ -58,9 +93,9 @@ fn effective_releases(releases: &[Value], seed_enabled: bool) -> Vec<Value> {
                     "status": "PUBLISHED",
                     "publishedAt": Value::Null,
                     "publishedBy": "seed:theme-builder",
-                    "budgetReportRef": "food-gur budget JS 1.4KiB CSS 1.7KiB gzip (caps 15/10)",
-                    "deltaJsKiBGzip": 1.4,
-                    "deltaCssKiBGzip": 1.7,
+                    "budgetReportRef": budget_ref,
+                    "deltaJsKiBGzip": delta_js,
+                    "deltaCssKiBGzip": delta_css,
                 }));
             }
         }
@@ -334,7 +369,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_publishes_food_gur_only_when_enabled() {
+    fn seed_publishes_every_catalog_template_only_when_enabled() {
         let off = effective_releases(&[], false);
         assert!(off.is_empty());
         let on = effective_releases(&[], true);
@@ -345,7 +380,7 @@ mod tests {
             .iter()
             .map(|t| t["templateId"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["food", "gur"]);
+        assert_eq!(ids, ["classic", "essential", "food", "gur"]);
     }
 
     #[test]
@@ -362,6 +397,6 @@ mod tests {
             .iter()
             .map(|t| t["templateId"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["gur"]);
+        assert_eq!(ids, ["classic", "essential", "gur"]);
     }
 }
