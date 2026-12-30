@@ -221,11 +221,13 @@ function main() {
     const manifestRoutes = [];
     if (htmlFiles.length === 0) {
       const appManifestPath = path.join(nextDir, 'app-build-manifest.json');
-      if (!existsSync(appManifestPath)) {
-        console.error(`No prerendered HTML under ${appDir} and no app-build-manifest.json — cannot measure. Was the build completed?`);
-        return 2;
-      }
-      const pages = JSON.parse(readFileSync(appManifestPath, 'utf8')).pages ?? {};
+      // Next 16 Turbopack emits neither prerendered HTML for dynamic
+      // routes nor app-build-manifest.json; build-manifest.json
+      // (rootMainFiles) + static/chunks still bound every route, so
+      // measure those and report worst-route as INFO below.
+      const pages = existsSync(appManifestPath)
+        ? JSON.parse(readFileSync(appManifestPath, 'utf8')).pages ?? {}
+        : {};
       for (const [route, files] of Object.entries(pages)) {
         let gzip = 0;
         for (const f of new Set(files)) {
@@ -235,8 +237,8 @@ function main() {
         }
         if (gzip > 0) manifestRoutes.push({ route, jsGzip: gzip });
       }
-      if (manifestRoutes.length === 0) {
-        console.error('app-build-manifest.json lists no route JS — cannot measure.');
+      if (manifestRoutes.length === 0 && !existsSync(path.join(nextDir, 'build-manifest.json'))) {
+        console.error('No prerendered HTML, app-build-manifest.json or build-manifest.json — cannot measure. Was the build completed?');
         return 2;
       }
     }
@@ -274,9 +276,17 @@ function main() {
       });
     }
     const routeSamples = measured.length > 0 ? measured : manifestRoutes;
-    const worst = routeSamples.reduce((a, b) => (b.jsGzip > a.jsGzip ? b : a));
-    addRow(`initial JS gzip — worst ${measured.length > 0 ? 'prerendered' : 'manifest'} route`, Math.round(worst.jsGzip / KiB), 'KiB', DEFAULTS.routeJsGzipKiB,
-      `worst: ${worst.route}; plan target <=250 KiB not yet met — ratchet, see header`);
+    if (routeSamples.length > 0) {
+      const worst = routeSamples.reduce((a, b) => (b.jsGzip > a.jsGzip ? b : a));
+      addRow(`initial JS gzip — worst ${measured.length > 0 ? 'prerendered' : 'manifest'} route`, Math.round(worst.jsGzip / KiB), 'KiB', DEFAULTS.routeJsGzipKiB,
+        `worst: ${worst.route}; plan target <=250 KiB not yet met — ratchet, see header`);
+    } else {
+      rows.push({
+        metric: 'initial JS gzip — worst route', value: 'n/a', unit: '',
+        warn: null, error: null, status: 'INFO',
+        note: 'Turbopack build has no per-route manifest; root JS + largest chunk below bound every route',
+      });
+    }
 
     // Root (every-route) JS from the build manifest.
     const manifestPath = path.join(nextDir, 'build-manifest.json');
