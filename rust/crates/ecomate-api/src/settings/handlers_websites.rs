@@ -749,10 +749,35 @@ fn push_revision(rows: &BTreeMap<String, String>, outgoing: Option<Value>) -> St
 /// The storefront revalidate endpoint scopes tags per tenant +
 /// website, so other websites are untouched. Unconfigured =
 /// config's 60s revalidate bounds staleness; reported honestly.
+/// Revalidate endpoint for theme publish. Compose wires only
+/// STOREFRONT_INTERNAL_URL (the storefront base) into tenant-api;
+/// reading a dedicated STOREFRONT_REVALIDATE_URL that nothing sets
+/// made every publish purge report not-configured and the live
+/// website served the previous template until the 60s config
+/// revalidate. Derive the endpoint from the wired base, with the
+/// explicit URL still winning when an operator sets it.
+fn theme_revalidate_url(explicit: &str, internal_base: &str) -> Option<String> {
+    let explicit = explicit.trim().trim_end_matches('/');
+    if !explicit.is_empty() {
+        return Some(explicit.to_string());
+    }
+    let base = internal_base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    Some(format!("{base}/api/revalidate"))
+}
+
 async fn purge_theme_cache(t: Uuid, website_id: Uuid) -> &'static str {
-    let url = std::env::var("STOREFRONT_REVALIDATE_URL").unwrap_or_default();
+    let url = theme_revalidate_url(
+        &std::env::var("STOREFRONT_REVALIDATE_URL").unwrap_or_default(),
+        &std::env::var("STOREFRONT_INTERNAL_URL").unwrap_or_default(),
+    );
     let secret = std::env::var("REVALIDATION_SECRET").unwrap_or_default();
-    if url.is_empty() || secret.is_empty() {
+    let Some(url) = url else {
+        return "not-configured";
+    };
+    if secret.is_empty() {
         return "not-configured";
     }
     let client = match reqwest::Client::builder()
@@ -763,7 +788,7 @@ async fn purge_theme_cache(t: Uuid, website_id: Uuid) -> &'static str {
         Err(_) => return "failed",
     };
     let sent = client
-        .post(url.trim_end_matches('/'))
+        .post(url.as_str())
         .header("x-revalidation-secret", &secret)
         .json(&json!({
             "tenantId": t.to_string(),
@@ -1464,6 +1489,22 @@ mod lifecycle_permission_tests {
         // No AuthUser (staff/customer session shapes are covered
         // by role match): only Superadmin/Admin pass.
         assert!(require_lifecycle_manager(&None).is_err());
+    }
+
+    #[test]
+    fn theme_purge_url_derives_from_wired_internal_base() {
+        // Compose sets STOREFRONT_INTERNAL_URL only — publish purge
+        // must still reach the storefront revalidate endpoint.
+        assert_eq!(
+            theme_revalidate_url("", "http://staging-tenant-storefront:3000"),
+            Some("http://staging-tenant-storefront:3000/api/revalidate".to_string())
+        );
+        assert_eq!(
+            theme_revalidate_url("https://x.example/api/revalidate/", "http://internal:3000"),
+            Some("https://x.example/api/revalidate".to_string())
+        );
+        assert_eq!(theme_revalidate_url("", ""), None);
+        assert_eq!(theme_revalidate_url("  ", " / "), None);
     }
 
     #[test]
