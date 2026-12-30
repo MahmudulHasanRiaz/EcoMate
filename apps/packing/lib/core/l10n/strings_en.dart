@@ -839,6 +839,18 @@ class EnStrings extends AppStrings {
   @override
   String get inboxSendVoice => 'Send voice';
   @override
+  String get inboxPauseRecording => 'Pause recording';
+  @override
+  String get inboxResumeRecording => 'Resume recording';
+  @override
+  String get inboxPlayPreview => 'Play preview';
+  @override
+  String get inboxPausePreview => 'Pause preview';
+  @override
+  String get inboxDeleteRecording => 'Delete recording';
+  @override
+  String get inboxSendingMessage => 'Sending message…';
+  @override
   String get inboxMicDenied => 'Microphone permission denied.';
   @override
   String get themeModeLabel => 'Theme';

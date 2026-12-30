@@ -352,31 +352,36 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
       ),
       child: Column(
         children: <Widget>[
-          ListTile(
-            title: Text(
-              (row['name'] as String?)?.trim().isNotEmpty == true
-                  ? row['name'] as String
-                  : '—',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+          // Material so the ListTile ink/background is not hidden
+          // by the card's DecoratedBox (framework assertion).
+          Material(
+            color: Colors.transparent,
+            child: ListTile(
+              title: Text(
+                (row['name'] as String?)?.trim().isNotEmpty == true
+                    ? row['name'] as String
+                    : '—',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                '${strings.staffPerfHandled} ${n('handled')} · '
+                '${strings.staffPerfReplies} ${n('replies')} · '
+                '${strings.inboxResolved} ${n('resolved')}\n'
+                '${strings.staffPerfFirstReply} '
+                '${d('medianFirstReplySeconds')} · '
+                '${strings.staffPerfHandlingTime} '
+                '${d('medianHandlingSeconds')} · '
+                '${strings.staffPerfWaitingNow} ${n('waitingNow')}',
+                style: const TextStyle(fontSize: 12.5, height: 1.45),
+              ),
+              trailing: Icon(
+                expanded ? Icons.expand_less : Icons.expand_more,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              onTap: () => _toggleRow(userId),
             ),
-            subtitle: Text(
-              '${strings.staffPerfHandled} ${n('handled')} · '
-              '${strings.staffPerfReplies} ${n('replies')} · '
-              '${strings.inboxResolved} ${n('resolved')}\n'
-              '${strings.staffPerfFirstReply} '
-              '${d('medianFirstReplySeconds')} · '
-              '${strings.staffPerfHandlingTime} '
-              '${d('medianHandlingSeconds')} · '
-              '${strings.staffPerfWaitingNow} ${n('waitingNow')}',
-              style: const TextStyle(fontSize: 12.5, height: 1.45),
-            ),
-            trailing: Icon(
-              expanded ? Icons.expand_less : Icons.expand_more,
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-            onTap: () => _toggleRow(userId),
           ),
           if (expanded) ...<Widget>[
             const Divider(height: 1),

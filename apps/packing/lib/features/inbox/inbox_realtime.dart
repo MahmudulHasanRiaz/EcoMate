@@ -149,6 +149,13 @@ abstract class InboxRealtimeSource {
   void acquire();
   void release();
 
+  /// Reconnect after backgrounding / connectivity regain.
+  /// [force] rebuilds the socket (fresh ticket, fresh rooms) —
+  /// a socket that still claims connected after a long
+  /// background may be half-open and would otherwise sit
+  /// "offline" until a frozen ping timer notices.
+  void reconnectNow({bool force = false});
+
   /// Join a thread room (presence/typing/message fan-out).
   void joinConversation(String conversationId);
   void leaveConversation();
@@ -212,6 +219,26 @@ class InboxRealtimeClient implements InboxRealtimeSource {
     _socket = null;
     _socketOrigin = null;
     _setConnected(false);
+  }
+
+  @override
+  void reconnectNow({bool force = false}) {
+    if (_users == 0) return;
+    final socket = _socket;
+    if (socket == null) {
+      unawaited(_connect(_generation));
+      return;
+    }
+    if (force) {
+      _generation++;
+      socket.dispose();
+      _socket = null;
+      _socketOrigin = null;
+      _setConnected(false);
+      unawaited(_connect(_generation));
+      return;
+    }
+    if (!_connected) socket.connect();
   }
 
   void _setConnected(bool value) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:ecomate_packing/core/api/api_exceptions.dart';
 import 'package:ecomate_packing/core/api/inbox_api.dart';
 import 'package:ecomate_packing/core/l10n/app_strings.dart';
 import 'package:ecomate_packing/core/l10n/locale_controller.dart';
@@ -13,6 +14,10 @@ import 'package:material_ui/material_ui.dart';
 
 class _FakeApi implements InboxApi {
   String? sentClientId;
+
+  /// Next N HTTP sends throw offline (background-kill shape).
+  int sendFailures = 0;
+  int sendAttempts = 0;
   String? sentBody;
   Map<String, dynamic>? createdOrder;
   Map<String, dynamic>? lastPatch;
@@ -110,6 +115,11 @@ class _FakeApi implements InboxApi {
   }) async {
     sentBody = body;
     sentClientId = clientMessageId;
+    sendAttempts++;
+    if (sendFailures > 0) {
+      sendFailures--;
+      throw const OfflineException();
+    }
     return <String, dynamic>{
       'id': 'm2',
       'conversationId': conversationId,
@@ -174,14 +184,21 @@ class _FakeRealtime implements InboxRealtimeSource {
   @override
   Stream<bool> get connectionChanges => const Stream<bool>.empty();
 
+  bool isConnected = true;
+
   @override
-  bool get connected => true;
+  bool get connected => isConnected;
 
   @override
   void acquire() {}
 
   @override
   void release() {}
+
+  int reconnectCalls = 0;
+
+  @override
+  void reconnectNow({bool force = false}) => reconnectCalls++;
 
   @override
   void joinConversation(String conversationId) => joined = conversationId;
@@ -297,6 +314,71 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Order confirm koren'), findsOneWidget);
+  });
+
+  testWidgets('background: send survives leaving the app, retries on resume '
+      'with the same idempotency key, never shows failed', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final api = _FakeApi()..sendFailures = 1;
+    final realtime = _FakeRealtime()..isConnected = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(400, 800)),
+          child: InboxPage(
+            repository: InboxRepository(api),
+            realtime: realtime,
+            myUserId: 'user-me',
+            myName: 'Me',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Real Customer'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).last, 'Background send');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // First attempt died offline: bubble stays sending (clock),
+    // NOT failed — the outbox owns the retry now.
+    expect(find.text('Background send'), findsOneWidget);
+    expect(find.byIcon(Icons.schedule), findsWidgets);
+    expect(find.byIcon(Icons.error_outline), findsNothing);
+    final firstClientId = api.sentClientId;
+    expect(firstClientId, isNotNull);
+
+    // Leave the app and come back: reconnect is requested and
+    // the pending send retries immediately, same key.
+    for (final state in <AppLifecycleState>[
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump();
+    for (final state in <AppLifecycleState>[
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(realtime.reconnectCalls, greaterThanOrEqualTo(1));
+    expect(api.sendAttempts, 2);
+    expect(api.sentClientId, firstClientId);
+    expect(find.text('Background send'), findsOneWidget);
+    expect(find.byIcon(Icons.error_outline), findsNothing);
+    // Drain the reconnecting->offline link timer.
+    await tester.pump(const Duration(seconds: 9));
   });
 
   testWidgets('Phase 3: attach sheet has no catalog in real mode; '

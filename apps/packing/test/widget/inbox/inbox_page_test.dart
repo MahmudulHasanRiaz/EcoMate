@@ -180,33 +180,61 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
-  testWidgets('voice: tap mic locks, pause, preview, delete', (tester) async {
-    tester.view.physicalSize = const Size(400, 800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(_app(size: const Size(400, 800)));
-    await tester.pump();
-    await tester.tap(find.text('Ariful Islam'));
-    await tester.pumpAndSettle();
+  testWidgets(
+    'voice: no save/stop icon, pause/resume vs preview play are distinct, '
+    'waveform never overflows a narrow phone',
+    (tester) async {
+      // Narrow phone: the live waveform used to paint over the
+      // pause/save icons because its fixed-width bars overflowed
+      // the Expanded slot (Boss device report 2026-12-30).
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_app(size: const Size(320, 700)));
+      await tester.pump();
+      await tester.tap(find.text('Ariful Islam'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.mic_none_outlined));
-    await tester.pump(const Duration(milliseconds: 600));
-    expect(find.byIcon(Icons.pause), findsWidgets);
-    expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.mic_none_outlined));
+      // Let amplitudes accumulate past the bar's width.
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.takeException(), isNull);
+      // Recording: pause-recording + send, NO save/stop icon.
+      expect(find.byTooltip('Pause recording'), findsOneWidget);
+      expect(find.byIcon(Icons.stop_circle_outlined), findsNothing);
+      expect(find.byIcon(Icons.save_outlined), findsNothing);
+      expect(find.byIcon(Icons.delete_outline), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.pause).last);
-    await tester.pump();
-    expect(find.byIcon(Icons.play_arrow), findsWidgets);
+      await tester.tap(find.byTooltip('Pause recording'));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      // Paused: preview play (filled, left) and resume-recording
+      // (mic, right) are different icons in different places —
+      // resume is never a bare play triangle.
+      expect(find.byTooltip('Play preview'), findsOneWidget);
+      expect(find.byTooltip('Resume recording'), findsOneWidget);
+      expect(find.byIcon(Icons.stop_circle_outlined), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.stop_circle_outlined));
-    await tester.pump();
-    // Preview: play + send visible.
-    expect(find.byIcon(Icons.send), findsOneWidget);
+      // Resume continues the same take.
+      await tester.tap(find.byTooltip('Resume recording'));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byTooltip('Pause recording'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.delete_outline));
-    await tester.pump();
-    expect(find.byIcon(Icons.mic_none_outlined), findsOneWidget);
-  });
+      // Pause again, then preview: play/pause preview + send.
+      await tester.tap(find.byTooltip('Pause recording'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Play preview'));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byTooltip('Pause preview'), findsOneWidget);
+      expect(find.byIcon(Icons.send), findsWidgets);
+      expect(find.byIcon(Icons.stop_circle_outlined), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.pump();
+      expect(find.byIcon(Icons.mic_none_outlined), findsOneWidget);
+    },
+  );
 
   testWidgets('saved reply sheet: search + tap inserts, no send', (
     tester,

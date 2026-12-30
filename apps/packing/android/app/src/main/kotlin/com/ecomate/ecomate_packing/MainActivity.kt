@@ -47,6 +47,44 @@ class MainActivity : FlutterActivity() {
         if (!flutterEngine.plugins.has(com.llfbandit.record.RecordPlugin::class.java)) {
             flutterEngine.plugins.add(com.llfbandit.record.RecordPlugin())
         }
+        // Background-send foreground service bridge (Dart:
+        // inbox_background_send.dart). Start is only ever called
+        // from a foreground send tap / resume, which is when
+        // Android 12+ allows starting a foreground service; a
+        // refusal returns false and the persisted outbox retry on
+        // resume remains the fallback — never a crash.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.ecomate.ecomate_packing/background_send"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val title = (call.arguments as? Map<*, *>)
+                        ?.get("title") as? String
+                    val intent = Intent(
+                        this,
+                        SendForegroundService::class.java
+                    ).putExtra(SendForegroundService.EXTRA_TITLE, title)
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stop" -> {
+                    stopService(
+                        Intent(this, SendForegroundService::class.java)
+                    )
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.ecomate.ecomate_packing/permissions"

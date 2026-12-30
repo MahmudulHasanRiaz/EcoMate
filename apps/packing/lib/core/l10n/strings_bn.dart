@@ -858,6 +858,18 @@ class BnStrings extends AppStrings {
   @override
   String get inboxSendVoice => 'ভয়েস পাঠান';
   @override
+  String get inboxPauseRecording => 'রেকর্ডিং থামান';
+  @override
+  String get inboxResumeRecording => 'রেকর্ডিং চালিয়ে যান';
+  @override
+  String get inboxPlayPreview => 'প্রিভিউ শুনুন';
+  @override
+  String get inboxPausePreview => 'প্রিভিউ থামান';
+  @override
+  String get inboxDeleteRecording => 'রেকর্ডিং মুছুন';
+  @override
+  String get inboxSendingMessage => 'মেসেজ পাঠানো হচ্ছে…';
+  @override
   String get inboxMicDenied => 'মাইক্রোফোনের অনুমতি পাওয়া যায়নি।';
   @override
   String get themeModeLabel => 'থিম';

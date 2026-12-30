@@ -432,6 +432,12 @@ abstract class AppStrings {
   String get inboxUploadFailed;
   String get inboxRecording;
   String get inboxSendVoice;
+  String get inboxPauseRecording;
+  String get inboxResumeRecording;
+  String get inboxPlayPreview;
+  String get inboxPausePreview;
+  String get inboxDeleteRecording;
+  String get inboxSendingMessage;
   String get inboxMicDenied;
   String get themeModeLabel;
   String get themeSystem;

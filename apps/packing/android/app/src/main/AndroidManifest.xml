@@ -2,6 +2,12 @@
     <!-- Required for all API calls (auth, tenant lookup, packing). Without
          this the app renders but every network request fails. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- EcoChat background send: short-lived dataSync foreground
+         service so a tapped send/upload finishes after leaving
+         the app (started from the foreground send tap, stopped
+         when the persisted outbox drains). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <!-- Inbox voice messages (record package) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- Inbox attach sheet recent-gallery grid (photo_manager) -->
@@ -52,6 +58,10 @@
                 <data android:scheme="ecomate"/>
             </intent-filter>
         </activity>
+        <service
+            android:name=".SendForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

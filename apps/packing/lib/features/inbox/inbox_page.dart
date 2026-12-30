@@ -22,10 +22,12 @@ import '../../core/auth/session_store.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/l10n/locale_controller.dart';
 import '../../core/theme/theme_controller.dart';
+import '../../core/utils/connectivity.dart';
 import '../../core/utils/logger.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
 import 'inbox_access.dart';
+import 'inbox_background_send.dart';
 import 'inbox_cache.dart';
 import 'inbox_media.dart';
 import 'inbox_media_widgets.dart';
@@ -38,6 +40,7 @@ import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
 import 'inbox_searchable_dropdown.dart';
 import 'inbox_seed.dart';
+import 'inbox_send_outbox.dart';
 import 'staff_performance_page.dart';
 import 'inbox_voice_record.dart';
 
@@ -98,7 +101,7 @@ class InboxPage extends StatefulWidget {
   State<InboxPage> createState() => _InboxPageState();
 }
 
-class _InboxPageState extends State<InboxPage> {
+class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   late List<InboxConversation> _conversations;
   final Map<String, List<InboxMessage>> _messages =
       <String, List<InboxMessage>>{};
@@ -125,8 +128,28 @@ class _InboxPageState extends State<InboxPage> {
   bool _loadingMore = false;
   bool _listError = false;
   bool _stale = false;
-  bool _live = false;
+
+  /// Header live-dot truth. Leaving the app must not flip this to
+  /// offline (Boss 2026-12-30): background disconnects and the
+  /// return trip show reconnecting until the socket proves itself.
+  InboxLinkState _linkState = InboxLinkState.reconnecting;
+  bool get _live => _linkState == InboxLinkState.live;
   bool _wasLive = false;
+  bool _appResumed = true;
+  DateTime? _backgroundedAt;
+  Timer? _linkTimer;
+  StreamSubscription<bool>? _connectivitySub;
+
+  /// Durable send queue: every tapped send is persisted before
+  /// its first attempt and retried (same idempotency key) after
+  /// backgrounding / reconnect / relaunch until the server acks.
+  final InboxSendOutbox _outbox = InboxSendOutbox();
+  String _orgKey = '';
+  final Map<String, PendingInboxSend> _pendingSends =
+      <String, PendingInboxSend>{};
+  final Set<String> _inFlightSends = <String>{};
+  final Map<String, Timer> _retryTimers = <String, Timer>{};
+  final Map<String, List<int>> _pendingUploadBytes = <String, List<int>>{};
   InboxOverviewCounts? _overview;
   bool _threadLoading = false;
   bool _threadError = false;
@@ -346,14 +369,41 @@ class _InboxPageState extends State<InboxPage> {
         unawaited(_preloadFilterOptions());
         unawaited(_probeAttendanceGate());
       });
+      WidgetsBinding.instance.addObserver(this);
+      // Sends tapped before a background kill/relaunch retry now.
+      unawaited(_restorePendingSends());
+      // Connectivity regain is a retry + reconnect trigger, like
+      // Messenger: no waiting for the user to tap the failed bubble.
+      if (getIt.isRegistered<ConnectivityService>()) {
+        _connectivitySub = getIt<ConnectivityService>().online.listen((online) {
+          if (!mounted || !online) return;
+          _realtime?.reconnectNow();
+          _retryPendingSends();
+        });
+      }
       final realtime = _realtime;
       if (realtime != null) {
-        _live = realtime.connected;
+        _linkState = realtime.connected
+            ? InboxLinkState.live
+            : InboxLinkState.reconnecting;
+        if (!realtime.connected) _armLinkTimer();
         realtime.acquire();
         _eventSub = realtime.events.listen(_onRealtimeEvent);
         _connectionSub = realtime.connectionChanges.listen((connected) {
           if (!mounted) return;
-          setState(() => _live = connected);
+          if (connected) {
+            _linkTimer?.cancel();
+            setState(() => _linkState = InboxLinkState.live);
+          } else {
+            // A disconnect while backgrounded is the OS freezing
+            // the socket, not "offline" — the return trip shows
+            // reconnecting until the rebuilt socket proves itself.
+            setState(
+              () => _linkState = inboxLinkStateOnDisconnect(
+                appResumed: _appResumed,
+              ),
+            );
+          }
           if (connected) {
             // The server-side joined conversation dies with the
             // old socket: without re-joining, thread deltas
@@ -369,7 +419,10 @@ class _InboxPageState extends State<InboxPage> {
             final open = _open;
             if (open != null) unawaited(_loadThread(open));
           }
-          if (connected) _wasLive = true;
+          if (connected) {
+            _wasLive = true;
+            _retryPendingSends();
+          }
         });
         // Viewer-lock heartbeat (web parity, 15s vs 45s server
         // TTL): without it the lock expired while the thread was
@@ -387,8 +440,81 @@ class _InboxPageState extends State<InboxPage> {
     }
   }
 
+  /// Reconnecting must not spin forever: if the socket has not
+  /// proven itself shortly after resume/connect, offline is truth.
+  void _armLinkTimer() {
+    _linkTimer?.cancel();
+    _linkTimer = Timer(const Duration(seconds: 8), () {
+      if (!mounted || _linkState != InboxLinkState.reconnecting) return;
+      if (!(_realtime?.connected ?? false)) {
+        setState(() => _linkState = InboxLinkState.offline);
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_real) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        final backgroundedAt = _backgroundedAt;
+        _backgroundedAt = null;
+        _appResumed = true;
+        final away = backgroundedAt == null
+            ? Duration.zero
+            : DateTime.now().difference(backgroundedAt);
+        final realtime = _realtime;
+        if (realtime != null) {
+          final action = inboxReconnectAction(
+            connected: realtime.connected,
+            backgroundDuration: away,
+          );
+          if (action != InboxReconnectAction.none) {
+            // Amber reconnecting, never a red offline flash for
+            // merely switching apps (Boss 2026-12-30).
+            setState(() => _linkState = InboxLinkState.reconnecting);
+            _armLinkTimer();
+            realtime.reconnectNow(
+              force: action == InboxReconnectAction.forceReconnect,
+            );
+          }
+          realtime.heartbeat();
+        }
+        // Whatever was tapped before leaving finishes now; heal
+        // anything missed while away.
+        _retryPendingSends();
+        if (away >= const Duration(seconds: 2) || !_live) {
+          unawaited(_loadList());
+          final open = _open;
+          if (open != null) unawaited(_loadThread(open));
+          _armQueuedPoll();
+        }
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        if (_appResumed) {
+          _appResumed = false;
+          _backgroundedAt = DateTime.now();
+        }
+      // Link state deliberately untouched: backgrounding is not
+      // going offline, and in-flight sends keep running under
+      // the dataSync foreground service / persisted outbox.
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _linkTimer?.cancel();
+    _connectivitySub?.cancel();
+    for (final timer in _retryTimers.values) {
+      timer.cancel();
+    }
+    // Pending entries stay persisted for the next mount/relaunch;
+    // the foreground-service notification must not outlive us.
+    unawaited(InboxBackgroundSend.stop());
     _eventSub?.cancel();
     _connectionSub?.cancel();
     _realtime?.leaveConversation();
@@ -431,7 +557,11 @@ class _InboxPageState extends State<InboxPage> {
   Future<void> _paintCachedList() async {
     final getIt = GetIt.instance;
     if (getIt.isRegistered<SessionStore>()) {
-      _orgSlug = (await getIt<SessionStore>().getActiveOrg())?.slug ?? '';
+      final org = await getIt<SessionStore>().getActiveOrg();
+      _orgSlug = org?.slug ?? '';
+      if (_orgKey.isEmpty) {
+        _orgKey = (org?.id.isNotEmpty ?? false) ? org!.id : _orgSlug;
+      }
     }
     if (_orgSlug.isEmpty) return;
     final cached = await InboxCache.loadList(_orgSlug);
@@ -637,10 +767,10 @@ class _InboxPageState extends State<InboxPage> {
             )
             .toList(growable: false);
         _messages[c.id] = dedupeThreadMessages(
-          applyReadWatermark(
-            <InboxMessage>[...page.messages, ...pending],
-            page.conversation.customerReadThroughAt,
-          ),
+          applyReadWatermark(<InboxMessage>[
+            ...page.messages,
+            ...pending,
+          ], page.conversation.customerReadThroughAt),
         );
         _threadTotal = page.messageCount;
         _olderCursor = page.messages.isEmpty ? null : page.messages.first.id;
@@ -711,6 +841,7 @@ class _InboxPageState extends State<InboxPage> {
       var changed = false;
       final next = thread.map((m) {
         if (m.status == InboxMessageStatus.sending &&
+            !_pendingSends.containsKey(m.clientMessageId) &&
             m.createdAt != null &&
             now.difference(m.createdAt!).inSeconds >= 90) {
           changed = true;
@@ -1131,7 +1262,131 @@ class _InboxPageState extends State<InboxPage> {
     unawaited(_deliver(optimistic));
   }
 
-  Future<void> _deliver(InboxMessage optimistic) async {
+  /// Resolve the org scope for the send outbox (id preferred,
+  /// slug fallback — same tenant scoping as the list cache).
+  Future<String> _resolveOrgKey() async {
+    if (_orgKey.isNotEmpty) return _orgKey;
+    final getIt = GetIt.instance;
+    if (getIt.isRegistered<SessionStore>()) {
+      final org = await getIt<SessionStore>().getActiveOrg();
+      _orgSlug = org?.slug ?? _orgSlug;
+      _orgKey = (org?.id.isNotEmpty ?? false) ? org!.id : _orgSlug;
+    }
+    return _orgKey;
+  }
+
+  InboxMessage _optimisticFromPending(PendingInboxSend pending) {
+    final attachment = pending.attachment;
+    final kind =
+        attachment?['kind'] as String? ??
+        ((pending.uploadMimeType ?? '').startsWith('audio/')
+            ? 'voice'
+            : (pending.uploadMimeType ?? '').startsWith('image/')
+            ? 'image'
+            : (pending.uploadMimeType ?? '').startsWith('video/')
+            ? 'video'
+            : pending.uploadFilePath != null
+            ? 'file'
+            : null);
+    return InboxMessage(
+      id: 'optimistic:${pending.clientMessageId}',
+      conversationId: pending.conversationId,
+      body: pending.body,
+      fromCustomer: false,
+      isNote: pending.internalNote,
+      timeLabel: formatMessageTime(
+        DateTime.fromMillisecondsSinceEpoch(pending.createdAtMs),
+      ),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        pending.createdAtMs,
+        isUtc: true,
+      ),
+      status: InboxMessageStatus.sending,
+      replyToMessageId: pending.replyToMessageId,
+      clientMessageId: pending.clientMessageId,
+      isImage: kind == 'image',
+      isVoice: kind == 'voice',
+      voiceSeconds: pending.uploadDurationSeconds ?? 0,
+      attachmentUrl:
+          attachment?['url'] as String? ??
+          (pending.uploadFilePath == null
+              ? null
+              : 'local:${pending.uploadFilePath}'),
+      attachmentKind: kind,
+      attachmentName: pending.uploadFilename,
+      attachmentMimeType: pending.uploadMimeType,
+    );
+  }
+
+  /// Relaunch / remount: restore persisted sends as sending
+  /// bubbles and deliver them. The server dedupes by
+  /// clientMessageId, so a send that actually landed before the
+  /// process died settles instead of duplicating.
+  Future<void> _restorePendingSends() async {
+    final orgKey = await _resolveOrgKey();
+    if (orgKey.isEmpty || !mounted) return;
+    final rows = await _outbox.load(orgKey);
+    if (!mounted || rows.isEmpty) return;
+    setState(() {
+      for (final row in rows) {
+        _pendingSends[row.clientMessageId] = row;
+        final thread = _messages[row.conversationId] ?? const <InboxMessage>[];
+        if (!thread.any((m) => m.clientMessageId == row.clientMessageId)) {
+          _messages[row.conversationId] = <InboxMessage>[
+            ...thread,
+            _optimisticFromPending(row),
+          ];
+        }
+      }
+    });
+    _retryPendingSends();
+  }
+
+  /// Activation retry (resume / reconnect / connectivity / tap):
+  /// renew the automatic-attempt window for everything pending
+  /// that is not already in flight.
+  void _retryPendingSends() {
+    if (!_real || _pendingSends.isEmpty) return;
+    for (final pending in List<PendingInboxSend>.of(_pendingSends.values)) {
+      if (_inFlightSends.contains(pending.clientMessageId)) continue;
+      _retryTimers.remove(pending.clientMessageId)?.cancel();
+      final renewed = pending.copyWith(attempts: 0);
+      _pendingSends[pending.clientMessageId] = renewed;
+      final thread =
+          _messages[pending.conversationId] ?? const <InboxMessage>[];
+      final bubble = thread.firstWhere(
+        (m) => m.clientMessageId == pending.clientMessageId,
+        orElse: () => _optimisticFromPending(renewed),
+      );
+      unawaited(_deliver(bubble, pending: renewed));
+    }
+    _syncBackgroundService();
+  }
+
+  /// The dataSync foreground service runs only while a send is
+  /// in flight or a backoff retry is armed — it exists so a
+  /// tapped send finishes after the user leaves the app, never
+  /// as a permanent connection keeper.
+  void _syncBackgroundService() {
+    if (_inFlightSends.isNotEmpty || _retryTimers.isNotEmpty) {
+      if (mounted) {
+        unawaited(
+          InboxBackgroundSend.start(title: context.strings.inboxSendingMessage),
+        );
+      }
+    } else {
+      unawaited(InboxBackgroundSend.stop());
+    }
+  }
+
+  Future<void> _deliver(
+    InboxMessage optimistic, {
+    PendingInboxSend? pending,
+  }) async {
+    final clientMessageId = optimistic.clientMessageId;
+    if (clientMessageId == null) return;
+    if (_inFlightSends.contains(clientMessageId)) return;
+    _inFlightSends.add(clientMessageId);
     final conversationId = optimistic.conversationId;
     void settle(InboxMessage next) {
       if (!mounted) return;
@@ -1143,19 +1398,82 @@ class _InboxPageState extends State<InboxPage> {
       });
     }
 
+    var entry = pending ?? _pendingSends[clientMessageId];
     try {
-      final attachment = _pendingAttachments[optimistic.clientMessageId];
+      // Persist BEFORE the first attempt: leaving the app, process
+      // death or a dead socket can no longer lose a tapped send.
+      final orgKey = await _resolveOrgKey();
+      entry ??= PendingInboxSend(
+        orgKey: orgKey,
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
+        body: optimistic.body,
+        internalNote: optimistic.isNote,
+        replyToMessageId: optimistic.replyToMessageId,
+        attachment: _pendingAttachments[clientMessageId]?.toJson(),
+        createdAtMs:
+            optimistic.createdAt?.millisecondsSinceEpoch ??
+            DateTime.now().millisecondsSinceEpoch,
+      );
+      _pendingSends[clientMessageId] = entry;
+      await _outbox.upsert(entry);
+      _syncBackgroundService();
+
+      // Upload leg first when the attachment is not on the server
+      // yet (voice/photo/file). Bytes come from memory on the
+      // first attempt, from the persisted copy after a relaunch.
+      if (entry.needsUpload) {
+        final bytes =
+            _pendingUploadBytes[clientMessageId] ??
+            await File(entry.uploadFilePath!).readAsBytes();
+        final json = await _api.uploadMedia(
+          conversationId: conversationId,
+          bytes: bytes,
+          filename: entry.uploadFilename ?? 'file',
+          mimeType: entry.uploadMimeType ?? 'application/octet-stream',
+          durationSeconds: entry.uploadDurationSeconds,
+        );
+        final attachment = attachmentFromUpload(
+          json,
+          fallbackMimeType: entry.uploadMimeType ?? '',
+          fallbackName: entry.uploadFilename ?? 'file',
+          fallbackSize: bytes.length,
+          fallbackDurationSeconds: entry.uploadDurationSeconds,
+        );
+        if (attachment == null) {
+          throw const FormatException('upload returned no url');
+        }
+        _pendingAttachments[clientMessageId] = attachment;
+        entry = entry.copyWith(attachment: attachment.toJson());
+        _pendingSends[clientMessageId] = entry;
+        await _outbox.upsert(entry);
+      }
+
+      final attachment =
+          _pendingAttachments[clientMessageId] ??
+          (entry.attachment == null
+              ? null
+              : InboxAttachment(
+                  kind: entry.attachment!['kind'] as String? ?? 'file',
+                  url: entry.attachment!['url'] as String? ?? '',
+                  mimeType: entry.attachment!['mimeType'] as String?,
+                  sizeBytes: (entry.attachment!['sizeBytes'] as num?)?.toInt(),
+                  durationSeconds:
+                      (entry.attachment!['durationSeconds'] as num?)?.toInt(),
+                  name: entry.attachment!['name'] as String?,
+                  mediaId: entry.attachment!['mediaId'] as String?,
+                ));
       // Socket + HTTP race in parallel, same idempotency key:
       // server dedupes by clientMessageId, first ack wins; slow
       // socket ack (was 3s before HTTP started) no longer delays
       // the tick (Boss 2026-12-29 slow send).
       final completer = Completer<InboxMessage>();
-      var pending = 2;
+      var legs = 2;
       void offer(InboxMessage? m, Object? error) {
         if (completer.isCompleted) return;
         if (m != null) {
           completer.complete(m);
-        } else if (--pending == 0) {
+        } else if (--legs == 0) {
           completer.completeError(error ?? StateError('send failed'));
         }
       }
@@ -1167,7 +1485,7 @@ class _InboxPageState extends State<InboxPage> {
               conversationId: conversationId,
               body: optimistic.body,
               internalNote: optimistic.isNote,
-              clientMessageId: optimistic.clientMessageId!,
+              clientMessageId: clientMessageId,
               replyToMessageId: optimistic.replyToMessageId,
               attachment: attachment?.toJson(),
             ),
@@ -1184,7 +1502,7 @@ class _InboxPageState extends State<InboxPage> {
                 conversationId: conversationId,
                 body: optimistic.body,
                 internalNote: optimistic.isNote,
-                clientMessageId: optimistic.clientMessageId!,
+                clientMessageId: clientMessageId,
                 replyToMessageId: optimistic.replyToMessageId,
                 attachment: attachment?.toJson(),
               )
@@ -1194,26 +1512,65 @@ class _InboxPageState extends State<InboxPage> {
           offer(null, e);
         }
       }());
-      settle(await completer.future);
+      final settled = await completer.future;
+      // Server ack: the persisted entry and upload copy retire.
+      _pendingSends.remove(clientMessageId);
+      _pendingAttachments.remove(clientMessageId);
+      _pendingUploadBytes.remove(clientMessageId);
+      await _outbox.remove(entry.orgKey, clientMessageId);
+      await _outbox.deleteUploadFile(entry.uploadFilePath);
+      settle(settled);
       _armQueuedPoll();
     } catch (error) {
-      // Failed bubble stays with its idempotency key; tap retries
-      // the same key, so a retry can never double-send. The server
-      // reason is shown, never swallowed (round-5).
-      Logger.error('InboxSend', 'send failed', error);
-      settle(
-        optimistic.copyWith(
-          status: InboxMessageStatus.failed,
-          lastError: error is ApiException ? error.localizedMessage : null,
-        ),
-      );
-      if (mounted) {
-        _snack(
-          error is ApiException
-              ? error.localizedMessage
-              : context.strings.inboxSendFailed,
+      Logger.error('InboxSend', 'send attempt failed', error);
+      final current = entry;
+      if (current != null && isRetryableInboxSendError(error)) {
+        // Not a failed bubble: the clock stays, the entry stays
+        // persisted, and the retry fires on backoff — including
+        // while backgrounded under the foreground service, then
+        // on resume/reconnect after the window. Same key, so a
+        // retry after a lost ack never double-sends.
+        final attempted = current.copyWith(attempts: current.attempts + 1);
+        _pendingSends[clientMessageId] = attempted;
+        await _outbox.upsert(attempted);
+        if (attempted.attempts < inboxSendMaxAutoAttempts) {
+          _retryTimers[clientMessageId]?.cancel();
+          _retryTimers[clientMessageId] = Timer(
+            inboxSendBackoff(attempted.attempts),
+            () {
+              _retryTimers.remove(clientMessageId);
+              if (!mounted) return;
+              unawaited(_deliver(optimistic, pending: attempted));
+            },
+          );
+        }
+      } else {
+        // Terminal rejection: retire the entry, failed bubble
+        // stays with its idempotency key; tap retries the same
+        // key. The server reason is shown, never swallowed.
+        _pendingSends.remove(clientMessageId);
+        _pendingUploadBytes.remove(clientMessageId);
+        if (current != null) {
+          await _outbox.remove(current.orgKey, clientMessageId);
+          await _outbox.deleteUploadFile(current.uploadFilePath);
+        }
+        settle(
+          optimistic.copyWith(
+            status: InboxMessageStatus.failed,
+            lastError: error is ApiException ? error.localizedMessage : null,
+          ),
         );
+        if (mounted && _appResumed) {
+          _snack(
+            error is ApiException
+                ? error.localizedMessage
+                : context.strings.inboxSendFailed,
+          );
+        }
       }
+    } finally {
+      _inFlightSends.remove(clientMessageId);
+      _syncBackgroundService();
     }
   }
 
@@ -1234,7 +1591,10 @@ class _InboxPageState extends State<InboxPage> {
       }
     });
     _armQueuedPoll();
-    unawaited(_deliver(failed));
+    final pending = failed.clientMessageId == null
+        ? null
+        : _pendingSends[failed.clientMessageId]?.copyWith(attempts: 0);
+    unawaited(_deliver(failed, pending: pending));
   }
 
   void _onComposerChanged(String value) {
@@ -1677,9 +2037,16 @@ class _InboxPageState extends State<InboxPage> {
                   inboxCanViewStaffPerformance(
                     widget.permissions,
                     GetIt.instance.isRegistered<AuthRepository>()
-                        ? GetIt.instance<AuthRepository>()
-                              .currentUser
-                              ?.role
+                        // Role lives on the org membership
+                        // (currentRoles), not SessionUser.
+                        ? GetIt.instance<AuthRepository>().currentRoles
+                              .where(
+                                (r) =>
+                                    r == 'owner' ||
+                                    r == 'admin' ||
+                                    r == 'superadmin',
+                              )
+                              .firstOrNull
                         : null,
                   ))
                 ListTile(
@@ -1691,8 +2058,7 @@ class _InboxPageState extends State<InboxPage> {
                     Navigator.of(sheetContext).pop();
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            StaffPerformancePage(api: _api),
+                        builder: (_) => StaffPerformancePage(api: _api),
                       ),
                     );
                   },
@@ -1860,9 +2226,11 @@ class _InboxPageState extends State<InboxPage> {
                 width: 11,
                 height: 11,
                 decoration: BoxDecoration(
-                  color: _live
-                      ? const Color(0xFF16A34A)
-                      : theme.colorScheme.error,
+                  color: switch (_linkState) {
+                    InboxLinkState.live => const Color(0xFF16A34A),
+                    InboxLinkState.reconnecting => const Color(0xFFF59E0B),
+                    InboxLinkState.offline => theme.colorScheme.error,
+                  },
                   shape: BoxShape.circle,
                   border: Border.all(
                     color: theme.scaffoldBackgroundColor,
@@ -3911,6 +4279,7 @@ class _InboxPageState extends State<InboxPage> {
   /// (url_launcher, official flutter.dev plugin); copying the
   /// link is only the fallback when no app can open it.
   Future<void> _openAttachment(InboxAttachment a, AppStrings strings) async {
+    if (a.url.startsWith('local:')) return; // still uploading
     final url = resolveMediaUrl(a.url, _mediaOrigin);
     final uri = url == null ? null : Uri.tryParse(url);
     if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) {
@@ -3974,7 +4343,9 @@ class _InboxPageState extends State<InboxPage> {
     final strings = context.strings;
     final seconds = a.durationSeconds ?? m.voiceSeconds;
     return GestureDetector(
-      onTap: a.url.isEmpty ? null : () => unawaited(_toggleVoice(m)),
+      onTap: a.url.isEmpty || a.url.startsWith('local:')
+          ? null
+          : () => unawaited(_toggleVoice(m)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -5015,80 +5386,128 @@ class _InboxPageState extends State<InboxPage> {
       _snack('${strings.inboxUploadFailed} (${capMb}MB)');
       return;
     }
-    setState(() => _uploading = true);
-    _snack(strings.inboxUploading);
+    // Optimistic bubble + persisted upload BEFORE the transfer:
+    // leaving the app mid-upload keeps it going under the dataSync
+    // foreground service, and process death retries from the
+    // stored copy on relaunch — the voice/photo is never lost
+    // with only a snack to show for it (Boss 2026-12-30).
+    final clientMessageId =
+        'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
+    final kind = mimeType.startsWith('audio/')
+        ? 'voice'
+        : mimeType.startsWith('image/')
+        ? 'image'
+        : mimeType.startsWith('video/')
+        ? 'video'
+        : 'file';
+    if (kind == 'image') _localImageBytes[clientMessageId] = bytes;
+    _pendingUploadBytes[clientMessageId] = bytes;
+    final orgKey = await _resolveOrgKey();
+    final storedPath = await _outbox.saveUploadBytes(
+      clientMessageId,
+      filename,
+      bytes,
+    );
+    if (!mounted) return;
+    final pending = PendingInboxSend(
+      orgKey: orgKey,
+      conversationId: c.id,
+      clientMessageId: clientMessageId,
+      body: caption,
+      uploadFilePath: storedPath,
+      uploadFilename: filename,
+      uploadMimeType: mimeType,
+      uploadDurationSeconds: durationSeconds,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _pendingSends[clientMessageId] = pending;
+    final optimistic = InboxMessage(
+      id: 'optimistic:$clientMessageId',
+      conversationId: c.id,
+      body: caption,
+      fromCustomer: false,
+      timeLabel: formatMessageTime(DateTime.now()),
+      createdAt: DateTime.now().toUtc(),
+      status: InboxMessageStatus.sending,
+      clientMessageId: clientMessageId,
+      isImage: kind == 'image',
+      isVoice: kind == 'voice',
+      voiceSeconds: durationSeconds ?? 0,
+      attachmentUrl: storedPath == null ? null : 'local:$storedPath',
+      attachmentKind: kind,
+      attachmentName: filename,
+      attachmentMimeType: mimeType,
+      attachmentSizeBytes: bytes.length,
+    );
+    setState(() {
+      _uploading = true;
+      _messages[c.id] = <InboxMessage>[...?_messages[c.id], optimistic];
+    });
     try {
-      final json = await _api.uploadMedia(
-        conversationId: c.id,
-        bytes: bytes,
-        filename: filename,
-        mimeType: mimeType,
-        durationSeconds: durationSeconds,
-      );
-      final attachment = attachmentFromUpload(
-        json,
-        fallbackMimeType: mimeType,
-        fallbackName: filename,
-        fallbackSize: bytes.length,
-        fallbackDurationSeconds: durationSeconds,
-      );
-      if (attachment == null) throw const FormatException('no url');
-      if (!mounted) return;
-      final clientMessageId =
-          'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
-      _pendingAttachments[clientMessageId] = attachment;
-      if (attachment.kind == 'image') {
-        _localImageBytes[clientMessageId] = bytes;
-      }
-      final optimistic = InboxMessage(
-        id: 'optimistic:$clientMessageId',
-        conversationId: c.id,
-        body: caption,
-        fromCustomer: false,
-        timeLabel: formatMessageTime(DateTime.now()),
-        createdAt: DateTime.now().toUtc(),
-        status: InboxMessageStatus.sending,
-        clientMessageId: clientMessageId,
-        isImage: attachment.kind == 'image',
-        isVoice: attachment.kind == 'voice',
-        voiceSeconds: attachment.durationSeconds ?? 0,
-        attachmentUrl: attachment.url,
-        attachmentKind: attachment.kind,
-        attachmentName: attachment.name,
-        attachmentMimeType: attachment.mimeType,
-        attachmentSizeBytes: attachment.sizeBytes,
-      );
-      setState(() {
-        _messages[c.id] = <InboxMessage>[...?_messages[c.id], optimistic];
-      });
-      await _deliver(optimistic);
-    } catch (error) {
-      Logger.error('InboxUpload', 'upload failed', error);
-      if (mounted) {
-        _snack(
-          error is ApiException
-              ? error.localizedMessage
-              : strings.inboxUploadFailed,
-        );
-      }
+      await _deliver(optimistic, pending: pending);
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
-  /// Telegram voice bar: hold state (slide-left cancel / slide-up
-  /// lock hints), locked pause/resume/delete, preview play + send.
-  /// Fixed height — composer never jumps.
+  /// Telegram voice bar. Fixed height — composer never jumps.
+  ///
+  /// Boss 2026-12-30: the waveform painted OVER the pause/save
+  /// icons (fixed-width bars overflowed their Expanded slot on a
+  /// narrow phone), and the stop/save icon plus a play triangle
+  /// for both "resume recording" and "play preview" confused.
+  /// Now: no save/stop icon at all; the waveform is clipped to
+  /// exactly the width it is given; and the three actions are
+  /// distinct in icon, colour and place —
+  /// - recording: soft-circle pause (right) = pause recording;
+  /// - paused: filled play (left) = play preview, red mic
+  ///   (right) = resume recording the same take;
+  /// - preview: filled play/pause (left) = preview playback.
+  /// Every button is a fixed 40dp target with a BN/EN tooltip.
   Widget _voiceBar(InboxConversation c, AppStrings strings) {
     final theme = Theme.of(context);
     final preview = _voicePreviewPath != null;
+    final paused = !preview && _voiceLocked && _voicePaused;
     final seconds = preview ? _voicePreviewSeconds : _recordSeconds;
     final mm = strings.digits((seconds ~/ 60).toString().padLeft(2, '0'));
     final ss = strings.digits((seconds % 60).toString().padLeft(2, '0'));
+
+    Widget roundButton({
+      required String tooltip,
+      required IconData icon,
+      required VoidCallback onPressed,
+      Color? background,
+      Color? foreground,
+      bool filled = false,
+    }) {
+      final style = IconButton.styleFrom(
+        fixedSize: const Size(40, 40),
+        minimumSize: const Size(40, 40),
+        padding: EdgeInsets.zero,
+        backgroundColor: background,
+        foregroundColor: foreground,
+      );
+      return filled
+          ? IconButton.filled(
+              tooltip: tooltip,
+              iconSize: 21,
+              style: style,
+              icon: Icon(icon),
+              onPressed: onPressed,
+            )
+          : IconButton(
+              tooltip: tooltip,
+              iconSize: 21,
+              style: style,
+              icon: Icon(icon),
+              onPressed: onPressed,
+            );
+    }
+
     return Container(
       height: 56,
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(999),
@@ -5102,34 +5521,51 @@ class _InboxPageState extends State<InboxPage> {
       ),
       child: Row(
         children: <Widget>[
-          IconButton(
-            tooltip: strings.cancel,
-            icon: Icon(
-              Icons.delete_outline,
-              color: _voiceCancelArmed
-                  ? theme.colorScheme.error
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
+          roundButton(
+            tooltip: strings.inboxDeleteRecording,
+            icon: Icons.delete_outline,
+            foreground: _voiceCancelArmed
+                ? theme.colorScheme.error
+                : theme.colorScheme.onSurfaceVariant,
             onPressed: () => unawaited(_cancelRecording()),
           ),
           if (preview)
-            IconButton.filled(
-              icon: Icon(_voicePreviewPlaying ? Icons.pause : Icons.play_arrow),
+            roundButton(
+              tooltip: _voicePreviewPlaying
+                  ? strings.inboxPausePreview
+                  : strings.inboxPlayPreview,
+              icon: _voicePreviewPlaying ? Icons.pause : Icons.play_arrow,
+              filled: true,
               onPressed: () => unawaited(_togglePreview()),
             )
+          else if (paused)
+            roundButton(
+              tooltip: strings.inboxPlayPreview,
+              icon: Icons.play_arrow,
+              filled: true,
+              onPressed: () => unawaited(_previewFromPaused()),
+            )
           else
-            _PulseDot(active: !_voicePaused),
-          const SizedBox(width: 8),
-          Text(
-            '$mm:$ss',
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            SizedBox(
+              width: 40,
+              height: 40,
+              child: Center(child: _PulseDot(active: !_voicePaused)),
+            ),
+          SizedBox(
+            width: 42,
+            child: Text(
+              '$mm:$ss',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 4),
           Expanded(child: _amplitudeBars(theme)),
+          const SizedBox(width: 4),
           if (!preview && !_voiceLocked)
             Text(
               _voiceCancelArmed ? '‹‹‹' : '‹  🔒 ↑',
@@ -5140,48 +5576,84 @@ class _InboxPageState extends State<InboxPage> {
                     : theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          if (!preview && _voiceLocked) ...<Widget>[
-            IconButton(
-              icon: Icon(_voicePaused ? Icons.play_arrow : Icons.pause),
+          if (!preview && _voiceLocked && !_voicePaused)
+            roundButton(
+              tooltip: strings.inboxPauseRecording,
+              icon: Icons.pause,
+              background: theme.colorScheme.surfaceContainerHighest,
+              foreground: theme.colorScheme.onSurface,
               onPressed: () => unawaited(_togglePauseRecording()),
             ),
-            IconButton(
-              icon: const Icon(Icons.stop_circle_outlined),
-              onPressed: () => unawaited(_stopToPreview()),
+          if (paused)
+            roundButton(
+              tooltip: strings.inboxResumeRecording,
+              icon: Icons.mic,
+              background: theme.colorScheme.errorContainer,
+              foreground: theme.colorScheme.error,
+              onPressed: () => unawaited(_togglePauseRecording()),
             ),
-          ],
-          if (preview || _voiceLocked)
-            IconButton.filled(
-              icon: const Icon(Icons.send, size: 19),
+          if (preview || _voiceLocked) ...<Widget>[
+            const SizedBox(width: 4),
+            roundButton(
+              tooltip: strings.inboxSendVoice,
+              icon: Icons.send,
+              filled: true,
               onPressed: () =>
                   unawaited(preview ? _sendPreview(c) : _stopAndSendVoice(c)),
             ),
+          ],
         ],
       ),
     );
   }
 
+  /// Live waveform, clipped to its slot: only as many bars as fit
+  /// are built (latest levels), so it can never paint over the
+  /// pause/resume/send buttons on a narrow phone again.
   Widget _amplitudeBars(ThemeData theme) {
-    final bars = _amplitudes.length > 36
-        ? _amplitudes.sublist(_amplitudes.length - 36)
-        : _amplitudes;
-    return SizedBox(
-      height: 28,
-      child: Row(
-        children: <Widget>[
-          for (final level in bars)
-            Container(
-              width: 3,
-              height: 4 + level * 24,
-              margin: const EdgeInsets.only(right: 2),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(2),
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const barPitch = 5.0; // 3dp bar + 2dp gap
+        final maxBars = (constraints.maxWidth / barPitch).floor();
+        if (maxBars <= 0) return const SizedBox(height: 28);
+        final bars = _amplitudes.length > maxBars
+            ? _amplitudes.sublist(_amplitudes.length - maxBars)
+            : _amplitudes;
+        return ClipRect(
+          child: SizedBox(
+            height: 28,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                for (var i = 0; i < bars.length; i++)
+                  Container(
+                    width: 3,
+                    height: 4 + bars[i] * 24,
+                    margin: EdgeInsets.only(
+                      right: i == bars.length - 1 ? 0 : 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+              ],
             ),
-        ],
-      ),
+          ),
+        );
+      },
     );
+  }
+
+  /// Paused -> preview: finalise the take and play it. (Resume
+  /// recording stays available until preview is tapped; the AAC
+  /// container only becomes playable once finalised, and the
+  /// server cannot merge segments — no fake continue-after-
+  /// preview.) Delete and send remain on the bar throughout.
+  Future<void> _previewFromPaused() async {
+    await _stopToPreview();
+    if (!mounted || _voicePreviewPath == null) return;
+    await _togglePreview();
   }
 
   Future<void> _togglePauseRecording() async {
@@ -5235,7 +5707,14 @@ class _InboxPageState extends State<InboxPage> {
     _player.onPlayerComplete.first.then((_) {
       if (mounted) setState(() => _voicePreviewPlaying = false);
     }).ignore();
-    await _player.play(DeviceFileSource(path));
+    try {
+      await _player.play(DeviceFileSource(path));
+    } catch (_) {
+      if (mounted) {
+        setState(() => _voicePreviewPlaying = false);
+        _snack(context.strings.inboxSendFailed);
+      }
+    }
   }
 
   Future<void> _sendPreview(InboxConversation c) async {
@@ -5563,8 +6042,7 @@ class _InboxPageState extends State<InboxPage> {
   /// mic in that window fails on some OEMs. Wait for resumed
   /// (bounded), then let the caller settle briefly.
   Future<void> _waitForResumed() async {
-    if (WidgetsBinding.instance.lifecycleState ==
-        AppLifecycleState.resumed) {
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       return;
     }
     final completer = Completer<void>();
@@ -5753,17 +6231,25 @@ class _InboxPageState extends State<InboxPage> {
           _voicePaused = false;
           _voiceCancelArmed = false;
           _voicePreviewPath = null;
+          _voicePreviewPlaying = false;
           _amplitudes.clear();
         });
       }
       return;
     }
+    final previewPath = _voicePreviewPath;
+    await _player.stop().catchError((_) {});
     try {
       final path = await _recorder.stop();
       if (path != null) {
         unawaited(File(path).delete().catchError((_) => File(path)));
       }
     } catch (_) {}
+    if (previewPath != null) {
+      unawaited(
+        File(previewPath).delete().catchError((_) => File(previewPath)),
+      );
+    }
     if (mounted) {
       setState(() {
         _recording = false;
@@ -5771,6 +6257,7 @@ class _InboxPageState extends State<InboxPage> {
         _voicePaused = false;
         _voiceCancelArmed = false;
         _voicePreviewPath = null;
+        _voicePreviewPlaying = false;
         _amplitudes.clear();
       });
     }
