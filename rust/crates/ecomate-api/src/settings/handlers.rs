@@ -205,6 +205,14 @@ pub async fn set_key(
             "MFA policy is managed via /api/settings/mfa-policy",
         ));
     }
+    // Theme document is class B (website-only): a tenant-level
+    // row restyles every unresolved/default host. It is written
+    // only via the per-website theme publish path.
+    if key == "theme_document" {
+        return Err(ApiError::forbidden(
+            "Theme document is per-website; publish it from the website theme editor",
+        ));
+    }
     let r = role(&user);
     let admin = matches!(r, Some(UserRole::Superadmin | UserRole::Admin));
     if key == "default_variant_selected" && !admin {

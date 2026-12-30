@@ -8,11 +8,14 @@ describe("design templates", () => {
     expect(resolveTemplate("nope")).toBe(classic);
     expect(resolveTemplate(" Essential ")).toBe(essential);
   });
-  it("published document template wins over stale registry header", () => {
+  it("published document is the only live template source", () => {
     expect(resolveLiveTemplate({ templateId: "food" }, "classic")).toBe(food);
     expect(resolveLiveTemplate({ templateId: "gur" }, "classic")).toBe(gur);
-    expect(resolveLiveTemplate(null, "essential")).toBe(essential);
-    expect(resolveLiveTemplate({ templateId: "nope" }, "classic")).toBe(classic);
+    // Registry header alone never restyles a host: main Classic
+    // stays Classic even if templateId was polluted to food.
+    expect(resolveLiveTemplate(null, "essential")).toBe(classic);
+    expect(resolveLiveTemplate(null, "food")).toBe(classic);
+    expect(resolveLiveTemplate({ templateId: "nope" }, "food")).toBe(classic);
     expect(resolveLiveTemplate(undefined, null)).toBe(classic);
   });
   it("every template: Anek Bangla, checkout design variant, preview mandatory, AA", () => {

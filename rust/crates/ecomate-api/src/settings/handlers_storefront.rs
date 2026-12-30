@@ -92,6 +92,13 @@ pub async fn storefront(
                 site.is_default_website,
             );
         }
+    } else {
+        // Unresolved website: a tenant-level theme_document is
+        // class B (website-only) legacy data — rendering it here
+        // restyles whichever host failed to resolve (main
+        // Features showed Food anatomy, Boss 2026-12-30).
+        // Classic fallback; identity/branding legacy rows stay.
+        map.remove("theme_document");
     }
     // Shipping/payment sub-reads: Node logs + defaults on failure.
     let shipping_options: Value = with_tenant(&s.db, t, ro(), |conn| {
