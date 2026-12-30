@@ -452,9 +452,11 @@ async fn main() -> anyhow::Result<()> {
     }
     let enqueue_send: ecomate_api::inbox::EnqueueFn = {
         let producer = producer.clone();
-        Arc::new(move |tenant_id: String, message_id: String| {
-            producer.spawn_inbox_send(tenant_id, message_id);
-        })
+        Arc::new(
+            move |tenant_id: String, message_id: String, queued_generation: String| {
+                producer.spawn_inbox_send(tenant_id, message_id, queued_generation);
+            },
+        )
     };
 
     // Inbox DB seams for the realtime gateway (assert/staff-name/

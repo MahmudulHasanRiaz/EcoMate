@@ -10,7 +10,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show File, IOSink;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -66,10 +66,30 @@ class AppUpdateInfo {
     }
 
     if (kIsWeb) return null;
+    // Android fallback is the UNIVERSAL apk only — never another
+    // ABI's split (it cannot install/run on this device; offering
+    // it was a dead update button). A name with no ABI suffix is
+    // the universal build the other flavours publish.
+    bool isUniversalApk(String n) {
+      if (!n.endsWith('.apk')) return false;
+      if (n.contains('universal')) return true;
+      const abiSuffixes = <String>[
+        '-arm64.apk',
+        '-arm32.apk',
+        '-armeabi-v7a.apk',
+        '-arm64-v8a.apk',
+        '-x86.apk',
+        '-x86_64.apk',
+      ];
+      return !abiSuffixes.any(n.endsWith);
+    }
+
     return switch (platform) {
       TargetPlatform.android =>
-        pick((n) => n.endsWith('-${abi ?? 'arm64'}.apk')) ??
-            pick((n) => n.endsWith('.apk')),
+        (abi == null
+                ? null
+                : pick((n) => n.endsWith('-$abi.apk'))) ??
+            pick(isUniversalApk),
       TargetPlatform.windows => pick((n) => n.endsWith('-Windows.zip')),
       TargetPlatform.macOS => pick((n) => n.endsWith('-macOS.zip')),
       TargetPlatform.iOS => pick((n) => n.endsWith('-iOS.zip')),
@@ -96,21 +116,28 @@ class AppUpdateService {
     'releases/download/${flavor.id}-latest/update.json',
   );
 
-  Future<AppUpdateInfo?> check(AppFlavor flavor) async {
+  Future<AppUpdateInfo?> check(AppFlavor flavor) async =>
+      (await checkDetailed(flavor)).info;
+
+  /// Manual-check truth: a failed check (offline, non-200, bad
+  /// manifest) is NOT "up to date" — the tile must say so.
+  Future<({AppUpdateInfo? info, bool failed})> checkDetailed(
+    AppFlavor flavor,
+  ) async {
     try {
       final res = await _client
           .get(manifestUri(flavor))
           .timeout(const Duration(seconds: 12));
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) return (info: null, failed: true);
       final info = AppUpdateInfo.parse(jsonDecode(res.body));
-      if (info == null ||
-          !info.isNewerThan(currentBuild ?? AppVersion.buildNumber)) {
-        return null;
+      if (info == null) return (info: null, failed: true);
+      if (!info.isNewerThan(currentBuild ?? AppVersion.buildNumber)) {
+        return (info: null, failed: false);
       }
-      return info;
+      return (info: info, failed: false);
     } catch (e) {
       Logger.debug('update', 'check failed: $e');
-      return null;
+      return (info: null, failed: true);
     }
   }
 
@@ -158,18 +185,43 @@ class AppUpdateService {
     final dir = await getApplicationSupportDirectory();
     final file = File('${dir.path}/updates/$name');
     await file.parent.create(recursive: true);
-    final req = http.Request('GET', Uri.parse(url));
-    final streamed = await _client.send(req);
-    if (streamed.statusCode != 200) return false;
-    final total = streamed.contentLength ?? 0;
-    var received = 0;
-    final sink = file.openWrite();
-    await for (final chunk in streamed.stream) {
-      received += chunk.length;
-      sink.add(chunk);
-      onProgress?.call(total > 0 ? received / total : null);
+    // Bounded + always closed: a stalled stream used to hang the
+    // banner in "downloading" forever and leak the file sink; a
+    // failed download removes the partial file so a later retry
+    // never installs a truncated APK.
+    IOSink? sink;
+    try {
+      final req = http.Request('GET', Uri.parse(url));
+      final streamed = await _client
+          .send(req)
+          .timeout(const Duration(seconds: 30));
+      if (streamed.statusCode != 200) return false;
+      final total = streamed.contentLength ?? 0;
+      var received = 0;
+      sink = file.openWrite();
+      await for (final chunk in streamed.stream.timeout(
+        const Duration(seconds: 60),
+      )) {
+        received += chunk.length;
+        sink.add(chunk);
+        onProgress?.call(total > 0 ? received / total : null);
+      }
+      await sink.flush();
+    } catch (e) {
+      Logger.error('update', 'download failed', e);
+      try {
+        await sink?.close();
+      } catch (_) {}
+      sink = null;
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      return false;
+    } finally {
+      try {
+        await sink?.close();
+      } catch (_) {}
     }
-    await sink.close();
     if (defaultTargetPlatform == TargetPlatform.android) {
       try {
         return await _channel.invokeMethod<bool>('installApk', {
@@ -197,16 +249,20 @@ class AppUpdateBanner extends StatefulWidget {
   State<AppUpdateBanner> createState() => _AppUpdateBannerState();
 }
 
-class _AppUpdateBannerState extends State<AppUpdateBanner> {
+class _AppUpdateBannerState extends State<AppUpdateBanner>
+    with WidgetsBindingObserver {
   late final AppUpdateService _service = widget.service ?? AppUpdateService();
   AppUpdateInfo? _info;
   double? _progress;
   bool _busy = false;
+  bool _checking = false;
+  DateTime? _lastCheckAt;
   Timer? _checkTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Cancellable: an uncancellable Future.delayed outlives dispose
     // (pending-timer test failure, build #100) and would still fire
     // a network check for a banner that no longer exists.
@@ -215,15 +271,41 @@ class _AppUpdateBannerState extends State<AppUpdateBanner> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _checkTimer?.cancel();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Recheck on resume (throttled): a build published while the
+    // app sat backgrounded for days must still surface without a
+    // cold start.
+    if (state != AppLifecycleState.resumed || _busy || _info != null) {
+      return;
+    }
+    final last = _lastCheckAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 5)) {
+      return;
+    }
+    unawaited(_check());
+  }
+
   Future<void> _check() async {
-    final info = await _service.check(widget.flavor);
-    if (!mounted || info == null) return;
-    if (await _service.isDismissed(widget.flavor, info.buildNumber)) return;
-    if (mounted) setState(() => _info = info);
+    if (_checking) return;
+    _checking = true;
+    _lastCheckAt = DateTime.now();
+    try {
+      final info = await _service.check(widget.flavor);
+      if (!mounted || info == null) return;
+      if (await _service.isDismissed(widget.flavor, info.buildNumber)) {
+        return;
+      }
+      if (mounted) setState(() => _info = info);
+    } finally {
+      _checking = false;
+    }
   }
 
   Future<void> _update() async {
@@ -233,15 +315,21 @@ class _AppUpdateBannerState extends State<AppUpdateBanner> {
       _busy = true;
       _progress = null;
     });
-    final ok = await _service.downloadAndInstall(
-      widget.flavor,
-      info,
-      onProgress: (p) {
-        if (mounted) setState(() => _progress = p);
-      },
-    );
+    var ok = false;
+    try {
+      ok = await _service.downloadAndInstall(
+        widget.flavor,
+        info,
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+      );
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
-    setState(() => _busy = false);
     if (!ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(context.strings.updateCheckFailed)),
@@ -349,11 +437,18 @@ class AppUpdateTile extends StatelessWidget {
       ),
       onTap: () async {
         final svc = service ?? AppUpdateService();
-        final info = await svc.check(flavor);
+        final result = await svc.checkDetailed(flavor);
         if (!context.mounted) return;
+        final info = result.info;
         if (info == null) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(strings.upToDate)));
+          // A failed check must never claim "up to date".
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                result.failed ? strings.updateCheckFailed : strings.upToDate,
+              ),
+            ),
+          );
           return;
         }
         await showDialog<void>(
@@ -371,7 +466,12 @@ class AppUpdateTile extends StatelessWidget {
               FilledButton(
                 onPressed: () async {
                   Navigator.pop(dialogContext);
-                  await svc.downloadAndInstall(flavor, info);
+                  final ok = await svc.downloadAndInstall(flavor, info);
+                  if (!ok && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(strings.updateCheckFailed)),
+                    );
+                  }
                 },
                 child: Text(strings.updateNow),
               ),

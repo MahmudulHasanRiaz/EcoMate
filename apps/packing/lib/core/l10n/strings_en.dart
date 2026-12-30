@@ -896,6 +896,12 @@ class EnStrings extends AppStrings {
   @override
   String get inboxVoiceFailed => 'Voice recording failed — try again';
   @override
+  String get inboxVoiceActionFailed =>
+      'Could not pause or finish the recording — your take is kept, try again';
+  @override
+  String get inboxRetryUnavailable =>
+      'This message cannot be retried from the app — please send it again';
+  @override
   String get inboxSearchOptions => 'Search…';
   @override
   String get inboxReply => 'Reply';

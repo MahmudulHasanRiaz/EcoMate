@@ -863,13 +863,18 @@ pub async fn ingest_message(
 }
 
 /// Provider status update by externalMessageId (SENT/DELIVERED/
-/// READ/FAILED). Forward-only state machine: QUEUED can only
-/// fail (provider never accepted it, so DELIVERED/READ from
-/// QUEUED would be a double tick without delivery), SENT ->
+/// READ/FAILED). Forward-only state machine: SENT ->
 /// DELIVERED/READ/FAILED, DELIVERED -> READ/FAILED, READ and
-/// FAILED are terminal. Returns (conversationId, messageId) of
-/// rows actually changed so the caller can publish the tick
-/// realtime instead of leaving it to a thread refetch.
+/// FAILED are terminal. QUEUED -> DELIVERED/READ is allowed
+/// when the external id matches: the provider only knows that
+/// id because it accepted the message, so a delivery/read
+/// webhook racing the worker settle is proof of delivery, not
+/// a fake tick. When no row carries the external id yet (the
+/// settle has not written it), DELIVERED/READ is buffered in
+/// AuditLog and the worker settle reconciles it. Returns
+/// (conversationId, messageId) of rows actually changed so the
+/// caller can publish the tick realtime instead of leaving it
+/// to a thread refetch.
 pub async fn ingest_status(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -882,21 +887,56 @@ pub async fn ingest_status(
            WHERE tenant_id = $1::uuid AND "externalMessageId" = $2
              AND direction = 'OUTBOUND'
              AND CASE status
-                   WHEN 'QUEUED' THEN $3 = 'FAILED'
+                   WHEN 'QUEUED' THEN $3 IN ('DELIVERED','READ','FAILED')
                    WHEN 'SENT' THEN $3 IN ('DELIVERED','READ','FAILED')
                    WHEN 'DELIVERED' THEN $3 IN ('READ','FAILED')
                    ELSE false
                  END
            RETURNING "conversationId", id"#
         .replace("{NOW}", NOW);
-    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+    let patches: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(external_message_id)
         .bind(status)
         .bind(error)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
-        .map_err(db_err)
+        .map_err(db_err)?;
+    if patches.is_empty() && matches!(status, "DELIVERED" | "READ") {
+        // No row matched: either the settle has not written the
+        // external id yet (buffer for settle reconcile) or the
+        // row is already terminal/inbound (nothing to buffer).
+        let known: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "InboxMessage"
+                 WHERE tenant_id = $1::uuid
+                   AND "externalMessageId" = $2)"#,
+        )
+        .bind(tenant_id)
+        .bind(external_message_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        if !known {
+            let id = uuid::Uuid::new_v4().to_string();
+            let sql = format!(
+                r#"INSERT INTO "AuditLog"
+                     (tenant_id, id, action, "entityType", "entityId",
+                      metadata, "createdAt")
+                   VALUES ($1::uuid,$2,'inbox.delivery.buffered',
+                           'inbox-message',$3,
+                           jsonb_build_object('status', $4::text),{NOW})"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(tenant_id)
+                .bind(&id)
+                .bind(external_message_id)
+                .bind(status)
+                .execute(conn)
+                .await
+                .map_err(db_err)?;
+        }
+    }
+    Ok(patches)
 }
 
 /// Read watermark: outbound messages up to watermark -> READ,
@@ -911,7 +951,10 @@ pub async fn ingest_read_watermark(
     let sql = format!(
         r#"UPDATE "InboxMessage" SET status = 'READ', "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
-             AND direction = 'OUTBOUND' AND status IN ('SENT','DELIVERED')
+             AND direction = 'OUTBOUND'
+             AND (status IN ('SENT','DELIVERED')
+                  OR (status = 'QUEUED' AND $4::text IS NOT NULL
+                      AND "externalMessageId" = $4))
              AND ($3::timestamptz IS NULL OR "createdAt" <= $3::timestamptz)
              AND ($4::text IS NULL OR "externalMessageId" = $4
                OR "createdAt" <= (SELECT "createdAt" FROM "InboxMessage"

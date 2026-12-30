@@ -296,6 +296,12 @@ pub async fn message_by_client_id(
 /// genuine retry/heal after 60s (or the 90s stuck sweep) still
 /// re-enqueues, and the worker claim makes duplicates harmless.
 pub fn queued_reenqueue_due(existing: &Value) -> bool {
+    // Age from the last queueing (insert or FAILED retry),
+    // not the original createdAt: a just-retried row must not
+    // be re-enqueued again by the racing second leg.
+    if let Some(queued_at) = existing["metadata"]["queuedAt"].as_i64() {
+        return time::OffsetDateTime::now_utc().unix_timestamp() - queued_at >= 60;
+    }
     let Some(created) = existing["createdAt"].as_str() else {
         return true;
     };
@@ -305,6 +311,18 @@ pub fn queued_reenqueue_due(existing: &Value) -> bool {
         return true;
     };
     time::OffsetDateTime::now_utc().unix_timestamp() - at.unix_timestamp() >= 60
+}
+
+/// Deterministic enqueue generation for one queueing of a
+/// message: the queuedAt stamp (insert / FAILED retry). The
+/// BullMQ job id carries it, so duplicate enqueues of the same
+/// queueing dedupe while a genuine retry (new stamp) is a new
+/// job even though the failed job is retained.
+pub fn queued_generation(existing: &Value) -> String {
+    existing["metadata"]["queuedAt"]
+        .as_i64()
+        .map(|at| at.to_string())
+        .unwrap_or_else(|| "0".to_string())
 }
 
 /// Serialise concurrent sends carrying the same clientMessageId
@@ -342,12 +360,43 @@ pub async fn requeue_failed_message(
     sqlx::query(
         r#"UPDATE "InboxMessage"
            SET status = 'QUEUED', "lastError" = NULL, attempts = 0,
-               metadata = COALESCE(metadata, '{}'::jsonb)
-                 - 'sendClaimToken' - 'sendClaimAt',
+               metadata = (COALESCE(metadata, '{}'::jsonb)
+                 - 'sendClaimToken' - 'sendClaimAt')
+                 || jsonb_build_object(
+                      'queuedAt', extract(epoch FROM now())::bigint),
                "updatedAt" = now()
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND id = $3 AND direction = 'OUTBOUND'
              AND status = 'FAILED'"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(message_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    message_by_id(conn, tenant_id, conversation_id, message_id).await
+}
+
+/// Re-stamp queuedAt on a due QUEUED re-enqueue: a new queueing
+/// generation, so the deterministic job id differs from the
+/// (possibly retained completed/failed) original job and the
+/// sweep age restarts from this attempt. Returns refreshed row.
+pub async fn restamp_queued(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> RepoResult<Option<Value>> {
+    sqlx::query(
+        r#"UPDATE "InboxMessage"
+           SET metadata = COALESCE(metadata, '{}'::jsonb)
+                 || jsonb_build_object(
+                      'queuedAt', extract(epoch FROM now())::bigint),
+               "updatedAt" = now()
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2
+             AND id = $3 AND direction = 'OUTBOUND'
+             AND status = 'QUEUED'"#,
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -464,7 +513,9 @@ const STAFF_PERF_CTES: &str = r#"
            c."customerName" AS customer_name,
            c."createdAt" AS created_at, c."resolvedAt" AS resolved_at,
            c."lastMessageAt" AS last_message_at,
-           COALESCE(to_jsonb(c)->>'resolvedByUserId',
+           -- Resolver likewise: resolvedByUserId may carry the
+           -- legacy central id; normalise to the profile id.
+           COALESCE(res.id, to_jsonb(c)->>'resolvedByUserId',
                     asg.id, c."assignedToUserId") AS resolver
       FROM "InboxConversation" c
       LEFT JOIN LATERAL (
@@ -475,13 +526,32 @@ const STAFF_PERF_CTES: &str = r#"
                 OR u."betterAuthUserId" = c."assignedToUserId")
          ORDER BY (u.id = c."assignedToUserId") DESC LIMIT 1
       ) asg ON true
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = c.tenant_id
+           AND to_jsonb(c)->>'resolvedByUserId' IS NOT NULL
+           AND (u.id = to_jsonb(c)->>'resolvedByUserId'
+                OR u."betterAuthUserId" = to_jsonb(c)->>'resolvedByUserId')
+         ORDER BY (u.id = to_jsonb(c)->>'resolvedByUserId') DESC LIMIT 1
+      ) res ON true
      WHERE c.tenant_id = $1::uuid AND c.channel::text = ANY($2::text[])
   ),
   first_out AS (
     SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid, m."senderUserId" AS sender,
+           m."conversationId" AS cid,
+           -- Sender may carry the legacy central id; one person
+           -- must be one report row (profile id).
+           COALESCE(snd.id, m."senderUserId") AS sender,
            m."createdAt" AS at
       FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = m.tenant_id
+           AND m."senderUserId" IS NOT NULL
+           AND (u.id = m."senderUserId"
+                OR u."betterAuthUserId" = m."senderUserId")
+         ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
+      ) snd ON true
      WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
      ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
   ),
@@ -605,16 +675,23 @@ pub async fn staff_performance(
     let staff_sql = format!(
         r#"WITH {STAFF_PERF_CTES},
            activity AS (
-             SELECT m."senderUserId" AS uid,
+             SELECT COALESCE(snd.id, m."senderUserId") AS uid,
                     count(DISTINCT m."conversationId")::bigint AS handled,
                     count(*)::bigint AS replies
                FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+               LEFT JOIN LATERAL (
+                 SELECT u.id FROM "User" u
+                  WHERE u.tenant_id = m.tenant_id
+                    AND (u.id = m."senderUserId"
+                         OR u."betterAuthUserId" = m."senderUserId")
+                  ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
+               ) snd ON true
                CROSS JOIN bounds
               WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                 AND m."senderUserId" IS NOT NULL
                 AND m."createdAt" >= bounds.start_at
                 AND m."createdAt" < bounds.end_at
-              GROUP BY m."senderUserId"
+              GROUP BY COALESCE(snd.id, m."senderUserId")
            ),
            reply_agg AS (
              SELECT sender AS uid,
@@ -650,6 +727,9 @@ pub async fn staff_performance(
              UNION SELECT uid FROM reply_agg
              UNION SELECT uid FROM resolved_agg
              UNION SELECT uid FROM waiting_agg
+             -- Legacy assigned/open/pending-only staff still
+             -- get a row; without this their counts vanished.
+             UNION SELECT uid FROM legacy
            )
            SELECT ids.uid,
                   COALESCE(a.handled, 0), COALESCE(a.replies, 0),
@@ -768,7 +848,15 @@ pub async fn staff_conversations(
                              WHERE m.tenant_id = $1::uuid
                                AND m."conversationId" = conv.id
                                AND m.direction = 'OUTBOUND'
-                               AND m."senderUserId" = $5
+                               -- $5 is the canonical profile id;
+                               -- historical rows may carry the
+                               -- central id of the same person.
+                               AND (m."senderUserId" = $5
+                                    OR m."senderUserId" = (
+                                      SELECT u."betterAuthUserId"
+                                        FROM "User" u
+                                       WHERE u.tenant_id = $1::uuid
+                                         AND u.id = $5 LIMIT 1))
                                AND m."createdAt" >= bounds.start_at
                                AND m."createdAt" < bounds.end_at)
                     OR (conv.resolver = $5

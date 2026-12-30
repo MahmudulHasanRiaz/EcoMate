@@ -154,6 +154,7 @@ impl JobProducer {
         &self,
         tenant_id: &str,
         message_id: &str,
+        queued_generation: &str,
     ) -> Result<String, String> {
         let data = serde_json::to_value(InboxSendJob {
             tenant_id: tenant_id.to_owned(),
@@ -161,7 +162,12 @@ impl JobProducer {
             extra: Default::default(),
         })
         .map_err(|e| format!("inbox-send payload encode failed: {e}"))?;
-        self.enqueue("inbox-send", "send", data).await
+        // Deterministic per queueing: socket+HTTP duplicate
+        // enqueues collapse to one job; a retry carries a new
+        // generation, so the retained failed job never blocks it.
+        let job_id = format!("inbox-send:{tenant_id}:{message_id}:{queued_generation}");
+        self.enqueue_with_id("inbox-send", "send", data, Some(&job_id))
+            .await
     }
 
     /// `email` queue: Node `EmailJob` payload verbatim.
@@ -277,10 +283,18 @@ impl JobProducer {
     /// spawns the add, logs failures with ids only (never body).
     /// A failed enqueue leaves the QUEUED row for the stuck-send
     /// sweep heal (Node D4), same as an absent seam.
-    pub fn spawn_inbox_send(&self, tenant_id: String, message_id: String) {
+    pub fn spawn_inbox_send(
+        &self,
+        tenant_id: String,
+        message_id: String,
+        queued_generation: String,
+    ) {
         let producer = self.clone();
         tokio::spawn(async move {
-            match producer.enqueue_inbox_send(&tenant_id, &message_id).await {
+            match producer
+                .enqueue_inbox_send(&tenant_id, &message_id, &queued_generation)
+                .await
+            {
                 Ok(job_id) => {
                     tracing::debug!(tenant = %tenant_id, message = %message_id, job = %job_id, "inbox-send enqueued");
                 }

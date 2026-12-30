@@ -669,7 +669,14 @@ pub async fn customer_summary(
 /// MUST pass rows through `merge_staff_candidates` with the
 /// central org membership map (orders staff/list precedent) so
 /// only this tenant's staff ever surface.
-pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Vec<Value>> {
+pub async fn staff_candidates(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    member_central_ids: &[String],
+) -> RepoResult<Vec<Value>> {
+    if member_central_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT jsonb_build_object(
              'id', u.id,
@@ -685,10 +692,16 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
            FROM "User" u
            WHERE u.tenant_id = $1::uuid
              AND u.status = 'active'::"UserStatus"
+             -- Membership filter in SQL, BEFORE the LIMIT: the
+             -- old LIMIT 200 over every profile (customers
+             -- included) could crowd real staff out of the
+             -- picker entirely in a large tenant.
+             AND u."betterAuthUserId" = ANY($2::text[])
            ORDER BY u."firstName" ASC, u."lastName" ASC
            LIMIT 200"#,
     )
     .bind(tenant_id)
+    .bind(member_central_ids)
     .fetch_all(conn)
     .await
     .map_err(db_err)?;

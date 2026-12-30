@@ -130,7 +130,18 @@ pub async fn post_message(
                         )));
                     }
                 }
-                let existing = if retry_failed {
+                let existing = if reenqueue && !retry_failed {
+                    // Due QUEUED heal: new queueing generation
+                    // (see restamp_queued).
+                    repo_list::restamp_queued(
+                        conn,
+                        &tenant_id,
+                        id,
+                        existing["id"].as_str().unwrap_or_default(),
+                    )
+                    .await?
+                    .unwrap_or(existing)
+                } else if retry_failed {
                     repo_list::requeue_failed_message(
                         conn,
                         &tenant_id,
@@ -220,7 +231,11 @@ pub async fn post_message(
     };
     if enqueue && let (Some(enqueue_fn), Some(mid)) = (&state.enqueue_send, message["id"].as_str())
     {
-        enqueue_fn(ctx.tenant_id.clone(), mid.to_string());
+        enqueue_fn(
+            ctx.tenant_id.clone(),
+            mid.to_string(),
+            repo_list::queued_generation(&message),
+        );
     }
     let wire = realtime_message(&message);
     state.publish(json!({

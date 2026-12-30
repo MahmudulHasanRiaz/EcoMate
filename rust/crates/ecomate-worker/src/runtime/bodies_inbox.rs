@@ -73,27 +73,125 @@ fn settle_event(
     })
 }
 
+/// Percent-decode one query component, case-insensitively
+/// (`%2f`, `%2F`, `%2e` all decode; malformed `%` stays literal).
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extension for an extensionless stored name, from the
+/// attachment MIME type first, then its kind. Meta/WhatsApp
+/// fetchers refuse extensionless media (format read from the
+/// URL path), so the cosmetic segment must carry one.
+fn media_extension(kind: Option<&str>, mime: Option<&str>) -> Option<&'static str> {
+    let mime = mime
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let by_mime = match mime.as_str() {
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "video/mp4" => Some("mp4"),
+        "video/quicktime" => Some("mov"),
+        "video/webm" => Some("webm"),
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => Some("m4a"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/ogg" => Some("ogg"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/aac" => Some("aac"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    };
+    by_mime.or(match kind {
+        Some("image") => Some("jpg"),
+        Some("video") => Some("mp4"),
+        Some("voice") => Some("m4a"),
+        Some("sticker") => Some("webp"),
+        _ => None,
+    })
+}
+
 /// Meta's fetcher reads the format from the URL path extension
 /// and Content-Type. Our file URLs carry the name only in the
 /// key query, with no path extension, and Instagram refused the
 /// voice note as unsupported format. Rewrite to a path that
-/// ends with the file name (same handler, cosmetic segment).
-fn provider_media_url(url: &str) -> String {
+/// ends with the file name (same handler, cosmetic segment),
+/// appending a kind/MIME-derived extension when the stored
+/// name has none.
+fn provider_media_url(
+    url: &str,
+    kind: Option<&str>,
+    mime: Option<&str>,
+    name_hint: Option<&str>,
+) -> String {
     let Some(pos) = url.find("/api/files?") else {
         return url.to_string();
     };
     let query = &url[pos + "/api/files?".len()..];
-    let decoded_tail = query.rsplit("%2F").next().unwrap_or(query);
-    let decoded_tail = decoded_tail.rsplit('/').next().unwrap_or(decoded_tail);
-    let name: String = decoded_tail
+    // The key value ends at the next query param; decode it
+    // (any %XX case) before taking the leaf name, so
+    // `key=...%2fvoice%2fabc%2em4a` yields `abc.m4a`, not the
+    // first path segment.
+    let key_value = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("key="))
+        .unwrap_or(query);
+    let decoded = percent_decode(key_value);
+    let leaf = decoded.rsplit('/').next().unwrap_or(&decoded);
+    let mut name: String = leaf
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
         .collect();
-    if name.contains('.') && !name.starts_with('.') {
-        format!("{}/api/files/{}?{}", &url[..pos], name, query)
-    } else {
-        url.to_string()
+    let has_ext = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty());
+    if !has_ext {
+        // Extensionless stored name: borrow the extension from
+        // the attachment name when it carries one, else derive
+        // it from MIME/kind. No derivable extension = unchanged
+        // URL (never invent a format the bytes may not be).
+        let hint_ext = name_hint
+            .and_then(|n| n.rsplit('/').next())
+            .and_then(|n| n.rsplit_once('.'))
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .filter(|ext| {
+                !ext.is_empty()
+                    && ext.len() <= 8
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        let ext = hint_ext.or_else(|| media_extension(kind, mime).map(str::to_string));
+        let Some(ext) = ext else {
+            return url.to_string();
+        };
+        if name.is_empty() || name.starts_with('.') {
+            name = "media".to_string();
+        }
+        name = format!("{name}.{ext}");
     }
+    format!("{}/api/files/{}?{}", &url[..pos], name, query)
 }
 
 struct Loaded {
@@ -173,9 +271,15 @@ impl DbInboxSender {
     /// URL with no public base configured is a named terminal
     /// failure, never a provider call Meta refuses opaquely
     /// (the voice-send root: QUEUED forever, no reason shown).
-    fn absolutize(&self, url: &str) -> Result<String, ProcessError> {
+    fn absolutize(
+        &self,
+        url: &str,
+        kind: Option<&str>,
+        mime: Option<&str>,
+        name_hint: Option<&str>,
+    ) -> Result<String, ProcessError> {
         if url.starts_with("http://") || url.starts_with("https://") {
-            return Ok(provider_media_url(url));
+            return Ok(provider_media_url(url, kind, mime, name_hint));
         }
         if self.public_base.is_empty() {
             return Err(ProcessError::Unrecoverable(
@@ -188,7 +292,7 @@ impl DbInboxSender {
             self.public_base.trim_end_matches('/'),
             url.trim_start_matches('/')
         );
-        Ok(provider_media_url(&absolute))
+        Ok(provider_media_url(&absolute, kind, mime, name_hint))
     }
 
     /// Fire the settle patch at tenant-api replicas. Best-effort:
@@ -380,12 +484,29 @@ impl DbInboxSender {
                 let rows: Vec<(String, i64)> = tenant_tx(&self.db, tenant, |conn| {
                     Box::pin(async move {
                         sqlx::query_as(
-                            r#"SELECT id, EXTRACT(EPOCH FROM (now() - "createdAt"))::bigint
+                            // Age runs from metadata.queuedAt
+                            // (stamped at insert and at every
+                            // FAILED->QUEUED retry), not
+                            // createdAt: a retried old message
+                            // is a fresh queue entry, and the
+                            // 15-minute timeout must not kill
+                            // it on its first transient error.
+                            r#"SELECT id,
+                                 (extract(epoch FROM now())::bigint
+                                  - COALESCE(
+                                      (metadata->>'queuedAt')::bigint,
+                                      extract(epoch FROM ("createdAt" AT TIME ZONE 'UTC'))::bigint))
                                FROM "InboxMessage"
                                WHERE tenant_id = $1::uuid AND direction = 'OUTBOUND'
                                  AND status = 'QUEUED'
-                                 AND "createdAt" < now() - interval '90 seconds'
-                               ORDER BY "createdAt" ASC LIMIT 50"#,
+                                 AND COALESCE(
+                                       (metadata->>'queuedAt')::bigint,
+                                       extract(epoch FROM ("createdAt" AT TIME ZONE 'UTC'))::bigint)
+                                     < extract(epoch FROM now())::bigint - 90
+                               ORDER BY COALESCE(
+                                          (metadata->>'queuedAt')::bigint,
+                                          extract(epoch FROM ("createdAt" AT TIME ZONE 'UTC'))::bigint) ASC
+                               LIMIT 50"#,
                         )
                         .bind(tenant)
                         .fetch_all(&mut *conn)
@@ -483,7 +604,11 @@ impl DbInboxSender {
                     };
                     message["attachment"] = json!({
                         "type": att_type,
-                        "payload": {"url": self.absolutize(att["url"].as_str().unwrap_or_default())?,
+                        "payload": {"url": self.absolutize(
+                                        att["url"].as_str().unwrap_or_default(),
+                                        att["kind"].as_str(),
+                                        att["mimeType"].as_str(),
+                                        att["name"].as_str())?,
                                     "is_reusable": true}
                     });
                 } else {
@@ -504,6 +629,20 @@ impl DbInboxSender {
                                "messaging_type": "RESPONSE",
                                "message": message});
                 if window == MessagingWindow::HumanAgent {
+                    // HUMAN_AGENT is a manual-human-reply tag
+                    // only (Meta policy): an automated send
+                    // (auto-reply rule, or no staff sender) must
+                    // fail named here, never borrow the tag.
+                    let manual = loaded.message["senderUserId"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                        && metadata.get("autoReplyRuleId").is_none();
+                    if !manual {
+                        return Err(ProcessError::Unrecoverable(
+                            "inbox_human_agent_automated_forbidden: automated message cannot use the HUMAN_AGENT tag outside the 24-hour window"
+                                .into(),
+                        ));
+                    }
                     payload["messaging_type"] = json!("MESSAGE_TAG");
                     payload["tag"] = json!("HUMAN_AGENT");
                 }
@@ -561,7 +700,11 @@ impl DbInboxSender {
                     };
                     payload["type"] = json!(ty);
                     payload[key] = json!({
-                        "link": self.absolutize(att["url"].as_str().unwrap_or_default())?
+                        "link": self.absolutize(
+                            att["url"].as_str().unwrap_or_default(),
+                            att["kind"].as_str(),
+                            att["mimeType"].as_str(),
+                            att["name"].as_str())?
                     });
                     if !body_text.is_empty() && ty != "audio" {
                         payload[key]["caption"] = json!(body_text);
@@ -663,40 +806,70 @@ impl InboxSender for DbInboxSender {
                 };
                 let mid = message_id.to_string();
                 let ext = external_id.clone();
-                tenant_tx(&self.db, tenant, |conn| {
+                // Delivery/read webhooks can land before this
+                // settle writes the external id; ingest buffers
+                // those in AuditLog (inbox.delivery.buffered,
+                // entityId = external id). Reconcile here so
+                // the row settles straight to DELIVERED/READ
+                // instead of regressing to a single tick.
+                let settled_status: Option<String> = tenant_tx(&self.db, tenant, |conn| {
                     Box::pin(async move {
-                        sqlx::query(
+                        let row: Option<(String,)> = sqlx::query_as(
                             r#"UPDATE "InboxMessage"
-                               SET status = 'SENT', "externalMessageId" = $3,
+                               SET status = CASE
+                                     WHEN EXISTS (
+                                       SELECT 1 FROM "AuditLog" a
+                                        WHERE a.tenant_id = $1::uuid
+                                          AND a.action = 'inbox.delivery.buffered'
+                                          AND a."entityId" = $3
+                                          AND a.metadata->>'status' = 'READ')
+                                     THEN 'READ'
+                                     WHEN EXISTS (
+                                       SELECT 1 FROM "AuditLog" a
+                                        WHERE a.tenant_id = $1::uuid
+                                          AND a.action = 'inbox.delivery.buffered'
+                                          AND a."entityId" = $3
+                                          AND a.metadata->>'status' = 'DELIVERED')
+                                     THEN 'DELIVERED'
+                                     ELSE 'SENT' END,
+                                   "externalMessageId" = $3,
                                    attempts = attempts + 1, "lastError" = NULL,
                                    metadata = COALESCE(metadata, '{}'::jsonb)
                                      - 'sendClaimToken' - 'sendClaimAt',
                                    "updatedAt" = now()
                                WHERE tenant_id = $1::uuid AND id = $2
-                                 AND status = 'QUEUED'"#,
+                                 AND status = 'QUEUED'
+                               RETURNING status::text"#,
                         )
                         .bind(tenant)
                         .bind(&mid)
                         .bind(&ext)
-                        .execute(&mut *conn)
+                        .fetch_optional(&mut *conn)
                         .await
                         .map_err(db_retry)?;
-                        Ok::<(), ProcessError>(())
+                        Ok::<_, ProcessError>(row.map(|(status,)| status))
                     })
                 })
                 .await?;
                 // Tick clears now, not on the client's 5s poll.
-                self.publish_settled(settle_event(
-                    tenant_id,
-                    &conversation_id,
-                    Some(&channel),
-                    message_id,
-                    "SENT",
-                    Some(&external_id),
-                    None,
-                ))
-                .await;
-                Ok(json!({"ok": true, "sent": true, "externalMessageId": external_id}))
+                // No row updated = a webhook already moved it
+                // past QUEUED; publishing SENT would regress
+                // the tick, so publish only our own settle.
+                if let Some(status) = &settled_status {
+                    self.publish_settled(settle_event(
+                        tenant_id,
+                        &conversation_id,
+                        Some(&channel),
+                        message_id,
+                        status,
+                        Some(&external_id),
+                        None,
+                    ))
+                    .await;
+                }
+                let settled_status = settled_status.unwrap_or_else(|| "SENT".to_string());
+                Ok(json!({"ok": true, "sent": true, "status": settled_status,
+                          "externalMessageId": external_id}))
             }
             .await;
             self.release_conversation_lock(lock).await;
@@ -787,11 +960,11 @@ mod tests {
             events: None,
         };
         assert_eq!(
-            s.absolutize("/api/files?key=x").unwrap(),
+            s.absolutize("/api/files?key=x", None, None, None).unwrap(),
             "https://shop.example.com/api/files?key=x"
         );
         assert_eq!(
-            s.absolutize("https://cdn/x.png").unwrap(),
+            s.absolutize("https://cdn/x.png", None, None, None).unwrap(),
             "https://cdn/x.png"
         );
         // No public base: relative attachment URL is a named
@@ -801,7 +974,7 @@ mod tests {
             ..s
         };
         assert!(matches!(
-            bare.absolutize("/api/files?key=x"),
+            bare.absolutize("/api/files?key=x", None, None, None),
             Err(ProcessError::Unrecoverable(_))
         ));
     }
@@ -810,12 +983,54 @@ mod tests {
     fn provider_media_url_carries_extension() {
         assert_eq!(
             provider_media_url(
-                "https://shop.example.com/api/files?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc-voice.m4a"
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc-voice.m4a",
+                Some("voice"),
+                Some("audio/mp4"),
+                None,
             ),
             "https://shop.example.com/api/files/abc-voice.m4a?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc-voice.m4a"
         );
+        // Lowercase/mixed percent-encoding decodes the same.
         assert_eq!(
-            provider_media_url("https://cdn.example.com/x.png"),
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2ft%2Fvoice%2fabc-voice%2em4a",
+                Some("voice"),
+                None,
+                None,
+            ),
+            "https://shop.example.com/api/files/abc-voice.m4a?key=tenants%2ft%2Fvoice%2fabc-voice%2em4a"
+        );
+        // Extensionless stored name gains one from MIME, then kind.
+        assert_eq!(
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Fvoice%2Fabc123",
+                Some("voice"),
+                Some("audio/ogg; codecs=opus"),
+                None,
+            ),
+            "https://shop.example.com/api/files/abc123.ogg?key=tenants%2Ft%2Fvoice%2Fabc123"
+        );
+        assert_eq!(
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Fimages%2Fabc123",
+                Some("image"),
+                None,
+                Some("photo.png"),
+            ),
+            "https://shop.example.com/api/files/abc123.png?key=tenants%2Ft%2Fimages%2Fabc123"
+        );
+        // Nothing derivable: URL unchanged, never invented.
+        assert_eq!(
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Fdocs%2Fabc123",
+                Some("file"),
+                Some("application/octet-stream"),
+                None,
+            ),
+            "https://shop.example.com/api/files?key=tenants%2Ft%2Fdocs%2Fabc123"
+        );
+        assert_eq!(
+            provider_media_url("https://cdn.example.com/x.png", None, None, None),
             "https://cdn.example.com/x.png"
         );
     }

@@ -2,6 +2,7 @@
 //! `with_tenant`; message create + conversation preview update are
 //! atomic here (Node claim-outbox whole-op), enqueue after commit.
 
+use ecomate_core::error::HttpError;
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -38,11 +39,14 @@ pub async fn update_conversation(
 ) -> RepoResult<u64> {
     // Canonical assignee: profile id, even when an old app sent
     // the central Better Auth id (swipe-assign identity split).
+    // Resolve failure is an error, never a raw-id fallback:
+    // storing an unresolvable (central/foreign) id splits the
+    // assignee identity the picker/Mine/report key on.
     let assigned_owned: Option<Option<String>> = match assigned {
         Some(Some(uid)) => Some(Some(
             super::repo::resolve_assignee_id(conn, tenant_id, uid)
                 .await?
-                .unwrap_or_else(|| uid.to_string()),
+                .ok_or_else(|| HttpError::not_found("Assignee not found"))?,
         )),
         Some(None) => Some(None),
         None => None,
@@ -101,14 +105,17 @@ pub async fn bulk_update(
     status: Option<&str>,
     actor_user_id: Option<&str>,
 ) -> RepoResult<u64> {
-    let assigned_owned: Option<Option<String>> = match assigned {
-        Some(Some(uid)) => Some(Some(
+    // Resolve failure is an error, never a raw-id fallback:
+    // storing an unresolvable (central/foreign) id splits the
+    // assignee identity the picker/Mine/report key on.
+    let assigned_owned: Option<Option<String>> = match (action, assigned) {
+        ("assign", Some(Some(uid))) => Some(Some(
             super::repo::resolve_assignee_id(conn, tenant_id, uid)
                 .await?
-                .unwrap_or_else(|| uid.to_string()),
+                .ok_or_else(|| HttpError::not_found("Assignee not found"))?,
         )),
-        Some(None) => Some(None),
-        None => None,
+        ("assign", Some(None)) => Some(None),
+        _ => None,
     };
     let assigned = assigned_owned.as_ref().map(|a| a.as_deref());
     let stamp_resolver = action == "status" && resolved_by_column_exists(&mut *conn).await?;
@@ -210,6 +217,22 @@ pub async fn insert_message(
     preview: &str,
 ) -> RepoResult<Value> {
     let id = uuid::Uuid::new_v4().to_string();
+    // Queueing stamp (epoch seconds): sweep/re-enqueue age and
+    // the deterministic job generation key on this, so a
+    // FAILED retry of an old message is a fresh queue entry.
+    let metadata_owned: Option<Value> = if status == "QUEUED" {
+        let mut m = metadata.cloned().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = m.as_object_mut() {
+            let queued_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            obj.insert("queuedAt".to_string(), serde_json::json!(queued_at));
+        }
+        Some(m)
+    } else {
+        metadata.cloned()
+    };
     let sql = format!(
         r#"INSERT INTO "InboxMessage"
              (tenant_id, id, "conversationId", direction, body,
@@ -232,7 +255,7 @@ pub async fn insert_message(
         .bind(quote.map(|q| q.1.as_str()))
         .bind(quote.map(|q| q.2.as_str()))
         .bind(status)
-        .bind(metadata.map(|m| m.to_string()))
+        .bind(metadata_owned.as_ref().map(|m| m.to_string()))
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;

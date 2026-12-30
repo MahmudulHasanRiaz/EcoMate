@@ -263,7 +263,6 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   AudioRecorder get _recorder => _recorderInstance ??= AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
   bool _recording = false;
-  DateTime? _recordStartedAt;
   Timer? _recordTicker;
   int _recordSeconds = 0;
   String? _playingMessageId;
@@ -299,7 +298,19 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   String? _voicePreviewPath;
   int _voicePreviewSeconds = 0;
   bool _voicePreviewPlaying = false;
+  bool _voicePreviewStarted = false;
   final List<double> _amplitudes = <double>[];
+
+  /// Amplitude ring buffer: capped so a 120s take at 100ms ticks
+  /// never grows an unbounded list (the bar only ever paints the
+  /// latest levels that fit its width).
+  void _pushAmplitude(double level) {
+    _amplitudes.add(level);
+    const cap = 240;
+    if (_amplitudes.length > cap) {
+      _amplitudes.removeRange(0, _amplitudes.length - cap);
+    }
+  }
   // Start-in-flight guard (Boss voice-failed after Allow): the
   // permission dialog outlives the long-press, so hold-release
   // used to call stop()/send on a recorder that had not started
@@ -493,6 +504,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         }
         // Whatever was tapped before leaving finishes now; heal
         // anything missed while away.
+        if (_pendingSends.isEmpty) unawaited(_restorePendingSends());
         _retryPendingSends();
         if (away >= const Duration(seconds: 2) || !_live) {
           unawaited(_loadList());
@@ -523,13 +535,16 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     for (final timer in _retryTimers.values) {
       timer.cancel();
     }
+    // Clear the map too: cancelled timers left in it made every
+    // later _syncBackgroundService() believe a retry was still
+    // armed, so the foreground service was never stopped after
+    // dispose (stranded notification, dataSync quota burn).
+    _retryTimers.clear();
     // Pending entries stay persisted for the next mount/relaunch.
-    // The foreground service stops only when nothing is pending:
-    // disposing this page (org switch, route change) must not
-    // kill a send the user already tapped.
-    if (_inFlightSends.isEmpty &&
-        _retryTimers.isEmpty &&
-        _pendingSends.isEmpty) {
+    // An in-flight send keeps the service until its finally sync
+    // stops it; with nothing in flight there is nothing left to
+    // protect — the persisted outbox retries on next mount.
+    if (_inFlightSends.isEmpty) {
       InboxBackgroundSend.stop();
     }
     _eventSub?.cancel();
@@ -711,9 +726,23 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       );
       if (!mounted || seq != _loadSeq) return;
       setState(() {
-        _conversations = more
-            ? <InboxConversation>[..._conversations, ...page.rows]
-            : page.rows;
+        // Pagination dedupe: cursor pages can overlap rows a
+        // realtime delta already moved in — never show a chat
+        // twice.
+        if (more) {
+          final known = _conversations.map((c) => c.id).toSet();
+          _conversations = <InboxConversation>[
+            ..._conversations,
+            for (final row in page.rows)
+              if (known.add(row.id)) row,
+          ];
+        } else {
+          final known = <String>{};
+          _conversations = <InboxConversation>[
+            for (final row in page.rows)
+              if (known.add(row.id)) row,
+          ];
+        }
         _nextCursor = page.nextCursor;
         if (!more) {
           _listTotal = page.total;
@@ -882,11 +911,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       if (!mounted || _openId != c.id) return;
       setState(() {
         final existing = _messages[c.id] ?? const <InboxMessage>[];
-        final known = existing.map((m) => m.id).toSet();
-        _messages[c.id] = <InboxMessage>[
-          ...page.messages.where((m) => !known.contains(m.id)),
+        _messages[c.id] = dedupeThreadMessages(<InboxMessage>[
+          ...page.messages,
           ...existing,
-        ];
+        ]);
         _olderCursor = page.nextCursor;
         _loadingOlder = false;
       });
@@ -909,6 +937,22 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
 
   // ---- Realtime deltas ----------------------------------------------------
 
+  /// Re-apply the customer read watermark after any settle: a
+  /// message that was QUEUED when inbox.read arrived settles to
+  /// SENT afterwards and must still become seen — the watermark
+  /// event alone never re-fires for it.
+  List<InboxMessage> _withWatermark(
+    String conversationId,
+    List<InboxMessage> thread,
+  ) {
+    for (final c in _conversations) {
+      if (c.id == conversationId) {
+        return applyReadWatermark(thread, c.customerReadThroughAt);
+      }
+    }
+    return thread;
+  }
+
   void _onRealtimeEvent(InboxRealtimeEvent event) {
     if (!mounted) return;
     final conversationId = event.conversationId;
@@ -919,7 +963,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         setState(() {
           final thread = _messages[conversationId];
           if (thread != null) {
-            _messages[conversationId] = applyMessageDelta(thread, message);
+            _messages[conversationId] = _withWatermark(
+              conversationId,
+              applyMessageDelta(thread, message),
+            );
           }
           final next = applyListDelta(
             _conversations,
@@ -972,9 +1019,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           // here carrying the full message; ignoring its status
           // left fake ticks on undelivered replies (round-5).
           if (event.message != null) {
-            _messages[conversationId] = applyMessageDelta(
-              thread,
-              event.message!,
+            _messages[conversationId] = _withWatermark(
+              conversationId,
+              applyMessageDelta(thread, event.message!),
             );
           } else if (event.messageId != null) {
             final patched = applyMessagePatch(
@@ -986,7 +1033,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               status: event.status,
               lastError: event.lastError,
             );
-            _messages[conversationId] = patched;
+            _messages[conversationId] = _withWatermark(
+              conversationId,
+              patched,
+            );
             // Identical list = no row matched (settle patch beat
             // the send ack; optimistic id still local). Heal
             // from the server instead of dropping the tick.
@@ -1046,8 +1096,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             _conversations = <InboxConversation>[row, ..._conversations];
           }
         } else {
+          var replaced = false;
           _conversations = <InboxConversation>[
-            for (final c in _conversations) c.id == id ? row : c,
+            for (final c in _conversations)
+              if (c.id != id)
+                c
+              else if (!replaced && (replaced = true))
+                row,
           ];
         }
       });
@@ -1108,6 +1163,20 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
 
   bool _isMine(InboxConversation c) =>
       _real ? (c.isMineId(_myProfileId) || c.isMineId(_myUserId)) : c.isMine;
+
+  /// Other-staff assignee identity: list rows often carry only
+  /// assigneeId, so join staffOptions by id for name/email/photo
+  /// instead of showing a generic marker for a known colleague.
+  ({String id, String name, String? email, String? imageUrl})?
+  _assigneeStaff(InboxConversation c) {
+    final id = c.assigneeId;
+    if (id == null || id.isEmpty) return null;
+    for (final staff in _staffOptions ??
+        const <({String id, String name, String? email, String? imageUrl})>[]) {
+      if (staff.id == id) return staff;
+    }
+    return null;
+  }
 
   /// Profile id for writes, resolving first if the probe has not
   /// landed yet; central id only as last resort (server also
@@ -1378,9 +1447,23 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// bubbles and deliver them. The server dedupes by
   /// clientMessageId, so a send that actually landed before the
   /// process died settles instead of duplicating.
+  int _restoreAttempts = 0;
+
   Future<void> _restorePendingSends() async {
     final orgKey = await _resolveOrgKey();
-    if (orgKey.isEmpty || !mounted) return;
+    if (!mounted) return;
+    if (orgKey.isEmpty) {
+      // Org scope not resolved yet (cold start race): retry a few
+      // times instead of silently never restoring persisted sends
+      // until the next relaunch.
+      if (_restoreAttempts++ < 5) {
+        Timer(const Duration(seconds: 2), () {
+          if (mounted) unawaited(_restorePendingSends());
+        });
+      }
+      return;
+    }
+    _restoreAttempts = 0;
     final rows = await _outbox.load(orgKey);
     if (!mounted || rows.isEmpty) return;
     setState(() {
@@ -1412,10 +1495,23 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _pendingSends[pending.clientMessageId] = renewed;
       final thread =
           _messages[pending.conversationId] ?? const <InboxMessage>[];
-      final bubble = thread.firstWhere(
+      final found = thread.firstWhere(
         (m) => m.clientMessageId == pending.clientMessageId,
         orElse: () => _optimisticFromPending(renewed),
       );
+      // An attempts-exhausted bubble shows failed+retry; once an
+      // activation retries it, the clock is truthful again.
+      final bubble = found.status == InboxMessageStatus.failed
+          ? found.copyWith(status: InboxMessageStatus.sending)
+          : found;
+      if (!identical(bubble, found) && mounted) {
+        setState(() {
+          _messages[pending.conversationId] = <InboxMessage>[
+            for (final m in thread)
+              if (m.clientMessageId == pending.clientMessageId) bubble else m,
+          ];
+        });
+      }
       unawaited(_deliver(bubble, pending: renewed));
     }
     _syncBackgroundService();
@@ -1454,7 +1550,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       setState(() {
         final thread = _messages[conversationId];
         if (thread != null) {
-          _messages[conversationId] = applyMessageDelta(thread, next);
+          _messages[conversationId] = _withWatermark(
+            conversationId,
+            applyMessageDelta(thread, next),
+          );
         }
       });
     }
@@ -1604,6 +1703,16 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               unawaited(_deliver(optimistic, pending: attempted));
             },
           );
+        } else {
+          // Automatic window exhausted: show failed + explicit
+          // retry instead of a clock that spins forever. The
+          // entry stays persisted; tap/resume renews attempts.
+          settle(
+            optimistic.copyWith(
+              status: InboxMessageStatus.failed,
+              lastError: mounted ? context.strings.inboxSendStuck : null,
+            ),
+          );
         }
       } else {
         // Terminal rejection: retire the entry, failed bubble
@@ -1656,6 +1765,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   }
 
   bool _failedRetryable(InboxMessage m) {
+    if (m.clientMessageId == null) return false;
     final text = (m.lastError ?? '').toLowerCase();
     if (text.contains('window_closed') ||
         text.contains('template_required') ||
@@ -1694,15 +1804,29 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   }
 
   void _retrySend(InboxMessage failed) {
+    // Server-FAILED row with no clientMessageId: there is no
+    // server retry/requeue endpoint in the inbox contract, and
+    // _deliver keys everything on the cmid — flipping the bubble
+    // to "sending" here faked a send that never happened and left
+    // a stuck clock. Keep it failed and say so honestly.
+    if (failed.clientMessageId == null) {
+      _snack(context.strings.inboxRetryUnavailable);
+      return;
+    }
     // Tap on a pending bubble = retry now: cancel backoff first.
-    final cmid = failed.clientMessageId;
-    if (cmid != null) _retryTimers.remove(cmid)?.cancel();
+    final cmid = failed.clientMessageId!;
+    _retryTimers.remove(cmid)?.cancel();
     // Server-FAILED media retry must resend its attachment, not
     // an empty body (the pending-attachment map retired on ack).
-    final attachment = failed.effectiveAttachments
+    // ALL attachments retry: the first rides the original bubble,
+    // each extra gets its own optimistic bubble + idempotency key
+    // (the send contract carries one attachment per message) —
+    // previously extras were silently dropped.
+    final attachments = failed.effectiveAttachments
         .where((a) => a.url.isNotEmpty && !a.url.startsWith('local:'))
-        .firstOrNull;
-    if (attachment != null && cmid != null) {
+        .toList(growable: false);
+    final attachment = attachments.firstOrNull;
+    if (attachment != null) {
       _pendingAttachments[cmid] = attachment;
     }
     final retryBody = failed.caption ?? (attachment == null ? failed.body : '');
@@ -1723,10 +1847,41 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       }
     });
     _armQueuedPoll();
-    final pending = failed.clientMessageId == null
-        ? null
-        : _pendingSends[failed.clientMessageId]?.copyWith(attempts: 0);
+    final pending = _pendingSends[cmid]?.copyWith(attempts: 0);
+    if (pending != null) _pendingSends[cmid] = pending;
     unawaited(_deliver(failed, pending: pending));
+    for (var i = 1; i < attachments.length; i++) {
+      final extra = attachments[i];
+      final extraCmid =
+          'app-${DateTime.now().microsecondsSinceEpoch}-${_sendSeq++}';
+      _pendingAttachments[extraCmid] = extra;
+      final bubble = InboxMessage(
+        id: 'optimistic:$extraCmid',
+        conversationId: failed.conversationId,
+        body: '',
+        fromCustomer: false,
+        timeLabel: formatMessageTime(DateTime.now()),
+        createdAt: DateTime.now().toUtc(),
+        status: InboxMessageStatus.sending,
+        clientMessageId: extraCmid,
+        isImage: extra.isImage,
+        isVoice: extra.isVoice,
+        voiceSeconds: extra.durationSeconds ?? 0,
+        attachmentUrl: extra.url,
+        attachmentKind: extra.kind,
+        attachmentName: extra.name,
+        attachmentMimeType: extra.mimeType,
+        attachmentSizeBytes: extra.sizeBytes,
+        attachments: <InboxAttachment>[extra],
+      );
+      setState(() {
+        _messages[failed.conversationId] = <InboxMessage>[
+          ...?_messages[failed.conversationId],
+          bubble,
+        ];
+      });
+      unawaited(_deliver(bubble));
+    }
   }
 
   void _onComposerChanged(String value) {
@@ -3726,6 +3881,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                                   child: Tooltip(
                                     message:
                                         c.assigneeName ??
+                                        _assigneeStaff(c)?.name ??
                                         (_isMine(c)
                                             ? (_myName ??
                                                   strings.inboxFolderMine)
@@ -3733,12 +3889,15 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                                     child: StaffAvatar(
                                       name:
                                           c.assigneeName ??
+                                          _assigneeStaff(c)?.name ??
                                           (_isMine(c) ? _myName : null),
                                       email:
                                           c.assigneeEmail ??
+                                          _assigneeStaff(c)?.email ??
                                           (_isMine(c) ? _myEmail : null),
                                       imageUrl:
                                           c.assigneeImageUrl ??
+                                          _assigneeStaff(c)?.imageUrl ??
                                           (_isMine(c) ? _myImageUrl : null),
                                       origin: _mediaOrigin,
                                       radius: 10,
@@ -4813,6 +4972,35 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                      // Explicit retry footer: tapping the bubble
+                      // never reaches _retrySend on media bubbles
+                      // (image/voice/file inner tap targets win the
+                      // gesture arena), so failed/sending media had
+                      // no reachable retry at all.
+                      if (_real &&
+                          mine &&
+                          (m.status == InboxMessageStatus.failed ||
+                              m.status == InboxMessageStatus.sending))
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => _retrySend(m),
+                            icon: const Icon(Icons.refresh, size: 14),
+                            label: Text(strings.inboxRetry),
+                            style: TextButton.styleFrom(
+                              foregroundColor: textColor,
+                              minimumSize: const Size(0, 28),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              textStyle: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -5584,10 +5772,6 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       filename,
       bytes,
     );
-    if (!mounted) {
-      _syncBackgroundService();
-      return;
-    }
     final pending = PendingInboxSend(
       orgKey: orgKey,
       conversationId: c.id,
@@ -5600,6 +5784,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       createdAtMs: DateTime.now().millisecondsSinceEpoch,
     );
     _pendingSends[clientMessageId] = pending;
+    // Persist BEFORE the mounted check: leaving the page during
+    // the byte-copy used to orphan the stored file with no outbox
+    // row, so the tapped upload silently never sent.
+    await _outbox.upsert(pending);
     final optimistic = InboxMessage(
       id: 'optimistic:$clientMessageId',
       conversationId: c.id,
@@ -5618,6 +5806,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       attachmentMimeType: mimeType,
       attachmentSizeBytes: bytes.length,
     );
+    if (!mounted) {
+      // Page gone but the send was tapped: deliver from the
+      // persisted entry (settle/snack are mounted-guarded).
+      unawaited(_deliver(optimistic, pending: pending));
+      return;
+    }
     setState(() {
       _uploading = true;
       _messages[c.id] = <InboxMessage>[...?_messages[c.id], optimistic];
@@ -5722,7 +5916,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               tooltip: strings.inboxPlayPreview,
               icon: Icons.play_arrow,
               filled: true,
-              onPressed: () => unawaited(_previewFromPaused()),
+              onPressed: () => unawaited(_previewFromPaused(c)),
             )
           else
             SizedBox(
@@ -5829,8 +6023,8 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// container only becomes playable once finalised, and the
   /// server cannot merge segments — no fake continue-after-
   /// preview.) Delete and send remain on the bar throughout.
-  Future<void> _previewFromPaused() async {
-    await _stopToPreview();
+  Future<void> _previewFromPaused(InboxConversation c) async {
+    await _stopToPreview(c);
     if (!mounted || _voicePreviewPath == null) return;
     await _togglePreview();
   }
@@ -5847,26 +6041,64 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         await _recorder.pause();
       }
       if (mounted) setState(() => _voicePaused = !_voicePaused);
-    } catch (_) {}
+    } catch (error) {
+      // Truthful, take kept: state stays exactly as it was (the
+      // recorder did not pause/resume), never a silent no-op.
+      Logger.error('InboxVoice', 'pause/resume failed', error);
+      if (mounted) _snack(context.strings.inboxVoiceActionFailed);
+    }
   }
 
-  Future<void> _stopToPreview() async {
+  void _restartRecordTicker(InboxConversation c) {
+    _recordTicker?.cancel();
+    _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _voicePaused) return;
+      setState(() => _recordSeconds++);
+      if (_recordSeconds >= 120) unawaited(_stopAndSendVoice(c));
+    });
+  }
+
+  Future<void> _stopToPreview(InboxConversation c) async {
     _recordTicker?.cancel();
     await _amplitudeSub?.cancel();
     String? path;
+    Object? failure;
     if (_real) {
       try {
         path = await _recorder.stop();
-      } catch (_) {}
+      } catch (error) {
+        failure = error;
+      }
     } else {
       path = 'seed-preview';
     }
     if (!mounted) return;
+    if (_real && (failure != null || path == null)) {
+      // Stop failed: keep the take on the bar (paused/locked) so
+      // the user can retry preview/send/delete — the old code
+      // cleared recording with a null preview and the take
+      // vanished with no message.
+      Logger.error(
+        'InboxVoice',
+        'stop-to-preview failed',
+        failure ?? StateError('recorder stop returned no path'),
+      );
+      setState(() {
+        _recording = true;
+        _voiceLocked = true;
+        _voicePaused = true;
+      });
+      _restartRecordTicker(c);
+      _snack(context.strings.inboxVoiceActionFailed);
+      return;
+    }
     setState(() {
       _recording = false;
       _voicePaused = false;
       _voicePreviewPath = path;
       _voicePreviewSeconds = _recordSeconds;
+      _voicePreviewStarted = false;
+      _voicePreviewPlaying = false;
     });
   }
 
@@ -5874,8 +6106,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     final path = _voicePreviewPath;
     if (path == null) return;
     if (_voicePreviewPlaying) {
-      await _player.pause();
-      if (mounted) setState(() => _voicePreviewPlaying = false);
+      try {
+        await _player.pause();
+        if (mounted) setState(() => _voicePreviewPlaying = false);
+      } catch (_) {
+        if (mounted) _snack(context.strings.inboxVoiceActionFailed);
+      }
       return;
     }
     if (!_real) {
@@ -5883,11 +6119,19 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       return;
     }
     setState(() => _voicePreviewPlaying = true);
-    _player.onPlayerComplete.first.then((_) {
-      if (mounted) setState(() => _voicePreviewPlaying = false);
-    }).ignore();
     try {
-      await _player.play(DeviceFileSource(path));
+      if (_voicePreviewStarted) {
+        // Resume where pause left it — play() restarted the take
+        // from zero every time.
+        await _player.resume();
+      } else {
+        _voicePreviewStarted = true;
+        _player.onPlayerComplete.first.then((_) {
+          _voicePreviewStarted = false;
+          if (mounted) setState(() => _voicePreviewPlaying = false);
+        }).ignore();
+        await _player.play(DeviceFileSource(path));
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _voicePreviewPlaying = false);
@@ -5899,20 +6143,38 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   Future<void> _sendPreview(InboxConversation c) async {
     final path = _voicePreviewPath;
     final seconds = _voicePreviewSeconds;
-    setState(() {
-      _voicePreviewPath = null;
-      _voicePreviewPlaying = false;
-      _voiceLocked = false;
-      _amplitudes.clear();
-    });
     HapticFeedback.lightImpact();
     if (path == null || seconds < 1) return;
     if (!_real) {
+      setState(() {
+        _voicePreviewPath = null;
+        _voicePreviewPlaying = false;
+        _voicePreviewStarted = false;
+        _voiceLocked = false;
+        _amplitudes.clear();
+      });
       _snack(context.strings.inboxVoiceMessage);
       return;
     }
-    await _player.stop();
-    final bytes = await File(path).readAsBytes();
+    await _player.stop().catchError((_) {});
+    final List<int> bytes;
+    try {
+      bytes = await File(path).readAsBytes();
+    } catch (error) {
+      // Take kept on the bar; only clear it once bytes are safe.
+      Logger.error('InboxVoice', 'preview read failed', error);
+      if (mounted) _snack(context.strings.inboxVoiceActionFailed);
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _voicePreviewPath = null;
+        _voicePreviewPlaying = false;
+        _voicePreviewStarted = false;
+        _voiceLocked = false;
+        _amplitudes.clear();
+      });
+    }
     unawaited(File(path).delete().catchError((_) => File(path)));
     if (!mounted) return;
     await _uploadAndSend(
@@ -6260,11 +6522,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _amplitudes.clear();
       });
       _recordTicker?.cancel();
+      var seedTicks = 0;
       _recordTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || _voicePaused) return;
+        seedTicks++;
         setState(() {
-          _amplitudes.add(0.3 + (_amplitudes.length % 5) * 0.14);
-          if (_amplitudes.length % 4 == 0) _recordSeconds++;
+          _pushAmplitude(0.3 + (seedTicks % 5) * 0.14);
+          if (seedTicks % 4 == 0) _recordSeconds++;
         });
       });
       return;
@@ -6351,7 +6615,6 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _voiceCancelArmed = false;
         _recordSeconds = 0;
         _amplitudes.clear();
-        _recordStartedAt = DateTime.now();
       });
       await _amplitudeSub?.cancel();
       _amplitudeSub = _recorder
@@ -6359,7 +6622,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           .listen((amp) {
             if (!mounted || _voicePaused) return;
             final level = ((amp.current + 60) / 60).clamp(0.05, 1.0);
-            setState(() => _amplitudes.add(level));
+            setState(() => _pushAmplitude(level));
           });
       _recordTicker?.cancel();
       _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -6411,6 +6674,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           _voiceCancelArmed = false;
           _voicePreviewPath = null;
           _voicePreviewPlaying = false;
+          _voicePreviewStarted = false;
           _amplitudes.clear();
         });
       }
@@ -6437,6 +6701,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _voiceCancelArmed = false;
         _voicePreviewPath = null;
         _voicePreviewPlaying = false;
+        _voicePreviewStarted = false;
         _amplitudes.clear();
       });
     }
@@ -6468,13 +6733,35 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       }
       return;
     }
-    final seconds = _recordStartedAt == null
-        ? _recordSeconds
-        : DateTime.now().difference(_recordStartedAt!).inSeconds;
+    // Recorded seconds only: wall-clock from start included any
+    // paused time, so a 5s take paused for a minute was sent
+    // labelled 65s. The ticker already stops while paused.
+    final seconds = _recordSeconds;
     String? path;
+    Object? failure;
     try {
       path = await _recorder.stop();
-    } catch (_) {}
+    } catch (error) {
+      failure = error;
+    }
+    if (failure != null || path == null) {
+      // Keep the take (paused/locked) with a truthful snack —
+      // never silently drop it. A sub-second take with a clean
+      // stop is still just discarded below.
+      if (failure != null) {
+        Logger.error('InboxVoice', 'stop-and-send failed', failure);
+        if (mounted) {
+          setState(() {
+            _recording = true;
+            _voiceLocked = true;
+            _voicePaused = true;
+          });
+          _restartRecordTicker(c);
+          _snack(context.strings.inboxVoiceActionFailed);
+        }
+        return;
+      }
+    }
     if (mounted) {
       setState(() {
         _recording = false;
@@ -6681,6 +6968,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                   fresh.assigneeName ??
+                      _assigneeStaff(fresh)?.name ??
                       (fresh.assigneeId == null
                           ? strings.inboxUnassignedLabel
                           : _isMine(fresh)

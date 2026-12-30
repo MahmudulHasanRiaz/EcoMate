@@ -458,6 +458,8 @@ abstract class AppStrings {
   String get inboxMicOpenSettings;
   String get inboxMicAllow;
   String get inboxVoiceFailed;
+  String get inboxVoiceActionFailed;
+  String get inboxRetryUnavailable;
   String get inboxSearchOptions;
   String get inboxReply;
   String get inboxCopy;

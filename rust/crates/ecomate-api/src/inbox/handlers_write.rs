@@ -741,6 +741,20 @@ pub async fn handover(
                 provider_available,
             )
             .map_err(ApiErr::from)?;
+            // Canonical profile id for the write AND the response:
+            // the client may send the central id, and echoing it
+            // back splits picker/Mine/report identity.
+            let canonical_assigned: Option<Option<String>> = match assigned {
+                Some(Some(uid)) => Some(Some(
+                    repo::resolve_assignee_id(conn, &tenant_id, uid)
+                        .await?
+                        .ok_or_else(|| {
+                            ApiErr(HttpError::not_found("Assignee not found"))
+                        })?,
+                )),
+                Some(None) => Some(None),
+                None => None,
+            };
             if wants_assign {
                 if let (Some(Some(uid)), Some(roles)) = (assigned, &roles)
                     && !repo::assignee_is_staff(conn, &tenant_id, uid, roles).await?
@@ -751,7 +765,9 @@ pub async fn handover(
                     conn,
                     &tenant_id,
                     id,
-                    assigned,
+                    canonical_assigned
+                        .as_ref()
+                        .map(|a| a.as_deref()),
                     None,
                     false,
                     user_id.as_deref(),
@@ -767,11 +783,11 @@ pub async fn handover(
                 )
                 .await;
             }
-            Ok::<_, ApiErr>((guard.1, wants_provider, wants_assign))
+            Ok::<_, ApiErr>((guard.1, wants_provider, canonical_assigned))
         })
     })
     .await;
-    let (channel, wants_provider, _wants_assign) = match result {
+    let (channel, wants_provider, canonical_assigned) = match result {
         Ok(v) => v,
         Err(ApiErr(e)) => return err_response(&e, path),
     };
@@ -781,7 +797,7 @@ pub async fn handover(
     }));
     Json(json!({
         "ok": true, "action": dto.action,
-        "assignedToUserId": dto.assigned_to_user_id.clone().flatten(),
+        "assignedToUserId": canonical_assigned.flatten(),
         "providerDelivered": wants_provider && state.provider_available,
     }))
     .into_response()

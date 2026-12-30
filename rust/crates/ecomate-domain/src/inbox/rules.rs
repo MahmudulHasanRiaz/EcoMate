@@ -45,6 +45,10 @@ pub fn can_transition(from: MessageStatus, to: MessageStatus) -> bool {
     matches!(
         (from, to),
         (Queued, Sent)
+            // Delivery/read webhook racing the settle, matched
+            // by external id: provider acceptance is proven.
+            | (Queued, Delivered)
+            | (Queued, Read)
             | (Queued, Failed)
             | (Sent, Delivered)
             | (Sent, Read)

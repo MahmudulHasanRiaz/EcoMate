@@ -89,8 +89,12 @@ pub(crate) fn entitled_channel_values(ctx: &TenantContext) -> Vec<String> {
 
 /// Event fanout seam (realtime lane): receives the Node event object.
 pub type PublishFn = Arc<dyn Fn(Value) + Send + Sync>;
-/// Outbound enqueue seam (worker lane): (tenant_id, message_id).
-pub type EnqueueFn = Arc<dyn Fn(String, String) + Send + Sync>;
+/// Outbound enqueue seam (worker lane): (tenant_id, message_id,
+/// queued_generation). The generation (metadata.queuedAt) makes
+/// the BullMQ job id deterministic per queueing: duplicate
+/// enqueues dedupe, a FAILED retry stamps a new generation and
+/// is a new job despite the retained failed one.
+pub type EnqueueFn = Arc<dyn Fn(String, String, String) + Send + Sync>;
 
 /// Shared inbox handler state.
 pub struct InboxState {

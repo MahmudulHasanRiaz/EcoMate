@@ -1183,6 +1183,14 @@ async fn visitor_send(
     let (tid_str, cid) = (tid.to_string(), conversation.0.clone());
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
+            // Same clientMessageId lock as the staff send path:
+            // visitor socket + HTTP race one key, and the
+            // check-then-insert below must not double-insert.
+            if let Some(cmid) = &client_message_id {
+                bridge::lock_client_message(conn, &tid_str, &cid, cmid)
+                    .await
+                    .map_err(ApiErr::from)?;
+            }
             if let Some(cmid) = &client_message_id
                 && let Some(existing) = repo::message_by_client_id(conn, &tid_str, &cid, cmid)
                     .await

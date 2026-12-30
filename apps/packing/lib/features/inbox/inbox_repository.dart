@@ -638,14 +638,20 @@ List<InboxMessage> applyMessageDelta(
   List<InboxMessage> messages,
   InboxMessage incoming,
 ) {
-  final index = messages.indexWhere(
-    (m) =>
-        m.id == incoming.id ||
-        (incoming.clientMessageId != null &&
-            m.clientMessageId == incoming.clientMessageId),
-  );
+  bool matches(InboxMessage m) =>
+      m.id == incoming.id ||
+      (incoming.clientMessageId != null &&
+          m.clientMessageId == incoming.clientMessageId);
+  final index = messages.indexWhere(matches);
   if (index == -1) return <InboxMessage>[...messages, incoming];
-  final next = List<InboxMessage>.of(messages);
+  // Collapse EVERY matching row, not just the first: socket+HTTP
+  // races can leave two optimistic/server copies, and replacing
+  // only one kept a duplicate bubble forever.
+  final next = <InboxMessage>[
+    for (var i = 0; i < messages.length; i++)
+      if (i == index || !matches(messages[i])) messages[i],
+  ];
+  final keptIndex = next.indexWhere(matches);
   // Status precedence: a stale QUEUED copy must never shadow a
   // settled state, and a local FAILED (90s stuck guess) must
   // never shadow a later server SENT/DELIVERED/SEEN — failed
@@ -659,8 +665,13 @@ List<InboxMessage> applyMessageDelta(
     InboxMessageStatus.delivered => 3,
     InboxMessageStatus.seen => 4,
   };
-  final existing = next[index];
-  next[index] = rank(incoming.status) >= rank(existing.status)
+  // Status precedence is judged against the furthest-settled
+  // copy among all matches, so collapsing never downgrades.
+  var existing = messages[index];
+  for (final m in messages) {
+    if (matches(m) && rank(m.status) > rank(existing.status)) existing = m;
+  }
+  next[keptIndex] = rank(incoming.status) >= rank(existing.status)
       ? incoming
       : incoming.copyWith(
           status: existing.status,
@@ -749,17 +760,31 @@ List<InboxMessage> dedupeThreadMessages(List<InboxMessage> messages) {
   final out = <InboxMessage>[];
   final indexByKey = <String, int>{};
   for (final m in messages) {
-    final key = m.clientMessageId;
-    if (key == null || key.isEmpty) {
+    // Match on BOTH keys: a server row (id + cmid), its optimistic
+    // copy (local id + cmid) and a cmid-less server copy (id only)
+    // are one message — keying on only one left duplicates.
+    final keys = <String>[
+      if (m.clientMessageId != null && m.clientMessageId!.isNotEmpty)
+        'cmid:${m.clientMessageId}',
+      if (m.id.isNotEmpty) 'id:${m.id}',
+    ];
+    if (keys.isEmpty) {
       out.add(m);
       continue;
     }
-    final index = indexByKey[key];
+    int? index;
+    for (final key in keys) {
+      index = indexByKey[key];
+      if (index != null) break;
+    }
     if (index == null) {
-      indexByKey[key] = out.length;
+      index = out.length;
       out.add(m);
     } else if (rank(m.status) > rank(out[index].status)) {
       out[index] = m;
+    }
+    for (final key in keys) {
+      indexByKey[key] = index;
     }
   }
   return out;
@@ -788,7 +813,7 @@ List<InboxConversation>? applyListDelta(
   return <InboxConversation>[
     updated,
     for (var i = 0; i < rows.length; i++)
-      if (i != index) rows[i],
+      if (i != index && rows[i].id != conversationId) rows[i],
   ];
 }
 

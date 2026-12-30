@@ -38,7 +38,8 @@ fn send_state_machine() {
     assert!(!can_transition(Read, Delivered));
     assert!(!can_transition(Failed, Queued));
     assert!(!can_transition(Recorded, Sent));
-    assert!(!can_transition(Queued, Read));
+    assert!(can_transition(Queued, Delivered)); // webhook before settle, external id matched
+    assert!(can_transition(Queued, Read));
 }
 
 #[test]

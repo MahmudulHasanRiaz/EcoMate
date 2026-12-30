@@ -45,6 +45,7 @@ pub mod bridge {
     pub use super::handlers_ops::{get_conversation, list_conversations, list_messages};
     pub use super::handlers_send::post_message;
     pub use super::handlers_write::update_conversation;
+    pub use super::repo_list::lock_client_message;
 }
 pub(crate) use customer_profile::{
     spawn_meta_profile_enrichment, store_customer_profile, valid_profile_picture_url,

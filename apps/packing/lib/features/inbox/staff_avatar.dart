@@ -103,6 +103,23 @@ class _StaffAvatarState extends State<StaffAvatar> {
     }
   }
 
+  Widget _fallback(Color fg) {
+    final initials = staffInitials(widget.name, widget.email);
+    // Never a bare '?': an unknown staff member gets a clean
+    // generic person icon (Boss-visible in the assignee slot).
+    if (initials == '?') {
+      return Icon(Icons.person, size: widget.radius * 1.15, color: fg);
+    }
+    return Text(
+      initials,
+      style: TextStyle(
+        fontSize: widget.radius * 0.72,
+        fontWeight: FontWeight.w700,
+        color: fg,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -114,14 +131,7 @@ class _StaffAvatarState extends State<StaffAvatar> {
       return CircleAvatar(
         radius: widget.radius,
         backgroundColor: bg,
-        child: Text(
-          staffInitials(widget.name, widget.email),
-          style: TextStyle(
-            fontSize: widget.radius * 0.72,
-            fontWeight: FontWeight.w700,
-            color: fg,
-          ),
-        ),
+        child: _fallback(fg),
       );
     }
     return CircleAvatar(
@@ -141,16 +151,7 @@ class _StaffAvatarState extends State<StaffAvatar> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) setState(() => _index++);
             });
-            return Center(
-              child: Text(
-                staffInitials(widget.name, widget.email),
-                style: TextStyle(
-                  fontSize: widget.radius * 0.72,
-                  fontWeight: FontWeight.w700,
-                  color: fg,
-                ),
-              ),
-            );
+            return Center(child: _fallback(fg));
           },
         ),
       ),

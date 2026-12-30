@@ -915,6 +915,12 @@ class BnStrings extends AppStrings {
   @override
   String get inboxVoiceFailed => 'ভয়েস রেকর্ড হয়নি — আবার চেষ্টা করুন';
   @override
+  String get inboxVoiceActionFailed =>
+      'রেকর্ডিং পজ বা শেষ করা যায়নি — আপনার রেকর্ডিং রাখা আছে, আবার চেষ্টা করুন';
+  @override
+  String get inboxRetryUnavailable =>
+      'এই মেসেজটি অ্যাপ থেকে আবার পাঠানো যাচ্ছে না — অনুগ্রহ করে নতুন করে পাঠান';
+  @override
   String get inboxSearchOptions => 'খুঁজুন…';
   @override
   String get inboxReply => 'রিপ্লাই';

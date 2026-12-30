@@ -419,7 +419,11 @@ pub async fn start_conversation(
         Err(ApiErr(e)) => return err_response(&e, path),
     };
     if let (Some(enqueue_fn), Some(mid)) = (&state.enqueue_send, message["id"].as_str()) {
-        enqueue_fn(ctx.tenant_id.clone(), mid.to_string());
+        enqueue_fn(
+            ctx.tenant_id.clone(),
+            mid.to_string(),
+            repo_list::queued_generation(&message),
+        );
     }
     let wire = super::handlers::realtime_message(&message);
     state.publish(json!({
@@ -468,9 +472,16 @@ pub async fn staff_candidates(
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     };
+    // Fetch by member central ids so the repo LIMIT applies
+    // after the membership filter, not before it.
+    let member_ids: Vec<String> = roles
+        .iter()
+        .filter(|(_, role)| crate::guard::map_org_role(role.as_str()).is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
-            repo::staff_candidates(conn, &tenant_id)
+            repo::staff_candidates(conn, &tenant_id, &member_ids)
                 .await
                 .map_err(ApiErr)
         })

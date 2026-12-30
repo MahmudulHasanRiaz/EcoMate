@@ -296,7 +296,10 @@ class InboxRealtimeClient implements InboxRealtimeSource {
     for (final name in inboxRealtimeEventNames) {
       socket.on(name, (payload) {
         if (payload is Map && payload['id'] is String) {
-          final id = payload['id'] as String;
+          // Key by event name too: the same id on a different
+          // event (message vs read vs reaction) is a different
+          // event, not a duplicate — id-only dedupe dropped it.
+          final id = '$name:${payload['id']}';
           if (_seenEventIds.contains(id)) return;
           _seenEventIds.add(id);
           if (_seenEventIds.length > 500) {

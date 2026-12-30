@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/inbox_api.dart';
 import '../../core/l10n/app_strings.dart';
 import 'platform_icon.dart';
+import 'staff_avatar.dart';
 
 enum StaffPerfPreset { today, days7, days30, month }
 
@@ -73,6 +74,8 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
   final Map<String, List<dynamic>> _conversations = <String, List<dynamic>>{};
   final Map<String, String?> _nextCursor = <String, String?>{};
   final Set<String> _loadingRows = <String>{};
+  final Set<String> _rowErrors = <String>{};
+  int _loadSeq = 0;
 
   ({String from, String to}) get _range => staffPerfRange(_preset);
 
@@ -83,6 +86,10 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
   }
 
   Future<void> _load() async {
+    // Range race guard: rapid chip taps — only the latest range's
+    // response may paint; a slow earlier response must not
+    // overwrite the range the user is now looking at.
+    final seq = ++_loadSeq;
     setState(() {
       _loading = true;
       _error = null;
@@ -93,16 +100,17 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
         from: range.from,
         to: range.to,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _report = report;
         _loading = false;
         _expandedUserId = null;
         _conversations.clear();
         _nextCursor.clear();
+        _rowErrors.clear();
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -116,33 +124,54 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
       return;
     }
     setState(() => _expandedUserId = userId);
-    if (_conversations.containsKey(userId)) return;
+    if (_conversations.containsKey(userId) && !_rowErrors.contains(userId)) {
+      return;
+    }
     await _loadRows(userId);
   }
 
   Future<void> _loadRows(String userId) async {
     if (_loadingRows.contains(userId)) return;
-    setState(() => _loadingRows.add(userId));
+    final seq = _loadSeq;
+    final preset = _preset;
+    setState(() {
+      _loadingRows.add(userId);
+      _rowErrors.remove(userId);
+    });
     try {
-      final range = _range;
+      final range = staffPerfRange(preset);
       final page = await widget.api.staffPerformanceConversations(
         userId: userId,
         from: range.from,
         to: range.to,
         cursor: _nextCursor[userId],
       );
-      if (!mounted) return;
+      // Range changed while loading: these rows belong to the old
+      // range — never paint them under the new one.
+      if (!mounted || seq != _loadSeq || preset != _preset) return;
       final rows = page['rows'];
       setState(() {
+        final existing = _conversations[userId] ?? const <dynamic>[];
+        final knownIds = <String>{
+          for (final r in existing)
+            if (r is Map && r['id'] is String) r['id'] as String,
+        };
         _conversations[userId] = <dynamic>[
-          ...?_conversations[userId],
-          if (rows is List) ...rows,
+          ...existing,
+          if (rows is List)
+            for (final r in rows)
+              if (!(r is Map &&
+                  r['id'] is String &&
+                  !knownIds.add(r['id'] as String)))
+                r,
         ];
         _nextCursor[userId] = page['nextCursor'] as String?;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _conversations[userId] ??= <dynamic>[]);
+      if (!mounted || seq != _loadSeq) return;
+      // Truthful drilldown error with retry — an empty list here
+      // falsely claimed "no activity" on a network failure.
+      setState(() => _rowErrors.add(userId));
     } finally {
       if (mounted) setState(() => _loadingRows.remove(userId));
     }
@@ -311,25 +340,24 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
         red: danger,
       ),
     ];
+    // Equal-height pairs (Boss design rule): IntrinsicHeight +
+    // stretch so a card with a sub-line never towers over its
+    // neighbour.
+    Widget pair(Widget a, Widget b) => IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(child: a),
+          const SizedBox(width: 8),
+          Expanded(child: b),
+        ],
+      ),
+    );
     return Column(
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(child: cards[0]),
-            const SizedBox(width: 8),
-            Expanded(child: cards[1]),
-          ],
-        ),
+        pair(cards[0], cards[1]),
         const SizedBox(height: 8),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(child: cards[2]),
-            const SizedBox(width: 8),
-            Expanded(child: cards[3]),
-          ],
-        ),
+        pair(cards[2], cards[3]),
       ],
     );
   }
@@ -357,6 +385,17 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              leading: StaffAvatar(
+                name: row['name'] is String ? row['name'] as String : null,
+                email: row['email'] is String ? row['email'] as String : null,
+                imageUrl: switch (row['imageUrl'] ??
+                    row['avatarUrl'] ??
+                    row['profileImageUrl']) {
+                  final String url => url,
+                  _ => null,
+                },
+                radius: 18,
+              ),
               title: Text(
                 (row['name'] as String?)?.trim().isNotEmpty == true
                     ? row['name'] as String
@@ -391,6 +430,24 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
                 padding: EdgeInsets.all(16),
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
+            else if (_rowErrors.contains(userId) &&
+                (_conversations[userId]?.isEmpty ?? true))
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: <Widget>[
+                    Text(
+                      strings.inboxLoadFailed,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton(
+                      onPressed: () => _loadRows(userId),
+                      child: Text(strings.retry),
+                    ),
+                  ],
+                ),
+              )
             else if ((_conversations[userId] ?? const <dynamic>[]).isEmpty)
               Padding(
                 padding: const EdgeInsets.all(16),
@@ -403,7 +460,15 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
               for (final conv in _conversations[userId]!)
                 if (conv is Map<String, dynamic>)
                   _conversationRow(strings, theme, conv),
-              if (_nextCursor[userId] != null)
+              if (_rowErrors.contains(userId))
+                TextButton.icon(
+                  onPressed: _loadingRows.contains(userId)
+                      ? null
+                      : () => _loadRows(userId),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: Text(strings.retry),
+                )
+              else if (_nextCursor[userId] != null)
                 TextButton(
                   onPressed: _loadingRows.contains(userId)
                       ? null

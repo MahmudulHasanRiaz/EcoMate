@@ -234,7 +234,18 @@ impl InboxService {
                         && (retry_failed
                             || (existing["status"] == "QUEUED"
                                 && repo_list::queued_reenqueue_due(&existing)));
-                    let existing = if retry_failed {
+                    let existing = if reenqueue && !retry_failed {
+                        // Due QUEUED heal: new queueing
+                        // generation (see restamp_queued).
+                        repo_list::restamp_queued(
+                            conn,
+                            &tenant_id,
+                            &conv,
+                            existing["id"].as_str().unwrap_or_default(),
+                        )
+                        .await?
+                        .unwrap_or(existing)
+                    } else if retry_failed {
                         repo_list::requeue_failed_message(
                             conn,
                             &tenant_id,
@@ -304,7 +315,11 @@ impl InboxService {
         if enqueue
             && let (Some(enqueue_fn), Some(mid)) = (&self.enqueue_send, message["id"].as_str())
         {
-            enqueue_fn(input.tenant_id.clone(), mid.to_string());
+            enqueue_fn(
+                input.tenant_id.clone(),
+                mid.to_string(),
+                repo_list::queued_generation(&message),
+            );
         }
         let wire = realtime_message(&message);
         self.publish(json!({
