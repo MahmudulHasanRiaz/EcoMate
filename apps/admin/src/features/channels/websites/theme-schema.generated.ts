@@ -981,8 +981,8 @@ export const DEFAULT_DOCUMENTS = {
         "enabled": true,
         "settings": {
           "heading": "খাঁটি খাবার, সরাসরি আপনার ঘরে",
-          "subheading": "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য। ক্যাশ অন ডেলিভারিতে সারাদেশে অর্ডার করুন।",
-          "ctaLabel": "এখনই অর্ডার করুন",
+          "subheading": "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য।",
+          "ctaLabel": "অর্ডার করুন",
           "ctaHref": "/products"
         }
       },
@@ -992,7 +992,7 @@ export const DEFAULT_DOCUMENTS = {
         "variant": "snap-row",
         "enabled": true,
         "settings": {
-          "heading": "ক্যাটাগরি থেকে বেছে নিন",
+          "heading": "আমাদের ক্যাটাগরিসমূহ",
           "limit": 12
         }
       },
@@ -1002,9 +1002,21 @@ export const DEFAULT_DOCUMENTS = {
         "variant": "food-grid",
         "enabled": true,
         "settings": {
-          "heading": "সবচেয়ে জনপ্রিয়",
+          "heading": "BEST SELLERS-সবচেয়ে জনপ্রিয়",
           "source": "popular",
-          "limit": 8,
+          "limit": 6,
+          "columns": 4
+        }
+      },
+      {
+        "id": "new-arrivals",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "NEWLY ADDED-আমাদের নতুন পণ্য",
+          "source": "new_arrivals",
+          "limit": 4,
           "columns": 4
         }
       },
@@ -1019,70 +1031,16 @@ export const DEFAULT_DOCUMENTS = {
         }
       },
       {
-        "id": "new-arrivals",
-        "type": "product-rail",
-        "variant": "food-grid",
-        "enabled": true,
-        "settings": {
-          "heading": "নতুন এসেছে",
-          "source": "new_arrivals",
-          "limit": 8,
-          "columns": 4
-        }
-      },
-      {
-        "id": "editorial",
-        "type": "rich-text",
-        "variant": "centered",
-        "enabled": true,
-        "settings": {
-          "heading": "কেন আমাদের খাবার?",
-          "body": "আমরা নিজেরা উৎস থেকে সংগ্রহ করি, যাচাই করে প্যাক করি, তারপর আপনার দরজায় পৌঁছে দিই। কোনো ভেজাল নয়, কোনো লুকোচুরি নয় — যা দেখছেন, ঠিক সেটাই পাবেন।"
-        }
-      },
-      {
         "id": "featured",
         "type": "product-rail",
         "variant": "food-grid",
         "enabled": true,
         "settings": {
-          "heading": "বিশেষ সংগ্রহ",
+          "heading": "FEATURED-বিশেষ সংগ্রহ",
           "source": "featured",
-          "limit": 8,
+          "limit": 4,
           "columns": 4
         }
-      },
-      {
-        "id": "reviews",
-        "type": "testimonials",
-        "variant": "cards",
-        "enabled": true,
-        "settings": {
-          "heading": "ক্রেতারা যা বলছেন"
-        }
-      },
-      {
-        "id": "faq",
-        "type": "faq",
-        "variant": "accordion",
-        "enabled": true,
-        "settings": {
-          "heading": "সাধারণ জিজ্ঞাসা"
-        },
-        "blocks": [
-          {
-            "question": "ডেলিভারি পেতে কতদিন লাগবে?",
-            "answer": "ঢাকার ভিতরে সাধারণত ১–২ দিন, ঢাকার বাইরে ২–৩ দিন। অর্ডারের পর আমরা ফোনে নিশ্চিত করে পাঠিয়ে দিই।"
-          },
-          {
-            "question": "পেমেন্ট কীভাবে করব?",
-            "answer": "ক্যাশ অন ডেলিভারি — পণ্য হাতে পেয়ে মূল্য পরিশোধ করুন।"
-          },
-          {
-            "question": "পণ্যে সমস্যা থাকলে কী হবে?",
-            "answer": "ডেলিভারির সময় পণ্য যাচাই করে নিন। কোনো সমস্যা থাকলে সঙ্গে সঙ্গে আমাদের জানান, আমরা সমাধান করে দেব।"
-          }
-        ]
       }
     ],
     "pages": {

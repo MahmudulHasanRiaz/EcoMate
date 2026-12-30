@@ -30,7 +30,7 @@ const foodProduct = {
 } as any;
 
 describe("A3 food card anatomy", () => {
-  it("save pill in taka, weight chip, Bangla CTA, no Classic blue price", () => {
+  it("mangolover card: inline Save pill, weight line, Add to Cart, flush, no Classic blue", () => {
     const { container } = render(
       <StorefrontConfigProvider initialConfig={CONFIG}>
         <AuthProvider><CartProvider><WishlistProvider>
@@ -38,9 +38,11 @@ describe("A3 food card anatomy", () => {
         </WishlistProvider></CartProvider></AuthProvider>
       </StorefrontConfigProvider>,
     );
-    expect(screen.getByText("৳250 ছাড়")).toBeDefined();
+    expect(screen.getByText(/Save ৳250/)).toBeDefined();
     expect(screen.getByText("১ কেজি")).toBeDefined();
-    expect(screen.getByText("কার্টে যোগ করুন")).toBeDefined();
+    expect(screen.getByText("Add to Cart")).toBeDefined();
+    expect(container.innerHTML).toContain("text-[#f26b4f]");
+    expect(container.innerHTML).not.toContain("shadow-");
     expect(container.querySelector('[data-card-variant="food"]')).not.toBeNull();
     expect(container.innerHTML).not.toContain("text-brand-blue");
   });
@@ -59,7 +61,7 @@ describe("A3 food card anatomy", () => {
 });
 
 describe("A3 food footer anatomy", () => {
-  it("cream links + amber contact pill on brown, no grey/blue skin text", () => {
+  it("light footer: amber headings, giant brand, contact, no grey/blue skin text", () => {
     const config = {
       store: { name: "Food Lover", phone: "01700000000", address: "ঢাকা", email: "" },
       social: { facebook: "https://facebook.com/x", instagram: "", youtube: "", whatsapp: "01700000000" },
@@ -71,6 +73,8 @@ describe("A3 food footer anatomy", () => {
     expect(container.querySelector('[data-footer-variant="food"]')).not.toBeNull();
     expect(screen.getByText("ডেলিভারি")).toBeDefined();
     expect(screen.getByText("01700000000")).toBeDefined();
+    expect(container.innerHTML).toContain("bg-[#f6f6f6]");
+    expect(container.innerHTML).not.toContain("bg-[#2a1205]");
     expect(container.innerHTML).not.toContain("text-gray-");
     expect(container.innerHTML).not.toContain("brand-blue");
   });
