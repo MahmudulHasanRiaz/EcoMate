@@ -1,16 +1,16 @@
 /**
- * A3 Food footer anatomy (plan §3.1): own server component, not
- * Classic footer with a brown background. Mangolover structure:
- * dark-brown field, brand + description + contact pills left,
- * cream link columns right, amber social circles, giant brand
- * watermark cropped at the base, attribution bar. Every colour
- * is the food palette — no Classic grey/blue text on brown
- * (the old skin left text-gray-500 links unreadable here).
- * All content is tenant config; absent = hidden.
+ * Food footer = mangolover.com.bd exact anatomy (Boss 2026-12-30):
+ * LIGHT #F6F6F6 field with top hairline (never dark brown), brand
+ * + bold description + plain socials left, link columns right
+ * (amber 28/22px headings, 15px bold black links), ornament
+ * line-diamond-line, giant amber brand name, trust feature row
+ * (COD only when config-enabled), copy + location bar.
+ * All content is tenant config; absent = hidden. No newsletter
+ * form: no engine backend, a fake form would lie.
  */
 import React from "react";
 import Link from "next/link";
-import { Mail, MapPin, Phone } from "lucide-react";
+import { BadgeCheck, Banknote, Mail, MapPin, Phone, ShieldCheck, Truck } from "lucide-react";
 import EcoMateAttribution from "@/components/EcoMateAttribution";
 import FooterAppLinks from "@/components/FooterAppLinks";
 import { BrandMark } from "@/components/BrandMark";
@@ -31,7 +31,7 @@ export default function FoodFooter({ config, settings }: {
   const { store, social, footer: footerConfig } = config;
   const groups = (config.menu?.footer?.groups || config.menu?.footer?.columns || [])
     .filter((g: any) => g && Array.isArray(g.items) && g.items.length > 0)
-    .slice(0, 4);
+    .slice(0, 3);
   const mark = resolveBrandMark({
     display: config.systems?.[0]?.display,
     storeLogo: config.branding?.storeLogo
@@ -46,95 +46,110 @@ export default function FoodFooter({ config, settings }: {
     ["youtube", social.youtube, "YouTube"],
   ] as const).filter(([, url]) => url);
   const whatsapp = (social as any).whatsapp as string | undefined;
+  const codEnabled = (config as any).checkout?.paymentOptions?.CASH_ON_DELIVERY === true;
+  const feats = [
+    ...(codEnabled ? [{ Icon: Banknote, label: "ক্যাশ অন ডেলিভারি" }] : []),
+    { Icon: Truck, label: "দ্রুত ডেলিভারি" },
+    { Icon: ShieldCheck, label: "নিরাপদ পেমেন্ট" },
+    { Icon: BadgeCheck, label: "মান নিশ্চিত" },
+  ];
 
   return (
     <footer data-footer-variant="food"
-      className="overflow-hidden bg-[#2a1205] text-[#f4eee3] pt-14 pb-24 md:pb-0">
-      <div className="mx-auto max-w-[1500px] px-4 md:px-8 xl:px-12">
-        <div className="grid gap-10 md:grid-cols-5 md:gap-8">
-          <div className="md:col-span-2">
-            <BrandMark mark={mark}
-              logoClassName="h-10 w-auto object-contain"
-              faviconClassName="w-10 h-10 rounded-[8px] object-contain"
-              ecomateClassName="h-10 w-auto text-[#fbbb14]"
-              nameClassName="text-2xl font-extrabold text-[#fbbb14] tracking-tight" />
-            {footerConfig.description && (
-              <p className="mt-5 max-w-sm text-[14px] leading-relaxed text-[#f4eee3]/75">
-                {footerConfig.description}
-              </p>
-            )}
-            {settings?.showContact !== false && (store.phone || store.address || store.email) && (
-              <div className="mt-6 flex flex-wrap gap-2">
-                {store.phone && (
-                  <a href={`tel:${store.phone}`}
-                    className="flex h-11 items-center gap-2 rounded-full bg-[#fbbb14] px-4 text-[13px] font-extrabold text-[#1a0e04] hover:bg-[#e5a80f]">
-                    <Phone size={15} /> {store.phone}
-                  </a>
-                )}
-                {whatsapp && (
-                  <a href={`https://wa.me/${String(whatsapp).replace(/[^0-9]/g, "")}`}
-                    target="_blank" rel="noreferrer"
-                    className="flex h-11 items-center rounded-full border border-[#f4eee3]/30 px-4 text-[13px] font-bold text-[#f4eee3] hover:border-[#fbbb14] hover:text-[#fbbb14]">
-                    WhatsApp
-                  </a>
-                )}
-                {store.email && (
-                  <a href={`mailto:${store.email}`}
-                    className="flex h-11 items-center gap-2 rounded-full border border-[#f4eee3]/30 px-4 text-[13px] font-bold text-[#f4eee3] hover:border-[#fbbb14] hover:text-[#fbbb14]">
-                    <Mail size={15} className="text-[#fbbb14]" /> {store.email}
-                  </a>
-                )}
-                {store.address && (
-                  <span className="flex min-h-11 items-center gap-2 rounded-full border border-[#f4eee3]/30 px-4 py-2 text-[13px] font-medium text-[#f4eee3]/85">
-                    <MapPin size={15} className="shrink-0 text-[#fbbb14]" /> {store.address}
-                  </span>
-                )}
-              </div>
-            )}
-            {socials.length > 0 && (
-              <div className="mt-7 flex items-center gap-3">
-                {socials.map(([key, url, label]) => (
-                  <a key={key} href={url as string} target="_blank" rel="noreferrer" aria-label={label}
-                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[#fbbb14]/15 text-[#fbbb14] hover:bg-[#fbbb14] hover:text-[#1a0e04] transition-colors">
-                    <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d={SOCIAL_PATHS[key]} /></svg>
-                  </a>
-                ))}
-              </div>
-            )}
-          </div>
-          {groups.length > 0 && (
-            <div className="grid grid-cols-2 gap-8 md:col-span-3 md:grid-cols-4">
-              {groups.map((group: any) => (
-                <div key={group.id}>
-                  {group.title ? (
-                    <h4 className="mb-4 text-[14px] font-extrabold text-[#fbbb14]">{group.title}</h4>
-                  ) : null}
-                  <ul className="space-y-2.5">
-                    {group.items.filter((i: any) => i?.url && i.url !== "#").map((item: any) => (
-                      <li key={item.id}>
-                        <Link href={item.url}
-                          className="text-[13px] text-[#f4eee3]/75 hover:text-[#fbbb14] transition-colors">
-                          {item.label}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+      className="relative overflow-hidden border-t border-black/10 bg-[#f6f6f6] pt-12 md:pt-24 pb-24 md:pb-0 text-black/70">
+      <div className="relative z-10 mx-auto grid max-w-[1440px] grid-cols-1 gap-16 px-4 sm:px-8 md:grid-cols-12 md:px-16 mb-8 md:mb-24">
+        <div className="grid content-start gap-8 md:col-span-4">
+          <BrandMark mark={mark}
+            logoClassName="h-9 w-auto object-contain"
+            faviconClassName="w-10 h-10 rounded-[8px] object-contain"
+            ecomateClassName="h-10 w-auto text-black"
+            nameClassName="text-2xl font-bold text-black tracking-tight" />
+          {footerConfig.description && (
+            <p className="max-w-md text-[13px] font-bold leading-[2] text-black/60">
+              {footerConfig.description}
+            </p>
+          )}
+          {socials.length > 0 && (
+            <div className="flex items-center gap-6">
+              {socials.map(([key, url, label]) => (
+                <a key={key} href={url as string} target="_blank" rel="noreferrer" aria-label={label}
+                  className="inline-flex items-center text-black transition-opacity hover:opacity-80">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d={SOCIAL_PATHS[key]} /></svg>
+                </a>
               ))}
             </div>
           )}
+          {settings?.showContact !== false && (store.phone || store.address || store.email || whatsapp) && (
+            <div className="grid gap-2 text-[14px] font-bold text-black">
+              {store.phone && (
+                <a href={`tel:${store.phone}`} className="flex min-h-11 items-center gap-2 hover:text-[#c5a059]">
+                  <Phone size={15} /> {store.phone}
+                </a>
+              )}
+              {whatsapp && (
+                <a href={`https://wa.me/${String(whatsapp).replace(/[^0-9]/g, "")}`}
+                  target="_blank" rel="noreferrer"
+                  className="flex min-h-11 items-center hover:text-[#c5a059]">
+                  WhatsApp
+                </a>
+              )}
+              {store.email && (
+                <a href={`mailto:${store.email}`} className="flex min-h-11 items-center gap-2 hover:text-[#c5a059]">
+                  <Mail size={15} /> {store.email}
+                </a>
+              )}
+              {store.address && (
+                <span className="flex min-h-11 items-center gap-2 text-black/70">
+                  <MapPin size={15} className="shrink-0" /> {store.address}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        {groups.length > 0 && (
+          <div className="grid grid-cols-1 gap-8 sm:grid-cols-3 md:col-span-8">
+            {groups.map((group: any) => (
+              <div key={group.id}>
+                {group.title ? (
+                  <h4 className="mb-8 text-[28px] md:text-[22px] font-bold text-[#fbbb14]">{group.title}</h4>
+                ) : null}
+                <ul className="grid gap-3 text-[15px] font-bold text-black">
+                  {group.items.filter((i: any) => i?.url && i.url !== "#").map((item: any) => (
+                    <li key={item.id}>
+                      <Link href={item.url} className="block py-0.5 transition-colors hover:text-[#c5a059]">
+                        {item.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="relative z-10 px-4 pt-10 pb-6 md:px-16 md:pt-12 md:pb-8">
+        <div aria-hidden="true" className="mb-8 flex items-center justify-center gap-4">
+          <span className="h-px w-16 bg-[#fbbb14]/40" />
+          <span className="h-2 w-2 rotate-45 bg-[#fbbb14]/50" />
+          <span className="h-px w-16 bg-[#fbbb14]/40" />
+        </div>
+        <p className="mb-8 text-center text-[54px] md:text-[clamp(54px,8vw,96px)] font-bold leading-none tracking-[0.025em] text-[#fbbb14]">
+          {store.name}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-x-10 gap-y-4">
+          {feats.map(({ Icon, label }) => (
+            <span key={label} className="flex items-center gap-2 text-[14px] font-bold text-black">
+              <Icon size={20} className="text-[#3d1c0c]" /> {label}
+            </span>
+          ))}
         </div>
         <div className="mt-10">
           <FooterAppLinks playStoreUrl={(config as any).playStoreUrl || ""}
-            appStoreUrl={(config as any).appStoreUrl || ""} tone="dark" />
+            appStoreUrl={(config as any).appStoreUrl || ""} tone="light" />
         </div>
-        <div aria-hidden="true"
-          className="mt-8 -mb-[0.18em] select-none text-center text-[clamp(3rem,12vw,10rem)] font-extrabold leading-none tracking-tight text-[#fbbb14]/20">
-          {store.name}
-        </div>
-        <div className="border-t border-[#f4eee3]/15">
-          <EcoMateAttribution storeName={store.name} tone="dark" />
-        </div>
+      </div>
+      <div className="relative z-10 border-t border-black/10">
+        <EcoMateAttribution storeName={store.name} tone="light" />
       </div>
     </footer>
   );

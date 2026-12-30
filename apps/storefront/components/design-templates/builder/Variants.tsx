@@ -18,6 +18,21 @@ import { demoContentFor } from "@/lib/design-templates/demo-content";
 
 type Settings = Record<string, any>;
 
+/** Reference sec-head: "BEST SELLERS-সবচেয়ে জনপ্রিয়" — English
+ *  plain, dash, Bangla italic on amber highlight; a heading with
+ *  no dash renders whole on the highlight (category title). */
+export function FoodTitle({ heading }: { heading: string }) {
+  const idx = heading.indexOf("-");
+  if (idx <= 0) return <span className={food.hl}>{heading}</span>;
+  return (
+    <>
+      <span>{heading.slice(0, idx)}</span>
+      <span aria-hidden="true">-</span>
+      <span className={food.foodTitleBn}><span className={food.hl}>{heading.slice(idx + 1)}</span></span>
+    </>
+  );
+}
+
 export function HeroVariant({ section, config, demoGhost, templateId }: { section: ThemeSection; config: any; demoGhost?: boolean; templateId?: string }) {
   const s = section.settings as Settings;
   if (section.variant === "timeline") {
@@ -91,9 +106,9 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
   if (!visible.length && demoGhost && section.variant === "snap-row") {
     const demo = demoContentFor(templateId);
     return (
-      <section className={food.foodSection} aria-label="Categories">
+      <section className={food.catSection} aria-label="Categories">
         <div className={food.foodWrap}>
-          {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2><span className={food.ghostBadge}>{demo.badge}</span></div> : null}
+          {s.heading ? <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2><span className={food.ghostBadge}>{demo.badge}</span></div> : null}
           <div className={food.snapRow}>
             {demo.categories.map((c) => (
               <div key={c.name} className={`${food.snapItem} ${food.ghostSnap}`} aria-hidden="true">
@@ -109,13 +124,13 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
   if (!visible.length) return null;
   if (section.variant === "snap-row") {
     return (
-      <section className={food.foodSection} aria-label="Categories">
+      <section className={food.catSection} aria-label="Categories">
         <div className={food.foodWrap}>
-          {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2></div> : null}
+          {s.heading ? <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2></div> : null}
           <div className={food.snapRow}>
             {visible.map((c: any) => (
               <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={food.snapItem}>
-                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="96px" /> : <span className={food.snapFallback} aria-hidden>{String(c.name).trim().charAt(0)}</span>}</span>
+                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="112px" /> : <span className={food.snapFallback} aria-hidden>{String(c.name).trim().charAt(0)}</span>}</span>
                 <span className={food.snapName}>{c.name}</span>
               </Link>
             ))}
@@ -169,7 +184,7 @@ export function ProductRailVariant({
       <section className={food.foodSection}>
         <div className={food.foodWrap}>
           <div className={food.foodHead}>
-            {s.heading ? <h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2> : <span />}
+            {s.heading ? <h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2> : <span />}
             <span className={food.ghostBadge}>{demo.badge}</span>
           </div>
           <div className={food.foodGrid} aria-hidden="true">
@@ -203,7 +218,7 @@ export function ProductRailVariant({
       <section className={food.foodSection}>
         <div className={food.foodWrap}>
           <div className={food.foodHead}>
-            {s.heading ? <h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2> : <span />}
+            {s.heading ? <h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2> : <span />}
             <Link href="/products" className={food.viewAll}>সব দেখুন →</Link>
           </div>
           <div className={food.foodGrid} data-card-variant={cardVariant || "food"}>
@@ -259,14 +274,21 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
     : [{ heading: s.heading, imageRef: s.imageRef, href: s.href }];
   const visible = blocks.filter((b: any) => b?.imageRef || b?.heading);
   if (!visible.length) return null;
-  if (section.variant === "full-bleed" && !visible[0]?.imageRef) {
+  if (section.variant === "full-bleed") {
     const b: any = visible[0];
-    const inner = <span className={food.bannerTitle}>{b.heading}</span>;
+    const inner = (
+      <>
+        {b.imageRef ? <Image src={b.imageRef} alt="" fill sizes="100vw" /> : null}
+        <span className={food.bannerShade} aria-hidden="true" />
+        <span className={food.bannerTxt}>
+          {b.heading ? <span className={food.bannerTitle}>{b.heading}</span> : null}
+          {b.href ? <span className={food.bannerCta}>Shop Now</span> : null}
+        </span>
+      </>
+    );
     return (
       <section className={food.bannerBand}>
-        <div className={food.foodWrap}>
-          {b.href ? <Link href={b.href} className={food.bannerLink}>{inner}<span className={food.bannerCta}>সব পণ্য দেখুন →</span></Link> : inner}
-        </div>
+        {b.href ? <Link href={b.href} className={food.bannerLink}>{inner}</Link> : inner}
       </section>
     );
   }
@@ -342,7 +364,7 @@ export function FaqVariant({ section }: { section: ThemeSection }) {
   return (
     <section className={food.foodSection}>
       <div className={food.foodWrap}>
-        {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><span className={food.hl}>{s.heading}</span></h2></div> : null}
+        {s.heading ? <div className={food.foodHead}><h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2></div> : null}
         {blocks.map((b: any, i: number) => (
           <ThemeBlockView key={i} block={b} sectionType="faq"
             listStyle={section.variant === "list"} />

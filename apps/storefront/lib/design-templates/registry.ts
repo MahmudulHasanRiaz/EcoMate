@@ -46,15 +46,16 @@ export const essential: TemplateManifest = {
   budget: { deltaJsKiBGzip: 15, deltaCssKiBGzip: 10, fontPreloads: 2 },
 };
 
-/** Food Lover (Boss 2026-12-29): warm food-first design, exact tokens
- * from the Food Lover reference — amber CTA, brown hero, snap
- * categories, timeline hero slider, food cards, mobile dock. */
+/** Food Lover = mangolover.com.bd exact (Boss 2026-12-30):
+ * light #F6F6F6 field incl. hero, amber #FBBB14, coral price,
+ * circular categories, timeline story hero, flush cards, lime
+ * dock cart. No editorial/reviews/FAQ on the reference home. */
 export const food: TemplateManifest = {
   id: "food", version: "1.0.0",
   name: { en: "Food Lover", bn: "ফুড লাভার" }, niche: "food",
   tokens: {
-    palette: { primary: "#FBBB14", primaryDark: "#E5A80F", accent: "#F28C1B", text: "#1A0E04", bg: "#F6F6F6", border: "#E7DDD0" },
-    radiusCardPx: 8, radiusButtonPx: 8, density: "comfortable",
+    palette: { primary: "#FBBB14", primaryDark: "#E5A80F", accent: "#F26B4F", text: "#000000", bg: "#F6F6F6", border: "#E5E5E5" },
+    radiusCardPx: 0, radiusButtonPx: 0, density: "comfortable",
     sectionSpacing: "comfortable", cardImageRatio: "1/1",
     banglaFont: "Anek Bangla", fontWeights: [400, 500, 600, 700, 800],
     heroAspect: "4/5", heroMaxKiB: { mobile: 200, desktop: 350 },
@@ -65,7 +66,6 @@ export const food: TemplateManifest = {
     { type: "product-rail", variant: "food-grid" },
     { type: "banner", variant: "full-bleed" },
     { type: "product-rail", variant: "food-grid" },
-    { type: "testimonials", variant: "cards" },
   ],
   variants: { header: "food-bar", footer: "food", hero: "timeline", "category-grid": "snap-row", "product-rail": "food-grid", "product-card": "food" },
   checkoutVariant: "single-column", checkoutPopup: "bottom-sheet", previewRequired: true,

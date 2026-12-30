@@ -1,19 +1,19 @@
 "use client";
 /**
- * A3 Food header anatomy (plan §3.1: variant = real component,
- * not a skin). Mangolover structure, EcoMate engine data:
- * amber announce strip (config truth only) → warm cream bar with
- * logo left, pill search centre, amber cart pill right (count
- * inside the pill, not a blue badge) → category chip row that
- * scrolls on every width. Mobile: menu + logo + cart pill, then
- * search full-width, then chips. No Classic blue anywhere.
- * Reached only when header variant is food-bar; Classic header
- * downloads none of this beyond the shared Header chunk.
+ * Food header = mangolover.com.bd exact anatomy (Boss 2026-12-30):
+ * amber announce strip (10px uppercase, black bottom border, deep
+ * green amount, red-underlined Shop now; amount is config truth,
+ * hidden when unconfigured) -> sticky light bar (#F6F6F6/80 blur,
+ * 56px mobile / 80px desktop): burger+logo mobile, logo left +
+ * category text links centre (10px uppercase, gold hover) on
+ * desktop, search + cart icons right (cart badge on the icon).
+ * No pill search, no chip row, no phone/account pills — search
+ * opens the reference overlay box with engine autocomplete.
  */
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Menu, Phone, ShoppingCart, User } from "lucide-react";
+import { Menu, Search, ShoppingBag, X } from "lucide-react";
 import { useCart } from "@/context/CartContext";
-import { useAuth } from "@/context/AuthContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { StoreBrand } from "@/components/StoreBrand";
 import { HeaderSearch } from "@/components/HeaderSearch";
@@ -22,12 +22,16 @@ export default function FoodHeader({ settings }: {
   settings?: { showSearch?: boolean; showCategories?: boolean; sticky?: boolean };
 }) {
   const { cartCount } = useCart();
-  const { user } = useAuth();
   const { config } = useStorefrontConfig();
+  const [searchOpen, setSearchOpen] = useState(false);
   const navItems = config.menu?.header?.items || [];
   const freeMin = config.delivery?.freeDeliveryMin || 0;
-  const codEnabled = config.checkout?.paymentOptions?.CASH_ON_DELIVERY === true;
-  const phone = config.store?.phone || "";
+
+  useEffect(() => {
+    const open = () => setSearchOpen(true);
+    window.addEventListener("open-mobile-search", open);
+    return () => window.removeEventListener("open-mobile-search", open);
+  }, []);
 
   const hrefOf = (it: any) =>
     it.type === "category"
@@ -37,80 +41,84 @@ export default function FoodHeader({ settings }: {
 
   return (
     <>
-      {(freeMin > 0 || codEnabled) && (
-        <div className="w-full bg-[#fbbb14] text-[#1a0e04] text-center text-[12px] font-bold leading-snug py-2 px-4 text-balance">
-          {freeMin > 0 && codEnabled
-            ? <>৳{freeMin.toLocaleString()}+ অর্ডারে ডেলিভারি ফ্রি<span className="hidden sm:inline"> · সারাদেশে ক্যাশ অন ডেলিভারি</span></>
-            : freeMin > 0
-              ? <>৳{freeMin.toLocaleString()}+ অর্ডারে ডেলিভারি ফ্রি</>
-              : <>সারাদেশে ক্যাশ অন ডেলিভারি</>}
+      {freeMin > 0 && (
+        <div className="border-b border-black bg-[#fbbb14] px-4 md:px-10 xl:px-16">
+          <p className="mx-auto flex min-h-[34px] md:min-h-[42px] max-w-[1440px] items-center justify-center py-1.5 md:py-2.5 text-center text-[9.5px] md:text-[12px] font-semibold uppercase tracking-[0.05em] md:tracking-[0.12em] text-black whitespace-nowrap overflow-hidden">
+            Free shipping on orders over&nbsp;
+            <strong className="text-[#163b33]">৳{freeMin.toLocaleString()}</strong>
+            <span aria-hidden="true">&nbsp;—&nbsp;</span>
+            <Link href="/products"
+              className="underline decoration-[#e53935] decoration-2 underline-offset-4 hover:text-[#e53935]">
+              Shop now
+            </Link>
+          </p>
         </div>
       )}
-      <header
-        data-header-variant="food-bar"
-        className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full bg-[#fffdf6] border-b border-[#e7ddd0]`}
-      >
-        <div className="mx-auto max-w-[1500px] px-4 md:px-8 xl:px-12">
-          <div className="flex items-center gap-3 md:gap-8 py-3">
-            <button
-              type="button"
+      <header data-header-variant="food-bar"
+        className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full bg-[#f6f6f6]/80 backdrop-blur-md`}>
+        <div className="flex h-14 md:h-20 items-center justify-between gap-4 pl-2.5 pr-1.5 md:px-10 xl:px-16">
+          <div className="flex flex-1 md:flex-none md:basis-64 items-center">
+            <button type="button"
               onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}
-              aria-label="মেনু খুলুন"
-              className="md:hidden -ml-1 flex h-11 w-11 items-center justify-center rounded-full text-[#2a1205] hover:bg-[#fbbb14]/20"
-            >
-              <Menu size={22} strokeWidth={2.2} />
+              aria-label="Open menu"
+              className="md:hidden flex h-11 w-11 items-center justify-center text-black">
+              <Menu size={22} />
             </button>
-            <Link href="/" className="flex shrink-0 items-center" aria-label={config.store?.name || "Home"}>
+            <Link href="/" className="hidden md:flex items-center [&_img]:h-10 [&_img]:w-auto"
+              aria-label={config.store?.name || "Home"}>
               <StoreBrand />
             </Link>
-            {settings?.showSearch !== false && (
-              <div className="hidden md:block flex-1 max-w-xl mx-auto [&_input]:!rounded-full [&_input]:!border-[#e7ddd0] [&_input]:!bg-white">
-                <HeaderSearch />
+          </div>
+          <Link href="/" className="md:hidden flex items-center [&_img]:h-7 [&_img]:w-auto"
+            aria-label={config.store?.name || "Home"}>
+            <StoreBrand />
+          </Link>
+          {navItems.length > 0 && settings?.showCategories !== false && (
+            <nav aria-label="Categories"
+              className="hidden md:flex min-w-0 flex-1 items-center justify-start xl:justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="flex w-max items-center gap-5 xl:gap-8 text-[10px] font-medium uppercase tracking-[0.16em] text-black/70">
+                {navItems.map((item: any) => (
+                  <Link key={item.id} href={hrefOf(item)}
+                    className="whitespace-nowrap py-2.5 transition-colors hover:text-[#c5a059]">
+                    {item.label}
+                  </Link>
+                ))}
               </div>
+            </nav>
+          )}
+          <div className="flex flex-1 md:flex-none md:basis-44 items-center justify-end gap-1">
+            {settings?.showSearch !== false && (
+              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search"
+                className="flex h-11 w-11 items-center justify-center text-black">
+                <Search size={21} />
+              </button>
             )}
-            <div className="ml-auto flex items-center gap-2 md:gap-3">
-              {phone && (
-                <a href={`tel:${phone}`}
-                  className="hidden lg:flex items-center gap-2 rounded-full border border-[#e7ddd0] bg-white px-4 h-11 text-[13px] font-bold text-[#2a1205] hover:border-[#fbbb14]">
-                  <Phone size={16} className="text-[#ab3819]" /> {phone}
-                </a>
-              )}
-              <Link href="/account" aria-label={user ? "আমার অ্যাকাউন্ট" : "লগইন"}
-                className="hidden md:flex h-11 w-11 items-center justify-center rounded-full border border-[#e7ddd0] bg-white text-[#2a1205] hover:border-[#fbbb14]">
-                {user?.image
-                  // eslint-disable-next-line @next/next/no-img-element
-                  ? <img src={user.image} alt="" width={28} height={28} className="h-7 w-7 rounded-full object-cover" />
-                  : <User size={19} />}
-              </Link>
-              <Link href="/cart" aria-label={`কার্ট, ${cartCount}টি পণ্য`}
-                className="flex h-11 items-center gap-2 rounded-full bg-[#fbbb14] px-4 text-[#1a0e04] font-extrabold text-[13px] hover:bg-[#e5a80f] transition-colors">
-                <ShoppingCart size={18} strokeWidth={2.4} />
-                <span className="hidden sm:inline">কার্ট</span>
-                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2a1205] px-1 text-[11px] font-extrabold text-[#fbbb14]">
+            <Link href="/cart" aria-label={`Cart, ${cartCount} items`}
+              className="relative flex h-11 w-11 items-center justify-center text-black">
+              <ShoppingBag size={21} />
+              {cartCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#163b33] px-1 text-[10px] font-bold text-[#c8f45a]">
                   {cartCount}
                 </span>
-              </Link>
-            </div>
+              )}
+            </Link>
           </div>
-          {settings?.showSearch !== false && (
-            <div className="md:hidden pb-3 [&_input]:!rounded-full [&_input]:!border-[#e7ddd0]">
-              <HeaderSearch />
-            </div>
-          )}
         </div>
-        {navItems.length > 0 && settings?.showCategories !== false && (
-          <nav aria-label="ক্যাটাগরি" className="border-t border-[#f3e3c2] bg-[#fbbb14]/10">
-            <div className="mx-auto flex max-w-[1500px] gap-2 overflow-x-auto px-4 py-2 md:px-8 xl:px-12 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {navItems.map((item: any) => (
-                <Link key={item.id} href={hrefOf(item)}
-                  className="flex h-9 shrink-0 items-center rounded-full bg-white px-4 text-[13px] font-bold text-[#2a1205] border border-[#f3e3c2] hover:bg-[#fbbb14] hover:border-[#fbbb14] transition-colors whitespace-nowrap">
-                  {item.label}
-                </Link>
-              ))}
-            </div>
-          </nav>
-        )}
       </header>
+      {searchOpen && (
+        <div className="fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-label="Search">
+          <button type="button" aria-label="Close search"
+            className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+            onClick={() => setSearchOpen(false)} />
+          <div className="relative mx-auto mt-3 md:mt-[16vh] w-[calc(100%-24px)] max-w-xl rounded-[12px] md:rounded-[16px] bg-white p-5 pb-8 md:p-3 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.25)]">
+            <button type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}
+              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full text-black/50 hover:bg-black/5">
+              <X size={19} />
+            </button>
+            <HeaderSearch autoFocus onCloseMobile={() => setSearchOpen(false)} />
+          </div>
+        </div>
+      )}
     </>
   );
 }
