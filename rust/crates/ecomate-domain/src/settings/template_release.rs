@@ -566,14 +566,7 @@ mod tests {
         for t in TEMPLATE_CATALOG {
             assert!(validate_theme_document(&default_theme_document(t.id)).is_ok());
             assert!(contrast_ratio(t.text, t.bg) >= 4.5, "{}", t.id);
-            assert_eq!(
-                t.radius_px,
-                if t.id == "food" {
-                    8
-                } else {
-                    4
-                }
-            );
+            assert_eq!(t.radius_px, if t.id == "food" { 8 } else { 4 });
         }
     }
 
