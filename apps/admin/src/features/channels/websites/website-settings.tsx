@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowLeft, Globe, ImageIcon, RotateCcw, Settings } from 'lucide-react'
+import { ArrowLeft, Globe, ImageIcon, Paintbrush, RotateCcw, Search, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -235,6 +235,17 @@ export function WebsiteSettingsPage({ websiteId, section }: {
   const visibleSections = WEBSITE_SECTIONS.filter((s) =>
     (!s.feature || hasFeature(s.feature)) &&
     (!s.anyFeatures || s.anyFeatures.some((f) => hasFeature(f))))
+  const groups = [
+    ...visibleSections.map((s) => ({ id: s.id, title: s.title })),
+    { id: 'override', title: OVERRIDE_SECTION.title },
+    { id: 'domains', title: 'Domains' },
+  ]
+  const [active, setActive] = useState(section ?? 'branding')
+  const [query, setQuery] = useState('')
+  const [builder, setBuilder] = useState(false)
+  const shown = query
+    ? groups.filter((g) => g.title.toLowerCase().includes(query.toLowerCase()))
+    : groups.filter((g) => g.id === active)
 
   return (
     <ChannelsBrandScope>
@@ -281,14 +292,43 @@ export function WebsiteSettingsPage({ websiteId, section }: {
           )}
           {website && settings.data && (
             <>
-              <TemplateGallery website={website} />
-              <ThemeEditor websiteId={websiteId} domain={website.domain} />
-              {visibleSections.map((s) => (
+              {builder ? (
+                <div className='space-y-3'>
+                  <Button size='sm' variant='ghost' className='h-8 rounded-[4px]'
+                    onClick={() => setBuilder(false)}>
+                    <ArrowLeft className='mr-1 h-4 w-4' />Settings
+                  </Button>
+                  <TemplateGallery website={website} />
+                  <ThemeEditor websiteId={websiteId} domain={website.domain} />
+                </div>
+              ) : (
+              <div className='grid gap-3 md:grid-cols-[220px_1fr]'>
+                <nav className='space-y-1' aria-label='Website settings'>
+                  <div className='relative mb-2'>
+                    <Search className='absolute left-2 top-2.5 h-4 w-4 text-muted-foreground' />
+                    <Input value={query} onChange={(e) => setQuery(e.target.value)}
+                      placeholder='Search' aria-label='Search settings'
+                      className='h-9 rounded-[4px] pl-8' />
+                  </div>
+                  {groups.map((g) => (
+                    <button key={g.id} onClick={() => { setActive(g.id); setQuery('') }}
+                      className={`flex w-full items-center rounded-[4px] px-3 py-2 text-left text-[13px] font-semibold ${active === g.id && !query ? 'bg-primary/10 text-primary-ink' : 'hover:bg-muted'}`}>
+                      {g.title}
+                    </button>
+                  ))}
+                  <button onClick={() => setBuilder(true)}
+                    className='flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[13px] font-semibold hover:bg-muted'>
+                    <Paintbrush className='h-4 w-4' />Edit with Builder
+                  </button>
+                </nav>
+                <div className='min-w-0 space-y-3'>
+              {visibleSections.filter((s) => shown.some((g) => g.id === s.id)).map((s) => (
                 <SectionCard key={s.id} websiteId={websiteId} section={s} data={settings.data} />
               ))}
+              {shown.some((g) => g.id === 'override') && (
               <SectionCard websiteId={websiteId} section={OVERRIDE_SECTION}
-                data={settings.data} override />
-              {(
+                data={settings.data} override />)}
+              {shown.some((g) => g.id === 'domains') && (
                 <Card id='website-section-domains'
                   className={`rounded-[4px] shadow-none ${gradient}`}>
                   <CardContent className='flex flex-wrap items-center gap-2 p-3'>
@@ -313,6 +353,9 @@ export function WebsiteSettingsPage({ websiteId, section }: {
                     </div>
                   )}
                 </Card>
+              )}
+                </div>
+              </div>
               )}
             </>
           )}
