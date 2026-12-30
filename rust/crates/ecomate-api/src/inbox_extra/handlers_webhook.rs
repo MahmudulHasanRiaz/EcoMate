@@ -420,6 +420,32 @@ fn note_ingest(outcome: &mut IngestResult<()>, leg: IngestResult<()>) {
 /// dropped as a binding/entitlement miss upstream); 5xx on any
 /// ingest failure so the provider retries — already-stored
 /// events dedupe on retry. Never 429: no limiter on this path.
+/// Publish DELIVERED/READ/FAILED tick patches after the ingest
+/// transaction commits. These legs used to update the DB only,
+/// so the sender's tick changed only after leaving and
+/// re-entering the conversation (thread refetch). Thin
+/// `inbox.message-updated` shape matches the worker settle
+/// patch both clients already merge by messageId.
+fn publish_status_patches(
+    state: &Arc<InboxState>,
+    ing: &Ingest,
+    status: &str,
+    patches: Vec<(String, String)>,
+    last_error: Option<&str>,
+) {
+    let Some(publish) = &state.publish else {
+        return;
+    };
+    for (conversation_id, message_id) in patches {
+        publish(json!({
+            "type": "inbox.message-updated", "tenantId": ing.tid,
+            "conversationId": conversation_id, "channel": ing.channel,
+            "messageId": message_id, "status": status,
+            "lastError": last_error,
+        }));
+    }
+}
+
 fn finish_webhook(provider: &str, outcome: IngestResult<()>) -> Response {
     match outcome {
         Ok(()) => Json(json!({ "received": true })).into_response(),
@@ -768,9 +794,8 @@ async fn handle_meta_event(
                 ing.channel.clone(),
                 sender_id.clone(),
             );
-            note_ingest(
-                &mut outcome,
-                ing.tx(state, |c| {
+            match ing
+                .tx(state, |c| {
                     Box::pin(async move {
                         let cid = repo::ingest_conversation(
                             c, &tid2, &conn, &ch, &thread, None, None, None,
@@ -782,8 +807,11 @@ async fn handle_meta_event(
                             .map_err(ApiErr::from)
                     })
                 })
-                .await,
-            );
+                .await
+            {
+                Ok(patches) => publish_status_patches(state, &ing, "READ", patches, None),
+                Err(e) => note_ingest(&mut outcome, Err(e)),
+            }
         }
     }
 
@@ -791,20 +819,25 @@ async fn handle_meta_event(
     let mids = arr(&delivery["mids"]);
     if !mids.is_empty() {
         let tid2 = ing.tid.clone();
-        note_ingest(
-            &mut outcome,
-            ing.tx(state, |c| {
+        match ing
+            .tx(state, |c| {
                 Box::pin(async move {
+                    let mut patches = Vec::new();
                     for mid in &mids {
-                        repo::ingest_status(c, &tid2, &s(mid), "DELIVERED", None)
-                            .await
-                            .map_err(ApiErr::from)?;
+                        patches.extend(
+                            repo::ingest_status(c, &tid2, &s(mid), "DELIVERED", None)
+                                .await
+                                .map_err(ApiErr::from)?,
+                        );
                     }
-                    Ok::<(), ApiErr>(())
+                    Ok::<_, ApiErr>(patches)
                 })
             })
-            .await,
-        );
+            .await
+        {
+            Ok(patches) => publish_status_patches(state, &ing, "DELIVERED", patches, None),
+            Err(e) => note_ingest(&mut outcome, Err(e)),
+        }
     } else if num(&delivery["watermark"]) != 0.0
         && let Some(wm) = iso_from_ms(num(&delivery["watermark"]))
     {
@@ -814,9 +847,8 @@ async fn handle_meta_event(
             ing.channel.clone(),
             sender_id.clone(),
         );
-        note_ingest(
-            &mut outcome,
-            ing.tx(state, |c| {
+        match ing
+            .tx(state, |c| {
                 Box::pin(async move {
                     let cid =
                         repo::ingest_conversation(c, &tid2, &conn, &ch, &thread, None, None, None)
@@ -827,8 +859,11 @@ async fn handle_meta_event(
                         .map_err(ApiErr::from)
                 })
             })
-            .await,
-        );
+            .await
+        {
+            Ok(patches) => publish_status_patches(state, &ing, "DELIVERED", patches, None),
+            Err(e) => note_ingest(&mut outcome, Err(e)),
+        }
     }
     outcome
 }
@@ -1085,7 +1120,8 @@ pub async fn whatsapp_events(
                     "sent" => Some("SENT"),
                     "delivered" => Some("DELIVERED"),
                     "read" => Some("READ"),
-                    "played" => Some("PLAYED"),
+                    // Voice note played = seen (truthful READ tick).
+                    "played" => Some("READ"),
                     "failed" => Some("FAILED"),
                     _ => None,
                 };
@@ -1095,17 +1131,26 @@ pub async fn whatsapp_events(
                         .first()
                         .and_then(|e| str_field(&e["title"]).or_else(|| str_field(&e["message"])));
                     let (tid, ext) = (ing.tid.clone(), s(&status["id"]));
-                    note_ingest(
-                        &mut outcome,
-                        ing.tx(&state, |c| {
+                    let error_for_publish = error.clone();
+                    match ing
+                        .tx(&state, |c| {
                             Box::pin(async move {
                                 repo::ingest_status(c, &tid, &ext, mapped, error.as_deref())
                                     .await
                                     .map_err(ApiErr::from)
                             })
                         })
-                        .await,
-                    );
+                        .await
+                    {
+                        Ok(patches) => publish_status_patches(
+                            &state,
+                            &ing,
+                            mapped,
+                            patches,
+                            error_for_publish.as_deref(),
+                        ),
+                        Err(e) => note_ingest(&mut outcome, Err(e)),
+                    }
                 }
             }
         }
@@ -1175,7 +1220,16 @@ pub async fn tiktok_events(
                 })
             })
             .await;
-        return finish_webhook("tiktok", outcome);
+        return finish_webhook(
+            "tiktok",
+            match outcome {
+                Ok(patches) => {
+                    publish_status_patches(&state, &ing, "READ", patches, None);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
+        );
     }
 
     let reaction = rec(&data["reaction"]);

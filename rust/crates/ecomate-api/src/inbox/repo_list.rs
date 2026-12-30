@@ -287,6 +287,55 @@ pub async fn message_by_client_id(
         .map_err(db_err)
 }
 
+/// Serialise concurrent sends carrying the same clientMessageId
+/// (the app races socket + HTTP with one idempotency key). The
+/// check-then-insert in both send paths had no lock and no
+/// unique index, so both legs could insert: duplicate bubbles,
+/// duplicate provider sends. Advisory xact lock releases on
+/// commit/rollback; the second leg then sees the first row.
+pub async fn lock_client_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    client_message_id: &str,
+) -> RepoResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "inbox-send:{tenant_id}:{conversation_id}:{client_message_id}"
+        ))
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Tap-to-retry on a FAILED outbound row: reset it to QUEUED so
+/// the caller re-enqueues a real provider attempt. Returning
+/// the FAILED row unchanged (old behaviour) made retry a no-op
+/// that could never deliver. Returns the refreshed row.
+pub async fn requeue_failed_message(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    message_id: &str,
+) -> RepoResult<Option<Value>> {
+    sqlx::query(
+        r#"UPDATE "InboxMessage"
+           SET status = 'QUEUED', "lastError" = NULL, attempts = 0,
+               "updatedAt" = now()
+           WHERE tenant_id = $1::uuid AND "conversationId" = $2
+             AND id = $3 AND direction = 'OUTBOUND'
+             AND status = 'FAILED'"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(message_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    message_by_id(conn, tenant_id, conversation_id, message_id).await
+}
+
 /// One message row JSON in a conversation.
 pub async fn message_by_id(
     conn: &mut PgConnection,

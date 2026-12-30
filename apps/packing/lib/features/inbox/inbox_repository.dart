@@ -618,14 +618,18 @@ List<InboxMessage> applyMessageDelta(
   );
   if (index == -1) return <InboxMessage>[...messages, incoming];
   final next = List<InboxMessage>.of(messages);
-  // Status precedence: a stale QUEUED copy must never shadow
-  // SENT/DELIVERED/SEEN/FAILED (web merge parity).
+  // Status precedence: a stale QUEUED copy must never shadow a
+  // settled state, and a local FAILED (90s stuck guess) must
+  // never shadow a later server SENT/DELIVERED/SEEN — failed
+  // ranks below sent, so server truth heals it, while a FAILED
+  // patch still replaces sending and never downgrades
+  // delivered/seen.
   int rank(InboxMessageStatus s) => switch (s) {
     InboxMessageStatus.sending => 0,
-    InboxMessageStatus.sent => 1,
-    InboxMessageStatus.delivered => 2,
-    InboxMessageStatus.seen => 3,
-    InboxMessageStatus.failed => 4,
+    InboxMessageStatus.failed => 1,
+    InboxMessageStatus.sent => 2,
+    InboxMessageStatus.delivered => 3,
+    InboxMessageStatus.seen => 4,
   };
   final existing = next[index];
   next[index] = rank(incoming.status) >= rank(existing.status)
@@ -659,7 +663,14 @@ List<InboxMessage> applyReadWatermark(
   ];
 }
 
-/// Patch one message's reactions/body/deleted from a thin event.
+/// Patch one message's reactions/body/deleted/status from a
+/// thin event. Status is forward-only (same precedence as
+/// [applyMessageDelta]): a stale SENT patch never downgrades
+/// DELIVERED/SEEN, a FAILED patch never downgrades them either.
+/// Returns the SAME list instance when no row matches (settle
+/// patch beat the send ack, optimistic row still has its local
+/// id) so the caller can heal with a thread refetch instead of
+/// silently dropping the tick update.
 List<InboxMessage> applyMessagePatch(
   List<InboxMessage> messages, {
   required String messageId,
@@ -669,6 +680,14 @@ List<InboxMessage> applyMessagePatch(
   InboxMessageStatus? status,
   String? lastError,
 }) {
+  if (!messages.any((m) => m.id == messageId)) return messages;
+  int rank(InboxMessageStatus s) => switch (s) {
+    InboxMessageStatus.sending => 0,
+    InboxMessageStatus.failed => 1,
+    InboxMessageStatus.sent => 2,
+    InboxMessageStatus.delivered => 3,
+    InboxMessageStatus.seen => 4,
+  };
   return <InboxMessage>[
     for (final m in messages)
       if (m.id == messageId)
@@ -676,12 +695,46 @@ List<InboxMessage> applyMessagePatch(
           reactions: reactions ?? m.reactions,
           body: body ?? m.body,
           deleted: deleted ?? m.deleted,
-          status: status ?? m.status,
-          lastError: lastError ?? m.lastError,
+          status: status != null && rank(status) >= rank(m.status)
+              ? status
+              : m.status,
+          lastError: status != null && rank(status) >= rank(m.status)
+              ? lastError
+              : m.lastError,
         )
       else
         m,
   ];
+}
+
+/// Collapse duplicate rows for one clientMessageId (socket+HTTP
+/// race duplicates created before the server lock): keep the
+/// furthest-settled copy, preserve first-seen order.
+List<InboxMessage> dedupeThreadMessages(List<InboxMessage> messages) {
+  int rank(InboxMessageStatus s) => switch (s) {
+    InboxMessageStatus.sending => 0,
+    InboxMessageStatus.failed => 1,
+    InboxMessageStatus.sent => 2,
+    InboxMessageStatus.delivered => 3,
+    InboxMessageStatus.seen => 4,
+  };
+  final out = <InboxMessage>[];
+  final indexByKey = <String, int>{};
+  for (final m in messages) {
+    final key = m.clientMessageId;
+    if (key == null || key.isEmpty) {
+      out.add(m);
+      continue;
+    }
+    final index = indexByKey[key];
+    if (index == null) {
+      indexByKey[key] = out.length;
+      out.add(m);
+    } else if (rank(m.status) > rank(out[index].status)) {
+      out[index] = m;
+    }
+  }
+  return out;
 }
 
 /// Fold a realtime message into the list row: preview, unread (only

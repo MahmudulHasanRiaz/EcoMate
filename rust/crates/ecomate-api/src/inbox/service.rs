@@ -219,12 +219,31 @@ impl InboxService {
                 };
                 let channel =
                     Channel::parse(&guard.1).map_err(|_| ApiErr(HttpError::internal()))?;
+                // Same idempotency lock + FAILED-retry reset as
+                // the HTTP send path (socket + HTTP race one key).
+                if let Some(cmid) = &client_message_id {
+                    repo_list::lock_client_message(conn, &tenant_id, &conv, cmid).await?;
+                }
                 if let Some(cmid) = &client_message_id
                     && let Some(existing) =
                         repo_list::message_by_client_id(conn, &tenant_id, &conv, cmid).await?
                 {
-                    let reenqueue =
-                        existing["direction"] == "OUTBOUND" && existing["status"] == "QUEUED";
+                    let retry_failed =
+                        existing["direction"] == "OUTBOUND" && existing["status"] == "FAILED";
+                    let reenqueue = existing["direction"] == "OUTBOUND"
+                        && (existing["status"] == "QUEUED" || retry_failed);
+                    let existing = if retry_failed {
+                        repo_list::requeue_failed_message(
+                            conn,
+                            &tenant_id,
+                            &conv,
+                            existing["id"].as_str().unwrap_or_default(),
+                        )
+                        .await?
+                        .unwrap_or(existing)
+                    } else {
+                        existing
+                    };
                     let enriched = enrich_messages(conn, &tenant_id, vec![existing], None).await?;
                     return Ok::<_, ApiErr>((channel, enriched[0].clone(), reenqueue));
                 }

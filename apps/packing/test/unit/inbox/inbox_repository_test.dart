@@ -229,6 +229,96 @@ void main() {
       expect(thread.last.reactions, <String>['👍']);
     });
 
+    test('status precedence: server SENT heals local FAILED, '
+        'FAILED never downgrades SEEN', () {
+      final failed = _msg(
+        'm1',
+        fromCustomer: false,
+        clientMessageId: 'app-1',
+        status: InboxMessageStatus.failed,
+      );
+      final sent = _msg(
+        'm1',
+        fromCustomer: false,
+        clientMessageId: 'app-1',
+        status: InboxMessageStatus.sent,
+      );
+      expect(
+        applyMessageDelta(<InboxMessage>[failed], sent).single.status,
+        InboxMessageStatus.sent,
+      );
+      final seen = _msg(
+        'm1',
+        fromCustomer: false,
+        status: InboxMessageStatus.seen,
+      );
+      expect(
+        applyMessagePatch(
+          <InboxMessage>[seen],
+          messageId: 'm1',
+          status: InboxMessageStatus.failed,
+        ).single.status,
+        InboxMessageStatus.seen,
+      );
+      // Stale SENT patch never downgrades DELIVERED.
+      final delivered = _msg(
+        'm1',
+        fromCustomer: false,
+        status: InboxMessageStatus.delivered,
+      );
+      expect(
+        applyMessagePatch(
+          <InboxMessage>[delivered],
+          messageId: 'm1',
+          status: InboxMessageStatus.sent,
+        ).single.status,
+        InboxMessageStatus.delivered,
+      );
+    });
+
+    test('patch with no matching row returns identical list '
+        '(caller heals by refetch)', () {
+      final thread = <InboxMessage>[
+        _msg(
+          'optimistic:app-1',
+          fromCustomer: false,
+          clientMessageId: 'app-1',
+          status: InboxMessageStatus.sending,
+        ),
+      ];
+      final patched = applyMessagePatch(
+        thread,
+        messageId: 'server-1',
+        status: InboxMessageStatus.sent,
+      );
+      expect(identical(patched, thread), isTrue);
+    });
+
+    test('dedupe collapses same clientMessageId, keeps furthest '
+        'settled copy', () {
+      final queued = _msg(
+        'm1',
+        fromCustomer: false,
+        clientMessageId: 'app-1',
+        status: InboxMessageStatus.sending,
+      );
+      final failed = _msg(
+        'm2',
+        fromCustomer: false,
+        clientMessageId: 'app-1',
+        status: InboxMessageStatus.failed,
+      );
+      final other = _msg('m3');
+      final deduped = dedupeThreadMessages(<InboxMessage>[
+        queued,
+        failed,
+        other,
+      ]);
+      expect(deduped, hasLength(2));
+      expect(deduped.first.status, InboxMessageStatus.failed);
+      expect(deduped.last.id, 'm3');
+    });
+
     test('list delta moves row to top and counts unread when closed', () {
       const a = InboxConversation(
         id: 'a',

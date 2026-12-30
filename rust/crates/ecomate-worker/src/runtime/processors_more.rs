@@ -181,8 +181,17 @@ impl Processors {
         match sender.attempt_send(&job.tenant_id, &job.message_id).await {
             Ok(v) => Ok(v),
             Err(e) => {
-                // Node: last attempt exhausted -> mark FAILED, rethrow.
-                if ctx.attempt() >= ctx.max_attempts {
+                // Mark FAILED when no further attempt will run:
+                // last attempt exhausted OR Unrecoverable (BullMQ
+                // skips the remaining attempts, so attempt 1 of 3
+                // is already final). Without the Unrecoverable
+                // leg a provider-refused send (e.g. Meta cannot
+                // fetch a voice attachment) stayed QUEUED until
+                // the stuck sweep, and the app showed a generic
+                // "still not delivered" instead of the reason.
+                if matches!(e, ProcessError::Unrecoverable(_))
+                    || ctx.attempt() >= ctx.max_attempts
+                {
                     let reason = e.message().to_string();
                     if let Err(mark_err) = sender
                         .mark_failed(&job.tenant_id, &job.message_id, &reason)

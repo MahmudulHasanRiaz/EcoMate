@@ -862,28 +862,41 @@ pub async fn ingest_message(
     Ok(true)
 }
 
-/// Provider status update by externalMessageId (DELIVERED/READ/...).
+/// Provider status update by externalMessageId (SENT/DELIVERED/
+/// READ/FAILED). Forward-only state machine: QUEUED can only
+/// fail (provider never accepted it, so DELIVERED/READ from
+/// QUEUED would be a double tick without delivery), SENT ->
+/// DELIVERED/READ/FAILED, DELIVERED -> READ/FAILED, READ and
+/// FAILED are terminal. Returns (conversationId, messageId) of
+/// rows actually changed so the caller can publish the tick
+/// realtime instead of leaving it to a thread refetch.
 pub async fn ingest_status(
     conn: &mut PgConnection,
     tenant_id: &str,
     external_message_id: &str,
     status: &str,
     error: Option<&str>,
-) -> RepoResult<()> {
+) -> RepoResult<Vec<(String, String)>> {
     let sql = r#"UPDATE "InboxMessage" SET status = $3,
              "lastError" = COALESCE($4, "lastError"), "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND "externalMessageId" = $2
-             AND status NOT IN ('READ','FAILED','RECORDED')"#
+             AND direction = 'OUTBOUND'
+             AND CASE status
+                   WHEN 'QUEUED' THEN $3 = 'FAILED'
+                   WHEN 'SENT' THEN $3 IN ('DELIVERED','READ','FAILED')
+                   WHEN 'DELIVERED' THEN $3 IN ('READ','FAILED')
+                   ELSE false
+                 END
+           RETURNING "conversationId", id"#
         .replace("{NOW}", NOW);
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(external_message_id)
         .bind(status)
         .bind(error)
-        .execute(conn)
+        .fetch_all(conn)
         .await
-        .map_err(db_err)?;
-    Ok(())
+        .map_err(db_err)
 }
 
 /// Read watermark: outbound messages up to watermark -> READ,
@@ -894,7 +907,7 @@ pub async fn ingest_read_watermark(
     conversation_id: &str,
     watermark_iso: Option<&str>,
     seen_external_id: Option<&str>,
-) -> RepoResult<()> {
+) -> RepoResult<Vec<(String, String)>> {
     let sql = format!(
         r#"UPDATE "InboxMessage" SET status = 'READ', "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
@@ -902,16 +915,18 @@ pub async fn ingest_read_watermark(
              AND ($3::timestamptz IS NULL OR "createdAt" <= $3::timestamptz)
              AND ($4::text IS NULL OR "externalMessageId" = $4
                OR "createdAt" <= (SELECT "createdAt" FROM "InboxMessage"
-                 WHERE tenant_id = $1::uuid AND "externalMessageId" = $4))"#
+                 WHERE tenant_id = $1::uuid AND "externalMessageId" = $4))
+           RETURNING "conversationId", id"#
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant_id)
-        .bind(conversation_id)
-        .bind(watermark_iso)
-        .bind(seen_external_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
+    let patches: Vec<(String, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant_id)
+            .bind(conversation_id)
+            .bind(watermark_iso)
+            .bind(seen_external_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db_err)?;
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "customerReadThroughAt" = COALESCE($3::timestamptz, {NOW}),
@@ -925,7 +940,7 @@ pub async fn ingest_read_watermark(
         .execute(conn)
         .await
         .map_err(db_err)?;
-    Ok(())
+    Ok(patches)
 }
 
 /// Delivery watermark: SENT outbound up to watermark -> DELIVERED.
@@ -934,22 +949,22 @@ pub async fn ingest_delivery_watermark(
     tenant_id: &str,
     conversation_id: &str,
     watermark_iso: &str,
-) -> RepoResult<()> {
+) -> RepoResult<Vec<(String, String)>> {
     let sql = format!(
         r#"UPDATE "InboxMessage" SET status = 'DELIVERED',
              "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND direction = 'OUTBOUND' AND status = 'SENT'
-             AND "createdAt" <= $3::timestamptz"#
+             AND "createdAt" <= $3::timestamptz
+           RETURNING "conversationId", id"#
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(conversation_id)
         .bind(watermark_iso)
-        .execute(conn)
+        .fetch_all(conn)
         .await
-        .map_err(db_err)?;
-    Ok(())
+        .map_err(db_err)
 }
 
 /// Provider reaction on a message by external id.

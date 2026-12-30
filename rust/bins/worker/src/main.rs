@@ -641,9 +641,20 @@ async fn main() -> anyhow::Result<()> {
             cipher: ecomate_integrations::seams::AppCipher::from_env().ok(),
             client: http.clone(),
             public_base: {
+                // Attachment URLs are stored relative
+                // (/api/files?key=...); the provider fetches them
+                // from this public origin. MEDIA_PUBLIC_BASE_URL
+                // is the same public API host the media layer
+                // writes into content URLs, so it is the last
+                // fallback before a named terminal failure.
                 let base = env_string("PUBLIC_BASE_URL", "");
-                if base.is_empty() {
+                let base = if base.is_empty() {
                     env_string("PUBLIC_API_BASE_URL", "")
+                } else {
+                    base
+                };
+                if base.is_empty() {
+                    env_string("MEDIA_PUBLIC_BASE_URL", "")
                 } else {
                     base
                 }

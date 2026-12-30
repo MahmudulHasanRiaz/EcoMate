@@ -618,17 +618,29 @@ class _InboxPageState extends State<InboxPage> {
       final page = await _repo!.thread(c.id);
       if (!mounted || _openId != c.id) return;
       setState(() {
-        // Keep optimistic rows the server has not echoed yet.
+        // Keep optimistic rows the server has not echoed yet —
+        // sending AND failed (a failed bubble whose send never
+        // reached the server must survive leaving/re-entering,
+        // with its retry key). Server rows dedupe by
+        // clientMessageId; the customer read watermark marks
+        // seen truthfully on load, not only on a live event.
         final pending = (_messages[c.id] ?? const <InboxMessage>[])
             .where(
               (m) =>
-                  m.status == InboxMessageStatus.sending &&
+                  (m.status == InboxMessageStatus.sending ||
+                      m.status == InboxMessageStatus.failed) &&
+                  m.clientMessageId != null &&
                   !page.messages.any(
                     (server) => server.clientMessageId == m.clientMessageId,
                   ),
             )
             .toList(growable: false);
-        _messages[c.id] = <InboxMessage>[...page.messages, ...pending];
+        _messages[c.id] = dedupeThreadMessages(
+          applyReadWatermark(
+            <InboxMessage>[...page.messages, ...pending],
+            page.conversation.customerReadThroughAt,
+          ),
+        );
         _threadTotal = page.messageCount;
         _olderCursor = page.messages.isEmpty ? null : page.messages.first.id;
         _threadLoading = false;
@@ -658,8 +670,11 @@ class _InboxPageState extends State<InboxPage> {
   /// the heal for a missed patch (socket down, bridge down).
   /// After 90s surface stuck as failed+retry (tap re-sends the
   /// same clientMessageId, server re-enqueues).
+  int _queuedPollTicks = 0;
+
   void _armQueuedPoll() {
     _queuedPoll?.cancel();
+    _queuedPollTicks = 0;
     if (!_real) return;
     _queuedPoll = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted) return;
@@ -670,7 +685,25 @@ class _InboxPageState extends State<InboxPage> {
           .where((m) => m.status == InboxMessageStatus.sending)
           .toList();
       if (sending.isEmpty) {
-        _queuedPoll?.cancel();
+        // Heal for a missed DELIVERED/READ webhook patch: a
+        // recent sent/delivered bubble refetches at 30s cadence
+        // (never the 5s sending cadence) for up to 30 minutes,
+        // so ticks settle in-thread even if realtime dropped
+        // the event. Seen/failed/old bubbles stop the poll.
+        final now = DateTime.now().toUtc();
+        final awaitingReceipt = thread.any(
+          (m) =>
+              !m.fromCustomer &&
+              (m.status == InboxMessageStatus.sent ||
+                  m.status == InboxMessageStatus.delivered) &&
+              m.createdAt != null &&
+              now.difference(m.createdAt!).inMinutes < 30,
+        );
+        if (!awaitingReceipt) {
+          _queuedPoll?.cancel();
+          return;
+        }
+        if (++_queuedPollTicks % 6 == 0) unawaited(_loadThread(open));
         return;
       }
       final now = DateTime.now().toUtc();
@@ -795,7 +828,7 @@ class _InboxPageState extends State<InboxPage> {
               event.message!,
             );
           } else if (event.messageId != null) {
-            _messages[conversationId] = applyMessagePatch(
+            final patched = applyMessagePatch(
               thread,
               messageId: event.messageId!,
               reactions: event.reactions,
@@ -804,6 +837,20 @@ class _InboxPageState extends State<InboxPage> {
               status: event.status,
               lastError: event.lastError,
             );
+            _messages[conversationId] = patched;
+            // Identical list = no row matched (settle patch beat
+            // the send ack; optimistic id still local). Heal
+            // from the server instead of dropping the tick.
+            if (identical(patched, thread) &&
+                event.status != null &&
+                _openId == conversationId) {
+              final open = _open;
+              if (open != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) unawaited(_loadThread(open));
+                });
+              }
+            }
           }
         });
       case 'inbox.updated':
@@ -1173,12 +1220,19 @@ class _InboxPageState extends State<InboxPage> {
     setState(() {
       final thread = _messages[failed.conversationId];
       if (thread != null) {
-        _messages[failed.conversationId] = applyMessageDelta(
-          thread,
-          failed.copyWith(status: InboxMessageStatus.sending),
-        );
+        // Direct replace, not applyMessageDelta: status
+        // precedence would keep the failed state over the
+        // retry's sending clock.
+        _messages[failed.conversationId] = <InboxMessage>[
+          for (final m in thread)
+            if (m.id == failed.id)
+              m.copyWith(status: InboxMessageStatus.sending)
+            else
+              m,
+        ];
       }
     });
+    _armQueuedPoll();
     unawaited(_deliver(failed));
   }
 
@@ -4161,12 +4215,17 @@ class _InboxPageState extends State<InboxPage> {
                                   InboxMessageStatus.delivered ||
                                   InboxMessageStatus.seen => Icons.done_all,
                                 },
-                                size: 14,
+                                size: 15,
+                                // Seen must read at a glance on the
+                                // blue bubble: light-blue on blue
+                                // was invisible (Boss). Seen = mint
+                                // double tick, delivered = dim white
+                                // double, sent = dim white single.
                                 color: m.status == InboxMessageStatus.seen
-                                    ? Colors.lightBlueAccent
+                                    ? const Color(0xFF69F0AE)
                                     : m.status == InboxMessageStatus.failed
                                     ? theme.colorScheme.error
-                                    : textColor.withValues(alpha: 0.75),
+                                    : textColor.withValues(alpha: 0.65),
                               ),
                             ],
                           ],

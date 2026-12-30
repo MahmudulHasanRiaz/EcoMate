@@ -135,17 +135,26 @@ impl DbInboxSender {
         }
     }
 
-    fn absolutize(&self, url: &str) -> String {
-        if url.starts_with("http://") || url.starts_with("https://") || self.public_base.is_empty()
-        {
-            url.to_string()
-        } else {
-            format!(
-                "{}/{}",
-                self.public_base.trim_end_matches('/'),
-                url.trim_start_matches('/')
-            )
+    /// Provider attachment URL must be absolute http(s): Meta /
+    /// WhatsApp fetch it server-side. A relative `/api/files?...`
+    /// URL with no public base configured is a named terminal
+    /// failure, never a provider call Meta refuses opaquely
+    /// (the voice-send root: QUEUED forever, no reason shown).
+    fn absolutize(&self, url: &str) -> Result<String, ProcessError> {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return Ok(url.to_string());
         }
+        if self.public_base.is_empty() {
+            return Err(ProcessError::Unrecoverable(
+                "inbox_attachment_url_not_public: PUBLIC_API_BASE_URL/MEDIA_PUBLIC_BASE_URL unset on worker"
+                    .into(),
+            ));
+        }
+        Ok(format!(
+            "{}/{}",
+            self.public_base.trim_end_matches('/'),
+            url.trim_start_matches('/')
+        ))
     }
 
     /// Fire the settle patch at tenant-api replicas. Best-effort:
@@ -336,7 +345,7 @@ impl DbInboxSender {
                     };
                     message["attachment"] = json!({
                         "type": att_type,
-                        "payload": {"url": self.absolutize(att["url"].as_str().unwrap_or_default()),
+                        "payload": {"url": self.absolutize(att["url"].as_str().unwrap_or_default())?,
                                     "is_reusable": true}
                     });
                 } else {
@@ -397,7 +406,7 @@ impl DbInboxSender {
                     };
                     payload["type"] = json!(ty);
                     payload[key] = json!({
-                        "link": self.absolutize(att["url"].as_str().unwrap_or_default())
+                        "link": self.absolutize(att["url"].as_str().unwrap_or_default())?
                     });
                     if !body_text.is_empty() && ty != "audio" {
                         payload[key]["caption"] = json!(body_text);
@@ -606,10 +615,23 @@ mod tests {
             events: None,
         };
         assert_eq!(
-            s.absolutize("/api/files?key=x"),
+            s.absolutize("/api/files?key=x").unwrap(),
             "https://shop.example.com/api/files?key=x"
         );
-        assert_eq!(s.absolutize("https://cdn/x.png"), "https://cdn/x.png");
+        assert_eq!(
+            s.absolutize("https://cdn/x.png").unwrap(),
+            "https://cdn/x.png"
+        );
+        // No public base: relative attachment URL is a named
+        // terminal failure, not a relative URL handed to Meta.
+        let bare = DbInboxSender {
+            public_base: String::new(),
+            ..s
+        };
+        assert!(matches!(
+            bare.absolutize("/api/files?key=x"),
+            Err(ProcessError::Unrecoverable(_))
+        ));
     }
 
     #[test]

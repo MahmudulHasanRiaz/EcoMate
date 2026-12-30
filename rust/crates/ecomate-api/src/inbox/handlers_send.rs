@@ -98,13 +98,23 @@ pub async fn post_message(
                 )));
             }
             // Idempotent resend by clientMessageId (Node heal path:
-            // QUEUED outbound re-enqueues after commit).
+            // QUEUED outbound re-enqueues after commit). Lock
+            // first: socket + HTTP race with the same key and
+            // must not both insert (duplicate voice bubbles).
+            if let Some(cmid) = &client_message_id {
+                repo_list::lock_client_message(conn, &tenant_id, id, cmid).await?;
+            }
             if let Some(cmid) = &client_message_id
                 && let Some(existing) =
                     repo_list::message_by_client_id(conn, &tenant_id, id, cmid).await?
             {
-                let reenqueue =
-                    existing["direction"] == "OUTBOUND" && existing["status"] == "QUEUED";
+                // FAILED = tap-to-retry: reset to QUEUED and
+                // re-enqueue a real attempt (old code returned
+                // the FAILED row, retry could never deliver).
+                let retry_failed =
+                    existing["direction"] == "OUTBOUND" && existing["status"] == "FAILED";
+                let reenqueue = existing["direction"] == "OUTBOUND"
+                    && (existing["status"] == "QUEUED" || retry_failed);
                 if reenqueue && channel != Channel::Website {
                     let connected = match &guard.2 {
                         Some(cid) => repo_list::connection_row(conn, &tenant_id, cid)
@@ -118,6 +128,18 @@ pub async fn post_message(
                         )));
                     }
                 }
+                let existing = if retry_failed {
+                    repo_list::requeue_failed_message(
+                        conn,
+                        &tenant_id,
+                        id,
+                        existing["id"].as_str().unwrap_or_default(),
+                    )
+                    .await?
+                    .unwrap_or(existing)
+                } else {
+                    existing
+                };
                 let enriched = enrich_messages(conn, &tenant_id, vec![existing], None).await?;
                 return Ok::<_, ApiErr>((channel, enriched[0].clone(), reenqueue));
             }
