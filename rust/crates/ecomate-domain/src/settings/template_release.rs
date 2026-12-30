@@ -21,7 +21,9 @@
 
 use serde_json::{Value, json};
 
-use super::theme_document::{contrast_ratio, default_theme_document, validate_theme_document};
+use super::theme_document::{
+    contrast_ratio, default_theme_document, section_def, validate_theme_document,
+};
 
 /// Per-template delta caps (template plan §7): a release whose
 /// measured delta exceeds either cap cannot be published.
@@ -303,7 +305,14 @@ pub fn catalog_json(t: &CatalogTemplate) -> Value {
 /// template: the template default composition, with merchant
 /// config preserved — brand token colours, and settings/blocks/
 /// enabled state for sections that exist in both documents
-/// (same id + type). Sections only in the old document are
+/// (same id + type). A variant the merchant explicitly chose in
+/// the builder (different from their current template's default
+/// variant for that section) also survives: applying Gur used
+/// to silently reset every builder variant to the Gur/Food
+/// defaults. A variant that merely equals the old template's
+/// default is NOT carried, so applying Classic still restores
+/// the Classic anatomy instead of keeping Food variants.
+/// Sections only in the old document are
 /// parked (dropped from the candidate; the published document
 /// and revision history keep them, so rollback restores them).
 /// Preview and apply call this same function, so what was
@@ -327,6 +336,24 @@ pub fn candidate_document(current: Option<&Value>, template_id: &str, version: &
             }
         }
     }
+    // The merchant's current template default: a variant equal
+    // to it was never a merchant choice, a different one was.
+    let old_default = current
+        .get("templateId")
+        .and_then(Value::as_str)
+        .map(default_theme_document);
+    let merchant_variant =
+        |kind: &str, old: &Value, default_variant: Option<&str>| -> Option<String> {
+            let variant = old.get("variant").and_then(Value::as_str)?;
+            if Some(variant) == default_variant {
+                return None;
+            }
+            // Only a variant the schema allows for this type may
+            // carry; anything else keeps the new template default.
+            section_def(kind)
+                .filter(|def| def.variants.contains(&variant))
+                .map(|_| variant.to_string())
+        };
     let old_sections: Vec<&Value> = current
         .get("sections")
         .and_then(Value::as_array)
@@ -354,6 +381,21 @@ pub fn candidate_document(current: Option<&Value>, template_id: &str, version: &
                     if let Some(value) = old.get(key) {
                         section[key] = value.clone();
                     }
+                }
+                let default_variant = old_default
+                    .as_ref()
+                    .and_then(|d| d.get("sections"))
+                    .and_then(Value::as_array)
+                    .and_then(|rows| {
+                        rows.iter().find(|s| {
+                            s.get("id").and_then(Value::as_str) == Some(&id)
+                                && s.get("type").and_then(Value::as_str) == Some(&kind)
+                        })
+                    })
+                    .and_then(|s| s.get("variant"))
+                    .and_then(Value::as_str);
+                if let Some(variant) = merchant_variant(&kind, old, default_variant) {
+                    section["variant"] = json!(variant);
                 }
             }
         }
@@ -400,13 +442,35 @@ pub fn candidate_document(current: Option<&Value>, template_id: &str, version: &
             }
         }
     }
-    // Header/footer/card settings carry over only when the
-    // variant is unchanged; a new variant starts from its own
-    // defaults (its settings schema may differ).
-    for group in ["header", "footer", "productCard"] {
-        let same_variant = current
-            .get(group)
+    // Header/footer/card/checkout: a variant the merchant
+    // explicitly chose (not their template default) carries
+    // with its settings; otherwise the new template's group
+    // stands, and settings carry only when the variant is
+    // unchanged (a new variant starts from its own defaults —
+    // its settings schema may differ).
+    for group in ["header", "footer", "productCard", "checkout"] {
+        let kind = if group == "productCard" {
+            "product-card"
+        } else {
+            group
+        };
+        let Some(old_group) = current.get(group) else {
+            continue;
+        };
+        let default_variant = old_default
+            .as_ref()
+            .and_then(|d| d.get(group))
             .and_then(|g| g.get("variant"))
+            .and_then(Value::as_str);
+        if let Some(variant) = merchant_variant(kind, old_group, default_variant) {
+            doc[group]["variant"] = json!(variant);
+            if let Some(settings) = old_group.get("settings") {
+                doc[group]["settings"] = settings.clone();
+            }
+            continue;
+        }
+        let same_variant = old_group
+            .get("variant")
             .and_then(Value::as_str)
             .zip(
                 doc.get(group)
@@ -414,7 +478,7 @@ pub fn candidate_document(current: Option<&Value>, template_id: &str, version: &
                     .and_then(Value::as_str),
             )
             .is_some_and(|(old, new)| old == new);
-        if same_variant && let Some(settings) = current.get(group).and_then(|g| g.get("settings")) {
+        if same_variant && let Some(settings) = old_group.get("settings") {
             doc[group]["settings"] = settings.clone();
         }
     }
@@ -572,6 +636,43 @@ mod tests {
         // No current document: plain template default.
         let fresh = candidate_document(None, "classic", "1.0.0");
         assert_eq!(fresh, default_theme_document("classic"));
+    }
+
+    #[test]
+    fn candidate_keeps_merchant_builder_variants_not_template_defaults() {
+        // Merchant on Classic explicitly chose hero "split" and
+        // header "minimal-center" in the builder; applying Gur
+        // must not reset those choices to the Gur/Food defaults,
+        // while untouched sections take the Gur composition.
+        let mut current = default_theme_document("classic");
+        current["sections"][0]["variant"] = json!("split");
+        current["header"]["variant"] = json!("minimal-center");
+        let candidate = candidate_document(Some(&current), "gur", "1.0.0");
+        let hero = candidate["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "hero")
+            .unwrap();
+        assert_eq!(hero["variant"], "split");
+        assert_eq!(candidate["header"]["variant"], "minimal-center");
+        let rail = candidate["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["type"] == "product-rail")
+            .unwrap();
+        assert_eq!(rail["variant"], "food-grid");
+        assert!(validate_theme_document(&candidate).is_ok());
+
+        // Untouched Food defaults are not merchant choices:
+        // applying Classic restores the Classic anatomy whole.
+        let food = default_theme_document("food");
+        let restored = candidate_document(Some(&food), "classic", "1.0.0");
+        assert_eq!(restored["sections"][0]["variant"], "slideshow");
+        assert_eq!(restored["header"]["variant"], "classic-bar");
+        assert_eq!(restored["checkout"]["variant"], "classic-split");
+        assert!(validate_theme_document(&restored).is_ok());
     }
 
     #[test]
