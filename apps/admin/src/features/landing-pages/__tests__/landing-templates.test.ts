@@ -52,13 +52,24 @@ describe('landing template gallery presets', () => {
     // on the picker so picker+checkout read as one memo block.
     expect(sections[2].items.every((i: any) => i.text.length > 0)).toBe(true)
     expect(sections[9].badgeText).toContain('রাজশাহী')
+    // Picker card-image seed aligned to original order; sign-off identity mark.
+    expect(sections[9].images).toHaveLength(6)
+    expect(sections[9].images[0]).toContain('card-combo.webp')
+    expect(sections[12].image).toContain('mango-mark.webp')
     expect(sections[10].title).toBe('')
   })
 
-  it('Food Lover seeds 5 food-variant sections', () => {
+  it('Food Lover seeds 5 food-variant sections with reference identity/content/images', () => {
     const food = LANDING_TEMPLATES.find((t) => t.id === 'food')!
-    expect(presetSections(food)).toHaveLength(5)
+    const sections = presetSections(food)
+    expect(sections).toHaveLength(5)
     expect(food.sections.every((s) => s.variant === 'food')).toBe(true)
+    expect(sections[0].title).toBe('খেজুরের খাঁটি গুড়')
+    expect(sections[0].badgeText).toBe('ম্যাংগো লাভার')
+    expect(sections[0].image).toContain('hero-stories/village.webp')
+    expect(sections[1].title).toContain('BEST SELLERS')
+    expect(sections[2].items).toHaveLength(8)
+    expect(JSON.stringify(sections)).not.toContain('Why Choose Us')
   })
 
   it('seeded sections are a deep copy, preset stays pristine', () => {
