@@ -33,7 +33,7 @@ const SECTIONS = [
     images: [`${IMG}/jar-jhola.webp`, `${IMG}/jar-bij.webp`],
     items: [
       { title: 'ঝোলা গুড়', text: 'গরম চিতই পিঠা ডুবিয়ে খেতে' },
-      { title: 'বীজ গুড়', text: '' },
+      { title: 'বীজ গুড়', text: 'মুড়ি আর নারকেলের সঙ্গে মেখে খেতে' },
     ],
   },
   {
@@ -47,11 +47,19 @@ const SECTIONS = [
   },
   {
     type: 'featured-grid', variant: 'gur', layout: 'picker', title: 'গুড় বেছে নিন',
-    subtitle: 'একাধিক নিতে পারেন', productIds: ['p1'],
+    subtitle: 'একাধিক নিতে পারেন', badgeText: 'ম্যাংগো লাভার · রাজশাহী', productIds: ['p1'],
   },
   {
-    type: 'checkout-form', variant: 'gur', title: 'অর্ডার করুন',
-    subtitle: 'ম্যাংগো লাভার · রাজশাহী', submitText: 'অর্ডার নিশ্চিত করুন', productId: '',
+    type: 'checkout-form', variant: 'gur', title: '',
+    subtitle: '', submitText: 'অর্ডার নিশ্চিত করুন', productId: '',
+  },
+  {
+    type: 'trust-badges', variant: 'gur', layout: 'signoff',
+    title: 'বিশ্বাসের সঙ্গে, ম্যাংগো লাভার', subtitle: 'নওহাটা, পবা, রাজশাহী',
+    items: [
+      { icon: '', text: 'গুড় হাতে পেয়ে কেমন লাগল, জানাবেন আমাদের।' },
+      { icon: '', text: 'কল করুন: ০১৩০১-৬৩৬৪৬১' },
+    ],
   },
   {
     type: 'faq', variant: 'gur', title: 'ডেলিভারি ও ফেরত নীতি',
@@ -97,6 +105,15 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.queryByText('Order Summary')).toBeNull();
     expect(screen.queryByPlaceholderText('Your Full Name')).toBeNull();
     expect(screen.getByText('পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।')).toBeTruthy();
+    // One order block: heading above step ১, estimate + terms in bill.
+    expect(screen.getByRole('heading', { name: 'অর্ডার করুন' })).toBeTruthy();
+    expect(screen.getByText(/সম্ভাব্য ডেলিভারি/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'শর্তাবলি' }).getAttribute('href')).toBe('/terms-conditions');
+    expect(screen.getByRole('link', { name: 'রিটার্ন নীতিমালা' }).getAttribute('href')).toBe('/refund-policy');
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
+    // Sign-off call / WhatsApp from the seeded phone.
+    expect(screen.getByRole('link', { name: /কল করুন/ }).getAttribute('href')).toBe('tel:+8801301636461');
+    expect(screen.getByRole('link', { name: 'হোয়াটসঅ্যাপ' }).getAttribute('href')).toBe('https://wa.me/8801301636461');
   });
 
   it('media strip stays hidden until merchant uploads logos', () => {
@@ -109,5 +126,6 @@ describe('Gur Lover landing renderer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'বীজ গুড়' }));
     expect(screen.getByRole('button', { name: 'বীজ গুড়' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeNull();
+    expect(screen.getByText('মুড়ি আর নারকেলের সঙ্গে মেখে খেতে')).toBeTruthy();
   });
 });

@@ -56,6 +56,12 @@ const GUR = {
   cta: "bg-[#fbd772] text-[#18328a] font-extrabold rounded-full shadow-[0_6px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all",
 };
 const bn = (n: number) => Number(n || 0).toLocaleString("bn-BD");
+/** Original bill line: সম্ভাব্য ডেলিভারি <+1 day> – <+3 days>, Bangla dates. */
+function gurDeliveryEstimate(now = new Date()): string {
+  const fmt = new Intl.DateTimeFormat("bn-BD", { day: "numeric", month: "long" });
+  const at = (days: number) => fmt.format(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+  return `সম্ভাব্য ডেলিভারি ${at(1)} – ${at(3)}`;
+}
 function GurStep({ n }: { n: string }) {
   return (
     <span aria-hidden="true" className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#ab3819] text-lg font-extrabold text-[#fffdf6]">
@@ -277,6 +283,7 @@ function FeaturesSection({ section }: SectionProps) {
 
 function DynamicProductSection({ section, products = [] }: SectionProps) {
   const { items, updateItem } = useOrder();
+  const { config: pickerConfig } = useStorefrontConfig();
   const fireAddToCart = useLandingAddToCart();
 
   if (section.variant === "gur") {
@@ -286,12 +293,16 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
     if (products.length === 0) return null;
     const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
     return (
-      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+      <section id="order" className={`pt-16 md:pt-24 pb-4 ${GUR.bg}`}>
         <div className="max-w-3xl mx-auto px-5">
+          <div className="text-center mb-10">
+            <h2 className="text-3xl md:text-5xl font-extrabold">অর্ডার করুন</h2>
+            {section.badgeText ? <p className="mt-2 font-semibold opacity-75">{section.badgeText}</p> : null}
+          </div>
           <div className="flex items-center gap-3">
             <GurStep n="১" />
             <div>
-              <h2 className="text-3xl md:text-4xl font-extrabold leading-tight">{section.title || "গুড় বেছে নিন"}</h2>
+              <h3 className="text-2xl md:text-3xl font-extrabold leading-tight">{section.title || "গুড় বেছে নিন"}</h3>
               {section.subtitle ? <p className="font-semibold opacity-80">{section.subtitle}</p> : null}
             </div>
           </div>
@@ -327,6 +338,12 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
                       ৳{bn(price)}
                       {compare > price ? <s className="ml-2 text-sm font-semibold text-[#462615]/50">৳{bn(compare)}</s> : null}
                     </p>
+                    {(prod.description || prod.shortDescription) ? (
+                      <p className="mt-1 text-sm font-medium opacity-80 line-clamp-2">{prod.description || prod.shortDescription}</p>
+                    ) : null}
+                    {pickerConfig?.deliveryConfigured && Number(pickerConfig?.delivery?.charge ?? 1) === 0 ? (
+                      <p className="mt-1 text-sm font-bold">হোম ডেলিভারি <span className="text-[#495322]">ফ্রি</span></p>
+                    ) : null}
                     {variants.length > 1 ? (
                       <div className="mt-2 flex flex-wrap gap-2">
                         {variants.map((v: any) => {
@@ -905,7 +922,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
           <span>৳{money(subtotal)}</span>
         </div>
         <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
-          <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}</span>
+          <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}{gur ? <span className="block text-xs font-semibold opacity-70">{gurDeliveryEstimate()}</span> : null}</span>
           <span className={gur && deliveryCharge === 0 ? "font-extrabold text-[#495322]" : ""}>{gur && deliveryCharge === 0 ? "ফ্রি" : `৳${money(deliveryCharge)}`}</span>
         </div>
         <div className={`flex justify-between font-extrabold border-t pt-2 ${gur ? "border-[#462615]/10 text-lg" : "text-sm text-gray-900 pt-1"}`}>
@@ -918,15 +935,19 @@ export function CheckoutFormSection({ section }: SectionProps) {
   ) : null;
 
   return (
-    <section id="checkout" className={`py-20 md:py-32 relative ${section.variant === "gur" ? "bg-[#fcf6e6] text-[#462615]" : section.variant === "food" ? "bg-[#f6f6f6]" : "bg-gray-50"}`}>
+    <section id="checkout" className={`${section.variant === "gur" ? "pt-4 pb-16 md:pb-24" : "py-20 md:py-32"} relative ${section.variant === "gur" ? "bg-[#f4eee3] text-[#462615]" : section.variant === "food" ? "bg-[#f6f6f6]" : "bg-gray-50"}`}>
       <div className="max-w-xl mx-auto px-6">
         <div className={gur
           ? "bg-[#fffdf6] rounded-[3px] shadow-[0_20px_60px_rgba(58,29,15,.10)] p-6 md:p-10 relative overflow-hidden"
           : "bg-white rounded-[4px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden"}>
           {!gur && <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>}
 
-          <h2 className={`text-3xl md:text-4xl font-extrabold text-center mb-3 ${gur ? "" : "text-gray-900"}`}>{section.title || "Order Now"}</h2>
-          <p className={`text-center mb-8 font-medium ${gur ? "opacity-75" : "text-gray-500"}`}>{gur ? (section.subtitle || "") : "Fill in your details to place your order securely"}</p>
+          {gur && !section.title ? null : (
+            <h2 className={`text-3xl md:text-4xl font-extrabold text-center mb-3 ${gur ? "" : "text-gray-900"}`}>{section.title || "Order Now"}</h2>
+          )}
+          {gur && !section.subtitle ? null : (
+            <p className={`text-center mb-8 font-medium ${gur ? "opacity-75" : "text-gray-500"}`}>{gur ? (section.subtitle || "") : "Fill in your details to place your order securely"}</p>
+          )}
 
         {!gur && summaryBlock}
 
@@ -1063,13 +1084,22 @@ export function CheckoutFormSection({ section }: SectionProps) {
               ? `w-full py-4 text-lg disabled:opacity-70 disabled:cursor-not-allowed ${GUR.cta}`
               : "w-full bg-[var(--brand-primary,#4f46e5)] text-white font-bold py-4 rounded-xl text-lg hover:brightness-90 transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-lg flex items-center justify-center gap-2"}
           >
-            {step === "submitting" ? (gur ? "অর্ডার হচ্ছে…" : "Placing Order...") : section.submitText || "Place Order"}
+            {step === "submitting" ? (gur ? "অর্ডার হচ্ছে…" : "Placing Order...") : gur && total > 0 ? `${section.submitText || "অর্ডার নিশ্চিত করুন"} · ৳${bn(total)}` : section.submitText || "Place Order"}
           </button>
           {gur ? (
-            <p className="text-center text-sm font-semibold opacity-80">
-              ক্যাশ অন ডেলিভারি · পণ্য হাতে পেয়ে টাকা দেবেন
-              <span className="block font-medium opacity-75">কনফার্ম করতে আমরা আপনাকে ফোন করব।</span>
-            </p>
+            <div className="text-center text-sm font-semibold opacity-80 space-y-2">
+              <p>
+                ক্যাশ অন ডেলিভারি · পণ্য হাতে পেয়ে টাকা দেবেন
+                <span className="block font-medium opacity-75">কনফার্ম করতে আমরা আপনাকে ফোন করব।</span>
+              </p>
+              <p className="font-medium opacity-75">
+                অর্ডার করে আপনি আমাদের{" "}
+                <a href="/terms-conditions" className="underline underline-offset-2">শর্তাবলি</a>
+                {" "}ও{" "}
+                <a href="/refund-policy" className="underline underline-offset-2">রিটার্ন নীতিমালা</a>
+                {" "}মেনে নিচ্ছেন।
+              </p>
+            </div>
           ) : null}
         </form>
         </div>
@@ -1107,14 +1137,31 @@ function TrustBadgesSection({ section }: SectionProps) {
       );
     }
     if (section.layout === "signoff") {
+      const phoneText = items.map((b: any) => b.text || b.label || "").join(" ");
+      const digits = foldBanglaDigits(phoneText).replace(/[^0-9]/g, "");
+      const phone = digits.length >= 11 ? digits.slice(-11) : "";
+      const lines = items.filter((b: any) => !/কল করুন/.test(b.text || b.label || ""));
       return (
         <section className="bg-[#462615] text-[#f4eee3] py-14">
           <div className="max-w-3xl mx-auto px-5 text-center">
             <h2 className="text-2xl md:text-3xl font-extrabold">{section.title}</h2>
-            {items.map((b: any, i: number) => (
+            {lines.map((b: any, i: number) => (
               <p key={i} className="mt-3 text-base md:text-lg font-semibold opacity-90">{b.text || b.label}</p>
             ))}
-            {section.subtitle ? <p className="mt-5 text-sm opacity-70">{section.subtitle}</p> : null}
+            {phone ? (
+              <div className="mt-7 flex flex-wrap justify-center gap-3">
+                <a href={`tel:+88${phone}`} className="rounded-full bg-[#fbd772] px-6 py-3 font-extrabold text-[#18328a] shadow-[0_5px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all">
+                  কল করুন · {phone.replace(/^(\d{5})(\d+)$/, "$1-$2").replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)])}
+                </a>
+                <a href={`https://wa.me/88${phone}`} target="_blank" rel="noreferrer" className="rounded-full bg-[#495322] px-6 py-3 font-extrabold text-[#fffdf6] shadow-[0_5px_0_#2c3314] active:translate-y-1 active:shadow-none transition-all">
+                  হোয়াটসঅ্যাপ
+                </a>
+              </div>
+            ) : null}
+            <p className="mt-8 text-sm opacity-70">
+              © {bn(new Date().getFullYear())} {section.title.replace(/^বিশ্বাসের সঙ্গে,\s*/, "")}
+              {section.subtitle ? ` · ${section.subtitle}` : ""}
+            </p>
           </div>
         </section>
       );

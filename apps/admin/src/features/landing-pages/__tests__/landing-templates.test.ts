@@ -48,6 +48,11 @@ describe('landing template gallery presets', () => {
     expect(sections[10].type).toBe('checkout-form')
     // Media strip seeds no logos: hidden until merchant uploads.
     expect(sections[1].images).toEqual([])
+    // Every flavour carries its original line; order heading lives
+    // on the picker so picker+checkout read as one memo block.
+    expect(sections[2].items.every((i: any) => i.text.length > 0)).toBe(true)
+    expect(sections[9].badgeText).toContain('রাজশাহী')
+    expect(sections[10].title).toBe('')
   })
 
   it('Food Lover seeds 5 food-variant sections', () => {
