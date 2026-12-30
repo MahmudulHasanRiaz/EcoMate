@@ -328,7 +328,7 @@ fn error_body_shapes() {
 fn route_meta_table_lookup() {
     use super::metadata::lookup_route_meta;
     // Generated table: every tenant-api route, decorator-merged.
-    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1216);
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1219);
     // Guest checkout: public + revenue write, deliberately NO
     // billing area / limit (never-pause; the CSV captured the
     // comment mentioning them, the decorators are absent).
@@ -374,6 +374,15 @@ fn route_meta_table_lookup() {
             .expect("coupon toggle meta");
         assert_eq!(m.meta.permissions, &["edit_coupons"]);
         assert_eq!(m.meta.required_features(), vec!["admin_coupons"]);
+    }
+    // Named media delivery (provider fetch): public like
+    // /api/files, or Meta gets 401 JSON and refuses the voice
+    // note as an unsupported format (Boss 2026-12-31).
+    for method in ["GET", "HEAD"] {
+        let named = lookup_route_meta(method, "/api/files/abc-voice.m4a")
+            .expect("named files meta");
+        assert_eq!(named.path, "/api/files/:name");
+        assert!(named.meta.public && named.meta.skip_tenant);
     }
     // Unknown route: no meta (caller fails closed / 404).
     assert!(lookup_route_meta("GET", "/api/not-a-route").is_none());

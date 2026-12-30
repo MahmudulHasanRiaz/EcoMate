@@ -4,9 +4,10 @@
 //!     --routes-csv <inventory/routes.csv> \
 //!     --out crates/ecomate-api/src/guard/route_meta_table.rs
 //!
-//! Hand-added after generation (no Node source): /api/exports/*
-//! and /api/import/customers (residual sweep Lane C) — keep them
-//! when regenerating.
+//! Hand-added after generation (no Node source): /api/exports/*,
+//! /api/import/customers (residual sweep Lane C) and
+//! GET|HEAD /api/files/:name (named media delivery for provider
+//! fetches, Boss 2026-12-31) — keep them when regenerating.
 //!
 //! Merge semantics mirror the Node guards: handler overrides
 //! class (getAllAndOverride); RequiresFeature unions both levels.
@@ -5702,6 +5703,57 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     RouteMetaEntry {
         method: "GET",
         path: "/api/files",
+        meta: RouteMeta {
+            public: true,
+            roles: &[],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: true,
+            skip_tenant: true,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "HEAD",
+        path: "/api/files",
+        meta: RouteMeta {
+            public: true,
+            roles: &[],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: true,
+            skip_tenant: true,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/files/:name",
+        meta: RouteMeta {
+            public: true,
+            roles: &[],
+            permissions: &[],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: true,
+            skip_tenant: true,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "HEAD",
+        path: "/api/files/:name",
         meta: RouteMeta {
             public: true,
             roles: &[],

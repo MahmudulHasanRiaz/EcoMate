@@ -316,7 +316,7 @@ Disallow: /
 ` 200
 	}
 
-	@tenant_files path /api/files
+	@tenant_files path /api/files /api/files/*
 	handle @tenant_files {
 		reverse_proxy {$EDGE_UPSTREAM_PREFIX:production-}tenant-api:4000
 	}
@@ -762,7 +762,7 @@ Disallow: /
 ` 200
 	}
 
-	@tenant_files path /api/files
+	@tenant_files path /api/files /api/files/*
 	handle @tenant_files {
 		reverse_proxy staging-tenant-api:4000
 	}
