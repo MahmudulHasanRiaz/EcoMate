@@ -56,6 +56,17 @@ const GUR = {
   cta: "bg-[#fbd772] text-[#18328a] font-extrabold rounded-full shadow-[0_6px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all",
 };
 const bn = (n: number) => Number(n || 0).toLocaleString("bn-BD");
+/** Section-assigned products in assigned order. The page fetch and
+ * the products API both reorder; the admin Product Grid order the
+ * merchant arranged must be what renders. Empty section assignment
+ * falls back to the page-assigned products. */
+function orderedSectionProducts(section: any, products: any[] = []): any[] {
+  const ids: string[] = Array.isArray(section?.productIds) ? section.productIds.filter(Boolean) : [];
+  if (!ids.length) return products;
+  const byId = new Map(products.map((p: any) => [p?.id, p]));
+  const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+  return ordered.length ? ordered : products;
+}
 /** Original bill line: সম্ভাব্য ডেলিভারি <+1 day> – <+3 days>, Bangla dates. */
 function gurDeliveryEstimate(now = new Date()): string {
   const fmt = new Intl.DateTimeFormat("bn-BD", { day: "numeric", month: "long" });
@@ -281,7 +292,8 @@ function FeaturesSection({ section }: SectionProps) {
   );
 }
 
-function DynamicProductSection({ section, products = [] }: SectionProps) {
+function DynamicProductSection({ section, products: assignedProducts = [] }: SectionProps) {
+  const products = orderedSectionProducts(section, assignedProducts);
   const { items, updateItem } = useOrder();
   const { config: pickerConfig } = useStorefrontConfig();
   const fireAddToCart = useLandingAddToCart();
@@ -294,7 +306,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
     const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
     return (
       <section id="order" className={`pt-16 md:pt-24 pb-4 ${GUR.bg}`}>
-        <div className="max-w-3xl mx-auto px-5">
+        <div className="max-w-6xl mx-auto px-5">
           <div className="text-center mb-10">
             <h2 className="text-3xl md:text-5xl font-extrabold">অর্ডার করুন</h2>
             {section.badgeText ? <p className="mt-2 font-semibold opacity-75">{section.badgeText}</p> : null}
@@ -306,7 +318,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
               {section.subtitle ? <p className="font-semibold opacity-80">{section.subtitle}</p> : null}
             </div>
           </div>
-          <ul className="mt-10 space-y-4">
+          <ul data-gur-product-grid="" className="mt-10 grid grid-cols-2 gap-4 md:gap-6 lg:grid-cols-3">
             {products.map((prod: any) => {
               const variants = prod.variants?.filter((v: any) => v.isActive) || [];
               const firstVariant = variants[0];
@@ -326,12 +338,12 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
                 if (next > qty) fireAddToCart(prod);
               };
               return (
-                <li key={prod.id} className={`flex gap-4 rounded-[3px] p-4 transition-shadow ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
-                  {prod.images?.[0] ? (
-                    <span className="relative block h-24 w-24 shrink-0 overflow-hidden rounded-[3px] md:h-28 md:w-28">
-                      <Image src={prod.images[0]} alt={prod.name} fill className="object-cover" sizes="112px" />
-                    </span>
-                  ) : null}
+                <li key={prod.id} className={`flex flex-col gap-3 rounded-[3px] p-3 transition-shadow md:p-4 ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
+                  <span className="relative block aspect-[4/3] w-full overflow-hidden rounded-[3px] bg-[#f4eee3]">
+                    {prod.images?.[0] ? (
+                      <Image src={prod.images[0]} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
+                    ) : null}
+                  </span>
                   <div className="min-w-0 flex-1">
                     <h3 className="font-extrabold text-base md:text-lg leading-tight">{prod.name}</h3>
                     <p className="mt-1 text-xl font-extrabold text-[#ab3819]">
@@ -365,7 +377,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
                       </div>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 self-center rounded-full bg-[#f4eee3] p-1">
+                  <div className="mt-auto flex shrink-0 items-center gap-1 self-start rounded-full bg-[#f4eee3] p-1">
                     <button type="button" aria-label="কমান" onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95">{qty > 0 ? "−" : ""}</button>
                     <span className="w-8 text-center font-extrabold">{bn(qty)}</span>
                     <button type="button" aria-label="বাড়ান" onClick={() => setQty(qty + 1)} className="h-10 w-10 rounded-full bg-[#fbd772] text-xl font-bold shadow-sm active:scale-95">+</button>
@@ -1635,8 +1647,16 @@ export default function LandingTemplateRenderer({
   products?: any[];
   primaryColor?: string;
 }) {
-  // Initialize order items from products
-  const initialItems: OrderLineItem[] = (products || []).map((p: any) => {
+  // Initialize order items from products. Original Gur page loads
+  // with the first (combo) choice already in the bill.
+  const gurSection = (sections || []).find(
+    (s: any) => s?.type === "featured-grid" && s?.variant === "gur",
+  );
+  const gurPicker = Boolean(gurSection);
+  const orderedProducts = gurSection
+    ? orderedSectionProducts(gurSection, products || [])
+    : (products || []);
+  const initialItems: OrderLineItem[] = orderedProducts.map((p: any, pi: number) => {
     const firstVariant = p.variants?.find((v: any) => v.isActive);
     return {
       productId: p.id,
@@ -1644,7 +1664,7 @@ export default function LandingTemplateRenderer({
       productImage: p.images?.[0],
       variantId: firstVariant?.id,
       variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(' / '),
-      quantity: products?.length === 1 ? 1 : 0,
+      quantity: products?.length === 1 || (gurPicker && pi === 0) ? 1 : 0,
       price: parseFloat(String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0)),
       maxStock: firstVariant?.stock ?? p.stock ?? 999,
     };
