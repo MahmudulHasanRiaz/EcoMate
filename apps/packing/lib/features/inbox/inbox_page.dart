@@ -3433,6 +3433,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       return;
     }
     final myId = await _assignableMyId();
+    if (!mounted) return;
     if (myId == null || myId.isEmpty) {
       _snack(context.strings.inboxLoadFailed);
       return;
