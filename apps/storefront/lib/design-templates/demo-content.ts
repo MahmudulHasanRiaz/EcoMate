@@ -8,17 +8,21 @@
  * and in the admin editor canvas. Live surfaces never read it:
  * absent tenant data stays hidden (config-truth). Demo items are
  * labelled, non-interactive (no cart, no links to fake products)
- * and carry no image URLs — panels are template-token gradients,
- * so no licensed/bundled asset is implied. Merchant replaces
+ * Food/Gur seed carries the reference identity/content/images
+ * (Boss 2026-12-30: template must read 100% same as the
+ * original before merchant data exists); generic seed stays
+ * gradient-only. Merchant replaces
  * them by adding real slides/categories/products; the ghost then
  * disappears section by section.
  */
 
-export interface DemoSlide { title: string; subtitle: string }
-export interface DemoCategory { name: string }
-export interface DemoProduct { name: string; weight: string; price: number; originalPrice: number }
+export interface DemoSlide { title: string; subtitle: string; image?: string }
+export interface DemoCategory { name: string; image?: string }
+export interface DemoProduct { name: string; weight: string; price: number; originalPrice: number; image?: string }
 
 export interface TemplateDemo {
+  /** Reference identity shown in preview/editor ghost only. */
+  identity: { name: string; logo?: string };
   slides: DemoSlide[];
   categories: DemoCategory[];
   products: DemoProduct[];
@@ -28,26 +32,35 @@ export interface TemplateDemo {
 
 const FOOD_DEMO: TemplateDemo = {
   badge: "ডেমো",
+  identity: {
+    name: "ম্যাংগো লাভার",
+    logo: "https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp",
+  },
   slides: [
-    { title: "খাঁটি মধু", subtitle: "সরাসরি মৌয়ালের কাছ থেকে সংগ্রহ করা" },
-    { title: "খেজুরের গুড়", subtitle: "শীতের সকালে টাটকা রসের গুড়" },
-    { title: "সরিষার তেল", subtitle: "ঘানিতে ভাঙানো, ঝাঁঝে ভরপুর" },
-    { title: "আমের আচার", subtitle: "ঘরোয়া স্বাদ, কোনো প্রিজারভেটিভ নয়" },
+    { title: "খেজুরের খাঁটি গুড়", subtitle: "শীতের ভোরের রস, মাটির চুলায় জ্বাল।", image: "https://www.mangolover.com.bd/hero-stories/village.webp" },
+    { title: "PURE GHEE", subtitle: "উন্নত মানের দুধ থেকে তৈরি, সমৃদ্ধ স্বাদ ও সুগন্ধের খাঁটি ঘি", image: "https://www.mangolover.com.bd/curated-edit-bg-mobile.webp" },
+    { title: "BLACK SEED MIX", subtitle: "প্রাকৃতিক কালোজিরার গুণে তৈরি, অনন্য স্বাদ ও পুষ্টিগুণে ভরপুর স্বাস্থ্যকর মিশ্রণ", image: "https://www.mangolover.com.bd/essentials-bg-mobile.webp" },
   ],
   categories: [
-    { name: "মধু" }, { name: "গুড়" }, { name: "তেল" },
-    { name: "আচার" }, { name: "মসলা" }, { name: "চাল ও ডাল" },
+    { name: "Fresh Mango-ফ্রেশ আম" }, { name: "Homemade-হোমমেড" },
+    { name: "Functional Food-ফাংশনাল ফুড" }, { name: "Honey-মধু" },
+    { name: "Oil & Ghee-তেল ও ঘি" },
+    { name: "Jaggery-গুড়", image: "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp" },
+    { name: "Semai-সেমাই" }, { name: "Nuts & Seeds-বাদাম ও বীজ" },
   ],
   products: [
-    { name: "সুন্দরবনের খাঁটি মধু", weight: "১ কেজি", price: 950, originalPrice: 1200 },
-    { name: "খেজুরের পাটালি গুড়", weight: "১ কেজি", price: 650, originalPrice: 800 },
-    { name: "ঘানির সরিষার তেল", weight: "৫ লিটার", price: 1450, originalPrice: 1700 },
-    { name: "আমের টক-ঝাল আচার", weight: "৫০০ গ্রাম", price: 380, originalPrice: 450 },
+    { name: "খেজুরের বীজ গুড় | Date Palm Bij Gur", weight: "১ কেজি", price: 500, originalPrice: 620, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp" },
+    { name: "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp" },
+    { name: "খেজুরের ইট পাটালি গুড় | Date Palm Patali Jaggery", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp" },
+    { name: "কাটিমন আম | Katimon Mango", weight: "", price: 1080, originalPrice: 1280, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/ad6ce851-b1d2-4da5-bcef-f538554fffb6/7448932b-6923-4622-a3b8-787ab9fdc415/960.webp" },
+    { name: "হানি নাট | Honey Nut", weight: "", price: 1100, originalPrice: 1100 },
+    { name: "সুন্দরবনের চাকের মধু | Sundarbans Natural Honey", weight: "", price: 1600, originalPrice: 1600, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/4d3a76b0-89e7-4601-96e5-86a3b971791c/06e05182-e070-4f4f-8671-fe104d7c2f0a/960.webp" },
   ],
 };
 
 const GENERIC_DEMO: TemplateDemo = {
   badge: "Demo",
+  identity: { name: "" },
   slides: [
     { title: "New collection", subtitle: "Your hero slide appears here" },
     { title: "Best sellers", subtitle: "Add slides in store settings" },

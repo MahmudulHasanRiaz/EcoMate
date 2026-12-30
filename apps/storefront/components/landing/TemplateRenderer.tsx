@@ -319,7 +319,7 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
             </div>
           </div>
           <ul data-gur-product-grid="" className="mt-10 grid grid-cols-2 gap-4 md:gap-6 lg:grid-cols-3">
-            {products.map((prod: any) => {
+            {products.map((prod: any, prodIndex: number) => {
               const variants = prod.variants?.filter((v: any) => v.isActive) || [];
               const firstVariant = variants[0];
               const price = parseFloat(String(firstVariant?.price || prod.salePrice || prod.basePrice || prod.price || 0));
@@ -340,8 +340,8 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
               return (
                 <li key={prod.id} className={`flex flex-col gap-3 rounded-[3px] p-3 transition-shadow md:p-4 ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
                   <span className="relative block aspect-[4/3] w-full overflow-hidden rounded-[3px] bg-[#f4eee3]">
-                    {prod.images?.[0] ? (
-                      <Image src={prod.images[0]} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
+                    {(prod.images?.[0] || section.images?.[prodIndex]) ? (
+                      <Image src={prod.images?.[0] || section.images[prodIndex]} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
                     ) : null}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -1156,6 +1156,11 @@ function TrustBadgesSection({ section }: SectionProps) {
       return (
         <section className="bg-[#462615] text-[#f4eee3] py-14">
           <div className="max-w-3xl mx-auto px-5 text-center">
+            {section.image ? (
+              <span className="relative mx-auto mb-5 block h-16 w-16">
+                <Image src={section.image} alt="" fill className="object-contain" sizes="64px" />
+              </span>
+            ) : null}
             <h2 className="text-2xl md:text-3xl font-extrabold">{section.title}</h2>
             {lines.map((b: any, i: number) => (
               <p key={i} className="mt-3 text-base md:text-lg font-semibold opacity-90">{b.text || b.label}</p>

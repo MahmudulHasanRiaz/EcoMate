@@ -149,6 +149,29 @@ describe('Gur Lover landing renderer', () => {
     expect(cards[0].textContent).toContain('১');
   });
 
+  it('imageless assigned products fall back to seeded picker card images in order', () => {
+    const assigned = [1, 2].map((i) => ({
+      id: `x${i}`, name: `গুড় ${i}`, salePrice: 400, basePrice: 520,
+      images: [], variants: [], stock: 10,
+    }));
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'featured-grid'
+        ? { ...sec, productIds: assigned.map((x) => x.id), images: [`${IMG}/card-combo.webp`, `${IMG}/card-family.webp`] }
+        : sec,
+    );
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={assigned} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const grid = container.querySelector('[data-gur-product-grid]');
+    const srcs = [...(grid?.querySelectorAll('img') || [])].map((img) => img.getAttribute('src') || '');
+    expect(srcs[0]).toContain('card-combo');
+    expect(srcs[1]).toContain('card-family');
+  });
+
   it('media strip stays hidden until merchant uploads logos', () => {
     renderGur();
     expect(screen.queryByText('সংবাদমাধ্যমে ম্যাংগো লাভার')).toBeNull();

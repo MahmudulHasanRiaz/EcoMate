@@ -112,7 +112,7 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
           <div className={food.snapRow}>
             {demo.categories.map((c) => (
               <div key={c.name} className={`${food.snapItem} ${food.ghostSnap}`} aria-hidden="true">
-                <span className={food.snapImg}><span className={food.snapFallback}>{c.name.trim().charAt(0)}</span></span>
+                <span className={food.snapImg}>{c.image ? <Image src={c.image} alt="" fill sizes="112px" /> : <span className={food.snapFallback}>{c.name.trim().charAt(0)}</span>}</span>
                 <span className={food.snapName}>{c.name}</span>
               </div>
             ))}
@@ -191,12 +191,13 @@ export function ProductRailVariant({
             {demo.products.map((d, i) => (
               <div key={d.name} className={food.ghostCard}>
                 <div className={food.ghostMedia} data-demo-index={i % 4}>
+                  {d.image ? <Image src={d.image} alt={d.name} fill sizes="(max-width: 768px) 50vw, 25vw" /> : null}
                   <span className={food.ghostBadge}>{demo.badge}</span>
                 </div>
                 <div className={food.ghostBody}>
                   <span className={food.ghostName}>{d.name}</span>
                   {d.weight ? <span className={food.ghostWeight}>{d.weight}</span> : null}
-                  <span className={food.ghostPrice}>৳{d.price.toLocaleString()}<s>৳{d.originalPrice.toLocaleString()}</s></span>
+                  <span className={food.ghostPrice}>৳{d.price.toLocaleString()}{d.originalPrice > d.price ? <s>৳{d.originalPrice.toLocaleString()}</s> : null}</span>
                   <span className={food.ghostCta}>কার্টে যোগ করুন</span>
                 </div>
               </div>

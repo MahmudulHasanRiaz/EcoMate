@@ -8,11 +8,22 @@ describe("A5 demo content seed", () => {
       expect(demo.badge).toBe("ডেমো");
       expect(demo.slides.length).toBeGreaterThanOrEqual(3);
       expect(demo.categories.length).toBeGreaterThanOrEqual(4);
-      expect(demo.products.length).toBe(4);
+      expect(demo.products.length).toBe(6);
       for (const p of demo.products) {
-        expect(p.weight).not.toBe("");
-        expect(p.originalPrice).toBeGreaterThan(p.price);
+        expect(p.originalPrice).toBeGreaterThanOrEqual(p.price);
       }
+      // Reference identity/content/images, not invented seed.
+      expect(demo.identity.name).toBe("ম্যাংগো লাভার");
+      expect(demo.identity.logo).toContain("mango-mark.webp");
+      expect(demo.slides[0].title).toBe("খেজুরের খাঁটি গুড়");
+      expect(demo.slides.every((x) => x.image?.includes("mangolover.com.bd"))).toBe(true);
+      expect(demo.categories).toHaveLength(8);
+      expect(demo.products[0].name).toContain("বীজ গুড়");
+      expect(demo.products.slice(0, 3).every((x) => x.image?.includes("card-"))).toBe(true);
+      // Katimon + Sundarbans honey carry their verified original
+      // product images; Honey Nut has no verified URL yet.
+      expect(demo.products[3].image).toContain("product-images");
+      expect(demo.products[5].image).toContain("product-images");
     }
   });
 
@@ -21,8 +32,8 @@ describe("A5 demo content seed", () => {
     expect(demoContentFor(undefined).badge).toBe("Demo");
   });
 
-  it("seed carries no image URLs (gradient ghost, no fake photo)", () => {
-    const json = JSON.stringify([demoContentFor("food"), demoContentFor("classic")]);
-    expect(json).not.toMatch(/https?:|\.jpg|\.png|\.webp/);
+  it("generic seed carries no image URLs; food seed is reference-only", () => {
+    expect(JSON.stringify(demoContentFor("classic"))).not.toMatch(/https?:|\.jpg|\.png|\.webp/);
+    expect(demoContentFor("classic").identity.name).toBe("");
   });
 });
