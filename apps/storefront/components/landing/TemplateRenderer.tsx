@@ -88,8 +88,23 @@ function HeroSection({ section }: SectionProps) {
   if (section.variant === "gur") {
     // Original hero: brand badge, big title, basket of gur, the four
     // packs fanned with name labels, free-jhola offer strip, 3D CTA.
-    const packs: string[] = (section.images || []).filter(Boolean).slice(0, 5);
-    const labels: any[] = section.items || [];
+    // Landings created before the preset seeded pack images carry
+    // an empty images/items hero; the original fan must still
+    // render (same seeded fallback as the picker cards) instead
+    // of a bare basket. Merchant-set images always win.
+    const seededPacks = [
+      "https://www.mangolover.com.bd/new-khejurer-gur/pack-foil.webp",
+      "https://www.mangolover.com.bd/new-khejurer-gur/pack-brick.webp",
+      "https://www.mangolover.com.bd/new-khejurer-gur/pack-jhola.webp",
+      "https://www.mangolover.com.bd/new-khejurer-gur/pack-bij.webp",
+    ];
+    const seededLabels = ["ফয়েল পাটালি", "ইট পাটালি", "ঝোলা গুড়", "বীজ গুড়"].map(
+      (title) => ({ title }),
+    );
+    const ownPacks: string[] = (section.images || []).filter(Boolean).slice(0, 5);
+    const packs: string[] = ownPacks.length ? ownPacks : seededPacks;
+    const labels: any[] =
+      section.items?.length ? section.items : ownPacks.length ? [] : seededLabels;
     return (
       <section className={GUR.bg}>
         <div className="max-w-[1080px] mx-auto px-5 pt-12 pb-16 text-center">
@@ -1657,7 +1672,19 @@ export default function LandingTemplateRenderer({
   const gurSection = (sections || []).find(
     (s: any) => s?.type === "featured-grid" && s?.variant === "gur",
   );
-  const gurPicker = Boolean(gurSection);
+  // Preselect must not depend on the picker section being present
+  // in this render (builder landings pass checkout sections only,
+  // older stored landings may name the picker differently): any
+  // Gur checkout/picker surface loads with the first assigned
+  // product in the bill, like the original.
+  const gurPicker = Boolean(
+    gurSection ||
+      (sections || []).some(
+        (s: any) =>
+          s?.variant === "gur" &&
+          (s?.type === "checkout-form" || s?.type === "featured-grid"),
+      ),
+  );
   const orderedProducts = gurSection
     ? orderedSectionProducts(gurSection, products || [])
     : (products || []);

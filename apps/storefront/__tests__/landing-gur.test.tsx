@@ -172,6 +172,46 @@ describe('Gur Lover landing renderer', () => {
     expect(srcs[1]).toContain('card-family');
   });
 
+  it('hero fan falls back to seeded packs when stored hero has no images', () => {
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'hero' ? { ...sec, images: [], items: [] } : sec,
+    );
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={PRODUCTS} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const srcs = [...container.querySelectorAll('img')].map(
+      (img) => img.getAttribute('src') || '',
+    );
+    expect(srcs.some((src) => src.includes('pack-foil'))).toBe(true);
+    expect(srcs.some((src) => src.includes('pack-bij'))).toBe(true);
+    expect(screen.getByText('ফয়েল পাটালি')).toBeTruthy();
+    expect(screen.getByText('বীজ গুড়')).toBeTruthy();
+  });
+
+  it('preselects first assigned product on Gur checkout-only render', () => {
+    const assigned = [1, 2].map((i) => ({
+      id: `c${i}`, name: `কম্বো ${i}`, salePrice: 990, basePrice: 1200,
+      images: [], variants: [], stock: 10,
+    }));
+    const sections = SECTIONS.filter(
+      (sec: any) => sec.type === 'checkout-form',
+    );
+    render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={assigned} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    // Bill already carries the first product, like the original.
+    expect(screen.getByText(/কম্বো ১|কম্বো 1/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
+  });
+
   it('media strip stays hidden until merchant uploads logos', () => {
     renderGur();
     expect(screen.queryByText('সংবাদমাধ্যমে ম্যাংগো লাভার')).toBeNull();

@@ -45,6 +45,32 @@ describe("POST /api/revalidate (storefront)", () => {
     });
   });
 
+  it("website purge also expires the tenant fan-out tag (host-fallback entries)", async () => {
+    const websiteId = "00000000-0000-4000-8000-0000000000aa";
+    const res = await POST(
+      new Request("https://shop.example.com/api/revalidate", {
+        method: "POST",
+        headers: {
+          "x-revalidation-secret": "reval-secret",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          tenantId: TENANT_ID,
+          websiteId,
+          tags: ["config"],
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(revalidateTag).toHaveBeenCalledWith(
+      `t:${TENANT_ID}:w:${websiteId}:config`,
+      { expire: 0 },
+    );
+    expect(revalidateTag).toHaveBeenCalledWith(`t:${TENANT_ID}:config`, {
+      expire: 0,
+    });
+  });
+
   it("ignores tags pre-scoped to a different tenant", async () => {
     const res = await POST(
       request(

@@ -162,9 +162,20 @@ export async function POST(request: Request) {
 
   const scoped = [
     ...new Set(
-      tags
-        .map((tag) => scopeTag(tag, tenantId, websiteId, template))
-        .filter((tag): tag is string => tag !== null),
+      tags.flatMap((tag) => {
+        const scopedTag = scopeTag(tag, tenantId, websiteId, template);
+        if (!scopedTag) return [];
+        // A website-scoped purge must also expire the tenant
+        // fan-out tag: entries cached while host resolution had
+        // no website id carry only tenant + host-fallback tags,
+        // so a website-only purge missed them and a published
+        // template stayed invisible until the timed revalidate.
+        // Expiring the fan-out tag only forces sibling websites
+        // to refetch their own config — no cross-website data.
+        return websiteId && !tag.startsWith("t:")
+          ? [scopedTag, `t:${tenantId}:${tag}`]
+          : [scopedTag];
+      }),
     ),
   ];
   if (scoped.length === 0) {
