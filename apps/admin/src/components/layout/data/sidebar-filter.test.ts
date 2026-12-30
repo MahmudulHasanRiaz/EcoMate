@@ -424,114 +424,140 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
     expect('roles' in (journal ?? {})).toBe(false)
   })
 
-  /* ── Phase 9 central-commerce: Sales Channels + Store Availability ── */
+  /* ── Workspace mapping (2026-12-31): Sales Channels is the Admin
+   * section itself; each channel keeps its own feature gate. ── */
 
   const opGroup = sidebarData.navGroups.find(g => g.panel === 'operational')!
-  const salesChannels = opGroup.items.find(
-    (i): i is NavItem & { items: NavItem[] } =>
-      'items' in i && i.items !== undefined && i.title === 'Sales Channels',
-  )!
+  const adminGroup = sidebarData.navGroups.find(g => g.panel === 'monitoring')!
+  const channelItems = adminGroup.items.filter(i => i.section === 'Sales Channels')
   const productsGroup = opGroup.items.find(
     (i): i is NavItem & { items: NavItem[] } =>
       'items' in i && i.items !== undefined && i.title === 'Products',
   )!
 
-  it('sidebarData has Sales Channels gated on admin_stores with Overview/Website/POS/Chat/Phone', () => {
-    expect(salesChannels).toBeDefined()
-    expect(salesChannels.feature).toBeUndefined()
-    const urls = salesChannels.items.map(i => i.url)
-    expect(urls).toEqual(['/op/channels', '/op/channels/website', '/op/channels/pos', '/op/channels/messaging', '/op/channels/phone'])
-    const titles = salesChannels.items.map(i => i.title)
-    expect(titles).toEqual(['Overview', 'Website', 'Point of Sale', 'Chat', 'Phone Call'])
+  it('Sales Channels section: Overview/Website/Messaging/Phone/Point of Sale/Media, no Chat', () => {
+    expect(channelItems.map(i => i.title)).toEqual([
+      'Overview', 'Website', 'Messaging', 'Phone Call', 'Point of Sale', 'Media Library',
+    ])
+    expect(channelItems.map(i => i.title)).not.toContain('Chat')
+    const website = channelItems.find(i => i.title === 'Website')!
+    expect('items' in website && website.items?.map(i => i.title)).toEqual(['Website', 'Pages'])
   })
 
-  it('sidebarData has Landing Pages as its own item outside Sales Channels', () => {
-    const landing = opGroup.items.find(i => i.title === 'Landing Pages')
-    expect(landing).toBeDefined()
-    expect(landing?.url).toBe('/op/landing-pages')
-    expect(landing?.feature).toBe('admin_landing_pages')
-    expect(salesChannels.items.map(i => i.title)).not.toContain('Landing Pages')
+  it('Landing Pages is in Admin Growth, outside Sales Channels, media under it', () => {
+    const landing = adminGroup.items.find(i => i.title === 'Landing Pages')!
+    expect(landing.section).toBe('Growth')
+    expect('items' in landing && landing.items?.map(i => [i.title, i.url, i.feature])).toEqual([
+      ['Landing Pages', '/op/landing-pages', 'admin_landing_pages'],
+      ['Media Library', '/op/media?folder=landing-pages', 'admin_media'],
+    ])
+    // Media child survives without the landing feature (own gate).
+    const shown = filterNavItems([landing], ['admin_media'], [])
+    expect('items' in shown[0] && shown[0].items.map(i => i.title)).toEqual(['Media Library'])
   })
 
-  it('sidebarData keeps Overview/Phone Call without admin_stores (built-in channels)', () => {
-    const result = filterNavItems([salesChannels], ['admin_products', 'admin_orders'], [])
-    expect(result).toHaveLength(1)
-    expect('items' in result[0] && result[0].items.map(i => i.title)).toEqual(['Overview', 'Phone Call'])
-  })
-
-  it('Website shows with internal storefront only, external only, hidden with neither', () => {
-    const titles = (features: string[]) => {
-      const r = filterNavItems([salesChannels], features, [])
-      return r.length && 'items' in r[0] ? r[0].items.map(i => i.title) : []
-    }
+  it('channel gates: Overview/Phone always, Website any-of, Messaging/POS own feature', () => {
+    const titles = (features: string[]) =>
+      filterNavItems(channelItems, features, []).map(i => i.title)
+    expect(titles([])).toEqual(['Overview', 'Phone Call'])
     expect(titles(['storefront'])).toContain('Website')
     expect(titles(['admin_stores'])).toContain('Website')
-    expect(titles(['admin_products'])).not.toContain('Website')
+    expect(titles(['admin_unified_inbox'])).toContain('Messaging')
+    expect(titles(['pos_system'])).toContain('Point of Sale')
+    expect(titles(['admin_media'])).toContain('Media Library')
   })
 
-  it('sidebarData shows Sales Channels with admin_stores', () => {
-    const result = filterNavItems([salesChannels], ['admin_stores','admin_landing_pages'], [])
-    expect(result).toHaveLength(1)
-    expect('items' in result[0] && result[0].items).toHaveLength(3)
-  })
-
-  it('sidebarData Products hides Store Availability without admin_stores', () => {
+  it('Products hides Store Availability without admin_stores', () => {
     const result = filterNavItems([productsGroup], ['admin_products'], [])
     const titles = ('items' in result[0] && result[0].items ? result[0].items : []).map(i => i.title)
     expect(titles).not.toContain('Store Availability')
   })
 
-  it('sidebarData Products shows Store Availability with admin_stores', () => {
+  it('Products shows Store Availability with admin_stores', () => {
     const result = filterNavItems([productsGroup], ['admin_products', 'admin_stores'], [])
     const titles = ('items' in result[0] && result[0].items ? result[0].items : []).map(i => i.title)
     expect(titles).toContain('Store Availability')
-    const item = ('items' in result[0] && result[0].items
-      ? result[0].items.find(i => i.title === 'Store Availability')
-      : undefined)
-    expect(item?.url).toBe('/op/products/store-availability')
   })
 })
 
-describe('sidebar restructure (sections, nothing lost)', () => {
+describe('workspace mapping (sections, flag scope, nothing lost)', () => {
   const sectionsOf = (panel: string) => {
     const group = sidebarData.navGroups.find(g => g.panel === panel)!
     return [...new Set(group.items.map(i => i.section).filter(Boolean))]
   }
+  const panelOf = (title: string) =>
+    sidebarData.navGroups.find(g => g.items.some(i => i.title === title))?.panel
   const sectionOf = (panel: string, title: string) =>
-    sidebarData.navGroups
-      .find(g => g.panel === panel)!
-      .items.find(i => i.title === title)?.section
+    sidebarData.navGroups.find(g => g.panel === panel)!.items.find(i => i.title === title)?.section
 
-  it('operational sections are Sell/Money/Catalog/Stock & Purchasing/Channels/Growth/Tools', () => {
-    expect(sectionsOf('operational')).toEqual([
-      'Sell', 'Money', 'Catalog', 'Stock & Purchasing', 'Channels', 'Growth', 'Tools',
-    ])
+  it('operational sections Sell/Money/Catalog/Stock & Purchasing/Tools', () => {
+    expect(sectionsOf('operational')).toEqual(['Sell', 'Money', 'Catalog', 'Stock & Purchasing', 'Tools'])
   })
 
-  it('hr sections are People/Payroll/Time/System with Dashboard unsectioned', () => {
-    expect(sectionsOf('hr')).toEqual(['People', 'Payroll', 'Time', 'System'])
-    expect(sectionOf('hr', 'Dashboard')).toBeUndefined()
-  })
-
-  it('monitoring sections are Insights/Access & Security/Content/System', () => {
+  it('admin sections Sales Channels/Growth/Finance/Content/Business/Access & Security', () => {
     expect(sectionsOf('monitoring')).toEqual([
-      'Insights', 'Access & Security', 'Content', 'System',
+      'Sales Channels', 'Growth', 'Finance', 'Content', 'Business', 'Access & Security',
     ])
   })
 
-  it('order money and finance share Money; channels and landing are separate', () => {
-    for (const title of ['Payments', 'Refunds', 'Courier Settlement', 'Expenses', 'Accounting']) {
-      expect(sectionOf('operational', title)).toBe('Money')
-    }
-    expect(sectionOf('operational', 'Sales Channels')).toBe('Channels')
-    expect(sectionOf('operational', 'Landing Pages')).toBe('Growth')
-    expect(sectionOf('operational', 'Products')).toBe('Catalog')
-    expect(sectionOf('operational', 'Inventory')).toBe('Stock & Purchasing')
-    expect(sectionOf('operational', 'Suppliers')).toBe('Stock & Purchasing')
-    expect(sectionOf('operational', 'Purchase Orders')).toBe('Stock & Purchasing')
+  it('hr sections People/Time/Payroll (Time before Payroll), no System', () => {
+    expect(sectionsOf('hr')).toEqual(['People', 'Time', 'Payroll'])
   })
 
-  it('every leaf route survives exactly once (100 internal + POS Terminal external)', () => {
+  it('moved menus live in Admin with their gates; daily money stays Operational', () => {
+    for (const t of ['Reviews', 'Coupons & Discounts', 'Marketing', 'Marketing Attribution', 'Referrals', 'Landing Pages', 'Product Catalogs', 'Expenses', 'Accounting', 'Blocked', 'Media Gallery', 'Store Locations']) {
+      expect(panelOf(t), t).toBe('monitoring')
+    }
+    for (const t of ['Payments', 'Refunds', 'Courier Settlement', 'Orders', 'Dispatch', 'Scanner', 'Customers', 'Products', 'Inventory', 'Tasks']) {
+      expect(panelOf(t), t).toBe('operational')
+    }
+    expect(sectionOf('monitoring', 'Store Locations')).toBe('Business')
+    expect(sectionOf('monitoring', 'Media Gallery')).toBe('Content')
+    expect(sectionOf('operational', 'Media Library')).toBe('Catalog')
+  })
+
+  it('flag-off hides moved menus at new home (hide, never lock)', () => {
+    const admin = sidebarData.navGroups.find(g => g.panel === 'monitoring')!
+    const none = filterNavItems(admin.items, [], []).map(i => i.title)
+    for (const t of ['Reviews', 'Coupons & Discounts', 'Expenses', 'Accounting', 'Media Gallery', 'Store Locations', 'Messaging', 'Point of Sale']) {
+      expect(none, t).not.toContain(t)
+    }
+    const some = filterNavItems(admin.items, ['admin_coupons', 'admin_media'], []).map(i => i.title)
+    expect(some).toContain('Coupons & Discounts')
+    expect(some).toContain('Media Gallery')
+    expect(some).not.toContain('Reviews')
+  })
+
+  it('HR media needs media + HR module + view_hr; Access Presets stay in HR', () => {
+    const hr = sidebarData.navGroups.find(g => g.panel === 'hr')!
+    const media = hr.items.find(i => i.title === 'Media Library')!
+    expect(filterNavItems([media], ['admin_media'], ['view_hr'])).toHaveLength(0)
+    expect(filterNavItems([media], ['admin_media', 'admin_hr'], [])).toHaveLength(0)
+    expect(filterNavItems([media], ['admin_media', 'admin_hr'], ['view_hr'])).toHaveLength(1)
+    const employees = hr.items.find(i => i.title === 'Employees')!
+    expect('items' in employees && employees.items?.map(i => i.title)).toContain('Access Presets')
+  })
+
+  it('inbox: Saved Replies + Analytics are menus, gated by inbox feature + permission', () => {
+    const inbox = sidebarData.navGroups.find(g => g.panel === 'inbox')!
+    expect(inbox.items.map(i => i.title)).toEqual(['Inbox', 'Saved Replies', 'Analytics & Performance'])
+    expect(filterNavItems(inbox.items, [], ['view_inbox'])).toHaveLength(0)
+    expect(filterNavItems(inbox.items, ['admin_unified_inbox'], [])).toHaveLength(0)
+    expect(filterNavItems(inbox.items, ['admin_unified_inbox'], ['view_inbox'])).toHaveLength(3)
+  })
+
+  it('packing: Queue/Hold/Packed tab links, admin_packing gated', () => {
+    const packing = sidebarData.navGroups.find(g => g.panel === 'packing')!
+    expect(packing.items.map(i => [i.title, i.url])).toEqual([
+      ['Queue', '/op/packing?tab=queue'],
+      ['Packing Hold', '/op/packing?tab=held'],
+      ['Packed', '/op/packing?tab=packed'],
+    ])
+    expect(filterNavItems(packing.items, [], [])).toHaveLength(0)
+    expect(filterNavItems(packing.items, ['admin_packing'], [])).toHaveLength(3)
+  })
+
+  it('every leaf route survives; only intentional duplicates (Access Presets link)', () => {
     const urls: string[] = []
     for (const g of sidebarData.navGroups) {
       for (const item of g.items) {
@@ -542,35 +568,31 @@ describe('sidebar restructure (sections, nothing lost)', () => {
       }
     }
     const internal = urls.filter(u => u.startsWith('/'))
-    // 98 pre-Inbox leaves + the single Unified Inbox sidebar route
-    // + the Activity Logs leaf (monitoring, Access & Security)
-    // - the removed Support Enquiries leaf (Boss 2026-12-16: Unified
-    // Inbox replaces it, storefront contact form removed too).
-    // Channels/saved/auto/analytics moved under the settings gear;
-    // their routes stay deep-linkable but are not sidebar leaves.
-    // +1: Billing & Plan leaf (/mon/subscription, permission-gated).
-    expect(internal).toHaveLength(100)
-    expect(new Set(internal).size).toBe(100)
-    expect(internal.filter(u => u === '/mon/subscription')).toHaveLength(1)
-    expect(internal.filter(u => u === '/inbox')).toHaveLength(1)
-    expect(internal.filter(u => u === '/mon/activity-logs')).toHaveLength(1)
-    for (const url of [
-      '/inbox/channels',
-      '/inbox/saved-replies',
-      '/inbox/auto-replies',
-      '/inbox/performance',
-    ]) {
-      expect(internal).not.toContain(url)
+    // 100 before - Notifications (into Settings) + Saved Replies +
+    // Analytics & Performance + 4 dedicated Media Libraries +
+    // Access Presets link + 3 Packing tabs = 109.
+    expect(internal).toHaveLength(109)
+    expect(internal.filter(u => u === '/hr/presets')).toHaveLength(2)
+    expect(new Set(internal).size).toBe(108)
+    expect(internal).not.toContain('/mon/notifications')
+    for (const url of ['/op/media', '/op/media?folder=products', '/op/media?folder=websites', '/op/media?folder=landing-pages', '/op/media?folder=hr', '/inbox/saved-replies', '/inbox/performance']) {
+      expect(internal, url).toContain(url)
     }
-    expect(urls.filter(u => !u.startsWith('/'))).toHaveLength(1)
+    // POS Terminal is an app shortcut now, not a sidebar leaf.
+    expect(urls.filter(u => !u.startsWith('/'))).toHaveLength(0)
   })
 
-  it('footer keeps Settings + both Help Centers, panel-scoped', () => {
-    const footer = sidebarData.navGroups.find(g => g.title === 'Secondary')!
+  it('footer: Billing & Plan + Settings + Help Centers, panel-scoped, no Secondary/System', () => {
+    const footer = sidebarData.navGroups.find(g => g.title === 'Footer')!
     expect(footer.items.map(i => [i.title, i.url, i.panel])).toEqual([
+      ['Billing & Plan', '/mon/subscription', 'monitoring'],
       ['Settings', '/mon/settings/general', 'monitoring'],
       ['Help Center', '/op/help-center', 'operational'],
       ['Help Center', '/mon/help-center', 'monitoring'],
     ])
+    expect(sidebarData.navGroups.map(g => g.title)).not.toContain('Secondary')
+    const billing = footer.items[0]
+    expect(filterNavItems([billing], ['*'], [])).toHaveLength(0)
+    expect(filterNavItems([billing], [], ['view_billing'])).toHaveLength(1)
   })
 })

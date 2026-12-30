@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useState, useRef } from 'react'
 import { QueryError } from '@/components/query-error'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useLocation } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { usePackingQueuePage, useOpenOrder, useOrderDetail, useMarkDone, useMarkHold, usePackingHistory, useReleaseLock, useCheckOrderStatus } from './hooks'
 import { HoldModal } from './HoldModal'
@@ -60,6 +60,11 @@ export function PackingWorkspace() {
 
   const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState<TabType>('scan')
+  // Sidebar Queue / Packing Hold / Packed are tab links into this page.
+  const tabParam = useLocation({ select: (l) => new URLSearchParams(l.searchStr).get('tab') })
+  useEffect(() => {
+    if (tabParam === 'queue' || tabParam === 'held' || tabParam === 'packed') setActiveTab(tabParam)
+  }, [tabParam])
   
   // Packing state
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)

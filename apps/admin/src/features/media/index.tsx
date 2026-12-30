@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
 import { usePermission } from '@/lib/permissions'
 import {
   MEDIA_CATEGORIES,
@@ -48,8 +48,19 @@ export function Media() {
   // Folder browsing: '' is the library root. `folder` and `category`
   // are exclusive filters — picking one clears the other — so the
   // server never has to guess which scope the user means.
+  // Dedicated Media Library entries open ?folder=<name> locked to that
+  // folder (workspace mapping): no root/category escape is rendered.
+  // Central (Admin > Content, no folder param) explores everything.
+  const lockedFolder = useLocation({
+    select: (l) => normalizeFolderPath(new URLSearchParams(l.searchStr).get('folder')) || '',
+  })
   const [folder, setFolder] = useState('')
   const [category, setCategory] = useState<string>('')
+  useEffect(() => {
+    setFolder(lockedFolder)
+    setCategory('')
+    setPage(1)
+  }, [lockedFolder])
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [selected, setSelected] = useState<MediaResponse | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -404,6 +415,7 @@ export function Media() {
   const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
   const goToFolder = (next: string) => {
+    if (lockedFolder && next !== lockedFolder && !next.startsWith(`${lockedFolder}/`)) return
     setFolder(next)
     setCategory('')
     setPage(1)
@@ -411,6 +423,7 @@ export function Media() {
   }
 
   const goToCategory = (next: string) => {
+    if (lockedFolder) return
     setCategory(next)
     setFolder('')
     setPage(1)
@@ -584,12 +597,14 @@ export function Media() {
 
         {/* Breadcrumb: tenants/<tenantId>/… path below the library root. */}
         <div className='flex items-center gap-1 text-sm min-w-0 overflow-x-auto'>
+          {!lockedFolder && (
           <button
             className={`shrink-0 rounded px-1.5 py-0.5 hover:bg-muted/60 ${!folder && !category ? 'font-medium text-primary' : 'text-muted-foreground'}`}
             onClick={() => { setFolder(''); setCategory(''); setPage(1) }}
           >
             Library
           </button>
+          )}
           {crumbs.map((c) => (
             <span key={c.path} className='flex items-center gap-1 shrink-0'>
               <ChevronRight className='h-3.5 w-3.5 text-muted-foreground' />
@@ -616,7 +631,9 @@ export function Media() {
           )}
         </div>
 
-        {/* Category filter. */}
+        {/* Category filter (Central only — locked libraries show no
+            filter revealing the folder scope). */}
+        {!lockedFolder && (
         <div className='flex gap-1 overflow-x-auto pb-0.5'>
           {[{ id: '', label: 'All files' }, ...MEDIA_CATEGORIES].map((c) => (
             <Button
@@ -630,6 +647,7 @@ export function Media() {
             </Button>
           ))}
         </div>
+        )}
 
         {/* Mobile folder picker (the tree below is desktop only). */}
         <select
@@ -638,8 +656,8 @@ export function Media() {
           onChange={(e) => goToFolder(e.target.value)}
           aria-label='Folder'
         >
-          <option value=''>All files{rootFileCount > 0 ? ` (${rootFileCount} at root)` : ''}</option>
-          {folders.map((f) => (
+          {!lockedFolder && <option value=''>All files{rootFileCount > 0 ? ` (${rootFileCount} at root)` : ''}</option>}
+          {folders.filter((f) => !lockedFolder || f.path === lockedFolder || f.path.startsWith(`${lockedFolder}/`)).map((f) => (
             <option key={f.path} value={f.path}>
               {'\u00A0'.repeat((f.depth - 1) * 2)}{f.name}{f.totalCount > 0 ? ` (${f.totalCount})` : ''}
             </option>
@@ -678,6 +696,7 @@ export function Media() {
                   </button>
                 )}
               </div>
+              {!lockedFolder && (
               <div
                 className={`flex items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-sm cursor-pointer ${!folder && !category ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted/60'}`}
                 onClick={() => { setFolder(''); setCategory(''); setPage(1) }}
@@ -688,7 +707,8 @@ export function Media() {
                   <span className='text-xs text-muted-foreground'>{rootFileCount}</span>
                 )}
               </div>
-              {renderFolderTree('', 0)}
+              )}
+              {renderFolderTree(lockedFolder, 0)}
             </div>
           </aside>
 

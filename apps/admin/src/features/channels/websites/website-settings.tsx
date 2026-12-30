@@ -98,7 +98,7 @@ function FieldRow({ websiteId, settingKey, data, override }: {
               disabled={inherited} onClick={() => setPicker(true)}>
               {value ? 'Change' : 'Upload / choose'}
             </Button>
-            <MediaPicker open={picker} onOpenChange={setPicker} multiple={false}
+            <MediaPicker folder='websites' open={picker} onOpenChange={setPicker} multiple={false}
               selected={value ? [value] : []}
               onSelect={(m) => { setPicker(false); save.mutate(m[0] ?? '') }} />
           </div>
