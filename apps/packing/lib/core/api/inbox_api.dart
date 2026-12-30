@@ -121,6 +121,22 @@ abstract class InboxApi {
   /// `GET /inbox/staff-candidates` — assignee filter options
   /// (currently a Rust stub returning [], kept honest).
   Future<List<dynamic>> staffCandidates();
+
+  /// `GET /inbox/staff-performance?from=&to=` — {range, team, staff}
+  /// medians credited to the actual responder/resolver.
+  Future<Map<String, dynamic>> staffPerformance({
+    required String from,
+    required String to,
+  });
+
+  /// `GET /inbox/staff-performance/conversations?userId=&from=&to=&cursor=`
+  /// — {rows, nextCursor}, cap 50/page.
+  Future<Map<String, dynamic>> staffPerformanceConversations({
+    required String userId,
+    required String from,
+    required String to,
+    String? cursor,
+  });
 }
 
 class HttpInboxApi implements InboxApi {
@@ -381,4 +397,31 @@ class HttpInboxApi implements InboxApi {
   @override
   Future<List<dynamic>> staffCandidates() =>
       _callList('/inbox/staff-candidates');
+
+  @override
+  Future<Map<String, dynamic>> staffPerformance({
+    required String from,
+    required String to,
+  }) => _call(
+    'GET',
+    '/inbox/staff-performance',
+    query: <String, String>{'from': from, 'to': to},
+  );
+
+  @override
+  Future<Map<String, dynamic>> staffPerformanceConversations({
+    required String userId,
+    required String from,
+    required String to,
+    String? cursor,
+  }) => _call(
+    'GET',
+    '/inbox/staff-performance/conversations',
+    query: <String, String>{
+      'userId': userId,
+      'from': from,
+      'to': to,
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+    },
+  );
 }

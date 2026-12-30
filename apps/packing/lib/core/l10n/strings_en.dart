@@ -980,4 +980,31 @@ class EnStrings extends AppStrings {
   String get couldNotStartHint =>
       'Please close and reopen the app. If this keeps happening, '
       'contact support.';
+
+  @override
+  String get staffPerfTitle => 'Staff performance';
+  @override
+  String get staffPerf7Days => '7 days';
+  @override
+  String get staffPerf30Days => '30 days';
+  @override
+  String get staffPerfThisMonth => 'This month';
+  @override
+  String get staffPerfHandled => 'Handled';
+  @override
+  String get staffPerfConversationsHandled => 'Conversations handled';
+  @override
+  String get staffPerfReplies => 'Replies';
+  @override
+  String get staffPerfFirstReply => 'First reply';
+  @override
+  String get staffPerfHandlingTime => 'Handling time';
+  @override
+  String get staffPerfWaitingNow => 'Waiting now';
+  @override
+  String get staffPerfLongestWaiting => 'Longest waiting';
+  @override
+  String get staffPerfNoActivity => 'No staff activity in this range';
+  @override
+  String get staffPerfShowMore => 'Show more';
 }

@@ -337,7 +337,7 @@ impl InboxService {
                         .await
                         .map_err(ApiErr::from)
                 } else {
-                    repo_write::update_conversation(conn, &tenant, &conv, None, None, true)
+                    repo_write::update_conversation(conn, &tenant, &conv, None, None, true, None)
                         .await
                         .map_err(ApiErr::from)
                 }

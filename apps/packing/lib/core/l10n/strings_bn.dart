@@ -996,4 +996,31 @@ class BnStrings extends AppStrings {
   @override
   String get couldNotStartHint =>
       'অ্যাপটি বন্ধ করে আবার খুলুন। বারবার এমন হলে সাপোর্টে জানান।';
+
+  @override
+  String get staffPerfTitle => 'স্টাফ পারফরম্যান্স';
+  @override
+  String get staffPerf7Days => '৭ দিন';
+  @override
+  String get staffPerf30Days => '৩০ দিন';
+  @override
+  String get staffPerfThisMonth => 'এই মাস';
+  @override
+  String get staffPerfHandled => 'হ্যান্ডল করা';
+  @override
+  String get staffPerfConversationsHandled => 'হ্যান্ডল করা কনভারসেশন';
+  @override
+  String get staffPerfReplies => 'রিপ্লাই';
+  @override
+  String get staffPerfFirstReply => 'প্রথম রিপ্লাই';
+  @override
+  String get staffPerfHandlingTime => 'হ্যান্ডলিং সময়';
+  @override
+  String get staffPerfWaitingNow => 'এখন অপেক্ষায়';
+  @override
+  String get staffPerfLongestWaiting => 'সবচেয়ে বেশি অপেক্ষা';
+  @override
+  String get staffPerfNoActivity => 'এই সময়ে স্টাফদের কোনো কাজ নেই';
+  @override
+  String get staffPerfShowMore => 'আরো দেখুন';
 }

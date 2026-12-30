@@ -38,6 +38,7 @@ import 'inbox_realtime.dart';
 import 'inbox_repository.dart';
 import 'inbox_searchable_dropdown.dart';
 import 'inbox_seed.dart';
+import 'staff_performance_page.dart';
 import 'inbox_voice_record.dart';
 
 /// EcoChat — Phase 1 UI shell (Boss approved 2026-12-27).
@@ -1670,6 +1671,32 @@ class _InboxPageState extends State<InboxPage> {
                   ),
                 ),
               ),
+              // Staff performance: owner/admin + view_inbox only,
+              // hidden otherwise (never locked).
+              if (_real &&
+                  inboxCanViewStaffPerformance(
+                    widget.permissions,
+                    GetIt.instance.isRegistered<AuthRepository>()
+                        ? GetIt.instance<AuthRepository>()
+                              .currentUser
+                              ?.role
+                        : null,
+                  ))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.insights_outlined),
+                  title: Text(strings.staffPerfTitle),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            StaffPerformancePage(api: _api),
+                      ),
+                    );
+                  },
+                ),
               const SizedBox(height: 8),
               ListTile(
                 contentPadding: EdgeInsets.zero,

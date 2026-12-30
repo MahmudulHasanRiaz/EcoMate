@@ -1,0 +1,145 @@
+import 'package:ecomate_packing/core/api/inbox_api.dart';
+import 'package:ecomate_packing/features/inbox/inbox_access.dart';
+import 'package:ecomate_packing/features/inbox/staff_performance_page.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeApi extends Fake implements InboxApi {
+  String? lastFrom;
+  String? lastTo;
+
+  @override
+  Future<Map<String, dynamic>> staffPerformance({
+    required String from,
+    required String to,
+  }) async {
+    lastFrom = from;
+    lastTo = to;
+    return <String, dynamic>{
+      'range': <String, dynamic>{'from': from, 'to': to},
+      'team': <String, dynamic>{
+        'handled': 12,
+        'replies': 30,
+        'resolved': 9,
+        'medianFirstReplySeconds': 720,
+        'medianHandlingSeconds': 7800,
+        'waitingNow': 2,
+        'longestWaitingSeconds': 5400,
+        'waitingUnassigned': 1,
+      },
+      'staff': <dynamic>[
+        <String, dynamic>{
+          'userId': 'user-a',
+          'name': 'Ayesha',
+          'handled': 8,
+          'replies': 20,
+          'resolved': 6,
+          'medianFirstReplySeconds': 600,
+          'medianHandlingSeconds': 7200,
+          'waitingNow': 1,
+        },
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> staffPerformanceConversations({
+    required String userId,
+    required String from,
+    required String to,
+    String? cursor,
+  }) async => <String, dynamic>{
+    'rows': <dynamic>[
+      <String, dynamic>{
+        'id': 'c1',
+        'customerName': 'Rahim',
+        'channel': 'MESSENGER',
+        'status': 'RESOLVED',
+        'firstReplySeconds': 600,
+        'handlingSeconds': 7200,
+      },
+    ],
+    'nextCursor': null,
+  };
+}
+
+void main() {
+  group('staffPerfRange — Dhaka calendar', () {
+    // 2026-12-30 20:00 UTC = 2026-12-31 02:00 Dhaka.
+    final now = DateTime.utc(2026, 12, 30, 20);
+
+    test('today is the Dhaka day, not the UTC day', () {
+      expect(staffPerfRange(StaffPerfPreset.today, now: now), (
+        from: '2026-12-31',
+        to: '2026-12-31',
+      ));
+    });
+
+    test('7d / 30d / month inclusive', () {
+      expect(
+        staffPerfRange(StaffPerfPreset.days7, now: now).from,
+        '2026-12-25',
+      );
+      expect(
+        staffPerfRange(StaffPerfPreset.days30, now: now).from,
+        '2026-12-02',
+      );
+      expect(
+        staffPerfRange(StaffPerfPreset.month, now: now).from,
+        '2026-12-01',
+      );
+    });
+  });
+
+  group('staffPerfDuration', () {
+    test('humanises, never raw minutes', () {
+      expect(staffPerfDuration(null), '—');
+      expect(staffPerfDuration(45), '45s');
+      expect(staffPerfDuration(720), '12m');
+      expect(staffPerfDuration(7800), '2h 10m');
+      expect(staffPerfDuration(97200), '1d 3h');
+    });
+  });
+
+  group('inboxCanViewStaffPerformance', () {
+    test('owner/admin + view_inbox only, hidden otherwise', () {
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'owner'),
+        isTrue,
+      );
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'admin'),
+        isTrue,
+      );
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'employee'),
+        isFalse,
+      );
+      expect(inboxCanViewStaffPerformance(<String>{}, 'owner'), isFalse);
+      expect(inboxCanViewStaffPerformance(null, 'owner'), isFalse);
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, null),
+        isFalse,
+      );
+    });
+  });
+
+  testWidgets('page shows team strip + staff, tap expands drilldown', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await tester.pumpWidget(MaterialApp(home: StaffPerformancePage(api: api)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Staff performance'), findsOneWidget);
+    expect(find.text('12'), findsOneWidget);
+    expect(find.text('12m'), findsOneWidget);
+    expect(find.text('2h 10m'), findsOneWidget);
+    expect(find.text('Ayesha'), findsOneWidget);
+    expect(api.lastFrom, isNotNull);
+
+    await tester.tap(find.text('Ayesha'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rahim'), findsOneWidget);
+  });
+}

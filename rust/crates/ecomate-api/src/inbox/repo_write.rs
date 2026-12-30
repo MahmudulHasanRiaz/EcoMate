@@ -8,8 +8,25 @@ use sqlx::PgConnection;
 use super::repo::{RepoResult, TS, db_err};
 
 const NOW: &str = "(now() AT TIME ZONE 'UTC')";
+/// True once the resolvedByUserId migration has landed. Writes
+/// stay schema-guarded (customer-profile precedent) so code may
+/// deploy before the DDL without breaking resolve/reopen.
+pub(crate) async fn resolved_by_column_exists(conn: &mut PgConnection) -> RepoResult<bool> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM pg_attribute
+              WHERE attrelid = '"InboxConversation"'::regclass
+                AND attname = 'resolvedByUserId'
+                AND NOT attisdropped
+           )"#,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
 
 /// Update conversation legs; returns updated row count.
+#[allow(clippy::too_many_arguments)]
 pub async fn update_conversation(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -17,11 +34,23 @@ pub async fn update_conversation(
     assigned: Option<Option<&str>>,
     status: Option<&str>,
     mark_read: bool,
+    actor_user_id: Option<&str>,
 ) -> RepoResult<u64> {
+    // Resolver attribution (staff performance): stamp the actor on
+    // RESOLVED, clear on reopen — only once the column exists.
+    let stamp_resolver = status.is_some() && resolved_by_column_exists(&mut *conn).await?;
+    let resolved_by = if stamp_resolver {
+        r#""resolvedByUserId" = CASE WHEN $5 = 'RESOLVED' THEN $7
+                                 WHEN $5 IS NOT NULL THEN NULL
+                                 ELSE "resolvedByUserId" END,"#
+    } else {
+        ""
+    };
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "assignedToUserId" = CASE WHEN $3::bool THEN $4 ELSE "assignedToUserId" END,
              status = COALESCE($5, status),
+             {resolved_by}
              "resolvedAt" = CASE WHEN $5 = 'RESOLVED' THEN {NOW}
                                  WHEN $5 IS NOT NULL THEN NULL
                                  ELSE "resolvedAt" END,
@@ -31,20 +60,26 @@ pub async fn update_conversation(
              "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND id = $2"#
     );
-    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(id)
         .bind(assigned.is_some())
         .bind(assigned.flatten())
         .bind(status)
-        .bind(mark_read)
-        .execute(conn)
-        .await
-        .map_err(db_err)?;
+        .bind(mark_read);
+    // $7 exists in the SQL only when stamping (unused params have
+    // no inferable type pre-DDL).
+    let query = if stamp_resolver {
+        query.bind(actor_user_id)
+    } else {
+        query
+    };
+    let res = query.execute(conn).await.map_err(db_err)?;
     Ok(res.rows_affected())
 }
 
 /// Bulk assign/status/markRead over deduped ids (cap checked in domain).
+#[allow(clippy::too_many_arguments)]
 pub async fn bulk_update(
     conn: &mut PgConnection,
     tenant_id: &str,
@@ -52,12 +87,21 @@ pub async fn bulk_update(
     action: &str,
     assigned: Option<Option<&str>>,
     status: Option<&str>,
+    actor_user_id: Option<&str>,
 ) -> RepoResult<u64> {
+    let stamp_resolver = action == "status" && resolved_by_column_exists(&mut *conn).await?;
+    let resolved_by = if stamp_resolver {
+        r#""resolvedByUserId" = CASE WHEN $5 = 'RESOLVED' THEN $6
+                                 ELSE NULL END,"#
+    } else {
+        ""
+    };
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "assignedToUserId" = CASE WHEN $3 = 'assign' THEN $4
                                        ELSE "assignedToUserId" END,
              status = CASE WHEN $3 = 'status' THEN $5 ELSE status END,
+             {resolved_by}
              "resolvedAt" = CASE WHEN $3 = 'status' AND $5 = 'RESOLVED' THEN {NOW}
                                  WHEN $3 = 'status' THEN NULL
                                  ELSE "resolvedAt" END,
@@ -68,15 +112,18 @@ pub async fn bulk_update(
              "updatedAt" = {NOW}
            WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#
     );
-    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(ids)
         .bind(action)
         .bind(assigned.flatten())
-        .bind(status)
-        .execute(conn)
-        .await
-        .map_err(db_err)?;
+        .bind(status);
+    let query = if stamp_resolver {
+        query.bind(actor_user_id)
+    } else {
+        query
+    };
+    let res = query.execute(conn).await.map_err(db_err)?;
     Ok(res.rows_affected())
 }
 

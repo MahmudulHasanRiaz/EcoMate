@@ -9093,6 +9093,23 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     },
     RouteMetaEntry {
         method: "GET",
+        path: "/api/inbox/staff-performance/conversations",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &["view_inbox"],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_unified_inbox", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
         path: "/api/inbox/tags",
         meta: RouteMeta {
             public: false,

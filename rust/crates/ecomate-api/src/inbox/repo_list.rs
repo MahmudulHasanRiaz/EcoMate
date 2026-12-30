@@ -1,7 +1,7 @@
 //! Conversation list + entity reads (split from repo.rs, same
 //! Node column shapes; see repo.rs header).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::repo::{CONV_FROM, RepoResult, TS, conversation_json, db_err, message_json};
@@ -420,34 +420,351 @@ pub async fn list_auto_reply_rules(
         .map_err(db_err)
 }
 
-/// Staff performance rows: (assignee,status,count) + first-response.
+/// Shared CTEs for the staff-performance report (Boss 2026-12-30).
+/// Binds: $1 tenant, $2 entitled channels, $3 from-date, $4 to-date
+/// (Dhaka calendar days; bounds converted to wall-UTC here, the
+/// storage convention). Attribution is by the ACTUAL actor: first
+/// reply credits the first outbound message's sender, resolved
+/// credits `resolvedByUserId` (schema-guarded read; historical
+/// rows fall back to the current assignee). Entitled-channel
+/// filter matches overview, so unentitled channels never inflate
+/// the report. Every leg is tenant-scoped.
+const STAFF_PERF_CTES: &str = r#"
+  bounds AS (
+    SELECT ($3::date::timestamp - interval '6 hours') AS start_at,
+           (($4::date + 1)::timestamp - interval '6 hours') AS end_at
+  ),
+  conv AS (
+    SELECT c.id, c.channel::text AS channel, c.status::text AS status,
+           c."assignedToUserId" AS assignee,
+           c."customerName" AS customer_name,
+           c."createdAt" AS created_at, c."resolvedAt" AS resolved_at,
+           c."lastMessageAt" AS last_message_at,
+           COALESCE(to_jsonb(c)->>'resolvedByUserId',
+                    c."assignedToUserId") AS resolver
+      FROM "InboxConversation" c
+     WHERE c.tenant_id = $1::uuid AND c.channel::text = ANY($2::text[])
+  ),
+  first_out AS (
+    SELECT DISTINCT ON (m."conversationId")
+           m."conversationId" AS cid, m."senderUserId" AS sender,
+           m."createdAt" AS at
+      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+     WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
+     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
+  ),
+  first_in AS (
+    SELECT DISTINCT ON (m."conversationId")
+           m."conversationId" AS cid, m."createdAt" AS at
+      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+     WHERE m.tenant_id = $1::uuid AND m.direction = 'INBOUND'
+     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
+  ),
+  last_msg AS (
+    SELECT DISTINCT ON (m."conversationId")
+           m."conversationId" AS cid, m.direction AS direction,
+           m."createdAt" AS at
+      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+     WHERE m.tenant_id = $1::uuid
+       AND m.direction IN ('INBOUND', 'OUTBOUND')
+     ORDER BY m."conversationId", m."createdAt" DESC, m.id DESC
+  ),
+  first_reply AS (
+    SELECT fo.cid, fo.sender,
+           extract(epoch FROM (fo.at -
+             COALESCE(fi.at, conv.created_at)))::float8 AS seconds
+      FROM first_out fo
+      JOIN conv ON conv.id = fo.cid
+      LEFT JOIN first_in fi ON fi.cid = fo.cid
+      CROSS JOIN bounds
+     WHERE fo.at >= bounds.start_at AND fo.at < bounds.end_at
+       AND COALESCE(fi.at, conv.created_at) <= fo.at
+  ),
+  resolved_in_range AS (
+    SELECT conv.id AS cid, conv.resolver,
+           CASE WHEN fo.at IS NOT NULL AND fo.at <= conv.resolved_at
+                THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
+           END AS handling_seconds
+      FROM conv
+      LEFT JOIN first_out fo ON fo.cid = conv.id
+      CROSS JOIN bounds
+     WHERE conv.resolved_at >= bounds.start_at
+       AND conv.resolved_at < bounds.end_at
+  ),
+  waiting AS (
+    SELECT conv.id AS cid, conv.assignee,
+           extract(epoch FROM ((now() AT TIME ZONE 'UTC') - lm.at))::float8
+             AS age_seconds
+      FROM conv JOIN last_msg lm ON lm.cid = conv.id
+     WHERE conv.status IN ('OPEN', 'PENDING')
+       AND lm.direction = 'INBOUND'
+  )"#;
+
+/// Staff performance report for a Dhaka date range: team totals +
+/// one row per staff (names added by the handler via staff_names).
+/// Median, never average, is the headline time.
 pub async fn staff_performance(
     conn: &mut PgConnection,
     tenant_id: &str,
-) -> RepoResult<(Vec<(String, String, i64)>, Vec<(String, i64, Option<f64>)>)> {
-    let counts: Vec<(String, String, i64)> = sqlx::query_as(
-        r#"SELECT "assignedToUserId", status, count(*)::bigint
-           FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND "assignedToUserId" IS NOT NULL
-           GROUP BY "assignedToUserId", status"#,
-    )
-    .bind(tenant_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    let responded: Vec<(String, i64, Option<f64>)> = sqlx::query_as(
-        r#"SELECT "assignedToUserId", count(*)::bigint,
-             (avg(extract(epoch FROM ("firstResponseAt" - "createdAt"))) * 1000)::float8
-           FROM "InboxConversation"
-           WHERE tenant_id = $1::uuid AND "assignedToUserId" IS NOT NULL
-             AND "firstResponseAt" IS NOT NULL
-           GROUP BY "assignedToUserId""#,
-    )
-    .bind(tenant_id)
-    .fetch_all(conn)
-    .await
-    .map_err(db_err)?;
-    Ok((counts, responded))
+    entitled_channels: &[String],
+    from_date: &str,
+    to_date: &str,
+) -> RepoResult<(Value, Vec<Value>)> {
+    type TeamRow = (
+        i64,
+        i64,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        i64,
+        Option<f64>,
+        i64,
+    );
+    let team_sql = format!(
+        r#"WITH {STAFF_PERF_CTES}
+           SELECT
+             (SELECT count(DISTINCT m."conversationId")::bigint
+                FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+                CROSS JOIN bounds
+               WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
+                 AND m."senderUserId" IS NOT NULL
+                 AND m."createdAt" >= bounds.start_at
+                 AND m."createdAt" < bounds.end_at),
+             (SELECT count(*)::bigint
+                FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+                CROSS JOIN bounds
+               WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
+                 AND m."senderUserId" IS NOT NULL
+                 AND m."createdAt" >= bounds.start_at
+                 AND m."createdAt" < bounds.end_at),
+             (SELECT count(*)::bigint FROM resolved_in_range),
+             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                FROM first_reply WHERE sender IS NOT NULL),
+             (SELECT percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY handling_seconds)
+                FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
+             (SELECT count(*)::bigint FROM waiting),
+             (SELECT max(age_seconds) FROM waiting),
+             (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL)"#
+    );
+    let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+
+    type StaffRow = (
+        String,
+        i64,
+        i64,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    );
+    let staff_sql = format!(
+        r#"WITH {STAFF_PERF_CTES},
+           activity AS (
+             SELECT m."senderUserId" AS uid,
+                    count(DISTINCT m."conversationId")::bigint AS handled,
+                    count(*)::bigint AS replies
+               FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+               CROSS JOIN bounds
+              WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
+                AND m."senderUserId" IS NOT NULL
+                AND m."createdAt" >= bounds.start_at
+                AND m."createdAt" < bounds.end_at
+              GROUP BY m."senderUserId"
+           ),
+           reply_agg AS (
+             SELECT sender AS uid,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_seconds,
+                    avg(seconds)::float8 AS avg_seconds,
+                    count(*)::bigint AS samples
+               FROM first_reply WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
+           resolved_agg AS (
+             SELECT resolver AS uid, count(*)::bigint AS resolved,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY handling_seconds) AS median_handling
+               FROM resolved_in_range WHERE resolver IS NOT NULL
+              GROUP BY resolver
+           ),
+           waiting_agg AS (
+             SELECT assignee AS uid, count(*)::bigint AS waiting_now
+               FROM waiting WHERE assignee IS NOT NULL
+              GROUP BY assignee
+           ),
+           legacy AS (
+             SELECT assignee AS uid, count(*)::bigint AS assigned,
+                    count(*) FILTER (WHERE status = 'OPEN')::bigint AS open,
+                    count(*) FILTER (WHERE status = 'PENDING')::bigint
+                      AS pending
+               FROM conv WHERE assignee IS NOT NULL
+              GROUP BY assignee
+           ),
+           ids AS (
+             SELECT uid FROM activity
+             UNION SELECT uid FROM reply_agg
+             UNION SELECT uid FROM resolved_agg
+             UNION SELECT uid FROM waiting_agg
+           )
+           SELECT ids.uid,
+                  COALESCE(a.handled, 0), COALESCE(a.replies, 0),
+                  COALESCE(r.resolved, 0),
+                  ra.median_seconds, r.median_handling, ra.avg_seconds,
+                  COALESCE(ra.samples, 0), COALESCE(w.waiting_now, 0),
+                  COALESCE(l.assigned, 0), COALESCE(l.open, 0),
+                  COALESCE(l.pending, 0)
+             FROM ids
+             LEFT JOIN activity a ON a.uid = ids.uid
+             LEFT JOIN reply_agg ra ON ra.uid = ids.uid
+             LEFT JOIN resolved_agg r ON r.uid = ids.uid
+             LEFT JOIN waiting_agg w ON w.uid = ids.uid
+             LEFT JOIN legacy l ON l.uid = ids.uid
+            ORDER BY COALESCE(r.resolved, 0) DESC,
+                     COALESCE(a.handled, 0) DESC, ids.uid ASC"#
+    );
+    let rows: Vec<StaffRow> = sqlx::query_as(sqlx::AssertSqlSafe(staff_sql.as_str()))
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err)?;
+
+    let team = json!({
+        "handled": team.0, "replies": team.1, "resolved": team.2,
+        "medianFirstReplySeconds": team.3,
+        "medianHandlingSeconds": team.4,
+        "waitingNow": team.5, "longestWaitingSeconds": team.6,
+        "waitingUnassigned": team.7,
+    });
+    let staff = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "userId": r.0, "handled": r.1, "replies": r.2,
+                "resolved": r.3,
+                "medianFirstReplySeconds": r.4,
+                "medianHandlingSeconds": r.5,
+                // Legacy fields, one release (web migrated same
+                // commit); avg now sender-attributed, not assignee.
+                "assigned": r.9, "open": r.10, "pending": r.11,
+                "avgFirstResponseMinutes": r.6.map(|s| (s / 6.0).round() / 10.0),
+                "firstResponseSampleSize": r.7,
+                "waitingNow": r.8,
+            })
+        })
+        .collect();
+    Ok((team, staff))
+}
+
+/// Per-conversation drilldown for one staff member in range:
+/// handled (sent an outbound in range) ∪ resolved by them in
+/// range ∪ currently waiting on them. Keyset cursor on
+/// (sort_at, id) desc; fetches limit+1 rows.
+#[allow(clippy::too_many_arguments)]
+pub async fn staff_conversations(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    entitled_channels: &[String],
+    from_date: &str,
+    to_date: &str,
+    user_id: &str,
+    cursor_at: Option<&str>,
+    cursor_id: Option<&str>,
+    limit: i64,
+) -> RepoResult<Vec<Value>> {
+    let sql = format!(
+        r#"WITH {STAFF_PERF_CTES}
+           SELECT jsonb_build_object(
+             'id', conv.id, 'customerName', conv.customer_name,
+             'channel', conv.channel, 'status', conv.status,
+             'firstReplySeconds', CASE
+               WHEN fo.at IS NOT NULL
+                 AND COALESCE(fi.at, conv.created_at) <= fo.at
+               THEN extract(epoch FROM
+                      (fo.at - COALESCE(fi.at, conv.created_at)))::float8
+             END,
+             'firstReplyMine', COALESCE(fo.sender = $5, false),
+             'handlingSeconds', CASE
+               WHEN conv.resolved_at IS NOT NULL AND fo.at IS NOT NULL
+                 AND fo.at <= conv.resolved_at
+               THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
+             END,
+             'resolveSeconds', CASE
+               WHEN conv.resolved_at IS NOT NULL
+               THEN extract(epoch FROM (conv.resolved_at -
+                      COALESCE(fi.at, conv.created_at)))::float8
+             END,
+             'waitingSeconds', CASE
+               WHEN conv.status IN ('OPEN', 'PENDING')
+                 AND lm.direction = 'INBOUND'
+               THEN extract(epoch FROM
+                      ((now() AT TIME ZONE 'UTC') - lm.at))::float8
+             END,
+             'openSeconds', CASE
+               WHEN conv.status IN ('OPEN', 'PENDING')
+               THEN extract(epoch FROM ((now() AT TIME ZONE 'UTC') -
+                      COALESCE(fo.at, conv.created_at)))::float8
+             END,
+             'lastMessageAt', to_char(conv.last_message_at
+                                AT TIME ZONE 'UTC', {TS}),
+             'cursorAt', to_char(COALESCE(conv.last_message_at,
+                                   conv.created_at),
+                                 'YYYY-MM-DD HH24:MI:SS.MS')
+           )
+             FROM conv
+             LEFT JOIN first_out fo ON fo.cid = conv.id
+             LEFT JOIN first_in fi ON fi.cid = conv.id
+             LEFT JOIN last_msg lm ON lm.cid = conv.id
+             CROSS JOIN bounds
+            WHERE (
+                    EXISTS (SELECT 1 FROM "InboxMessage" m
+                             WHERE m.tenant_id = $1::uuid
+                               AND m."conversationId" = conv.id
+                               AND m.direction = 'OUTBOUND'
+                               AND m."senderUserId" = $5
+                               AND m."createdAt" >= bounds.start_at
+                               AND m."createdAt" < bounds.end_at)
+                    OR (conv.resolver = $5
+                        AND conv.resolved_at >= bounds.start_at
+                        AND conv.resolved_at < bounds.end_at)
+                    OR (conv.assignee = $5
+                        AND conv.status IN ('OPEN', 'PENDING')
+                        AND lm.direction = 'INBOUND')
+                  )
+              AND ($6::timestamp IS NULL
+                   OR (COALESCE(conv.last_message_at, conv.created_at),
+                       conv.id) < ($6::timestamp, $7::text))
+            ORDER BY COALESCE(conv.last_message_at, conv.created_at) DESC,
+                     conv.id DESC
+            LIMIT $8"#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .bind(from_date)
+        .bind(to_date)
+        .bind(user_id)
+        .bind(cursor_at)
+        .bind(cursor_id)
+        .bind(limit)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err)
 }
 
 /// Messaging entities list (channel filter via platform map).
@@ -508,4 +825,125 @@ pub async fn messages_after(
         .fetch_all(conn)
         .await
         .map_err(db_err)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod staff_perf_pg_tests {
+    /// Real-Postgres proof (rust-ci service): sender attribution
+    /// survives reassignment, resolver attribution, median,
+    /// tenant isolation, unentitled channel excluded, waiting.
+    /// Seed: A first-replies conv1 in 10m, reassigned to B, B
+    /// resolves after 2h handling. A also first-replies conv2 in
+    /// 20m (A median 15m). Other-tenant + WHATSAPP (unentitled)
+    /// rows must be invisible. Conv3 waiting on B.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_staff_performance_attribution() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            r#"CREATE TEMP TABLE "InboxConversation" (
+                 tenant_id uuid, id text, channel text, status text,
+                 "assignedToUserId" text, "customerName" text,
+                 "createdAt" timestamp, "resolvedAt" timestamp,
+                 "lastMessageAt" timestamp, "resolvedByUserId" text)"#,
+            r#"CREATE TEMP TABLE "InboxMessage" (
+                 tenant_id uuid, id text, "conversationId" text,
+                 direction text, "senderUserId" text,
+                 "createdAt" timestamp)"#,
+            // conv1: assigned B now, resolved by B, A replied first.
+            r#"INSERT INTO "InboxConversation" VALUES
+               ('11111111-1111-1111-1111-111111111111','c1','MESSENGER','RESOLVED','user-b','Cust1',
+                '2026-12-28 04:00:00','2026-12-28 06:10:00','2026-12-28 06:10:00','user-b'),
+               ('11111111-1111-1111-1111-111111111111','c2','MESSENGER','OPEN','user-a','Cust2',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 04:20:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c3','MESSENGER','OPEN','user-b','Cust3',
+                '2026-12-28 04:00:00',NULL,now() AT TIME ZONE 'UTC',NULL),
+               ('11111111-1111-1111-1111-111111111111','c4','WHATSAPP','RESOLVED','user-a','Cust4',
+                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a'),
+               ('22222222-2222-2222-2222-222222222222','c5','MESSENGER','RESOLVED','user-a','Cust5',
+                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a')"#,
+            r#"INSERT INTO "InboxMessage" VALUES
+               ('11111111-1111-1111-1111-111111111111','m1','c1','INBOUND',NULL,'2026-12-28 04:00:00'),
+               ('11111111-1111-1111-1111-111111111111','m2','c1','OUTBOUND','user-a','2026-12-28 04:10:00'),
+               ('11111111-1111-1111-1111-111111111111','m3','c1','OUTBOUND','user-b','2026-12-28 06:00:00'),
+               ('11111111-1111-1111-1111-111111111111','m4','c2','INBOUND',NULL,'2026-12-28 04:00:00'),
+               ('11111111-1111-1111-1111-111111111111','m5','c2','OUTBOUND','user-a','2026-12-28 04:20:00'),
+               ('11111111-1111-1111-1111-111111111111','m6','c3','INBOUND',NULL,now() AT TIME ZONE 'UTC'),
+               ('11111111-1111-1111-1111-111111111111','m7','c4','INBOUND',NULL,'2026-12-28 04:00:00'),
+               ('11111111-1111-1111-1111-111111111111','m8','c4','OUTBOUND','user-a','2026-12-28 04:01:00'),
+               ('22222222-2222-2222-2222-222222222222','m9','c5','INBOUND',NULL,'2026-12-28 04:00:00'),
+               ('22222222-2222-2222-2222-222222222222','m10','c5','OUTBOUND','user-a','2026-12-28 04:01:00')"#,
+        ] {
+            sqlx::query(stmt).execute(&mut conn).await.expect("setup");
+        }
+        let entitled = vec!["MESSENGER".to_string()];
+        let (team, staff) = super::staff_performance(
+            &mut conn,
+            "11111111-1111-1111-1111-111111111111",
+            &entitled,
+            "2026-12-24",
+            "2026-12-30",
+        )
+        .await
+        .expect("staff_performance must not 500 on real Postgres");
+        // Team: c1+c2 handled, 3 replies, 1 resolved (c4 unentitled,
+        // c5 other tenant invisible), median first reply 15m,
+        // handling 2h, one waiting on B.
+        assert_eq!(team["handled"], 2);
+        assert_eq!(team["replies"], 3);
+        assert_eq!(team["resolved"], 1);
+        assert_eq!(team["medianFirstReplySeconds"], 900.0);
+        assert_eq!(team["medianHandlingSeconds"], 7200.0);
+        assert_eq!(team["waitingNow"], 1);
+        assert_eq!(team["waitingUnassigned"], 0);
+        let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
+        let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
+        // A keeps first-reply credit after reassignment to B.
+        assert_eq!(a["handled"], 2);
+        assert_eq!(a["replies"], 2);
+        assert_eq!(a["resolved"], 0);
+        assert_eq!(a["medianFirstReplySeconds"], 900.0);
+        // B gets the resolve + handling, waiting c3.
+        assert_eq!(b["resolved"], 1);
+        assert_eq!(b["medianHandlingSeconds"], 7200.0);
+        assert_eq!(b["waitingNow"], 1);
+        assert!(b["medianFirstReplySeconds"].is_null());
+
+        // Drilldown for A: c1 (handled) + c2, not c4/c5.
+        let rows = super::staff_conversations(
+            &mut conn,
+            "11111111-1111-1111-1111-111111111111",
+            &entitled,
+            "2026-12-24",
+            "2026-12-30",
+            "user-a",
+            None,
+            None,
+            51,
+        )
+        .await
+        .expect("drilldown");
+        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        assert_eq!(ids, ["c1", "c2"]);
+        assert_eq!(rows[0]["firstReplySeconds"], 600.0);
+        assert_eq!(rows[0]["firstReplyMine"], true);
+        assert_eq!(rows[0]["handlingSeconds"], 7200.0);
+
+        // Range excludes everything before Dhaka 2026-12-29.
+        let (team2, _) = super::staff_performance(
+            &mut conn,
+            "11111111-1111-1111-1111-111111111111",
+            &entitled,
+            "2026-12-29",
+            "2026-12-30",
+        )
+        .await
+        .expect("range");
+        assert_eq!(team2["handled"], 0);
+        assert_eq!(team2["resolved"], 0);
+    }
 }

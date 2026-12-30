@@ -54,6 +54,7 @@ async fn assignee_roles(
 pub async fn update_conversation(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<InboxActor>>,
     Path(id): Path<String>,
     Json(dto): Json<UpdateConversationDto>,
 ) -> Response {
@@ -84,6 +85,7 @@ pub async fn update_conversation(
     };
     let assigned_owned = dto.assigned_to_user_id.clone();
     let status_owned = dto.status.clone();
+    let actor_user_id = actor.and_then(|Extension(a)| a.user_id);
     let mark_read = dto.mark_read;
     let id_in = id.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
@@ -105,6 +107,7 @@ pub async fn update_conversation(
                 assigned,
                 status_owned.as_deref(),
                 mark_read == Some(true),
+                actor_user_id.as_deref(),
             )
             .await?;
             let updated = repo::conversation_by_id(conn, &tenant_id, id)
@@ -135,6 +138,7 @@ pub async fn update_conversation(
 pub async fn bulk_conversations(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<InboxActor>>,
     Json(dto): Json<BulkDto>,
 ) -> Response {
     let path = "/api/inbox/conversations/bulk";
@@ -173,6 +177,7 @@ pub async fn bulk_conversations(
     let requested = ids.len();
     let assigned_owned = dto.assigned_to_user_id.clone();
     let status_owned = dto.status.clone();
+    let actor_user_id = actor.and_then(|Extension(a)| a.user_id);
     let action = action.to_string();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
@@ -191,6 +196,7 @@ pub async fn bulk_conversations(
                 action,
                 assigned,
                 status_owned.as_deref(),
+                actor_user_id.as_deref(),
             )
             .await
             .map_err(ApiErr::from)
@@ -741,8 +747,16 @@ pub async fn handover(
                 {
                     return Err(ApiErr(HttpError::not_found("Assignee not found")));
                 }
-                repo_write::update_conversation(conn, &tenant_id, id, assigned, None, false)
-                    .await?;
+                repo_write::update_conversation(
+                    conn,
+                    &tenant_id,
+                    id,
+                    assigned,
+                    None,
+                    false,
+                    user_id.as_deref(),
+                )
+                .await?;
                 let _ = repo_write::audit(
                     conn,
                     &tenant_id,

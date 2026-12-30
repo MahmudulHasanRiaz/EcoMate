@@ -199,6 +199,53 @@ export interface ConversationSummary {
   responseTime?: ResponseTimeStats | null
 }
 
+export interface StaffPerformanceTeam {
+  handled: number
+  replies: number
+  resolved: number
+  medianFirstReplySeconds: number | null
+  medianHandlingSeconds: number | null
+  waitingNow: number
+  longestWaitingSeconds: number | null
+  waitingUnassigned: number
+}
+
+export interface StaffPerformanceRow {
+  userId: string
+  name: string | null
+  handled: number
+  replies: number
+  resolved: number
+  medianFirstReplySeconds: number | null
+  medianHandlingSeconds: number | null
+  waitingNow: number
+  /** Legacy fields (one release). */
+  assigned: number
+  open: number
+  pending: number
+  avgFirstResponseMinutes: number | null
+}
+
+export interface StaffPerformanceReport {
+  range: { from: string; to: string }
+  team: StaffPerformanceTeam
+  staff: StaffPerformanceRow[]
+}
+
+export interface StaffPerformanceConversation {
+  id: string
+  customerName: string | null
+  channel: string
+  status: string
+  firstReplySeconds: number | null
+  firstReplyMine: boolean
+  handlingSeconds: number | null
+  resolveSeconds: number | null
+  waitingSeconds: number | null
+  openSeconds: number | null
+  lastMessageAt: string | null
+}
+
 export interface ResponseTimeStats {
   /** Answered customer messages counted. */
   count: number
@@ -2204,28 +2251,83 @@ export const inboxApi = {
   deleteAutoReplyRule: (id: string) =>
     apiClient.delete(`/inbox/auto-reply-rules/${id}`).then((res) => res.data),
 
-  staffPerformance: () =>
-    apiClient.get('/inbox/staff-performance').then((res) =>
-      unwrapList(res.data, ['staff', 'performance', 'rows']).map((raw) => ({
-        id: String(pick(raw, ['id', 'staffId', 'userId']) ?? ''),
-        name:
-          asString(pick(raw, ['name', 'staffName', 'userName'])) ?? 'Unknown',
-        assigned: asNumber(
-          pick(raw, ['assigned', 'assignedCount', 'conversations']),
-        ),
-        replies: asNumber(
-          pick(raw, ['replies', 'replyCount', 'messagesSent', 'sent']),
-        ),
-        resolved: asNumber(pick(raw, ['resolved', 'resolvedCount'])),
-        avgResponseMinutes: asNumber(
-          pick(raw, [
-            'avgResponseMinutes',
-            'averageResponseMinutes',
-            'avgFirstResponseMinutes',
-          ]),
-        ),
-      })),
-    ),
+  staffPerformance: (range?: { from: string; to: string }) =>
+    apiClient
+      .get('/inbox/staff-performance', {
+        params: range ? { from: range.from, to: range.to } : {},
+      })
+      .then((res): StaffPerformanceReport => {
+        const raw = asRecord(res.data)
+        const team = asRecord(raw.team)
+        const num = (v: unknown) => asNumber(v) ?? 0
+        const numOrNull = (v: unknown) => asNumber(v) ?? null
+        return {
+          range: {
+            from: asString(asRecord(raw.range).from) ?? range?.from ?? '',
+            to: asString(asRecord(raw.range).to) ?? range?.to ?? '',
+          },
+          team: {
+            handled: num(team.handled),
+            replies: num(team.replies),
+            resolved: num(team.resolved),
+            medianFirstReplySeconds: numOrNull(team.medianFirstReplySeconds),
+            medianHandlingSeconds: numOrNull(team.medianHandlingSeconds),
+            waitingNow: num(team.waitingNow),
+            longestWaitingSeconds: numOrNull(team.longestWaitingSeconds),
+            waitingUnassigned: num(team.waitingUnassigned),
+          },
+          staff: unwrapList(res.data, ['staff']).map((row) => ({
+            userId: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
+            name: asString(pick(row, ['name', 'staffName', 'userName'])) ?? null,
+            handled: num(row.handled),
+            replies: num(row.replies),
+            resolved: num(row.resolved),
+            medianFirstReplySeconds: numOrNull(row.medianFirstReplySeconds),
+            medianHandlingSeconds: numOrNull(row.medianHandlingSeconds),
+            waitingNow: num(row.waitingNow),
+            assigned: num(row.assigned),
+            open: num(row.open),
+            pending: num(row.pending),
+            avgFirstResponseMinutes: numOrNull(row.avgFirstResponseMinutes),
+          })),
+        }
+      }),
+
+  staffPerformanceConversations: (input: {
+    userId: string
+    from: string
+    to: string
+    cursor?: string
+  }) =>
+    apiClient
+      .get('/inbox/staff-performance/conversations', {
+        params: {
+          userId: input.userId,
+          from: input.from,
+          to: input.to,
+          ...(input.cursor ? { cursor: input.cursor } : {}),
+        },
+      })
+      .then(
+        (
+          res,
+        ): { rows: StaffPerformanceConversation[]; nextCursor: string | null } => ({
+          rows: unwrapList(res.data, ['rows']).map((row) => ({
+            id: String(row.id ?? ''),
+            customerName: asString(row.customerName) ?? null,
+            channel: asString(row.channel) ?? '',
+            status: asString(row.status) ?? '',
+            firstReplySeconds: asNumber(row.firstReplySeconds) ?? null,
+            firstReplyMine: row.firstReplyMine === true,
+            handlingSeconds: asNumber(row.handlingSeconds) ?? null,
+            resolveSeconds: asNumber(row.resolveSeconds) ?? null,
+            waitingSeconds: asNumber(row.waitingSeconds) ?? null,
+            openSeconds: asNumber(row.openSeconds) ?? null,
+            lastMessageAt: asString(row.lastMessageAt) ?? null,
+          })),
+          nextCursor: asString(asRecord(res.data).nextCursor) ?? null,
+        }),
+      ),
 
   staffCandidates: () =>
     apiClient.get('/inbox/staff-candidates').then((res) =>

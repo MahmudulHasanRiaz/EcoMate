@@ -16,3 +16,13 @@ bool inboxCanSend(Set<String>? permissions) {
   return permissions.contains('create_inbox') ||
       permissions.contains('edit_inbox');
 }
+
+/// Whether the staff-performance report entry shows: owner/admin
+/// checking the team, with view_inbox. Hidden otherwise — never a
+/// locked row (Boss rule). Null permissions/role = unknown, hide.
+bool inboxCanViewStaffPerformance(Set<String>? permissions, String? role) {
+  if (permissions == null || !permissions.contains('view_inbox')) {
+    return false;
+  }
+  return role == 'owner' || role == 'admin' || role == 'superadmin';
+}

@@ -480,6 +480,7 @@ pub async fn internal_update_conversation(
     bridge::update_conversation(
         State(state),
         Extension(tenant_ctx(tid, SYSTEM_TENANT_SLUG, true)),
+        None,
         Path(id),
         Json(dto),
     )

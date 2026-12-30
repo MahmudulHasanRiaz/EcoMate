@@ -334,19 +334,28 @@ pub async fn start_conversation(
             .map_err(|e| ApiErr(super::repo::db_err(e)))?;
             let conversation_id = match existing {
                 Some(id) => {
-                    sqlx::query(
+                    // Reopen clears resolver attribution too
+                    // (schema-guarded until the column lands).
+                    let clear_resolver =
+                        if repo_write::resolved_by_column_exists(&mut *conn).await? {
+                            r#""resolvedByUserId" = NULL,"#
+                        } else {
+                            ""
+                        };
+                    let sql = format!(
                         r#"UPDATE "InboxConversation" SET status = 'OPEN',
-                             "resolvedAt" = NULL,
+                             "resolvedAt" = NULL, {clear_resolver}
                              "assignedToUserId" = COALESCE("assignedToUserId", $3),
                              "updatedAt" = (now() AT TIME ZONE 'UTC')
-                           WHERE tenant_id = $1::uuid AND id = $2"#,
-                    )
-                    .bind(&tenant_id)
-                    .bind(&id)
-                    .bind(user_id.as_deref())
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|e| ApiErr(super::repo::db_err(e)))?;
+                           WHERE tenant_id = $1::uuid AND id = $2"#
+                    );
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(&tenant_id)
+                        .bind(&id)
+                        .bind(user_id.as_deref())
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| ApiErr(super::repo::db_err(e)))?;
                     id
                 }
                 None => {

@@ -474,6 +474,21 @@ abstract class AppStrings {
   String inboxWaitingMinutes(int minutes);
   String inboxWaitingHours(int hours);
 
+  // ---- Staff performance --------------------------------------------------
+  String get staffPerfTitle;
+  String get staffPerf7Days;
+  String get staffPerf30Days;
+  String get staffPerfThisMonth;
+  String get staffPerfHandled;
+  String get staffPerfConversationsHandled;
+  String get staffPerfReplies;
+  String get staffPerfFirstReply;
+  String get staffPerfHandlingTime;
+  String get staffPerfWaitingNow;
+  String get staffPerfLongestWaiting;
+  String get staffPerfNoActivity;
+  String get staffPerfShowMore;
+
   // ---- Help -----------------------------------------------------------------
   String get helpPrintingTitle;
   String get helpIosTitle;

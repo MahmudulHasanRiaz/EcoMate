@@ -90,7 +90,9 @@ describe('inboxApi paths', () => {
     await inboxApi.staffCandidates()
     expect(mockApi.get).toHaveBeenCalledWith('/inbox/overview')
     expect(mockApi.get).toHaveBeenCalledWith('/inbox/channels')
-    expect(mockApi.get).toHaveBeenCalledWith('/inbox/staff-performance')
+    expect(mockApi.get).toHaveBeenCalledWith('/inbox/staff-performance', {
+      params: {},
+    })
     expect(mockApi.get).toHaveBeenCalledWith('/inbox/staff-candidates')
   })
 

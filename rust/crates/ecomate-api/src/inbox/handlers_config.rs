@@ -14,7 +14,9 @@ use ecomate_domain::inbox::{Channel, clean_keywords, validate_auto_reply};
 use serde_json::{Value, json};
 
 use super::dto::{AddTagDto, AutoReplyDto, InboxActor, SavedReplyDto};
-use super::handlers::{ApiErr, InboxState, assert_channel, err_response, tenant_uuid};
+use super::handlers::{
+    ApiErr, InboxState, assert_channel, entitled_channel_values, err_response, tenant_uuid,
+};
 use super::repo;
 use super::repo_config;
 use super::repo_list;
@@ -518,84 +520,292 @@ pub async fn delete_auto_reply_rule(
     }
 }
 
-/// GET /api/inbox/staff-performance
+/// Days-from-civil (Howard Hinnant algorithm): proleptic
+/// Gregorian day number, epoch 1970-01-01 = 0.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((m + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn fmt_date(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Strict YYYY-MM-DD with a real calendar day; returns day number.
+fn parse_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> { s.get(r)?.parse().ok() };
+    let (y, m, d) = (num(0..4)?, num(5..7)? as u32, num(8..10)? as u32);
+    if !(1..=12).contains(&m) || d == 0 || d > 31 {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    // Round-trip rejects 2026-02-30 and friends.
+    (civil_from_days(days) == (y, m, d)).then_some(days)
+}
+
+/// Today on the Dhaka calendar (UTC+6, no DST).
+fn dhaka_today() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (secs + 6 * 3600).div_euclid(86400)
+}
+
+/// Resolve ?from=&to= (Dhaka dates). Default: last 7 days
+/// including today. One side given anchors the other to a 7-day
+/// window. Span capped at 366 days.
+fn resolve_range(
+    from: Option<&str>,
+    to: Option<&str>,
+    today: i64,
+) -> Result<(String, String), String> {
+    let parse = |s: Option<&str>, name: &str| -> Result<Option<i64>, String> {
+        match s {
+            None => Ok(None),
+            Some(v) => parse_date(v)
+                .map(Some)
+                .ok_or_else(|| format!("{name} must be a YYYY-MM-DD date")),
+        }
+    };
+    let from_d = parse(from, "from")?;
+    let to_d = parse(to, "to")?;
+    let (from_d, to_d) = match (from_d, to_d) {
+        (Some(f), Some(t)) => (f, t),
+        (Some(f), None) => (f, today),
+        (None, Some(t)) => (t - 6, t),
+        (None, None) => (today - 6, today),
+    };
+    if from_d > to_d {
+        return Err("from must not be after to".into());
+    }
+    if to_d - from_d > 365 {
+        return Err("date range must not exceed 366 days".into());
+    }
+    Ok((fmt_date(from_d), fmt_date(to_d)))
+}
+
+/// GET /api/inbox/staff-performance?from=YYYY-MM-DD&to=YYYY-MM-DD
+/// Team strip + per-staff rows (sender/resolver attributed,
+/// medians, entitled channels only). Legacy per-row fields kept
+/// one release; top level is {range, team, staff}.
 pub async fn staff_performance(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let path = "/api/inbox/staff-performance";
+    let (from, to) = match resolve_range(
+        q.get("from").map(String::as_str),
+        q.get("to").map(String::as_str),
+        dhaka_today(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return err_response(&HttpError::bad_request(e), path),
+    };
     let tid = match tenant_uuid(&ctx) {
         Ok(t) => t,
         Err(e) => return err_response(&e, path),
     };
     let tenant_id = tid.to_string();
+    let entitled = entitled_channel_values(&ctx);
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let (from_q, to_q) = (from.clone(), to.clone());
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            let (team, mut staff) =
+                repo_list::staff_performance(conn, &tenant_id, &entitled, &from_q, &to_q).await?;
+            let ids: Vec<String> = staff
+                .iter()
+                .filter_map(|r| r["userId"].as_str().map(str::to_string))
+                .collect();
+            let names = repo::staff_names(conn, &tenant_id, &ids).await?;
+            let name_map: HashMap<String, String> = names
+                .into_iter()
+                .map(|(id, f, l)| (id, format!("{f} {l}").trim().to_string()))
+                .collect();
+            for row in &mut staff {
+                let name = row["userId"]
+                    .as_str()
+                    .and_then(|id| name_map.get(id))
+                    .filter(|n| !n.is_empty());
+                row["name"] = json!(name);
+                // Legacy id alias for older clients.
+                row["id"] = row["userId"].clone();
+            }
+            Ok::<_, ApiErr>(json!({
+                "range": {"from": from_q, "to": to_q},
+                "team": team,
+                "staff": staff,
+            }))
+        })
+    })
+    .await;
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ApiErr(e)) => err_response(&e, path),
+    }
+}
+
+/// GET /api/inbox/staff-performance/conversations?userId=&from=&to=&cursor=
+/// One staff member's conversations in range (cap 50/page).
+pub async fn staff_performance_conversations(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let path = "/api/inbox/staff-performance/conversations";
+    let Some(user_id) = q.get("userId").filter(|v| !v.trim().is_empty()) else {
+        return err_response(&HttpError::bad_request("userId is required"), path);
+    };
+    let user_id = user_id.clone();
+    let (from, to) = match resolve_range(
+        q.get("from").map(String::as_str),
+        q.get("to").map(String::as_str),
+        dhaka_today(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return err_response(&HttpError::bad_request(e), path),
+    };
+    // Cursor: "<YYYY-MM-DD HH24:MI:SS.MS>|<conversation id>".
+    let cursor = match q.get("cursor").filter(|v| !v.is_empty()) {
+        None => None,
+        Some(raw) => {
+            let Some((at, id)) = raw.split_once('|') else {
+                return err_response(&HttpError::bad_request("cursor is invalid"), path);
+            };
+            let shape_ok = at.len() == 23
+                && at.is_ascii()
+                && at.as_bytes()[4] == b'-'
+                && at.as_bytes()[10] == b' '
+                && parse_date(&at[..10]).is_some()
+                && !id.is_empty();
+            if !shape_ok {
+                return err_response(&HttpError::bad_request("cursor is invalid"), path);
+            }
+            Some((at.to_string(), id.to_string()))
+        }
+    };
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, path),
+    };
+    let tenant_id = tid.to_string();
+    let entitled = entitled_channel_values(&ctx);
     let opts = TxOptions {
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     };
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
-            let (counts, responded) = repo_list::staff_performance(conn, &tenant_id).await?;
-            let mut by_user: HashMap<String, Value> = HashMap::new();
-            for (uid, status, n) in counts {
-                let entry = by_user.entry(uid.clone()).or_insert_with(|| {
-                    json!({"userId": uid, "assigned": 0, "open": 0, "pending": 0,
-                           "resolved": 0, "avgFirstResponseMs": null,
-                           "firstResponseCount": 0})
-                });
-                entry["assigned"] = json!(entry["assigned"].as_i64().unwrap_or(0) + n);
-                let key = match status.as_str() {
-                    "OPEN" => "open",
-                    "PENDING" => "pending",
-                    "RESOLVED" => "resolved",
-                    _ => continue,
-                };
-                entry[key] = json!(entry[key].as_i64().unwrap_or(0) + n);
-            }
-            for (uid, n, avg) in responded {
-                let entry = by_user.entry(uid.clone()).or_insert_with(|| {
-                    json!({"userId": uid, "assigned": 0, "open": 0, "pending": 0,
-                           "resolved": 0, "avgFirstResponseMs": null,
-                           "firstResponseCount": 0})
-                });
-                entry["avgFirstResponseMs"] = json!(avg);
-                entry["firstResponseCount"] = json!(n);
-            }
-            let ids: Vec<String> = by_user.keys().cloned().collect();
-            let names = repo::staff_names(conn, &tenant_id, &ids).await?;
-            let name_map: HashMap<String, String> = names
-                .into_iter()
-                .map(|(id, f, l)| (id, format!("{f} {l}").trim().to_string()))
-                .collect();
-            let mut out: Vec<Value> = by_user
-                .into_values()
-                .map(|e| {
-                    let count = e["firstResponseCount"].as_i64().unwrap_or(0);
-                    let avg_ms = e["avgFirstResponseMs"].as_f64();
-                    json!({
-                        "userId": e["userId"],
-                        "name": e["userId"].as_str().and_then(|id| name_map.get(id)),
-                        "assigned": e["assigned"], "open": e["open"],
-                        "pending": e["pending"], "resolved": e["resolved"],
-                        "avgFirstResponseMinutes": if count > 0 {
-                            avg_ms.map(|ms| ((ms / 60000.0) * 10.0).round() / 10.0)
-                        } else { None },
-                        "firstResponseSampleSize": count,
-                    })
+            let mut rows = repo_list::staff_conversations(
+                conn,
+                &tenant_id,
+                &entitled,
+                &from,
+                &to,
+                &user_id,
+                cursor.as_ref().map(|c| c.0.as_str()),
+                cursor.as_ref().map(|c| c.1.as_str()),
+                51,
+            )
+            .await?;
+            let next_cursor = if rows.len() > 50 {
+                rows.truncate(50);
+                rows.last().and_then(|r| {
+                    Some(format!("{}|{}", r["cursorAt"].as_str()?, r["id"].as_str()?))
                 })
-                .collect();
-            out.sort_by(|a, b| {
-                b["resolved"]
-                    .as_i64()
-                    .cmp(&a["resolved"].as_i64())
-                    .then(b["assigned"].as_i64().cmp(&a["assigned"].as_i64()))
-            });
-            Ok::<_, ApiErr>(out)
+            } else {
+                None
+            };
+            for row in &mut rows {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("cursorAt");
+                }
+            }
+            Ok::<_, ApiErr>(json!({
+                "range": {"from": from, "to": to},
+                "rows": rows,
+                "nextCursor": next_cursor,
+            }))
         })
     })
     .await;
     match result {
-        Ok(rows) => Json(rows).into_response(),
+        Ok(body) => Json(body).into_response(),
         Err(ApiErr(e)) => err_response(&e, path),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod staff_perf_range_tests {
+    use super::{civil_from_days, days_from_civil, fmt_date, parse_date, resolve_range};
+
+    #[test]
+    fn civil_round_trip() {
+        for (y, m, d) in [(1970, 1, 1), (2026, 12, 30), (2024, 2, 29), (2000, 3, 1)] {
+            assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
+        }
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(fmt_date(days_from_civil(2026, 12, 30)), "2026-12-30");
+    }
+
+    #[test]
+    fn parse_date_strict() {
+        assert!(parse_date("2026-12-30").is_some());
+        assert!(parse_date("2024-02-29").is_some());
+        assert!(parse_date("2026-02-29").is_none());
+        assert!(parse_date("2026-02-30").is_none());
+        assert!(parse_date("2026-13-01").is_none());
+        assert!(parse_date("30-12-2026").is_none());
+        assert!(parse_date("2026/12/30").is_none());
+        assert!(parse_date("").is_none());
+    }
+
+    #[test]
+    fn range_defaults_last_7_dhaka_days() {
+        let today = days_from_civil(2026, 12, 30);
+        assert_eq!(
+            resolve_range(None, None, today).unwrap(),
+            ("2026-12-24".into(), "2026-12-30".into())
+        );
+        assert_eq!(
+            resolve_range(Some("2026-12-30"), None, today).unwrap(),
+            ("2026-12-30".into(), "2026-12-30".into())
+        );
+        assert_eq!(
+            resolve_range(None, Some("2026-12-01"), today).unwrap(),
+            ("2026-11-25".into(), "2026-12-01".into())
+        );
+        assert!(resolve_range(Some("2026-12-31"), Some("2026-12-30"), today).is_err());
+        assert!(resolve_range(Some("2025-01-01"), Some("2026-12-30"), today).is_err());
+        assert!(resolve_range(Some("nope"), None, today).is_err());
     }
 }
