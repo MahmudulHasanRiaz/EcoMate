@@ -7,15 +7,19 @@ export function resolveTemplate(id?: string | null): TemplateManifest {
 }
 
 /**
- * Published theme document is the source of truth for the live
- * template: the registry Website.templateId column can lag a
- * publish (it is synced best-effort), so a document naming a
- * known template wins over the x-template-id header. No/invalid
- * document = header, then Classic.
+ * Published theme document is the ONLY source of truth for the
+ * live template. The registry Website.templateId header is a
+ * best-effort sync of the same publish; letting it restyle a
+ * host with no published document meant a stale/polluted
+ * registry row alone turned the main Classic website into
+ * Food anatomy (bottom nav/category/section titles, Boss
+ * 2026-12-30). No/invalid document = Classic, always.
+ * The header argument is kept for call-site compatibility
+ * (cache identity still scopes by it) but never selects design.
  */
 export function resolveLiveTemplate(
   themeDocument: unknown,
-  headerTemplateId?: string | null,
+  _headerTemplateId?: string | null,
 ): TemplateManifest {
   const docId =
     themeDocument && typeof themeDocument === "object"
@@ -24,7 +28,7 @@ export function resolveLiveTemplate(
   if (typeof docId === "string" && TEMPLATES.some((t) => t.id === docId.trim().toLowerCase())) {
     return resolveTemplate(docId);
   }
-  return resolveTemplate(headerTemplateId);
+  return DEFAULT_TEMPLATE;
 }
 
 /** Variant for a section type, falling back to the Classic variant. */

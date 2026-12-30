@@ -106,11 +106,21 @@ impl WebsiteResolveContext {
         flag_on: bool,
         website_id: Option<Uuid>,
         website_name: Option<String>,
+        is_default_website: bool,
     ) -> Option<Self> {
         if !flag_on {
             return None;
         }
-        website_id.map(|id| Self::new(id, website_name))
+        website_id.map(|id| {
+            let mut c = Self::new(id, website_name);
+            // Real record value, never faked: faking `true` made
+            // every website "default" with the commerce flag on,
+            // so a second website inherited tenant branding and
+            // the main website's design could be restyled by the
+            // second website's theme work (Boss, 2026-12-30).
+            c.is_default_website = is_default_website;
+            c
+        })
     }
 }
 
@@ -136,7 +146,12 @@ pub fn resolve_context(ctx: Option<&TenantContext>) -> Option<WebsiteResolveCont
         .website_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())?;
-    WebsiteResolveContext::from_parts(enabled(), Some(website_id), ctx.website_name.clone())
+    WebsiteResolveContext::from_parts(
+        enabled(),
+        Some(website_id),
+        ctx.website_name.clone(),
+        ctx.is_default_website,
+    )
 }
 
 /// Order source-website identity, independent of the commerce
@@ -442,13 +457,23 @@ mod tests {
     fn context_needs_flag_and_website() {
         let id = Uuid::new_v4();
         assert_eq!(
-            WebsiteResolveContext::from_parts(false, Some(id), None),
+            WebsiteResolveContext::from_parts(false, Some(id), None, true),
             None
         );
-        assert_eq!(WebsiteResolveContext::from_parts(true, None, None), None);
         assert_eq!(
-            WebsiteResolveContext::from_parts(true, Some(id), None).map(|c| c.website_id),
+            WebsiteResolveContext::from_parts(true, None, None, true),
+            None
+        );
+        assert_eq!(
+            WebsiteResolveContext::from_parts(true, Some(id), None, true).map(|c| c.website_id),
             Some(id)
+        );
+        // Second website stays non-default (Classic main must not
+        // be restyled by the second website's theme).
+        assert_eq!(
+            WebsiteResolveContext::from_parts(true, Some(id), None, false)
+                .map(|c| c.is_default_website),
+            Some(false)
         );
         // No context at all: always dark.
         assert_eq!(resolve_context(None), None);
