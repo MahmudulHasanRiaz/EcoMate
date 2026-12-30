@@ -202,11 +202,21 @@ class _AppUpdateBannerState extends State<AppUpdateBanner> {
   AppUpdateInfo? _info;
   double? _progress;
   bool _busy = false;
+  Timer? _checkTimer;
 
   @override
   void initState() {
     super.initState();
-    Future<void>.delayed(const Duration(seconds: 3), _check);
+    // Cancellable: an uncancellable Future.delayed outlives dispose
+    // (pending-timer test failure, build #100) and would still fire
+    // a network check for a banner that no longer exists.
+    _checkTimer = Timer(const Duration(seconds: 3), _check);
+  }
+
+  @override
+  void dispose() {
+    _checkTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _check() async {
