@@ -33,12 +33,20 @@ void main() {
         ),
         'PCM reader failed',
       );
+      expect(voiceFailureReason(PlatformException(code: 'record')), 'record');
+      // Raw exceptions never reach the toast (Boss saw the full
+      // MissingPluginException text); generic failure line only.
+      expect(voiceFailureReason(StateError('did not start')), isEmpty);
       expect(
-        voiceFailureReason(PlatformException(code: 'record')),
-        'record',
+        voiceFailureReason(
+          MissingPluginException(
+            'No implementation found for method create on channel '
+            'com.llfbandit.record/messages',
+          ),
+        ),
+        isEmpty,
       );
-      expect(voiceFailureReason(StateError('did not start')), contains('did not start'));
-      expect(voiceFailureReason(Exception('x' * 200)).length, lessThanOrEqualTo(91));
+      expect(voiceFailureReason(Exception('x' * 200)), isEmpty);
     });
   });
 }

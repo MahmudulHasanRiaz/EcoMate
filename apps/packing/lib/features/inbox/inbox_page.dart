@@ -218,7 +218,15 @@ class _InboxPageState extends State<InboxPage> {
   final Map<String, InboxAttachment> _pendingAttachments =
       <String, InboxAttachment>{};
   bool _uploading = false;
-  final AudioRecorder _recorder = AudioRecorder();
+  // Lazy: AudioRecorder() fires the platform 'create' call in its
+  // constructor and caches any failure forever (record 7
+  // _createFuture), so constructing it as a State field poisoned
+  // every later voice press with the same MissingPluginException
+  // if create ran before the plugin handler was live. Create on
+  // first voice use; a MissingPlugin start drops the instance so
+  // the next rung retries with a fresh recorder.
+  AudioRecorder? _recorderInstance;
+  AudioRecorder get _recorder => _recorderInstance ??= AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
   bool _recording = false;
   DateTime? _recordStartedAt;
@@ -392,7 +400,7 @@ class _InboxPageState extends State<InboxPage> {
       timer.cancel();
     }
     _recordTicker?.cancel();
-    unawaited(_recorder.dispose());
+    unawaited(_recorderInstance?.dispose() ?? Future<void>.value());
     unawaited(_amplitudeSub?.cancel());
     unawaited(_positionSub?.cancel());
     unawaited(_durationSub?.cancel());
@@ -5574,6 +5582,11 @@ class _InboxPageState extends State<InboxPage> {
         } catch (error) {
           lastError = error;
           Logger.error('InboxVoice', 'recorder start rung failed', error);
+          if (error is MissingPluginException) {
+            // Cached create failure: this instance can never
+            // recover, drop it so the next rung creates fresh.
+            _recorderInstance = null;
+          }
           await _recorder.stop().catchError((_) => null);
           unawaited(File(path).delete().catchError((_) => File(path)));
           await Future<void>.delayed(const Duration(milliseconds: 150));

@@ -37,6 +37,16 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Belt-and-braces for the voice recorder: Boss's EcoChat
+        // build answered MissingPluginException on the record
+        // channel 'create' even though the generated registrant
+        // lists RecordPlugin (its try/catch swallows a failed
+        // registration into a log line). If the plugin is not in
+        // the engine for any reason, register it explicitly so
+        // the channel always has a handler.
+        if (!flutterEngine.plugins.has(com.llfbandit.record.RecordPlugin::class.java)) {
+            flutterEngine.plugins.add(com.llfbandit.record.RecordPlugin())
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.ecomate.ecomate_packing/permissions"

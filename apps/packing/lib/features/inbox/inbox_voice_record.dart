@@ -1,4 +1,5 @@
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:record/record.dart';
 
 /// Voice-note recorder start ladder (Boss 2026-12-29/30:
@@ -28,10 +29,7 @@ List<RecordConfig> voiceRecordConfigs() => const <RecordConfig>[
     bitRate: 64000,
     sampleRate: 44100,
     numChannels: 1,
-    androidConfig: AndroidRecordConfig(
-      useLegacy: true,
-      manageBluetooth: false,
-    ),
+    androidConfig: AndroidRecordConfig(useLegacy: true, manageBluetooth: false),
   ),
   RecordConfig(
     encoder: AudioEncoder.aacLc,
@@ -45,10 +43,7 @@ List<RecordConfig> voiceRecordConfigs() => const <RecordConfig>[
     bitRate: 32000,
     sampleRate: 16000,
     numChannels: 1,
-    androidConfig: AndroidRecordConfig(
-      useLegacy: true,
-      manageBluetooth: false,
-    ),
+    androidConfig: AndroidRecordConfig(useLegacy: true, manageBluetooth: false),
   ),
 ];
 
@@ -57,10 +52,14 @@ List<RecordConfig> voiceRecordConfigs() => const <RecordConfig>[
 /// an encoder failure from a busy mic. Never invents a
 /// permission claim: the native message is shown as-is.
 String voiceFailureReason(Object error) {
+  // Raw exception text never reaches the toast (Boss saw the
+  // full MissingPluginException); it stays in the log. Only a
+  // native PlatformException message is user-meaningful.
+  if (error is MissingPluginException) return '';
   final raw = switch (error) {
     PlatformException(:final message, :final code) =>
       (message == null || message.trim().isEmpty) ? code : message.trim(),
-    _ => error.toString().trim(),
+    _ => '',
   };
   final oneLine = raw.replaceAll(RegExp(r'\s+'), ' ');
   if (oneLine.isEmpty) return '';

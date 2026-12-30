@@ -358,6 +358,15 @@ jobs:
             cp "build/app/outputs/flutter-apk/app-arm64-v8a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-arm64.apk"
             cp "build/app/outputs/flutter-apk/app-armeabi-v7a-$APP-release.apk" "../../mobile-builds/$ARTIFACT-armeabi-v7a.apk"
             cp "build/app/outputs/flutter-apk/app-x86_64-$APP-release.apk" "../../mobile-builds/$ARTIFACT-x86_64.apk"
+            # Shipped-APK proof, not just registrant source: the
+            # record plugin class must be inside the dex Boss
+            # installs (MissingPluginException on 'create' meant
+            # the channel had no handler in the shipped build).
+            if ! unzip -p "../../mobile-builds/$ARTIFACT-arm64.apk" 'classes*.dex' | strings | grep -q 'com/llfbandit/record/RecordPlugin'; then
+              echo "::error::RecordPlugin class missing from shipped inbox APK dex"
+              exit 1
+            fi
+            echo "RecordPlugin present in shipped APK dex"
           else
             flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV --build-number=$BUILD_NUMBER
             cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
