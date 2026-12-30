@@ -522,7 +522,6 @@ const PHRASES: Record<string, string> = {
   Content: 'কনটেন্ট',
   Business: 'বিজনেস',
   Finance: 'ফাইন্যান্স',
-  Queue: 'কিউ',
   'Billing & Plan': 'বিলিং ও প্ল্যান',
   Operational: 'অপারেশনাল',
   Admin: 'অ্যাডমিন',

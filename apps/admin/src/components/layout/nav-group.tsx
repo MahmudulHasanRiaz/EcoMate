@@ -472,8 +472,8 @@ function urlMatchesPath(url: unknown, pathname: string): url is string {
 
 /** Split a nav url with query (?folder=products, ?tab=queue) into
  * router Link props — TanStack `to` is a pathname, search is separate. */
-function linkProps(url: string) {
-  const [to, query] = url.split('?')
+function linkProps(url: string | undefined) {
+  const [to, query] = (url ?? '/').split('?')
   if (!query) return { to }
   return { to, search: Object.fromEntries(new URLSearchParams(query)) }
 }
