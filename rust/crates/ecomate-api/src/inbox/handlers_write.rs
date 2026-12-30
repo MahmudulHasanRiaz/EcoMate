@@ -748,9 +748,7 @@ pub async fn handover(
                 Some(Some(uid)) => Some(Some(
                     repo::resolve_assignee_id(conn, &tenant_id, uid)
                         .await?
-                        .ok_or_else(|| {
-                            ApiErr(HttpError::not_found("Assignee not found"))
-                        })?,
+                        .ok_or_else(|| ApiErr(HttpError::not_found("Assignee not found")))?,
                 )),
                 Some(None) => Some(None),
                 None => None,
@@ -765,9 +763,7 @@ pub async fn handover(
                     conn,
                     &tenant_id,
                     id,
-                    canonical_assigned
-                        .as_ref()
-                        .map(|a| a.as_deref()),
+                    canonical_assigned.as_ref().map(|a| a.as_deref()),
                     None,
                     false,
                     user_id.as_deref(),

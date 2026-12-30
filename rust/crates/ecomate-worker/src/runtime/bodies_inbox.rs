@@ -178,9 +178,7 @@ fn provider_media_url(
             .and_then(|n| n.rsplit_once('.'))
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .filter(|ext| {
-                !ext.is_empty()
-                    && ext.len() <= 8
-                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
             });
         let ext = hint_ext.or_else(|| media_extension(kind, mime).map(str::to_string));
         let Some(ext) = ext else {
