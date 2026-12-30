@@ -419,6 +419,10 @@ abstract class AppStrings {
   String get inboxLoadFailed;
   String get inboxSendFailed;
   String get inboxSendStuck;
+  String get inboxWindowHumanAgent;
+  String get inboxWindowClosed;
+  String get inboxWindowTemplate;
+  String get inboxVoiceFormatUnsupported;
   String get inboxLive;
   String get inboxAllPlatforms;
   String get attendanceTitle;

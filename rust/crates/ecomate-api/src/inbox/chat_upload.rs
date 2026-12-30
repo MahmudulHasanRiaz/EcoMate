@@ -424,9 +424,13 @@ async fn transcode_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
         Ok(Ok(o)) => o,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             cleanup(&in_path, &out_path);
+            // Detail in the log, never the client (Boss: no raw
+            // error). Image now ships ffmpeg for tenant-api; this
+            // is the belt-and-braces path.
+            tracing::error!("voice transcode blocked: ffmpeg not found");
             return Err(HttpError::new(
                 501,
-                "voice transcode blocked: ffmpeg executable not found (FFMPEG_PATH unset and 'ffmpeg' not on PATH; the distroless runtime image ships no ffmpeg) — install ffmpeg in the image or set FFMPEG_PATH to enable AAC-LC M4A conversion",
+                "Voice conversion is temporarily unavailable. Please try again shortly.",
             ));
         }
         Ok(Err(_)) => {
@@ -483,6 +487,14 @@ pub async fn store_chat_media(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    // Canonical container name Meta accepts for IG/Messenger
+    // audio; audio/x-m4a is the same bytes under a name some
+    // fetchers refuse.
+    let mime = if mime == "audio/x-m4a" {
+        "audio/mp4".to_string()
+    } else {
+        mime
+    };
     let duration = file
         .duration_seconds
         .filter(|d| d.is_finite())

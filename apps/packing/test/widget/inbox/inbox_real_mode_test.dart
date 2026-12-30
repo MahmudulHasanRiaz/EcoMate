@@ -13,6 +13,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _FakeApi implements InboxApi {
+  @override
+  Future<Map<String, dynamic>> me() async => <String, dynamic>{
+    'id': 'profile-1',
+    'firstName': 'Boss',
+    'email': 'boss@example.com',
+  };
   String? sentClientId;
 
   /// Next N HTTP sends throw offline (background-kill shape).

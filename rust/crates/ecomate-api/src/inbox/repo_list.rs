@@ -95,7 +95,8 @@ pub async fn list_conversations(
              AND ($5::text IS NULL OR c.status::text = $5)
              AND ($6::text[] IS NULL OR c.status::text = ANY($6))
              AND (NOT $7::bool OR c."assignedToUserId" IS NULL)
-             AND ($8::text IS NULL OR c."assignedToUserId" = $8)
+             AND ($8::text IS NULL OR c."assignedToUserId" = $8
+                  OR asg.id = $8 OR asg."betterAuthUserId" = $8)
              AND ($9::bool IS NULL OR ($9 AND c."unreadCount" > 0)
                   OR (NOT $9 AND c."unreadCount" = 0))
              AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM "InboxConversationTag" ct
@@ -287,6 +288,26 @@ pub async fn message_by_client_id(
         .map_err(db_err)
 }
 
+/// Existing QUEUED row may be re-enqueued only once it is old
+/// enough that the first enqueue plausibly never landed. The
+/// socket+HTTP race second leg arrives milliseconds after the
+/// first insert; re-enqueueing then created a second provider
+/// job for the same voice note (recipient got it twice). A
+/// genuine retry/heal after 60s (or the 90s stuck sweep) still
+/// re-enqueues, and the worker claim makes duplicates harmless.
+pub fn queued_reenqueue_due(existing: &Value) -> bool {
+    let Some(created) = existing["createdAt"].as_str() else {
+        return true;
+    };
+    let Ok(at) = time::OffsetDateTime::parse(
+        created,
+        &time::format_description::well_known::Rfc3339,
+    ) else {
+        return true;
+    };
+    time::OffsetDateTime::now_utc().unix_timestamp() - at.unix_timestamp() >= 60
+}
+
 /// Serialise concurrent sends carrying the same clientMessageId
 /// (the app races socket + HTTP with one idempotency key). The
 /// check-then-insert in both send paths had no lock and no
@@ -322,6 +343,8 @@ pub async fn requeue_failed_message(
     sqlx::query(
         r#"UPDATE "InboxMessage"
            SET status = 'QUEUED', "lastError" = NULL, attempts = 0,
+               metadata = COALESCE(metadata, '{}'::jsonb)
+                 - 'sendClaimToken' - 'sendClaimAt',
                "updatedAt" = now()
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND id = $3 AND direction = 'OUTBOUND'
@@ -436,13 +459,23 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   conv AS (
     SELECT c.id, c.channel::text AS channel, c.status::text AS status,
-           c."assignedToUserId" AS assignee,
+           -- Legacy central-id assignees normalise to profile id
+           -- so one person is one report row.
+           COALESCE(asg.id, c."assignedToUserId") AS assignee,
            c."customerName" AS customer_name,
            c."createdAt" AS created_at, c."resolvedAt" AS resolved_at,
            c."lastMessageAt" AS last_message_at,
            COALESCE(to_jsonb(c)->>'resolvedByUserId',
-                    c."assignedToUserId") AS resolver
+                    asg.id, c."assignedToUserId") AS resolver
       FROM "InboxConversation" c
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = c.tenant_id
+           AND c."assignedToUserId" IS NOT NULL
+           AND (u.id = c."assignedToUserId"
+                OR u."betterAuthUserId" = c."assignedToUserId")
+         ORDER BY (u.id = c."assignedToUserId") DESC LIMIT 1
+      ) asg ON true
      WHERE c.tenant_id = $1::uuid AND c.channel::text = ANY($2::text[])
   ),
   first_out AS (

@@ -15,6 +15,10 @@ import 'api_exceptions.dart';
 /// Methods return decoded JSON; DTO mapping lives in
 /// `features/inbox/inbox_repository.dart`.
 abstract class InboxApi {
+  /// `GET /auth/me` on the tenant host — tenant profile id is the
+  /// canonical assignee identity (get-session id is central).
+  Future<Map<String, dynamic>> me();
+
   /// `GET /inbox/overview` — queues/byChannel counts.
   Future<Map<String, dynamic>> overview();
 
@@ -215,6 +219,9 @@ class HttpInboxApi implements InboxApi {
   }
 
   static String _id(String value) => Uri.encodeComponent(value);
+
+  @override
+  Future<Map<String, dynamic>> me() => _call('GET', '/auth/me');
 
   @override
   Future<Map<String, dynamic>> overview() => _call('GET', '/inbox/overview');

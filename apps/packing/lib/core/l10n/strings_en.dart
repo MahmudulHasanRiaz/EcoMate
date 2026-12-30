@@ -813,6 +813,18 @@ class EnStrings extends AppStrings {
   @override
   String get inboxSendStuck => 'Still not delivered — tap to retry';
   @override
+  String get inboxWindowHumanAgent =>
+      '24-hour window closed — sending as human agent (Meta approval may be needed)';
+  @override
+  String get inboxWindowClosed =>
+      'Reply window closed — the customer must message first';
+  @override
+  String get inboxWindowTemplate =>
+      '24-hour window closed — WhatsApp needs an approved template';
+  @override
+  String get inboxVoiceFormatUnsupported =>
+      'This channel does not accept that voice format — tap to retry';
+  @override
   String get inboxLive => 'Live';
   @override
   String get inboxAllPlatforms => 'All';

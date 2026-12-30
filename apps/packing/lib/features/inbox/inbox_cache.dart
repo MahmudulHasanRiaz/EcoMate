@@ -35,6 +35,10 @@ abstract final class InboxCache {
         'unread': c.unread,
         'assigneeName': c.assigneeName,
         'assigneeId': c.assigneeId,
+        'assigneeEmail': c.assigneeEmail,
+        'assigneeImageUrl': c.assigneeImageUrl,
+        'messagingWindow': c.messagingWindow,
+        'lastInboundAt': c.lastInboundAt?.toIso8601String(),
         'priority': c.priority.name,
         'resolved': c.resolved,
         'status': c.status,
@@ -66,6 +70,12 @@ abstract final class InboxCache {
       unread: integer('unread'),
       assigneeName: j['assigneeName'] as String?,
       assigneeId: j['assigneeId'] as String?,
+      assigneeEmail: j['assigneeEmail'] as String?,
+      assigneeImageUrl: j['assigneeImageUrl'] as String?,
+      messagingWindow: str('messagingWindow').isEmpty
+          ? 'none'
+          : str('messagingWindow'),
+      lastInboundAt: DateTime.tryParse(str('lastInboundAt')),
       priority: InboxPriority.values.firstWhere(
         (p) => p.name == str('priority'),
         orElse: () => InboxPriority.normal,

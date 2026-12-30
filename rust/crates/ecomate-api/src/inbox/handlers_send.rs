@@ -114,7 +114,9 @@ pub async fn post_message(
                 let retry_failed =
                     existing["direction"] == "OUTBOUND" && existing["status"] == "FAILED";
                 let reenqueue = existing["direction"] == "OUTBOUND"
-                    && (existing["status"] == "QUEUED" || retry_failed);
+                    && (retry_failed
+                        || (existing["status"] == "QUEUED"
+                            && repo_list::queued_reenqueue_due(&existing)));
                 if reenqueue && channel != Channel::Website {
                     let connected = match &guard.2 {
                         Some(cid) => repo_list::connection_row(conn, &tenant_id, cid)

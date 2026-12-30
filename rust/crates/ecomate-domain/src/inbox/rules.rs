@@ -64,6 +64,57 @@ pub fn disconnected_reply_message(channel: Channel) -> &'static str {
     }
 }
 
+/// Meta messaging window for one conversation, from the customer's
+/// last inbound action (Meta policy, checked 2026-12-30):
+/// Messenger/Instagram standard window 24h, then a MANUAL human
+/// reply may use the HUMAN_AGENT message tag up to 7 days (tag
+/// needs App Review approval; never automated/promotional).
+/// WhatsApp customer-service window 24h, then approved template
+/// only. Website/TikTok have no Meta window here (`none`).
+/// `last_inbound_ms: None` = customer never wrote: no window was
+/// opened, so Meta channels report `closed`/`template_only`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagingWindow {
+    Open,
+    HumanAgent,
+    Closed,
+    TemplateOnly,
+    None,
+}
+
+impl MessagingWindow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MessagingWindow::Open => "open",
+            MessagingWindow::HumanAgent => "human_agent",
+            MessagingWindow::Closed => "closed",
+            MessagingWindow::TemplateOnly => "template_only",
+            MessagingWindow::None => "none",
+        }
+    }
+}
+
+pub fn messaging_window(
+    channel: Channel,
+    last_inbound_ms: Option<i64>,
+    now_ms: i64,
+) -> MessagingWindow {
+    const HOUR_MS: i64 = 3_600_000;
+    let age = last_inbound_ms.map(|at| now_ms.saturating_sub(at));
+    match channel {
+        Channel::Messenger | Channel::Instagram => match age {
+            Some(age) if age < 24 * HOUR_MS => MessagingWindow::Open,
+            Some(age) if age < 7 * 24 * HOUR_MS => MessagingWindow::HumanAgent,
+            _ => MessagingWindow::Closed,
+        },
+        Channel::WhatsApp => match age {
+            Some(age) if age < 24 * HOUR_MS => MessagingWindow::Open,
+            _ => MessagingWindow::TemplateOnly,
+        },
+        _ => MessagingWindow::None,
+    }
+}
+
 /// Validated postMessage content legs (Node order: attachment,
 /// quickReplies, template parse before the empty check).
 #[derive(Debug, Clone, PartialEq)]

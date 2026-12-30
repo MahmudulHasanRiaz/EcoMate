@@ -5,6 +5,12 @@ import 'package:ecomate_packing/features/inbox/inbox_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeInboxApi implements InboxApi {
+  @override
+  Future<Map<String, dynamic>> me() async => <String, dynamic>{
+    'id': 'profile-1',
+    'firstName': 'Boss',
+    'email': 'boss@example.com',
+  };
   Map<String, String>? lastQuery;
   String? lastSendClientId;
   bool failSend = false;
@@ -595,9 +601,30 @@ void phase3Tests() {
       expect(message.catalogProducts.single.price, 999);
     });
 
+    test('assignee identity + messaging window map', () {
+      final row = conversationFromJson(<String, dynamic>{
+        'id': 'c1',
+        'channel': 'INSTAGRAM',
+        'status': 'OPEN',
+        'customerName': 'Customer',
+        'assignedToUserId': 'profile-1',
+        'assigneeName': 'Boss',
+        'assigneeEmail': 'boss@example.com',
+        'assigneeImageUrl': 'https://x/boss.png',
+        'messagingWindow': 'human_agent',
+        'lastInboundAt': '2026-12-28T10:00:00Z',
+      });
+      expect(row.assigneeId, 'profile-1');
+      expect(row.assigneeName, 'Boss');
+      expect(row.assigneeImageUrl, 'https://x/boss.png');
+      expect(row.messagingWindow, 'human_agent');
+      expect(row.windowBlocked, isFalse);
+      expect(row.copyWith(assigneeEmail: 'a@b.c').assigneeEmail, 'a@b.c');
+    });
+
     test('mime guess for picked files', () {
       expect(mimeForFilename('a.JPG'), 'image/jpeg');
-      expect(mimeForFilename('voice.m4a'), 'audio/x-m4a');
+      expect(mimeForFilename('voice.m4a'), 'audio/mp4');
       expect(mimeForFilename('x.unknown'), 'application/octet-stream');
     });
   });

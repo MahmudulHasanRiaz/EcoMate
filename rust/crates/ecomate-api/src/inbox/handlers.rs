@@ -15,7 +15,8 @@ use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbError, DbPool, TxOptions, with_tenant};
 use ecomate_domain::inbox::{
-    Channel, ConversationStatus, InboxRuleError, base64url_encode, waiting_priority,
+    Channel, ConversationStatus, InboxRuleError, base64url_encode, messaging_window,
+    waiting_priority,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -179,6 +180,13 @@ pub(super) fn conversation_view(mut row: Value) -> Value {
     row["salesChannelEntityPhone"] = conn["salesChannelEntity"]["phone"].clone();
     row["waitingMinutes"] = json!(waiting);
     row["priority"] = json!(priority);
+    // Meta messaging window (24h standard / 7d human-agent tag /
+    // WhatsApp template-only) so every client can explain an old
+    // conversation before the send fails at the provider.
+    let channel = Channel::parse(row["channel"].as_str().unwrap_or(""))
+        .unwrap_or(Channel::Website);
+    let last_inbound_ms = row["lastInboundAt"].as_str().and_then(iso_to_ms);
+    row["messagingWindow"] = json!(messaging_window(channel, last_inbound_ms, now_ms()).as_str());
     if row.get("customerProfilePictureUrl").is_none() {
         row["customerProfilePictureUrl"] = Value::Null;
     }

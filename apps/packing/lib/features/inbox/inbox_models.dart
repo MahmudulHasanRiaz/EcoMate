@@ -114,6 +114,8 @@ class InboxConversation {
     this.avatarUrl,
     this.customerProfilePictureUrl,
     this.customerAvatarSeed,
+    this.messagingWindow = 'none',
+    this.lastInboundAt,
   });
 
   final String id;
@@ -184,6 +186,14 @@ class InboxConversation {
   /// same seed web/console use for the generated fallback avatar.
   final String? customerAvatarSeed;
 
+  /// Meta messaging window: open | human_agent | closed |
+  /// template_only | none (server-computed from last inbound).
+  final String messagingWindow;
+  final DateTime? lastInboundAt;
+
+  bool get windowBlocked =>
+      messagingWindow == 'closed' || messagingWindow == 'template_only';
+
   bool get isMine => assigneeName == InboxMe.name;
 
   bool isMineId(String? userId) =>
@@ -202,6 +212,9 @@ class InboxConversation {
     String? note,
     String? assigneeId,
     bool clearAssigneeId = false,
+    String? assigneeEmail,
+    String? assigneeImageUrl,
+    String? messagingWindow,
     String? status,
     String? customerReadThroughAt,
   }) {
@@ -218,8 +231,11 @@ class InboxConversation {
       typing: typing ?? this.typing,
       tags: tags ?? this.tags,
       assigneeId: clearAssigneeId ? null : (assigneeId ?? this.assigneeId),
-      assigneeEmail: assigneeEmail,
-      assigneeImageUrl: assigneeImageUrl,
+      assigneeEmail: clearAssignee ? null : (assigneeEmail ?? this.assigneeEmail),
+      assigneeImageUrl:
+          clearAssignee ? null : (assigneeImageUrl ?? this.assigneeImageUrl),
+      messagingWindow: messagingWindow ?? this.messagingWindow,
+      lastInboundAt: lastInboundAt,
       status: status ?? this.status,
       accountName: accountName,
       customerReadThroughAt:

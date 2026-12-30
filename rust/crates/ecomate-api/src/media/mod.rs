@@ -19,6 +19,12 @@ pub(crate) use handlers_upload::parse_parts;
 pub fn routes(state: MediaState) -> Router {
     Router::new()
         .route("/api/files", get(m::files))
+        // Same delivery with a filename in the path: Meta's media
+        // fetcher decides format from the URL path extension +
+        // Content-Type; /api/files?key=...m4a has no path
+        // extension and Instagram refused the voice note as an
+        // unsupported format. Name segment is cosmetic only.
+        .route("/api/files/{name}", get(m::files))
         .route("/api/images/resize", get(h::resize))
         .route("/api/media", get(h::list))
         .route(

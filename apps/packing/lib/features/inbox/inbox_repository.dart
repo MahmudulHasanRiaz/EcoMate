@@ -170,6 +170,32 @@ class InboxRepository {
 
   final InboxApi api;
 
+  /// Tenant profile identity for Mine/assign. The session user id
+  /// is the central Better Auth id; assignees are profile ids —
+  /// mixing them split Mine from the photo rows (Boss 2026-12-30).
+  Future<({String id, String? name, String? email, String? imageUrl})?>
+  myProfile() async {
+    try {
+      final json = await api.me();
+      final user = _map(json['user']).isNotEmpty ? _map(json['user']) : json;
+      final id = _string(user['id']);
+      if (id == null || id.isEmpty) return null;
+      final name = <String?>[
+        _string(user['firstName']),
+        _string(user['lastName']),
+      ].whereType<String>().where((s) => s.isNotEmpty).join(' ');
+      return (
+        id: id,
+        name: name.isEmpty ? _string(user['name']) : name,
+        email: _string(user['email']),
+        imageUrl:
+            _string(user['profilePictureUrl']) ?? _string(user['image']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<InboxOverviewCounts> overview() async {
     final json = await api.overview();
     final queues = _map(json['queues']);
@@ -464,6 +490,8 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
         _string(json['customerPhotoUrl']) ??
         _string(json['photoUrl']),
     phone: _string(json['customerPhone']) ?? '',
+    messagingWindow: _string(json['messagingWindow']) ?? 'none',
+    lastInboundAt: DateTime.tryParse(_string(json['lastInboundAt']) ?? ''),
     tags: <String>[
       if (tagsRaw is List)
         for (final tag in tagsRaw)
@@ -929,7 +957,7 @@ String mimeForFilename(String filename) {
     'mp4' => 'video/mp4',
     'webm' => 'video/webm',
     'mov' => 'video/quicktime',
-    'm4a' => 'audio/x-m4a',
+    'm4a' => 'audio/mp4',
     'mp3' => 'audio/mpeg',
     'ogg' => 'audio/ogg',
     'wav' => 'audio/wav',

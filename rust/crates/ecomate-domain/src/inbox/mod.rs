@@ -20,8 +20,9 @@ pub use model::{
     MessageStatus, ResponseTimeStats, THREAD_MESSAGE_LIMIT, VIEWER_LOCK_TTL_MS,
 };
 pub use rules::{
-    PostContent, can_transition, disconnected_reply_message, initial_message_status, js_len,
-    js_slice, validate_delete, validate_edit, validate_post_content, validate_reaction,
+    MessagingWindow, PostContent, can_transition, disconnected_reply_message,
+    initial_message_status, js_len, js_slice, messaging_window, validate_delete, validate_edit,
+    validate_post_content, validate_reaction,
 };
 pub use rules_content::{
     content_metadata, parse_attachment, parse_quick_replies, parse_template, rich_preview,

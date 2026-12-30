@@ -36,6 +36,20 @@ pub async fn update_conversation(
     mark_read: bool,
     actor_user_id: Option<&str>,
 ) -> RepoResult<u64> {
+    // Canonical assignee: profile id, even when an old app sent
+    // the central Better Auth id (swipe-assign identity split).
+    let assigned_owned: Option<Option<String>> = match assigned {
+        Some(Some(uid)) => Some(Some(
+            super::repo::resolve_assignee_id(conn, tenant_id, uid)
+                .await?
+                .unwrap_or_else(|| uid.to_string()),
+        )),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let assigned = assigned_owned
+        .as_ref()
+        .map(|a| a.as_deref());
     // Resolver attribution (staff performance): stamp the actor on
     // RESOLVED, clear on reopen — only once the column exists.
     let stamp_resolver = status.is_some() && resolved_by_column_exists(&mut *conn).await?;
@@ -89,6 +103,16 @@ pub async fn bulk_update(
     status: Option<&str>,
     actor_user_id: Option<&str>,
 ) -> RepoResult<u64> {
+    let assigned_owned: Option<Option<String>> = match assigned {
+        Some(Some(uid)) => Some(Some(
+            super::repo::resolve_assignee_id(conn, tenant_id, uid)
+                .await?
+                .unwrap_or_else(|| uid.to_string()),
+        )),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let assigned = assigned_owned.as_ref().map(|a| a.as_deref());
     let stamp_resolver = action == "status" && resolved_by_column_exists(&mut *conn).await?;
     let resolved_by = if stamp_resolver {
         r#""resolvedByUserId" = CASE WHEN $5 = 'RESOLVED' THEN $6

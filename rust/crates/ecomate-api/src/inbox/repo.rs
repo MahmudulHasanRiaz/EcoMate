@@ -42,7 +42,26 @@ pub(super) fn conversation_json(website_fields: bool) -> String {
           'customerProfilePictureUpdatedAt',
             to_jsonb(c)->>'customerProfilePictureUpdatedAt',
           'status', c.status,
-          'assignedToUserId', c."assignedToUserId",
+          -- Canonical assignee identity is the tenant profile id.
+          -- Legacy rows stored the central Better Auth id (app
+          -- swipe-assign before the profile-id fix): the join in
+          -- CONV_FROM matches either, and the wire always carries
+          -- the profile id + name/email/photo, so Mine, the row
+          -- avatar and the picker can never disagree again
+          -- (Boss 2026-12-30: Mine showed '?', photo rows were
+          -- missing from Mine).
+          'assignedToUserId', COALESCE(asg.id, c."assignedToUserId"),
+          'assigneeName', CASE WHEN asg.id IS NULL THEN NULL ELSE
+            NULLIF(trim(concat_ws(' ', asg."firstName", asg."lastName")), '')
+            END,
+          'assigneeEmail', asg.email,
+          'assigneeImageUrl', asg_emp."profilePictureUrl",
+          'lastInboundAt', to_char((
+            SELECT max(m."createdAt") FROM "InboxMessage" m
+             WHERE m.tenant_id = c.tenant_id
+               AND m."conversationId" = c.id
+               AND m.direction = 'INBOUND'
+          ) AT TIME ZONE 'UTC', {TS}),
           'unreadCount', c."unreadCount",
           'lastMessageAt', to_char(c."lastMessageAt" AT TIME ZONE 'UTC', {TS}),
           'lastMessagePreview', c."lastMessagePreview",
@@ -82,7 +101,26 @@ pub(super) const CONV_FROM: &str = r#"FROM "InboxConversation" c
   LEFT JOIN "InboxChannelConnection" conn
     ON conn.tenant_id = c.tenant_id AND conn.id = c."connectionId"
   LEFT JOIN "SalesChannelEntity" ent
-    ON ent.tenant_id = c.tenant_id AND ent.id = conn."salesChannelEntityId""#;
+    ON ent.tenant_id = c.tenant_id AND ent.id = conn."salesChannelEntityId"
+  LEFT JOIN LATERAL (
+    SELECT u.id, u."firstName", u."lastName", u.email, u."betterAuthUserId"
+      FROM "User" u
+     WHERE u.tenant_id = c.tenant_id
+       AND c."assignedToUserId" IS NOT NULL
+       AND (u.id = c."assignedToUserId"
+            OR u."betterAuthUserId" = c."assignedToUserId")
+     ORDER BY (u.id = c."assignedToUserId") DESC
+     LIMIT 1
+  ) asg ON true
+  LEFT JOIN LATERAL (
+    SELECT e."profilePictureUrl"
+      FROM "Employee" e
+     WHERE e.tenant_id = c.tenant_id
+       AND asg."betterAuthUserId" IS NOT NULL
+       AND e."betterAuthUserId" = asg."betterAuthUserId"
+       AND e."profilePictureUrl" IS NOT NULL
+     LIMIT 1
+  ) asg_emp ON true"#;
 
 /// Message row JSON (Node `mapMessageRow` shape).
 pub(super) fn message_json() -> String {
@@ -165,8 +203,13 @@ pub async fn overview(
              count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "unreadCount" > 0)::bigint,
              count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "assignedToUserId" IS NULL)::bigint,
              count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
-             count(*) FILTER (WHERE $2::text IS NOT NULL AND "assignedToUserId" = $2
-                                AND status::text IN ('OPEN','PENDING'))::bigint
+             count(*) FILTER (WHERE $2::text IS NOT NULL
+                                AND status::text IN ('OPEN','PENDING')
+                                AND EXISTS (SELECT 1 FROM "User" u
+                                     WHERE u.tenant_id = $1::uuid
+                                       AND (u.id = "InboxConversation"."assignedToUserId"
+                                            OR u."betterAuthUserId" = "InboxConversation"."assignedToUserId")
+                                       AND (u.id = $2 OR u."betterAuthUserId" = $2)))::bigint
            FROM "InboxConversation"
            WHERE tenant_id = $1::uuid AND channel::text = ANY($3::text[])
              AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
@@ -431,9 +474,13 @@ pub async fn staff_names(
     if user_ids.is_empty() {
         return Ok(Vec::new());
     }
+    // Match profile id OR legacy central id; echo the caller's id
+    // so name maps keyed by sender/assignee id always hit.
     sqlx::query_as(
-        r#"SELECT u.id, u."firstName", u."lastName" FROM "User" u
-           WHERE u.tenant_id = $1::uuid AND u.id = ANY($2::text[])"#,
+        r#"SELECT x, u."firstName", u."lastName"
+             FROM unnest($2::text[]) AS x
+             JOIN "User" u ON u.tenant_id = $1::uuid
+              AND (u.id = x OR u."betterAuthUserId" = x)"#,
     )
     .bind(tenant_id)
     .bind(user_ids)
@@ -628,6 +675,12 @@ pub async fn staff_candidates(conn: &mut PgConnection, tenant_id: &str) -> RepoR
              'id', u.id,
              'name', trim(concat_ws(' ', u."firstName", u."lastName")),
              'email', u.email,
+             'image', (SELECT e."profilePictureUrl" FROM "Employee" e
+                        WHERE e.tenant_id = u.tenant_id
+                          AND u."betterAuthUserId" IS NOT NULL
+                          AND e."betterAuthUserId" = u."betterAuthUserId"
+                          AND e."profilePictureUrl" IS NOT NULL
+                        LIMIT 1),
              'betterAuthUserId', u."betterAuthUserId")
            FROM "User" u
            WHERE u.tenant_id = $1::uuid
@@ -673,13 +726,40 @@ pub async fn assignee_is_staff(
     user_id: &str,
     role_by_central_id: &std::collections::HashMap<String, String>,
 ) -> RepoResult<bool> {
-    let Some(ba) = user_central_id(conn, tenant_id, user_id).await? else {
+    // Accept profile id or central id; canonicalise first.
+    let Some(profile_id) = resolve_assignee_id(conn, tenant_id, user_id).await? else {
+        return Ok(false);
+    };
+    let Some(ba) = user_central_id(conn, tenant_id, &profile_id).await? else {
         return Ok(false);
     };
     Ok(role_by_central_id
         .get(&ba)
         .and_then(|r| crate::guard::map_org_role(r))
         .is_some())
+}
+
+/// Canonical tenant profile id for an assignee reference that may
+/// be a profile id (web/picker) or a central Better Auth id (old
+/// app swipe-assign). None = no active profile in this tenant.
+pub async fn resolve_assignee_id(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    user_id: &str,
+) -> RepoResult<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as(
+        r#"SELECT id FROM "User"
+           WHERE tenant_id = $1::uuid
+             AND status = 'active'::"UserStatus"
+             AND (id = $2 OR "betterAuthUserId" = $2)
+           ORDER BY (id = $2) DESC LIMIT 1"#,
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(row.map(|(id,)| id))
 }
 
 /// Central id of a tenant profile (assignee membership check).

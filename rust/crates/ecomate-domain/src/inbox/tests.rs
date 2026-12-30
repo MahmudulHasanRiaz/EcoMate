@@ -408,3 +408,44 @@ fn collect_birthday_strict() {
     assert!(parse_collect_birthday("12 Jan 1990", today).is_none());
     assert!(parse_collect_birthday("1900-01-01", today).is_none());
 }
+
+#[test]
+fn messaging_window_meta_24h_human_agent_7d_whatsapp_template() {
+    let hour = 3_600_000i64;
+    let now = 100 * 24 * hour;
+    // Messenger/Instagram: <24h open, 24h..7d human-agent tag, then closed.
+    assert_eq!(
+        messaging_window(Channel::Messenger, Some(now - 23 * hour), now),
+        MessagingWindow::Open
+    );
+    assert_eq!(
+        messaging_window(Channel::Instagram, Some(now - 25 * hour), now),
+        MessagingWindow::HumanAgent
+    );
+    assert_eq!(
+        messaging_window(Channel::Messenger, Some(now - 6 * 24 * hour), now),
+        MessagingWindow::HumanAgent
+    );
+    assert_eq!(
+        messaging_window(Channel::Messenger, Some(now - 8 * 24 * hour), now),
+        MessagingWindow::Closed
+    );
+    assert_eq!(
+        messaging_window(Channel::Messenger, None, now),
+        MessagingWindow::Closed
+    );
+    // WhatsApp: <24h open, then approved template only.
+    assert_eq!(
+        messaging_window(Channel::WhatsApp, Some(now - hour), now),
+        MessagingWindow::Open
+    );
+    assert_eq!(
+        messaging_window(Channel::WhatsApp, Some(now - 25 * hour), now),
+        MessagingWindow::TemplateOnly
+    );
+    // Website/TikTok carry no Meta window.
+    assert_eq!(
+        messaging_window(Channel::Website, None, now),
+        MessagingWindow::None
+    );
+}

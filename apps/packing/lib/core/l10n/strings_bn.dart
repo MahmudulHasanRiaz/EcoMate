@@ -832,6 +832,18 @@ class BnStrings extends AppStrings {
   @override
   String get inboxSendStuck => 'এখনো পৌঁছায়নি — আবার পাঠাতে ট্যাপ করুন';
   @override
+  String get inboxWindowHumanAgent =>
+      '২৪ ঘণ্টার উইন্ডো বন্ধ — হিউম্যান এজেন্ট হিসেবে পাঠানো হচ্ছে (Meta অনুমোদন লাগতে পারে)';
+  @override
+  String get inboxWindowClosed =>
+      'রিপ্লাই উইন্ডো বন্ধ — আগে কাস্টমারকে মেসেজ করতে হবে';
+  @override
+  String get inboxWindowTemplate =>
+      '২৪ ঘণ্টার উইন্ডো বন্ধ — WhatsApp-এ অনুমোদিত টেমপ্লেট লাগবে';
+  @override
+  String get inboxVoiceFormatUnsupported =>
+      'এই চ্যানেল এই ভয়েস ফরম্যাট নেয় না — আবার পাঠাতে ট্যাপ করুন';
+  @override
   String get inboxLive => 'লাইভ';
   @override
   String get inboxAllPlatforms => 'সব';

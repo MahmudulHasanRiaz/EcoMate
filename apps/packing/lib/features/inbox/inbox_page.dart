@@ -122,7 +122,14 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   InboxRepository? _repo;
   InboxRealtimeSource? _realtime;
   String? _myUserId;
+
+  /// Tenant profile id (canonical assignee identity). _myUserId
+  /// from the session is the central Better Auth id; legacy rows
+  /// may carry either, so Mine matches both and new assigns
+  /// always write the profile id.
+  String? _myProfileId;
   String? _myName;
+  final Map<String, DateTime> _lastAutoRetry = <String, DateTime>{};
   bool get _real => _repo != null;
   bool get _canSend => inboxCanSend(widget.permissions);
   InboxApi get _api => _repo!.api;
@@ -364,6 +371,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             })
             .catchError((_) {}),
       );
+      unawaited(_resolveMyProfile());
       unawaited(_paintCachedList());
       unawaited(_loadList());
       unawaited(_loadOverview());
@@ -1081,7 +1089,27 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     }
   }
 
-  bool _isMine(InboxConversation c) => _real ? c.isMineId(_myUserId) : c.isMine;
+  Future<void> _resolveMyProfile() async {
+    final profile = await _repo?.myProfile();
+    if (!mounted || profile == null) return;
+    setState(() {
+      _myProfileId = profile.id;
+      _myName = profile.name ?? _myName;
+      _myEmail = profile.email ?? _myEmail;
+      _myImageUrl = profile.imageUrl ?? _myImageUrl;
+    });
+  }
+
+  bool _isMine(InboxConversation c) =>
+      _real ? (c.isMineId(_myProfileId) || c.isMineId(_myUserId)) : c.isMine;
+
+  /// Profile id for writes, resolving first if the probe has not
+  /// landed yet; central id only as last resort (server also
+  /// canonicalises it now).
+  Future<String?> _assignableMyId() async {
+    if (_myProfileId == null) await _resolveMyProfile();
+    return _myProfileId ?? _myUserId;
+  }
 
   void _assignToMe(InboxConversation c) {
     final strings = context.strings;
@@ -1090,14 +1118,22 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _undoSnack(strings.inboxAssigned, () => _update(c));
       return;
     }
-    final myId = _myUserId;
-    if (myId == null || myId.isEmpty) {
-      _snack(strings.inboxLoadFailed);
-      return;
-    }
     final previous = c;
-    _update(c.copyWith(assigneeId: myId, assigneeName: _myName));
     unawaited(() async {
+      final myId = await _assignableMyId();
+      if (!mounted) return;
+      if (myId == null || myId.isEmpty) {
+        _snack(strings.inboxLoadFailed);
+        return;
+      }
+      _update(
+        c.copyWith(
+          assigneeId: myId,
+          assigneeName: _myName,
+          assigneeEmail: _myEmail,
+          assigneeImageUrl: _myImageUrl,
+        ),
+      );
       try {
         await _api.updateConversation(c.id, {'assignedToUserId': myId});
         if (!mounted) return;
@@ -1202,9 +1238,20 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       );
   }
 
+  bool _windowBlockedSnack(InboxConversation c) {
+    if (!_real || !c.windowBlocked) return false;
+    _snack(
+      c.messagingWindow == 'template_only'
+          ? context.strings.inboxWindowTemplate
+          : context.strings.inboxWindowClosed,
+    );
+    return true;
+  }
+
   void _send() {
     if (!_canSend) return;
     final open = _open;
+    if (open != null && _windowBlockedSnack(open)) return;
     final text = _composer.text.trim();
     if (open == null || text.isEmpty) return;
     final replyTo = _replyTo;
@@ -1349,7 +1396,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// renew the automatic-attempt window for everything pending
   /// that is not already in flight.
   void _retryPendingSends() {
-    if (!_real || _pendingSends.isEmpty) return;
+    if (!_real) return;
+    _autoRetryFailed();
+    if (_pendingSends.isEmpty) return;
     for (final pending in List<PendingInboxSend>.of(_pendingSends.values)) {
       if (_inFlightSends.contains(pending.clientMessageId)) continue;
       _retryTimers.remove(pending.clientMessageId)?.cancel();
@@ -1577,7 +1626,78 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Raw provider/server reasons never reach the bubble: map to
+  /// the clear localised reason (window / format / disconnected),
+  /// else the generic tap-to-retry line. Detail stays in logs.
+  String _friendlySendError(String? raw) {
+    final strings = context.strings;
+    final text = (raw ?? '').toLowerCase();
+    if (text.contains('window') || text.contains('human_agent') ||
+        text.contains('template_required')) {
+      return strings.inboxWindowClosed;
+    }
+    if (text.contains('unsupported') || text.contains('format') ||
+        text.contains('transcode') || text.contains('conversion')) {
+      return strings.inboxVoiceFormatUnsupported;
+    }
+    if (text.contains('disconnected') || text.contains('connection')) {
+      return strings.inboxSendFailed;
+    }
+    return strings.inboxSendFailed;
+  }
+
+  bool _failedRetryable(InboxMessage m) {
+    final text = (m.lastError ?? '').toLowerCase();
+    if (text.contains('window_closed') ||
+        text.contains('template_required') ||
+        text.contains('disconnected') ||
+        text.contains('unsupported') ||
+        text.contains('provider_refused')) {
+      return false;
+    }
+    return text.contains('transient') ||
+        text.contains('unavailable') ||
+        text.contains('timeout') ||
+        text.contains('stuck') ||
+        text.contains('still not delivered') ||
+        text.contains('এখনো পৌঁছায়নি');
+  }
+
+  /// System recovered (reconnect/resume/connectivity): retry
+  /// retryable FAILED bubbles too, at most once per 30s each —
+  /// pending outbox entries already retry via _retryPendingSends.
+  void _autoRetryFailed() {
+    if (!_real) return;
+    final now = DateTime.now();
+    for (final thread in _messages.values) {
+      for (final m in List<InboxMessage>.of(thread)) {
+        if (m.fromCustomer || m.status != InboxMessageStatus.failed) {
+          continue;
+        }
+        if (!_failedRetryable(m)) continue;
+        final key = m.clientMessageId ?? m.id;
+        final last = _lastAutoRetry[key];
+        if (last != null && now.difference(last).inSeconds < 30) continue;
+        _lastAutoRetry[key] = now;
+        _retrySend(m);
+      }
+    }
+  }
+
   void _retrySend(InboxMessage failed) {
+    // Tap on a pending bubble = retry now: cancel backoff first.
+    final cmid = failed.clientMessageId;
+    if (cmid != null) _retryTimers.remove(cmid)?.cancel();
+    // Server-FAILED media retry must resend its attachment, not
+    // an empty body (the pending-attachment map retired on ack).
+    final attachment = failed.effectiveAttachments
+        .where((a) => a.url.isNotEmpty && !a.url.startsWith('local:'))
+        .firstOrNull;
+    if (attachment != null && cmid != null) {
+      _pendingAttachments[cmid] = attachment;
+    }
+    final retryBody = failed.caption ?? (attachment == null ? failed.body : '');
+    failed = failed.copyWith(body: retryBody);
     setState(() {
       final thread = _messages[failed.conversationId];
       if (thread != null) {
@@ -3312,7 +3432,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _snack(context.strings.inboxAssigned);
       return;
     }
-    final myId = _myUserId;
+    final myId = await _assignableMyId();
     if (myId == null || myId.isEmpty) {
       _snack(context.strings.inboxLoadFailed);
       return;
@@ -3329,7 +3449,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _conversations = <InboxConversation>[
           for (final c in _conversations)
             ids.contains(c.id)
-                ? c.copyWith(assigneeId: myId, assigneeName: _myName)
+                ? c.copyWith(
+                    assigneeId: myId,
+                    assigneeName: _myName,
+                    assigneeEmail: _myEmail,
+                    assigneeImageUrl: _myImageUrl,
+                  )
                 : c,
         ];
         _selected.clear();
@@ -4043,6 +4168,41 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                if (_real &&
+                    (c.messagingWindow == 'human_agent' || c.windowBlocked))
+                  Material(
+                    color: theme.colorScheme.secondaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.schedule_outlined,
+                            size: 16,
+                            color: theme.colorScheme.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              c.messagingWindow == 'human_agent'
+                                  ? strings.inboxWindowHumanAgent
+                                  : c.messagingWindow == 'template_only'
+                                  ? strings.inboxWindowTemplate
+                                  : strings.inboxWindowClosed,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color:
+                                    theme.colorScheme.onSecondaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (_canSend)
                   ValueListenableBuilder<int>(
                     valueListenable: _composerRevision,
@@ -4497,7 +4657,11 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           ),
         ),
         child: GestureDetector(
-          onTap: m.status == InboxMessageStatus.failed && _real
+          onTap:
+              _real &&
+                  !m.fromCustomer &&
+                  (m.status == InboxMessageStatus.failed ||
+                      m.status == InboxMessageStatus.sending)
               ? () => _retrySend(m)
               : null,
           onLongPressStart: _real && !m.deleted
@@ -4632,7 +4796,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
-                            m.lastError!,
+                            _friendlySendError(m.lastError),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.error,
                               fontSize: 11,
@@ -5372,6 +5536,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     String caption = '',
   }) async {
     final strings = context.strings;
+    if (_windowBlockedSnack(c)) return;
     // Server caps (chat_upload.rs): image/voice 5 MB, video
     // 10 MB, file 16 MB. Fail fast with the real reason instead
     // of a generic upload error after a long transfer.
@@ -5738,7 +5903,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       c,
       bytes: bytes,
       filename: 'voice.m4a',
-      mimeType: 'audio/x-m4a',
+      mimeType: 'audio/mp4',
       durationSeconds: seconds,
     );
   }
@@ -6310,7 +6475,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       c,
       bytes: bytes,
       filename: 'voice.m4a',
-      mimeType: 'audio/x-m4a',
+      mimeType: 'audio/mp4',
       durationSeconds: seconds,
     );
   }

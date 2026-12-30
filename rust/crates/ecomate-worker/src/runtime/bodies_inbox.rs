@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use ecomate_cache::{Cache, INBOX_EVENT_CHANNEL};
 use ecomate_db::DbPool;
+use ecomate_domain::inbox::{Channel, MessagingWindow, messaging_window};
 use ecomate_integrations::seams::AppCipher;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -72,10 +73,35 @@ fn settle_event(
     })
 }
 
+/// Meta's fetcher reads the format from the URL path extension
+/// + Content-Type. Our file URLs are /api/files?key=...voice.m4a
+/// (no path extension) and Instagram refused the voice note as
+/// unsupported format. Rewrite to /api/files/voice.m4a?key=...
+/// (same handler, cosmetic name segment) using the extension
+/// already at the end of the key.
+fn provider_media_url(url: &str) -> String {
+    let Some(pos) = url.find("/api/files?") else {
+        return url.to_string();
+    };
+    let query = &url[pos + "/api/files?".len()..];
+    let decoded_tail = query.rsplit("%2F").next().unwrap_or(query);
+    let decoded_tail = decoded_tail.rsplit('/').next().unwrap_or(decoded_tail);
+    let name: String = decoded_tail
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
+        .collect();
+    if name.contains('.') && !name.starts_with('.') {
+        format!("{}/api/files/{}?{}", &url[..pos], name, query)
+    } else {
+        url.to_string()
+    }
+}
+
 struct Loaded {
     message: Value,
     conversation: Value,
     connection: Value,
+    last_inbound_ms: Option<i64>,
 }
 
 impl DbInboxSender {
@@ -83,8 +109,13 @@ impl DbInboxSender {
         let mid = message_id.to_string();
         tenant_tx(&self.db, tenant, |conn| {
             Box::pin(async move {
-                let row: Option<(Value, Value, Value)> = sqlx::query_as(
-                    r#"SELECT row_to_json(m), row_to_json(c), row_to_json(conn)
+                let row: Option<(Value, Value, Value, Option<i64>)> = sqlx::query_as(
+                    r#"SELECT row_to_json(m), row_to_json(c), row_to_json(conn),
+                              (SELECT (extract(epoch FROM max(im."createdAt")) * 1000)::bigint
+                                 FROM "InboxMessage" im
+                                WHERE im.tenant_id = $1::uuid
+                                  AND im."conversationId" = c.id
+                                  AND im.direction = 'INBOUND')
                        FROM "InboxMessage" m
                        JOIN "InboxConversation" c
                          ON c.tenant_id = $1::uuid AND c.id = m."conversationId"
@@ -97,11 +128,14 @@ impl DbInboxSender {
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(db_retry)?;
-                Ok(row.map(|(message, conversation, connection)| Loaded {
-                    message,
-                    conversation,
-                    connection,
-                }))
+                Ok(row.map(
+                    |(message, conversation, connection, last_inbound_ms)| Loaded {
+                        message,
+                        conversation,
+                        connection,
+                        last_inbound_ms,
+                    },
+                ))
             })
         })
         .await
@@ -142,7 +176,7 @@ impl DbInboxSender {
     /// (the voice-send root: QUEUED forever, no reason shown).
     fn absolutize(&self, url: &str) -> Result<String, ProcessError> {
         if url.starts_with("http://") || url.starts_with("https://") {
-            return Ok(url.to_string());
+            return Ok(provider_media_url(url));
         }
         if self.public_base.is_empty() {
             return Err(ProcessError::Unrecoverable(
@@ -150,11 +184,12 @@ impl DbInboxSender {
                     .into(),
             ));
         }
-        Ok(format!(
+        let absolute = format!(
             "{}/{}",
             self.public_base.trim_end_matches('/'),
             url.trim_start_matches('/')
-        ))
+        );
+        Ok(provider_media_url(&absolute))
     }
 
     /// Fire the settle patch at tenant-api replicas. Best-effort:
@@ -213,6 +248,77 @@ impl DbInboxSender {
         }
     }
 
+    /// Atomic per-message provider claim (voice-duplicate root):
+    /// duplicate jobs (socket+HTTP race, BullMQ redelivery, stuck
+    /// sweep racing a job, Redis lock unwired/expired) all read
+    /// QUEUED and each called the provider, so the recipient got
+    /// the voice note twice. One UPDATE wins the claim token;
+    /// losers skip. A claim older than 120s is stale (provider
+    /// call caps at 15s) and may be taken over after a crash.
+    async fn claim_send(
+        &self,
+        tenant: Uuid,
+        message_id: &str,
+    ) -> Result<Option<String>, ProcessError> {
+        let token = Uuid::new_v4().to_string();
+        let mid = message_id.to_string();
+        let claim = token.clone();
+        let won: Option<(String,)> = tenant_tx(&self.db, tenant, |conn| {
+            Box::pin(async move {
+                sqlx::query_as(
+                    r#"UPDATE "InboxMessage"
+                       SET metadata = COALESCE(metadata, '{}'::jsonb)
+                             || jsonb_build_object(
+                                  'sendClaimToken', $3::text,
+                                  'sendClaimAt',
+                                  extract(epoch FROM now())::bigint),
+                           "updatedAt" = now()
+                       WHERE tenant_id = $1::uuid AND id = $2
+                         AND status = 'QUEUED' AND direction = 'OUTBOUND'
+                         AND (metadata->>'sendClaimToken' IS NULL
+                              OR COALESCE((metadata->>'sendClaimAt')::bigint, 0)
+                                   < extract(epoch FROM now())::bigint - 120)
+                       RETURNING id"#,
+                )
+                .bind(tenant)
+                .bind(&mid)
+                .bind(&claim)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(db_retry)
+            })
+        })
+        .await?;
+        Ok(won.map(|_| token))
+    }
+
+    /// Release our claim after a transient provider error so the
+    /// BullMQ retry / next sweep can claim immediately instead of
+    /// waiting out the stale window. Token-guarded: never clears
+    /// a newer claim.
+    async fn release_claim(&self, tenant: Uuid, message_id: &str, token: &str) {
+        let mid = message_id.to_string();
+        let claim = token.to_string();
+        let _ = tenant_tx(&self.db, tenant, |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    r#"UPDATE "InboxMessage"
+                       SET metadata = metadata - 'sendClaimToken' - 'sendClaimAt'
+                       WHERE tenant_id = $1::uuid AND id = $2
+                         AND metadata->>'sendClaimToken' = $3"#,
+                )
+                .bind(tenant)
+                .bind(&mid)
+                .bind(&claim)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_retry)?;
+                Ok::<(), ProcessError>(())
+            })
+        })
+        .await;
+    }
+
     async fn graph_post(
         &self,
         path: &str,
@@ -238,6 +344,15 @@ impl DbInboxSender {
             .and_then(Value::as_str)
             .unwrap_or("provider refused send")
             .to_string();
+        // Keep Meta code/subcode in the stored reason: window and
+        // tag-approval refusals are undiagnosable from prose alone.
+        let code = v.pointer("/error/code").and_then(Value::as_i64);
+        let subcode = v.pointer("/error/error_subcode").and_then(Value::as_i64);
+        let msg = match (code, subcode) {
+            (Some(c), Some(sc)) => format!("{msg} (code {c}/{sc})"),
+            (Some(c), None) => format!("{msg} (code {c})"),
+            _ => msg,
+        };
         if status == 429 || status >= 500 {
             Err(ProcessError::Retryable(format!(
                 "inbox_provider_transient: HTTP {status} {msg}"
@@ -330,6 +445,30 @@ impl DbInboxSender {
         let attachment = metadata.get("attachment").cloned();
         match channel {
             "MESSENGER" | "INSTAGRAM" => {
+                // Meta 24h standard window; 24h-7d a manual human
+                // reply goes as MESSAGE_TAG/HUMAN_AGENT (needs Meta
+                // Human Agent approval — refusal surfaces with its
+                // code, never a fake tick); past 7d no API reply is
+                // allowed until the customer writes again.
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let window = messaging_window(
+                    if channel == "INSTAGRAM" {
+                        Channel::Instagram
+                    } else {
+                        Channel::Messenger
+                    },
+                    loaded.last_inbound_ms,
+                    now_ms,
+                );
+                if window == MessagingWindow::Closed {
+                    return Err(ProcessError::Unrecoverable(
+                        "inbox_window_closed: Meta 24-hour window closed over 7 days ago;                          customer must message first"
+                            .into(),
+                    ));
+                }
                 let mut message = json!({});
                 if let Some(att) = &attachment {
                     let kind = att["kind"].as_str().unwrap_or("file");
@@ -362,18 +501,35 @@ impl DbInboxSender {
                             .collect(),
                     );
                 }
-                let v = self
-                    .graph_post(
-                        &format!("{account}/messages"),
-                        token,
-                        json!({"recipient": {"id": recipient},
+                let mut payload = json!({"recipient": {"id": recipient},
                                "messaging_type": "RESPONSE",
-                               "message": message}),
-                    )
+                               "message": message});
+                if window == MessagingWindow::HumanAgent {
+                    payload["messaging_type"] = json!("MESSAGE_TAG");
+                    payload["tag"] = json!("HUMAN_AGENT");
+                }
+                let v = self
+                    .graph_post(&format!("{account}/messages"), token, payload)
                     .await?;
                 Ok(v["message_id"].as_str().unwrap_or_default().to_string())
             }
             "WHATSAPP" => {
+                // Outside the 24h customer-service window WhatsApp
+                // accepts approved templates only; free-form would
+                // bounce with 131047 after a provider round-trip.
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                if messaging_window(Channel::WhatsApp, loaded.last_inbound_ms, now_ms)
+                    == MessagingWindow::TemplateOnly
+                    && metadata.get("template").is_none()
+                {
+                    return Err(ProcessError::Unrecoverable(
+                        "inbox_whatsapp_template_required: 24-hour window closed;                          send an approved template or wait for the customer to message"
+                            .into(),
+                    ));
+                }
                 let mut payload = json!({
                     "messaging_product": "whatsapp",
                     "recipient_type": "individual",
@@ -482,18 +638,30 @@ impl InboxSender for DbInboxSender {
                 .acquire_conversation_lock(tenant_id, &conversation_id)
                 .await;
             let result = async {
-                if self.events.is_some() {
-                    // Another attempt may have settled this row
-                    // while we waited for the lock (or while it was
-                    // held past our wait cap).
-                    if let Some(fresh) = self.load(tenant, message_id).await? {
-                        let fresh_status = fresh.message["status"].as_str().unwrap_or_default();
-                        if fresh_status != "QUEUED" {
-                            return Ok(json!({"ok": true, "skipped": fresh_status}));
-                        }
+                // Another attempt may have settled this row while
+                // we waited for the lock (or while it was held past
+                // our wait cap, or Redis was never wired).
+                if let Some(fresh) = self.load(tenant, message_id).await? {
+                    let fresh_status = fresh.message["status"].as_str().unwrap_or_default();
+                    if fresh_status != "QUEUED" {
+                        return Ok(json!({"ok": true, "skipped": fresh_status}));
                     }
                 }
-                let external_id = self.provider_send(&channel, &loaded, &token).await?;
+                // Atomic claim: exactly one duplicate job calls the
+                // provider. Losers skip; the winner settles, or its
+                // claim goes stale after a crash and a retry wins.
+                let Some(claim) = self.claim_send(tenant, message_id).await? else {
+                    return Ok(json!({"ok": true, "skipped": "duplicate_in_flight"}));
+                };
+                let external_id = match self.provider_send(&channel, &loaded, &token).await {
+                    Ok(id) => id,
+                    Err(e) => {
+                        if matches!(e, ProcessError::Retryable(_)) {
+                            self.release_claim(tenant, message_id, &claim).await;
+                        }
+                        return Err(e);
+                    }
+                };
                 let mid = message_id.to_string();
                 let ext = external_id.clone();
                 tenant_tx(&self.db, tenant, |conn| {
@@ -502,6 +670,8 @@ impl InboxSender for DbInboxSender {
                             r#"UPDATE "InboxMessage"
                                SET status = 'SENT', "externalMessageId" = $3,
                                    attempts = attempts + 1, "lastError" = NULL,
+                                   metadata = COALESCE(metadata, '{}'::jsonb)
+                                     - 'sendClaimToken' - 'sendClaimAt',
                                    "updatedAt" = now()
                                WHERE tenant_id = $1::uuid AND id = $2
                                  AND status = 'QUEUED'"#,
@@ -554,7 +724,10 @@ impl InboxSender for DbInboxSender {
                     let row: Option<(String,)> = sqlx::query_as(
                         r#"UPDATE "InboxMessage"
                            SET status = 'FAILED', "lastError" = $3,
-                               attempts = attempts + 1, "updatedAt" = now()
+                               attempts = attempts + 1,
+                               metadata = COALESCE(metadata, '{}'::jsonb)
+                                 - 'sendClaimToken' - 'sendClaimAt',
+                               "updatedAt" = now()
                            WHERE tenant_id = $1::uuid AND id = $2
                              AND status = 'QUEUED'
                            RETURNING "conversationId""#,
@@ -632,6 +805,20 @@ mod tests {
             bare.absolutize("/api/files?key=x"),
             Err(ProcessError::Unrecoverable(_))
         ));
+    }
+
+    #[test]
+    fn provider_media_url_carries_extension() {
+        assert_eq!(
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc-voice.m4a"
+            ),
+            "https://shop.example.com/api/files/abc-voice.m4a?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc-voice.m4a"
+        );
+        assert_eq!(
+            provider_media_url("https://cdn.example.com/x.png"),
+            "https://cdn.example.com/x.png"
+        );
     }
 
     #[test]

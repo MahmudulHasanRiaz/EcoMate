@@ -231,7 +231,9 @@ impl InboxService {
                     let retry_failed =
                         existing["direction"] == "OUTBOUND" && existing["status"] == "FAILED";
                     let reenqueue = existing["direction"] == "OUTBOUND"
-                        && (existing["status"] == "QUEUED" || retry_failed);
+                        && (retry_failed
+                            || (existing["status"] == "QUEUED"
+                                && repo_list::queued_reenqueue_due(&existing)));
                     let existing = if retry_failed {
                         repo_list::requeue_failed_message(
                             conn,
