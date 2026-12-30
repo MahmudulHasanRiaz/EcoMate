@@ -116,6 +116,39 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByRole('link', { name: 'হোয়াটসঅ্যাপ' }).getAttribute('href')).toBe('https://wa.me/8801301636461');
   });
 
+  it('product grid renders assigned order with images, not API reverse order', () => {
+    const names = [
+      'গুড়ের ২.৫ কেজি কম্বো', 'ফ্যামিলি কম্বো-০২', 'ইট পাটালি গুড়',
+      'ঝোলা গুড় প্যাক', 'বীজ গুড় প্যাক', 'ফয়েল পাটালি গুড়',
+    ];
+    const assigned = names.map((name, i) => ({
+      id: `g${i + 1}`, name, salePrice: 990 - i * 100, basePrice: 1200,
+      images: [`${IMG}/card-${i + 1}.webp`], variants: [], stock: 10,
+    }));
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'featured-grid'
+        ? { ...sec, productIds: assigned.map((p) => p.id) }
+        : sec,
+    );
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          {/* API newest-first: exactly the staging reverse order. */}
+          <LandingTemplateRenderer sections={sections} products={[...assigned].reverse()} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const grid = container.querySelector('[data-gur-product-grid]');
+    expect(grid).toBeTruthy();
+    expect(grid?.className).toContain('lg:grid-cols-3');
+    const cards = [...(grid?.querySelectorAll('li') || [])];
+    expect(cards).toHaveLength(6);
+    expect(cards.map((c) => c.querySelector('h3')?.textContent)).toEqual(names);
+    expect(cards.map((c) => c.querySelector('img')?.getAttribute('alt'))).toEqual(names);
+    // Original loads with the combo already selected in the bill.
+    expect(cards[0].textContent).toContain('১');
+  });
+
   it('media strip stays hidden until merchant uploads logos', () => {
     renderGur();
     expect(screen.queryByText('সংবাদমাধ্যমে ম্যাংগো লাভার')).toBeNull();

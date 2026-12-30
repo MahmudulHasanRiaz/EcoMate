@@ -104,7 +104,14 @@ export default async function LandingPage(props: {
     const uniqueIds = [...new Set(allProductIds)].slice(0, 12);
     try {
       const res = await serverFetch(`/products?ids=${uniqueIds.join(",")}&isActive=true&perPage=12`);
-      products = (res as any)?.data || [];
+      const fetched = (res as any)?.data || [];
+      // The products API returns its own (newest-first) order, which
+      // reversed the merchant-assigned landing order on the Gur page
+      // (combo last, foil first). Assigned order is the truth.
+      const rank = new Map(uniqueIds.map((id, i) => [id, i]));
+      products = [...fetched].sort(
+        (a: any, b: any) => (rank.get(a?.id) ?? 999) - (rank.get(b?.id) ?? 999),
+      );
     } catch (err) {
       console.error(`Failed to fetch landing products for ${slug}:`, err);
     }
