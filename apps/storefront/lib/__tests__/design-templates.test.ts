@@ -84,7 +84,7 @@ describe("website colour isolation (main vs Food)", () => {
     const vars = brandColorVars(food, { templateId: "food" }, backendDefaults);
     expect(vars["--color-brand-blue"]).toBe("#FBBB14");
     expect(vars["--color-brand-bg"]).toBe("#F6F6F6");
-    expect(vars["--color-brand-border"]).toBe("#E7DDD0");
+    expect(vars["--color-brand-border"]).toBe("#E5E5E5");
     expect(Object.values(vars)).not.toContain("#1446CB");
   });
   it("explicit per-website brand colour wins over palette", () => {
@@ -94,7 +94,7 @@ describe("website colour isolation (main vs Food)", () => {
     });
     expect(vars["--color-brand-blue"]).toBe("#7C3AED");
     // Unset colours still come from the Food palette.
-    expect(vars["--color-brand-coral"]).toBe("#F28C1B");
+    expect(vars["--color-brand-coral"]).toBe("#F26B4F");
   });
   it("builder document token colour applies, invalid token ignored", () => {
     const vars = brandColorVars(
@@ -103,7 +103,7 @@ describe("website colour isolation (main vs Food)", () => {
       backendDefaults,
     );
     expect(vars["--color-brand-blue"]).toBe("#123456");
-    expect(vars["--color-brand-coral"]).toBe("#F28C1B");
+    expect(vars["--color-brand-coral"]).toBe("#F26B4F");
   });
   it("old backend without colorsExplicit keeps branding-wins", () => {
     const vars = brandColorVars(food, null, { colors: backendDefaults.colors });
