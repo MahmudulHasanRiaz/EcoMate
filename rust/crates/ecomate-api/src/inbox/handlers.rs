@@ -183,8 +183,7 @@ pub(super) fn conversation_view(mut row: Value) -> Value {
     // Meta messaging window (24h standard / 7d human-agent tag /
     // WhatsApp template-only) so every client can explain an old
     // conversation before the send fails at the provider.
-    let channel = Channel::parse(row["channel"].as_str().unwrap_or(""))
-        .unwrap_or(Channel::Website);
+    let channel = Channel::parse(row["channel"].as_str().unwrap_or("")).unwrap_or(Channel::Website);
     let last_inbound_ms = row["lastInboundAt"].as_str().and_then(iso_to_ms);
     row["messagingWindow"] = json!(messaging_window(channel, last_inbound_ms, now_ms()).as_str());
     if row.get("customerProfilePictureUrl").is_none() {

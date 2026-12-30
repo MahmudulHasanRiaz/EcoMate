@@ -299,10 +299,9 @@ pub fn queued_reenqueue_due(existing: &Value) -> bool {
     let Some(created) = existing["createdAt"].as_str() else {
         return true;
     };
-    let Ok(at) = time::OffsetDateTime::parse(
-        created,
-        &time::format_description::well_known::Rfc3339,
-    ) else {
+    let Ok(at) =
+        time::OffsetDateTime::parse(created, &time::format_description::well_known::Rfc3339)
+    else {
         return true;
     };
     time::OffsetDateTime::now_utc().unix_timestamp() - at.unix_timestamp() >= 60

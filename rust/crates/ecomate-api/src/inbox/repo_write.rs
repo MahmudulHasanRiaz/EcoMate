@@ -47,9 +47,7 @@ pub async fn update_conversation(
         Some(None) => Some(None),
         None => None,
     };
-    let assigned = assigned_owned
-        .as_ref()
-        .map(|a| a.as_deref());
+    let assigned = assigned_owned.as_ref().map(|a| a.as_deref());
     // Resolver attribution (staff performance): stamp the actor on
     // RESOLVED, clear on reopen — only once the column exists.
     let stamp_resolver = status.is_some() && resolved_by_column_exists(&mut *conn).await?;
