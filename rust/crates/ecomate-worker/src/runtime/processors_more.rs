@@ -189,8 +189,7 @@ impl Processors {
                 // fetch a voice attachment) stayed QUEUED until
                 // the stuck sweep, and the app showed a generic
                 // "still not delivered" instead of the reason.
-                if matches!(e, ProcessError::Unrecoverable(_))
-                    || ctx.attempt() >= ctx.max_attempts
+                if matches!(e, ProcessError::Unrecoverable(_)) || ctx.attempt() >= ctx.max_attempts
                 {
                     let reason = e.message().to_string();
                     if let Err(mark_err) = sender

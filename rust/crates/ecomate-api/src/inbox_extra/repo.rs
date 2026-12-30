@@ -918,15 +918,14 @@ pub async fn ingest_read_watermark(
                  WHERE tenant_id = $1::uuid AND "externalMessageId" = $4))
            RETURNING "conversationId", id"#
     );
-    let patches: Vec<(String, String)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(tenant_id)
-            .bind(conversation_id)
-            .bind(watermark_iso)
-            .bind(seen_external_id)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(db_err)?;
+    let patches: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(watermark_iso)
+        .bind(seen_external_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "customerReadThroughAt" = COALESCE($3::timestamptz, {NOW}),
