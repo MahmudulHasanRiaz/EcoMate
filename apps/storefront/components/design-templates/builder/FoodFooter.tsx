@@ -73,7 +73,7 @@ export default function FoodFooter({ config, settings }: {
               {groups.map((group: any) => (
                 <div key={group.id}>
                   {group.title ? <h4>{group.title}</h4> : null}
-                  <ul className="big-list">
+                  <ul className={group.title === "Information" ? undefined : "big-list"}>
                     {group.items.filter((i: any) => i?.url && i.url !== "#").map((item: any) => (
                       <li key={item.id}><Link href={item.url}>{item.label}</Link></li>
                     ))}

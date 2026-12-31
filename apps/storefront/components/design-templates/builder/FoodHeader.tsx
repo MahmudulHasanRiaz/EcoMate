@@ -52,17 +52,48 @@ export default function FoodHeader({ settings }: {
   // Space initReveal + initDock: .reveal/.card start hidden in
   // the verbatim CSS and only become visible with .inview.
   useEffect(() => {
-    const els = document.querySelectorAll(".food-space .reveal, .food-space .card");
+    // Space initReveal. Rails stream in behind Suspense after
+    // this header mounts, so a one-shot scan left late rail
+    // headings/banners at opacity:0 forever; observe DOM
+    // additions and register new .reveal/.card as they land.
     let io: IntersectionObserver | null = null;
-    if (!("IntersectionObserver" in window)) {
-      els.forEach((el) => el.classList.add("inview"));
-    } else {
+    const seen = new WeakSet<Element>();
+    const register = () => {
+      document.querySelectorAll(".food-space .reveal:not(.inview), .food-space .card:not(.inview)").forEach((el) => {
+        if (seen.has(el)) return;
+        seen.add(el);
+        if (io) io.observe(el); else el.classList.add("inview");
+      });
+    };
+    if ("IntersectionObserver" in window) {
       io = new IntersectionObserver((entries) => {
         entries.forEach((en) => {
           if (en.isIntersecting) { en.target.classList.add("inview"); io?.unobserve(en.target); }
         });
       }, { threshold: 0, rootMargin: "-10% 0px -10% 0px" });
-      els.forEach((el) => io?.observe(el));
+    }
+    register();
+    const mo = new MutationObserver(register);
+    mo.observe(document.body, { childList: true, subtree: true });
+    // Space catAutoInit: mobile category row auto-scrolls
+    // every 2.5s, pauses on hover/touch, off reduced-motion.
+    let catTimer: ReturnType<typeof setInterval> | null = null;
+    let catPaused = false;
+    const row = document.getElementById("catRow");
+    if (row && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const on = () => { catPaused = true; };
+      const off = () => { catPaused = false; };
+      row.addEventListener("pointerenter", on);
+      row.addEventListener("pointerleave", off);
+      row.addEventListener("touchstart", on, { passive: true });
+      row.addEventListener("touchend", off, { passive: true });
+      catTimer = setInterval(() => {
+        if (catPaused || !document.body.contains(row)) return;
+        if (row.scrollWidth <= row.clientWidth + 4) return;
+        const step = Math.max(row.clientWidth * 0.34, 104);
+        if (row.scrollLeft + row.clientWidth >= row.scrollWidth - 4) row.scrollTo({ left: 0, behavior: "smooth" });
+        else row.scrollBy({ left: step, behavior: "smooth" });
+      }, 2500);
     }
     const dock = document.getElementById("dock");
     const onScroll = () => {
@@ -72,13 +103,24 @@ export default function FoodHeader({ settings }: {
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
-    return () => { io?.disconnect(); window.removeEventListener("scroll", onScroll); };
+    return () => { io?.disconnect(); mo.disconnect(); if (catTimer) clearInterval(catTimer); window.removeEventListener("scroll", onScroll); };
   }, [pathname]);
   useEffect(() => {
     const open = () => setSearchOpen(true);
     window.addEventListener("open-mobile-search", open);
     return () => window.removeEventListener("open-mobile-search", open);
   }, []);
+  // Space recent[]: remember viewed product slugs (max 8,
+  // most-recent first) for the home RECENTLY VIEWED rail.
+  useEffect(() => {
+    const m = pathname?.match(/^\/products\/([^/]+)$/);
+    if (!m) return;
+    try {
+      const slug = decodeURIComponent(m[1]);
+      const prev: string[] = JSON.parse(localStorage.getItem("food-recent") || "[]");
+      localStorage.setItem("food-recent", JSON.stringify([slug, ...prev.filter((x) => x !== slug)].slice(0, 8)));
+    } catch { /* private mode: rail simply stays hidden */ }
+  }, [pathname]);
   const hrefOf = (it: any) =>
     it.type === "category"
       ? it.slug ? `/products?category=${it.slug}` : it.categoryId ? `/products?categoryId=${it.categoryId}` : "/products"
@@ -118,7 +160,7 @@ export default function FoodHeader({ settings }: {
         <Link href="/products" className={pathname?.startsWith("/products") ? "on" : ""}>{Ico.grid}<span>Products</span></Link>
         <Link className="dock-cart" href="/cart" aria-label="Cart">{Ico.bag32}{cartCount > 0 && <span className="cb">{cartCount > 99 ? "99+" : cartCount}</span>}</Link>
         <button type="button" onClick={() => setSearchOpen(true)}>{Ico.search}<span>Search</span></button>
-        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}>{Ico.menu}<span>Menu</span></button>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg><span>Menu</span></button>
       </nav>
       {searchOpen && (
         <div className="fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-label="Search">

@@ -16,7 +16,7 @@
  * disappears section by section.
  */
 
-export interface DemoSlide { title: string; subtitle: string; image?: string }
+export interface DemoSlide { title: string; subtitle: string; image?: string; time?: string; step?: string; caption?: string; at?: number }
 export interface DemoCategory { name: string; image?: string }
 export interface DemoProduct { name: string; weight: string; price: number; originalPrice: number; image?: string }
 
@@ -33,34 +33,38 @@ export interface TemplateDemo {
 const FOOD_DEMO: TemplateDemo = {
   badge: "ডেমো",
   identity: {
-    name: "ম্যাংগো লাভার",
-    logo: "https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp",
+    name: "ফুড লাভার",
+    logo: "/templates/food/logo.webp",
   },
+  // Space HERO verbatim (time/step/title/caption/at + files).
   slides: [
-    { title: "খেজুরের খাঁটি গুড়", subtitle: "শীতের ভোরের রস, মাটির চুলায় জ্বাল।", image: "https://www.mangolover.com.bd/hero-stories/village.webp" },
-    { title: "PURE GHEE", subtitle: "উন্নত মানের দুধ থেকে তৈরি, সমৃদ্ধ স্বাদ ও সুগন্ধের খাঁটি ঘি", image: "https://www.mangolover.com.bd/curated-edit-bg-mobile.webp" },
-    { title: "BLACK SEED MIX", subtitle: "প্রাকৃতিক কালোজিরার গুণে তৈরি, অনন্য স্বাদ ও পুষ্টিগুণে ভরপুর স্বাস্থ্যকর মিশ্রণ", image: "https://www.mangolover.com.bd/essentials-bg-mobile.webp" },
+    { title: "শীতের প্রথম ব্যাচ", subtitle: "গ্রামের গাছিদের হাতে বানানো খেজুরের গুড়", caption: "গ্রামের গাছিদের হাতে বানানো খেজুরের গুড়", time: "ভোর ৪টা", step: "রস নামানো", at: 0, image: "/templates/food/hero-1.webp" },
+    { title: "ঝোলা গুড়", subtitle: "রুটি, মুড়ি আর পায়েসে এক চামচ", caption: "রুটি, মুড়ি আর পায়েসে এক চামচ", time: "সকাল ৮টা", step: "ঝোলা গুড়", at: 50, image: "/templates/food/hero-2.webp" },
+    { title: "বীজ গুড়", subtitle: "দানাদার আর ঘন, পিঠার জন্য সেরা", caption: "দানাদার আর ঘন, পিঠার জন্য সেরা", time: "সকাল ১০টা", step: "বীজ গুড়", at: 75, image: "/templates/food/hero-3.webp" },
+    { title: "পাটালি", subtitle: "ভেতরে দানাদার, শীতের সকালের সঙ্গী", caption: "ভেতরে দানাদার, শীতের সকালের সঙ্গী", time: "দুপুর ১২টা", step: "পাটালি", at: 100, image: "/templates/food/hero-4.webp" },
   ],
+  // Space CATS (8 non-empty) with the shipped category tiles.
   categories: [
-    // Category circles use already-verified original images
-    // (product/slide photos above); Semai and Nuts & Seeds have
-    // no verified original URL yet, so they keep the letter
-    // fallback instead of an invented image.
-    { name: "Fresh Mango-ফ্রেশ আম", image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/ad6ce851-b1d2-4da5-bcef-f538554fffb6/7448932b-6923-4622-a3b8-787ab9fdc415/960.webp" },
-    { name: "Homemade-হোমমেড", image: "https://www.mangolover.com.bd/hero-stories/village.webp" },
-    { name: "Functional Food-ফাংশনাল ফুড", image: "https://www.mangolover.com.bd/essentials-bg-mobile.webp" },
-    { name: "Honey-মধু", image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/4d3a76b0-89e7-4601-96e5-86a3b971791c/06e05182-e070-4f4f-8671-fe104d7c2f0a/960.webp" },
-    { name: "Oil & Ghee-তেল ও ঘি", image: "https://www.mangolover.com.bd/curated-edit-bg-mobile.webp" },
-    { name: "Jaggery-গুড়", image: "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp" },
-    { name: "Semai-সেমাই" }, { name: "Nuts & Seeds-বাদাম ও বীজ" },
+    { name: "Fresh Mango-ফ্রেশ আম", image: "/templates/food/cat-fresh-mango.webp" },
+    { name: "Homemade-হোমমেড", image: "/templates/food/cat-homemade.webp" },
+    { name: "Functional Food-ফাংশনাল ফুড", image: "/templates/food/cat-functional-food.webp" },
+    { name: "Honey-মধু", image: "/templates/food/cat-honey.webp" },
+    { name: "Oil & Ghee-তেল ও ঘি", image: "/templates/food/cat-oil-and-ghee.webp" },
+    { name: "Jaggery-গুড়", image: "/templates/food/cat-jaggery.webp" },
+    { name: "Semai-সেমাই", image: "/templates/food/cat-semai.webp" },
+    { name: "Nuts & Seeds-বাদাম ও বীজ", image: "/templates/food/cat-nuts-and-seeds.webp" },
   ],
+  // Space BEST SELLERS first 6 (TOP order), card price =
+  // default variant price, compare-at as in Space data.
+  // Ghost-only demo images under templates/food/demo/ — live
+  // cards always use product data, never these files.
   products: [
-    { name: "খেজুরের বীজ গুড় | Date Palm Bij Gur", weight: "১ কেজি", price: 500, originalPrice: 620, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp" },
-    { name: "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp" },
-    { name: "খেজুরের ইট পাটালি গুড় | Date Palm Patali Jaggery", weight: "১ কেজি", price: 400, originalPrice: 520, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp" },
-    { name: "কাটিমন আম | Katimon Mango", weight: "", price: 1080, originalPrice: 1280, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/ad6ce851-b1d2-4da5-bcef-f538554fffb6/7448932b-6923-4622-a3b8-787ab9fdc415/960.webp" },
-    { name: "হানি নাট | Honey Nut", weight: "", price: 1100, originalPrice: 1100 },
-    { name: "সুন্দরবনের চাকের মধু | Sundarbans Natural Honey", weight: "", price: 1600, originalPrice: 1600, image: "https://ldiktvcavyabivpxfwpn.supabase.co/storage/v1/object/public/product-images/3cd26e57-85ef-4970-94a4-cd99c0f1b554/4d3a76b0-89e7-4601-96e5-86a3b971791c/06e05182-e070-4f4f-8671-fe104d7c2f0a/960.webp" },
+    { name: "খেজুরের বীজ গুড় | Date Palm Bij Gur", weight: "১ কেজি", price: 500, originalPrice: 620, image: "/templates/food/demo/date-palm-bij-gur.webp" },
+    { name: "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur", weight: "১ কেজি", price: 400, originalPrice: 520, image: "/templates/food/demo/date-palm-jhola-gur.webp" },
+    { name: "খেজুরের ইট পাটালি গুড় | Date Palm Patali Jaggery", weight: "১ কেজি", price: 400, originalPrice: 520, image: "/templates/food/demo/date-palm-patali-gur.webp" },
+    { name: "কাটিমন আম | Katimon Mango", weight: "", price: 1080, originalPrice: 1280, image: "/templates/food/demo/katimon-mango.webp" },
+    { name: "হানি নাট | Honey Nut", weight: "১ কেজি", price: 1100, originalPrice: 1100, image: "/templates/food/demo/honey-nut.webp" },
+    { name: "সুন্দরবনের চাকের মধু | Sundarbans Natural Honey", weight: "0.5KG", price: 800, originalPrice: 950, image: "/templates/food/demo/sundarbans-natural-honey.webp" },
   ],
 };
 

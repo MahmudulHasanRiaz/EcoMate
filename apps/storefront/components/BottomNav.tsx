@@ -9,6 +9,11 @@ export default function BottomNav({ variant }: { variant?: string } = {}) {
   const pathname = usePathname();
   const { cartCount } = useCart();
   const dock = variant === "food-bar";
+  // FoodHeader renders the exact Space dock (Home/Products/
+  // cart/Search/Menu); rendering this nav too stacked two
+  // docks on mobile (Boss screenshot: Classic Account dock
+  // over the Food dock). Classic/other variants unchanged.
+  if (dock) return null;
 
   if (pathname && (pathname.startsWith('/checkout') || pathname.startsWith('/products/'))) return null;
 

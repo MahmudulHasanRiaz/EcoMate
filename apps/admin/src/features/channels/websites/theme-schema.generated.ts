@@ -245,6 +245,10 @@ export const SECTION_DEFS = [
         "kind": "range",
         "min": 2,
         "max": 5
+      },
+      "categorySlug": {
+        "kind": "text",
+        "max": 120
       }
     },
     "landing": true,
@@ -1035,6 +1039,45 @@ export const DEFAULT_DOCUMENTS = {
         }
       },
       {
+        "id": "cat-homemade",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Homemade-হোমমেড",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "homemade"
+        }
+      },
+      {
+        "id": "cat-functional-food",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Functional Food-ফাংশনাল ফুড",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "functional-food"
+        }
+      },
+      {
+        "id": "cat-honey",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Honey-মধু",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "honey"
+        }
+      },
+      {
         "id": "banner",
         "type": "banner",
         "variant": "full-bleed",
@@ -1044,19 +1087,33 @@ export const DEFAULT_DOCUMENTS = {
           "subheading": "উন্নত মানের দুধ থেকে তৈরি, সমৃদ্ধ স্বাদ ও সুগন্ধের খাঁটি ঘি",
           "imageRef": "/templates/food/banner-ghee-d.webp",
           "imageRefMobile": "/templates/food/banner-ghee-m.webp",
-          "href": "/products"
+          "href": "/products/pure-ghee"
         }
       },
       {
-        "id": "featured",
+        "id": "cat-oil-and-ghee",
         "type": "product-rail",
         "variant": "food-grid",
         "enabled": true,
         "settings": {
-          "heading": "FEATURED-বিশেষ সংগ্রহ",
-          "source": "featured",
+          "heading": "Oil & Ghee-তেল ও ঘি",
+          "source": "category",
           "limit": 4,
-          "columns": 4
+          "columns": 4,
+          "categorySlug": "oil-and-ghee"
+        }
+      },
+      {
+        "id": "cat-jaggery",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Jaggery-গুড়",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "jaggery"
         }
       },
       {
@@ -1069,7 +1126,33 @@ export const DEFAULT_DOCUMENTS = {
           "subheading": "প্রাকৃতিক কালোজিরার গুণে তৈরি, অনন্য স্বাদ ও পুষ্টিগুণে ভরপুর স্বাস্থ্যকর মিশ্রণ",
           "imageRef": "/templates/food/banner-blackseed-d.webp",
           "imageRefMobile": "/templates/food/banner-blackseed-m.webp",
-          "href": "/products"
+          "href": "/products/kalojira-mixed"
+        }
+      },
+      {
+        "id": "cat-semai",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Semai-সেমাই",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "semai"
+        }
+      },
+      {
+        "id": "cat-nuts-and-seeds",
+        "type": "product-rail",
+        "variant": "food-grid",
+        "enabled": true,
+        "settings": {
+          "heading": "Nuts & Seeds-বাদাম ও বীজ",
+          "source": "category",
+          "limit": 4,
+          "columns": 4,
+          "categorySlug": "nuts-and-seeds"
         }
       }
     ],
