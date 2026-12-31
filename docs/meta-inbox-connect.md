@@ -200,3 +200,26 @@ subscribed_apps call). Quoted replies: inbound carries
 `message.reply_to.mid`; outbound Messenger + Instagram both accept
 `message.reply_to {mid}`. Reactions both ways use
 `sender_action: react|unreact` with `payload {message_id, reaction}`.
+
+## Instagram voice send (2026-12-31)
+
+Audio is a supported IG attachment (aac/m4a/wav/mp4, 25MB) on
+both login routes; permissions are the messaging ones above
+(`instagram_manage_messages` + Page token on Facebook Login,
+professional account linked to the Page) — no extra voice
+permission or App Review item exists. URL-send
+(`payload.url` + `is_reusable`) kept returning IG's opaque
+attachment-format refusal even with verified AAC-LC faststart
+M4A bytes, a `.m4a` path and `audio/mp4` Content-Type, while
+Messenger accepted the same file. IG voice therefore uploads
+the bytes binary via the Attachment Upload API
+(`POST /{account}/message_attachments`, multipart `message`
+JSON + one `filedata` part `voice.m4a`/`audio/mp4`,
+`is_reusable: true`) and sends `payload.attachment_id`;
+Messenger keeps the URL payload. Errors are stage-named
+(`inbox_ig_voice_upload_refused` vs `inbox_provider_refused`)
+with Meta code/subcode/fbtrace_id in the worker log, plus a
+container summary line (brand/moov order/mp4a/edts) — read
+those before changing format code again. Error reference:
+100/2018047 upload type mismatch, 100/2018008 URL fetch
+failure, 100/2018109 size, 100/2534080 unsupported format.
