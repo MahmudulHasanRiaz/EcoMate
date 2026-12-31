@@ -297,6 +297,7 @@ impl DbPool {
     /// Startup role assertion (P0 audit): tenant pool role must
     /// be NOSUPERUSER + NOBYPASSRLS. Production fails closed;
     /// staging logs loudly and continues.
+    #[allow(clippy::panic)] // fail-closed boot gate, by design
     pub async fn assert_tenant_role_safe(&self) {
         if self.config.kind != DbKind::Tenant {
             return;
