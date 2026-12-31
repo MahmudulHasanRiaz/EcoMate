@@ -394,10 +394,7 @@ mod tests {
         // service reads AUTH_*_ID/SECRET) must appear on the console /
         // Flutter source too — never hidden while tenant login shows it.
         let rows = Rows::new();
-        let env = env_with(&[
-            ("AUTH_GOOGLE_ID", "id"),
-            ("AUTH_GOOGLE_SECRET", "secret"),
-        ]);
+        let env = env_with(&[("AUTH_GOOGLE_ID", "id"), ("AUTH_GOOGLE_SECRET", "secret")]);
         assert_eq!(providers(&rows, &env), vec!["google"]);
     }
 
@@ -420,10 +417,7 @@ mod tests {
             "oauth".into(),
             json!({"google": {"enabled": false, "clientId": "id", "clientSecret": "shh"}}),
         );
-        let env = env_with(&[
-            ("AUTH_GOOGLE_ID", "id"),
-            ("AUTH_GOOGLE_SECRET", "secret"),
-        ]);
+        let env = env_with(&[("AUTH_GOOGLE_ID", "id"), ("AUTH_GOOGLE_SECRET", "secret")]);
         assert!(providers(&rows, &env).is_empty());
     }
 
