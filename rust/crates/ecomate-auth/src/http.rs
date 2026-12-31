@@ -5,7 +5,7 @@
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,8 +14,9 @@ use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
 use crate::http_internal::{
-    internal_membership, internal_memberships, internal_mfa_reset, internal_mfa_tenant_policy,
-    internal_users_activity,
+    internal_create_user, internal_membership, internal_memberships, internal_mfa_reset,
+    internal_mfa_tenant_policy, internal_provision_organization, internal_update_user,
+    internal_user_by_email, internal_users_activity,
 };
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
@@ -857,6 +858,13 @@ pub fn router(state: AuthState) -> Router {
         .route("/internal/memberships", get(internal_memberships))
         .route("/internal/mfa/reset", post(internal_mfa_reset))
         .route("/internal/users/activity", post(internal_users_activity))
+        .route("/internal/users/by-email", get(internal_user_by_email))
+        .route("/internal/users", post(internal_create_user))
+        .route("/internal/users/{id}", patch(internal_update_user))
+        .route(
+            "/internal/organizations/provision",
+            post(internal_provision_organization),
+        )
         .route(
             "/internal/mfa-policy/tenant",
             post(internal_mfa_tenant_policy),

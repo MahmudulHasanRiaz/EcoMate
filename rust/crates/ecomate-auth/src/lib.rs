@@ -45,6 +45,7 @@ pub mod oauth_account_http;
 pub mod org_access;
 pub mod repo_account;
 pub mod repo_admin;
+pub mod repo_internal;
 pub mod repo_org;
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]

@@ -14,11 +14,12 @@ use uuid::Uuid;
 use super::config::DomainConfig;
 use super::external;
 use super::handlers::parse_id;
+use super::provisioning::{self, TenantRef};
 use super::pure::{
     DAY_MS, RESERVED_SLUGS, iso_ms, now_ms, parse_body, validate_cancel, validate_change_plan,
     validate_create, validate_extend_trial, validate_media_retention, validate_status,
 };
-use super::repo::setting_value;
+use super::repo::{self, setting_value};
 use super::repo_delete;
 use super::repo_lifecycle::{self, CreateInput};
 use super::repo_money;
@@ -42,7 +43,12 @@ fn retention_days() -> i64 {
         .unwrap_or(30)
 }
 
-/// POST /api/tenants (SUPERADMIN/BILLING/SUPPORT)
+/// POST /api/tenants (SUPERADMIN/BILLING/SUPPORT). With an
+/// ownerPassword the tenant is provisioned synchronously through
+/// the same path as a verified signup (synthetic VERIFIED signup
+/// + provisioning run); the response is the post-run detail
+/// (TRIAL on success, PROVISIONING + FAILED job on failure).
+/// Without a password the tenant is created unprovisioned.
 pub async fn create_tenant(
     State(state): State<PlatformState>,
     ctx: Option<Extension<OperatorContext>>,
@@ -53,27 +59,43 @@ pub async fn create_tenant(
     if RESERVED_SLUGS.contains(&dto.slug.as_str()) {
         return Err(bad("This slug is reserved".to_string()));
     }
-    if dto.has_owner_password {
-        // Node provisions synchronously (synthetic signup + bcrypt
-        // + provisioning run). That seam is not ported; fail BEFORE
-        // any write rather than creating an unprovisioned tenant
-        // the caller believes is provisioned.
-        return Err(ApiError::not_ported(
-            "Tenant create with ownerPassword (synchronous provisioning leg)",
-        ));
-    }
+    let provision = dto.owner_password.is_some();
+    // Hash before any write (bounded blocking pool in ecomate-auth
+    // is for the auth service; here one operator action, spawn_blocking).
+    let password_hash = match &dto.owner_password {
+        Some(pw) => {
+            let pw = pw.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    ecomate_auth::formats::hash_scrypt_password(&pw)
+                })
+                .await
+                .map_err(|_| ApiError(HttpError::internal()))?
+                .map_err(|_| ApiError(HttpError::internal()))?,
+            )
+        }
+        None => None,
+    };
     let tenant_id = Uuid::new_v4();
     let slug = dto.slug.clone();
-    let tenant = state
+    let tenant_ref = TenantRef {
+        id: tenant_id,
+        slug: dto.slug.clone(),
+        name: dto.name.clone(),
+        owner_email: dto.owner_email.clone(),
+        owner_phone: dto.owner_phone.clone(),
+    };
+    let (tenant, job_id) = state
         .write_audited(
             &op,
             "tenants.create",
             AuditEvent::tenant(tenant_id.to_string(), "Tenant", tenant_id.to_string()),
             |conn| {
+                let tenant_ref = tenant_ref.clone();
                 Box::pin(async move {
                     let stored = setting_value(conn, "domains").await?;
                     let config = DomainConfig::load(Some(&stored));
-                    repo_lifecycle::create_tenant(
+                    let tenant = repo_lifecycle::create_tenant(
                         conn,
                         &CreateInput {
                             id: tenant_id,
@@ -85,9 +107,24 @@ pub async fn create_tenant(
                             trial_days_override: dto.trial_days,
                             primary_domain: config.primary_domain,
                             now_ms: now_ms(),
+                            provision,
                         },
                     )
-                    .await
+                    .await?;
+                    let job_id = match &password_hash {
+                        Some(hash) => {
+                            let (_, job_id) = provisioning::insert_signup_and_job(
+                                conn,
+                                &tenant_ref,
+                                hash,
+                                now_ms(),
+                            )
+                            .await?;
+                            Some(job_id)
+                        }
+                        None => None,
+                    };
+                    Ok::<_, ApiError>((tenant, job_id))
                 })
             },
         )
@@ -99,7 +136,39 @@ pub async fn create_tenant(
         slug,
         "free email/SMS starter grants not applied: balances grant seam not ported in tenants"
     );
-    Ok(Json(tenant))
+    let Some(job_id) = job_id else {
+        return Ok(Json(tenant));
+    };
+    let job = provisioning::run_job(&state, &op, job_id, dto.owner_password.as_deref()).await?;
+    // Audit the provisioning outcome (Node tenant.provisioning).
+    let _ = state
+        .write_audited(
+            &op,
+            "tenants.provisioning",
+            AuditEvent::tenant(tenant_id.to_string(), "Tenant", tenant_id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    repo_lifecycle::tenant_guard(conn, tenant_id).await?;
+                    Ok::<_, ApiError>(())
+                })
+            },
+        )
+        .await;
+    tracing::info!(
+        slug,
+        job_status = job
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        "tenant provisioning run finished"
+    );
+    // Re-fetch so the caller sees the post-run status.
+    let detail = state
+        .read(&op, "tenants.detail", |conn| {
+            Box::pin(async move { repo::detail_tenant(conn, tenant_id).await })
+        })
+        .await?;
+    Ok(Json(detail.unwrap_or(tenant)))
 }
 
 /// DELETE /api/tenants/{id} (SUPERADMIN) — soft delete, idempotent.
@@ -297,70 +366,6 @@ pub async fn reset_owner_password(
         )
         .await;
     Ok(Json(json!({"sent": true, "email": guard.2})))
-}
-
-/// POST /api/tenants/{id}/provisioning/retry (SUPERADMIN/BILLING/SUPPORT)
-pub async fn retry_provisioning(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-    Path(id): Path<String>,
-) -> HandlerResult {
-    let op = require_roles(&ctx, &READ_ROLES)?;
-    let id = parse_id(&id)?;
-    let (tenant, job) = state
-        .read(&op, "tenants.provisioning.retry.guard", |conn| {
-            Box::pin(async move {
-                let tenant = repo_lifecycle::tenant_guard(conn, id).await?;
-                let job = repo_delete::latest_provisioning_job(conn, id).await?;
-                Ok::<_, ApiError>((tenant, job))
-            })
-        })
-        .await?;
-    if tenant.is_none() {
-        return Err(repo_lifecycle::tenant_not_found());
-    }
-    let Some(job) = job else {
-        return Err(bad(
-            "This tenant has no provisioning job to retry".to_string()
-        ));
-    };
-    match job.get("status").and_then(Value::as_str) {
-        // Node: SUCCEEDED returned as-is; RUNNING reset refused by
-        // SQL and current job returned.
-        Some("SUCCEEDED") | Some("RUNNING") => Ok(Json(job)),
-        _ => Err(ApiError::not_ported(
-            "Provisioning job re-run (central identity + tenant bootstrap leg)",
-        )),
-    }
-}
-
-/// POST /api/tenants/{id}/repair-owner (SUPERADMIN/SUPPORT)
-pub async fn repair_owner(
-    State(state): State<PlatformState>,
-    ctx: Option<Extension<OperatorContext>>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> HandlerResult {
-    let op = require_roles(&ctx, &SUPPORT_WRITE)?;
-    let id = parse_id(&id)?;
-    let _ = parse_body(&body).map_err(bad)?;
-    let tenant = state
-        .read(&op, "tenants.repair_owner.guard", |conn| {
-            Box::pin(async move { repo_lifecycle::tenant_guard(conn, id).await })
-        })
-        .await?;
-    if tenant.is_none() {
-        // Node repairOwner: ConflictException('Tenant not found').
-        return Err(ApiError(HttpError::conflict("Tenant not found")));
-    }
-    if crate::proxy::internal_secret().is_none() {
-        return Err(ApiError(HttpError::conflict(
-            "INTERNAL_SERVICE_SECRET is not configured",
-        )));
-    }
-    Err(ApiError::not_ported(
-        "Owner repair (central identity ensure + tenant bootstrap probe leg)",
-    ))
 }
 
 /// PATCH /api/tenants/{id}/status (SUPERADMIN/BILLING/SUPPORT)

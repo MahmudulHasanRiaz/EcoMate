@@ -7,8 +7,7 @@
 //! status, media-retention, extend-trial, change-plan, cancel,
 //! domains CRUD/verify/main/redirect, external-store unbind,
 //! public host). Named conditional 501 seams (fail before writes,
-//! never fake): create-with-ownerPassword provisioning,
-//! provisioning re-run, owner repair, metered change-plan
+//! never fake): metered change-plan
 //! close-out preparation, export encryption when
 //! APP_ENCRYPTION_KEY is configured, status mail transport
 //! (best-effort in Node), free email/SMS starter grants
@@ -22,7 +21,10 @@ mod external;
 mod handlers;
 mod handlers_domains;
 mod handlers_export;
+mod handlers_provisioning;
 mod handlers_write;
+mod provisioning;
+mod provisioning_legs;
 pub(crate) mod pure;
 mod repo;
 mod repo_delete;
@@ -76,11 +78,11 @@ pub fn router(state: PlatformState) -> Router {
         .route("/api/tenants/{id}/purge", post(handlers_write::purge))
         .route(
             "/api/tenants/{id}/provisioning/retry",
-            post(handlers_write::retry_provisioning),
+            post(handlers_provisioning::retry_provisioning),
         )
         .route(
             "/api/tenants/{id}/repair-owner",
-            post(handlers_write::repair_owner),
+            post(handlers_provisioning::repair_owner),
         )
         .route(
             "/api/tenants/{id}/status",

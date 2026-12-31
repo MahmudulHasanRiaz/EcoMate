@@ -117,6 +117,10 @@ pub struct CreateInput {
     pub trial_days_override: Option<i64>,
     pub primary_domain: String,
     pub now_ms: i64,
+    /// Synchronous provisioning follows (ownerPassword create):
+    /// tenant starts PROVISIONING and the primary domain PENDING;
+    /// the provisioning run flips both on success (Node).
+    pub provision: bool,
 }
 
 /// Node create pre-checks + insert (tenant + subdomain + trial
@@ -176,7 +180,9 @@ pub async fn create_tenant(
     }
     let now = input.now_ms;
     let trial_ends = now + trial_days * DAY_MS;
-    let status = if plan_version.is_some() {
+    let status = if input.provision {
+        "PROVISIONING"
+    } else if plan_version.is_some() {
         "TRIAL"
     } else {
         "PENDING_VERIFICATION"
@@ -216,7 +222,7 @@ pub async fn create_tenant(
              "lastCheckedAt", "createdAt", "updatedAt")
            VALUES ($1,$2,$3,'SUBDOMAIN'::"TenantDomainType",$4,true,
              'STANDARD'::"TenantDomainRole",false,false,NULL,
-             'ACTIVE'::"TenantDomainStatus",NULL,$5::timestamp,NULL,
+             $6::"TenantDomainStatus",NULL,$7::timestamp,NULL,
              $5::timestamp,$5::timestamp)
            RETURNING jsonb_build_object(
              'id', d.id, 'tenantId', d."tenantId", 'host', d.host,
@@ -235,6 +241,12 @@ pub async fn create_tenant(
         .bind(&host)
         .bind(&input.primary_domain)
         .bind(wall_ms(now))
+        .bind(if input.provision { "PENDING" } else { "ACTIVE" })
+        .bind(if input.provision {
+            None
+        } else {
+            Some(wall_ms(now))
+        })
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
