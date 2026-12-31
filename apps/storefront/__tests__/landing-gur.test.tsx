@@ -91,7 +91,7 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getAllByText('এক বাক্সে পাঁচ স্বাদ').length).toBe(2);
     expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
     expect(screen.getByText('ভোর ৪টা')).toBeTruthy();
-    expect(screen.getByText('উঠোনে রস জ্বাল')).toBeTruthy();
+    expect(screen.getAllByText('উঠোনে রস জ্বাল').length).toBe(2);
     // Picker row: Bangla-digit price + compare-at strike.
     expect(screen.getAllByText(/৳৯৯০/).length).toBeGreaterThan(0);
     expect(screen.getByText(/৳১,২০০/)).toBeTruthy();
