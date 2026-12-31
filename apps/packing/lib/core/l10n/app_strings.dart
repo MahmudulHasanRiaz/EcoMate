@@ -393,6 +393,18 @@ abstract class AppStrings {
   String get inboxDelivered;
   String get inboxCancelled;
   String get inboxCustomer;
+  String get inboxAccounts;
+  String get inboxThisChat;
+  String get inboxNotLinked;
+  String get inboxLinkCustomer;
+  String get inboxLinkAnotherAccount;
+  String get inboxUnlinkAccount;
+  String get inboxNewCustomer;
+  String get inboxLinkSearchHint;
+  String get inboxLinkedDone;
+  String get inboxUnlinkedDone;
+  String get inboxDelivered;
+  String get inboxReturned;
   String get inboxOrders;
   String get inboxTotalSpent;
   String get inboxLastOrder;

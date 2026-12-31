@@ -5,6 +5,7 @@
 
 pub(crate) mod chat_upload;
 mod collect_summary;
+pub(crate) mod customer_identity;
 pub(crate) mod customer_profile;
 mod dto;
 mod handlers;
@@ -47,6 +48,7 @@ pub mod bridge {
     pub use super::handlers_write::update_conversation;
     pub use super::repo_list::lock_client_message;
 }
+pub(crate) use customer_identity::auto_link_by_phone;
 pub(crate) use customer_profile::{
     spawn_meta_profile_enrichment, store_customer_profile, valid_profile_picture_url,
     visitor_profile_picture,
@@ -168,6 +170,19 @@ pub fn router(state: Arc<InboxState>) -> Router {
         .route(
             "/api/inbox/conversations/{id}/handover",
             post(handlers_write::handover),
+        )
+        .route(
+            "/api/inbox/customer-search",
+            get(customer_identity::customer_search),
+        )
+        .route(
+            "/api/inbox/conversations/{id}/customer",
+            get(customer_identity::get_customer),
+        )
+        .route(
+            "/api/inbox/conversations/{id}/customer/link",
+            post(customer_identity::link_customer)
+                .delete(customer_identity::unlink_customer),
         )
         .route(
             "/api/inbox/conversations/{id}/collect",

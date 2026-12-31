@@ -11,6 +11,22 @@ class _FakeInboxApi implements InboxApi {
     'firstName': 'Boss',
     'email': 'boss@example.com',
   };
+  @override
+  Future<Map<String, dynamic>> customerIdentity(String conversationId) async =>
+      <String, dynamic>{};
+  @override
+  Future<Map<String, dynamic>> linkCustomer(
+    String conversationId,
+    Map<String, dynamic> body,
+  ) async => <String, dynamic>{};
+  @override
+  Future<Map<String, dynamic>> unlinkCustomer(String conversationId) async =>
+      <String, dynamic>{};
+  @override
+  Future<Map<String, dynamic>> customerSearch(
+    String query, {
+    required String excludeConversationId,
+  }) async => <String, dynamic>{};
   Map<String, String>? lastQuery;
   String? lastSendClientId;
   bool failSend = false;

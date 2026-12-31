@@ -1129,3 +1129,71 @@ describe('cycle-8 counts, sort, empty rows, identity fallback', () => {
     })
   })
 })
+
+describe('customer identity (one customer, many accounts)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('panel data carries profile, report and every linked account', async () => {
+    mockApi.get.mockResolvedValue({
+      data: {
+        id: 'conv-msgr-1',
+        channel: 'MESSENGER',
+        customerName: 'Rahim',
+        customerId: 'cust-1',
+        customerSummary: {
+          customerId: 'cust-1',
+          linked: true,
+          matchedBy: 'linked',
+          customer: {
+            id: 'cust-1',
+            name: 'Rahim Uddin',
+            phone: '+8801712345678',
+            phones: ['+8801712345678', '+8801812345678'],
+          },
+          totalOrders: 4,
+          deliveredOrders: 3,
+          totalSpent: 5200,
+          totalConversations: 3,
+          recentOrders: [],
+          accounts: [
+            {
+              conversationId: 'conv-msgr-1',
+              channel: 'MESSENGER',
+              customerName: 'Rahim',
+              linked: true,
+              isCurrent: true,
+            },
+            {
+              conversationId: 'conv-msgr-2',
+              channel: 'MESSENGER',
+              customerName: 'Rahim U.',
+              linked: true,
+              isCurrent: false,
+            },
+            {
+              conversationId: 'conv-wa-1',
+              channel: 'WHATSAPP',
+              customerPhone: '+8801712345678',
+              linked: true,
+              isCurrent: false,
+            },
+          ],
+        },
+      },
+    })
+    const detail = await inboxApi.conversation('conv-msgr-1')
+    // Canonical profile wins over this account's display name.
+    expect(detail.customer.name).toBe('Rahim Uddin')
+    expect(detail.customer.customerId).toBe('cust-1')
+    expect(detail.customer.linked).toBe(true)
+    expect(detail.customer.totalOrders).toBe(4)
+    expect(detail.customer.accounts).toHaveLength(3)
+    // Two Messenger accounts stay separate conversations.
+    expect(
+      detail.customer.accounts?.filter((a) => a.channel === 'MESSENGER'),
+    ).toHaveLength(2)
+    expect(detail.customer.accounts?.[0].isCurrent).toBe(true)
+  })
+})

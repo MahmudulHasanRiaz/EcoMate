@@ -729,6 +729,18 @@ class BnStrings extends AppStrings {
   String get inboxCancelled => 'বাতিল';
   @override
   String get inboxCustomer => 'কাস্টমার';
+  String get inboxAccounts => 'অ্যাকাউন্টসমূহ';
+  String get inboxThisChat => 'এই চ্যাট';
+  String get inboxNotLinked => 'লিংক করা নয়';
+  String get inboxLinkCustomer => 'কাস্টমারের সঙ্গে লিংক করুন';
+  String get inboxLinkAnotherAccount => 'অন্য অ্যাকাউন্ট লিংক করুন';
+  String get inboxUnlinkAccount => 'আনলিংক';
+  String get inboxNewCustomer => 'নতুন কাস্টমার';
+  String get inboxLinkSearchHint => 'নাম, ফোন বা অ্যাকাউন্ট খুঁজুন';
+  String get inboxLinkedDone => 'লিংক হয়েছে';
+  String get inboxUnlinkedDone => 'এই অ্যাকাউন্ট আনলিংক হয়েছে';
+  String get inboxDelivered => 'ডেলিভারি হয়েছে';
+  String get inboxReturned => 'রিটার্ন / বাতিল';
   @override
   String get inboxOrders => 'অর্ডার';
   @override

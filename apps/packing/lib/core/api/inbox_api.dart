@@ -132,6 +132,26 @@ abstract class InboxApi {
 
   /// `GET /inbox/staff-performance?from=&to=` — {range, team, staff}
   /// medians credited to the actual responder/resolver.
+  /// `GET /inbox/conversations/{id}/customer` — organized
+  /// customer identity: profile + report + every linked account.
+  Future<Map<String, dynamic>> customerIdentity(String conversationId);
+
+  /// `POST /inbox/conversations/{id}/customer/link`
+  /// body: {customerId} | {conversationId} | {create:true,...}
+  Future<Map<String, dynamic>> linkCustomer(
+    String conversationId,
+    Map<String, dynamic> body,
+  );
+
+  /// `DELETE /inbox/conversations/{id}/customer/link`
+  Future<Map<String, dynamic>> unlinkCustomer(String conversationId);
+
+  /// `GET /inbox/customer-search?q=&excludeConversationId=`
+  Future<Map<String, dynamic>> customerSearch(
+    String query, {
+    required String excludeConversationId,
+  });
+
   Future<Map<String, dynamic>> staffPerformance({
     required String from,
     required String to,
@@ -415,6 +435,36 @@ class HttpInboxApi implements InboxApi {
   @override
   Future<List<dynamic>> staffCandidates() =>
       _callList('/inbox/staff-candidates');
+
+  @override
+  Future<Map<String, dynamic>> customerIdentity(String conversationId) =>
+      _call('GET', '/inbox/conversations/${_id(conversationId)}/customer');
+
+  @override
+  Future<Map<String, dynamic>> linkCustomer(
+    String conversationId,
+    Map<String, dynamic> body,
+  ) => _call(
+    'POST',
+    '/inbox/conversations/${_id(conversationId)}/customer/link',
+    body: body,
+  );
+
+  @override
+  Future<Map<String, dynamic>> unlinkCustomer(String conversationId) => _call(
+    'DELETE',
+    '/inbox/conversations/${_id(conversationId)}/customer/link',
+  );
+
+  @override
+  Future<Map<String, dynamic>> customerSearch(
+    String query, {
+    required String excludeConversationId,
+  }) => _call(
+    'GET',
+    '/inbox/customer-search',
+    query: {'q': query, 'excludeConversationId': excludeConversationId},
+  );
 
   @override
   Future<Map<String, dynamic>> staffPerformance({

@@ -377,6 +377,20 @@ async fn collect_tx(
     }
     let mut profile = profile.unwrap_or(Value::Null);
     let pid = s(&profile, "id").unwrap_or_default();
+    // Persist the identity link: resolving/creating the profile
+    // without writing conversation."customerId" left this
+    // account unlinked, so its profile preview differed from
+    // the customer's other accounts (Boss 2026-12-31).
+    if !pid.is_empty() {
+        exec(
+            conn,
+            "UPDATE \"InboxConversation\" SET \"customerId\" = $3, \
+             \"updatedAt\" = (now() AT TIME ZONE 'UTC') \
+             WHERE tenant_id = $1::uuid AND id = $2",
+            &[Some(tid.into()), Some(conversation_id.into()), Some(pid.clone())],
+        )
+        .await?;
+    }
     let mut value = raw.clone();
     let mut duplicate = false;
     match kind {

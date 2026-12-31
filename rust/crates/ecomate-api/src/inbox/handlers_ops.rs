@@ -334,6 +334,7 @@ pub async fn get_conversation(
         access_mode: AccessMode::ReadOnly,
         ..TxOptions::default()
     };
+    let entitled = entitled_channel_values(&ctx);
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
             let Some(conversation) = repo::conversation_by_id(conn, &tenant_id, &id).await? else {
@@ -345,11 +346,14 @@ pub async fn get_conversation(
             let count = repo::message_count(conn, &tenant_id, &id).await?;
             let customer = conversation["customerName"].as_str().map(str::to_string);
             let enriched = enrich_messages(conn, &tenant_id, messages, customer.as_deref()).await?;
-            let summary = repo::customer_summary(
+            // Organized customer identity: same profile + report
+            // + every linked account from any of the customer's
+            // conversations (customer_identity module).
+            let summary = super::customer_identity::identity_payload(
                 conn,
                 &tenant_id,
-                conversation["customerId"].as_str(),
-                conversation["customerPhone"].as_str(),
+                &id,
+                &entitled,
             )
             .await?;
             Ok::<_, ApiErr>((conversation, enriched, count, summary))

@@ -374,9 +374,37 @@ export interface CustomerSavedAddress {
   isDefault?: boolean
 }
 
+export interface CustomerAccount {
+  conversationId: string
+  channel: string
+  connectionId?: string
+  externalThreadId?: string
+  customerId?: string
+  customerName?: string
+  customerPhone?: string
+  profilePictureUrl?: string | null
+  avatarSeed?: string
+  status?: string
+  unreadCount?: number
+  lastMessageAt?: string | null
+  accountName?: string
+  entityName?: string
+  entityUsername?: string
+  linked: boolean
+  isCurrent: boolean
+}
+
 export interface CustomerPanelData {
   /** Linked customer profile id, when the conversation resolved one. */
   id?: string
+  /** Canonical customer id (linked or phone-matched). */
+  customerId?: string | null
+  /** This account is linked to that customer. */
+  linked?: boolean
+  matchedBy?: 'linked' | 'phone' | null
+  /** Every account/conversation of this customer (same platform
+   * duplicates included); identical from any linked account. */
+  accounts?: CustomerAccount[]
   name: string
   phone?: string
   profilePictureUrl?: string | null
@@ -939,11 +967,109 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
       asNumber(customer.totalConversations),
     byStatus,
     successRatio: asNumber(pick(summary, ['successRatio'])) ?? null,
-    phones,
+    phones:
+      phones.length > 0
+        ? phones
+        : Array.isArray(customer.phones)
+          ? customer.phones.filter(
+              (p): p is string => typeof p === 'string',
+            )
+          : phones,
     addresses,
     names,
+    customerId:
+      asString(pick(summary, ['customerId'])) ?? asString(customer.id) ?? null,
+    linked: summary.linked === true,
+    matchedBy:
+      summary.matchedBy === 'linked' || summary.matchedBy === 'phone'
+        ? summary.matchedBy
+        : null,
+    accounts: unwrapList(summary.accounts).map((a) => ({
+      conversationId: String(pick(a, ['conversationId', 'id']) ?? ''),
+      channel: asString(a.channel) ?? '',
+      connectionId: asString(a.connectionId),
+      externalThreadId: asString(a.externalThreadId),
+      customerName: asString(a.customerName),
+      customerPhone: asString(a.customerPhone),
+      profilePictureUrl: asString(a.profilePictureUrl) ?? null,
+      avatarSeed: asString(a.avatarSeed),
+      status: asString(a.status),
+      unreadCount: asNumber(a.unreadCount),
+      lastMessageAt: asString(a.lastMessageAt) ?? null,
+      accountName: asString(a.accountName),
+      entityName: asString(a.entityName),
+      entityUsername: asString(a.entityUsername),
+      linked: a.linked === true,
+      isCurrent: a.isCurrent === true,
+    })),
     recentOrders,
   }
+}
+
+export interface CustomerSearchResult {
+  customers: {
+    id: string
+    name?: string
+    phone?: string
+    email?: string
+    totalConversations?: number
+  }[]
+  conversations: CustomerAccount[]
+}
+
+/** Link picker search: customers + other accounts by name/phone/id. */
+export async function searchInboxCustomers(
+  q: string,
+  excludeConversationId: string,
+): Promise<CustomerSearchResult> {
+  const res = await apiClient.get('/inbox/customer-search', {
+    params: { q, excludeConversationId },
+  })
+  const raw = asRecord(res.data)
+  return {
+    customers: unwrapList(raw.customers).map((c) => ({
+      id: String(c.id ?? ''),
+      name: asString(c.name),
+      phone: asString(c.phone),
+      email: asString(c.email),
+      totalConversations: asNumber(c.totalConversations),
+    })),
+    conversations: unwrapList(raw.conversations).map((a) => ({
+      conversationId: String(pick(a, ['conversationId', 'id']) ?? ''),
+      channel: asString(a.channel) ?? '',
+      customerId: asString(a.customerId),
+      customerName: asString(a.customerName),
+      customerPhone: asString(a.customerPhone),
+      profilePictureUrl: asString(a.profilePictureUrl) ?? null,
+      accountName: asString(a.accountName),
+      entityName: asString(a.entityName),
+      entityUsername: asString(a.entityUsername),
+      lastMessageAt: asString(a.lastMessageAt) ?? null,
+      linked: Boolean(asString(a.customerId)),
+      isCurrent: false,
+    })) as CustomerAccount[],
+  }
+}
+
+export type LinkCustomerInput =
+  | { customerId: string }
+  | { conversationId: string }
+  | { create: true; name?: string; phone?: string }
+
+export async function linkInboxCustomer(
+  conversationId: string,
+  input: LinkCustomerInput,
+): Promise<void> {
+  await apiClient.post(
+    `/inbox/conversations/${conversationId}/customer/link`,
+    input,
+  )
+}
+
+export async function unlinkInboxCustomer(
+  conversationId: string,
+): Promise<void> {
+  await apiClient.delete(`/inbox/conversations/${conversationId}/customer/link`)
 }
 
 function normalizeChannel(rawInput: unknown): ChannelState | null {

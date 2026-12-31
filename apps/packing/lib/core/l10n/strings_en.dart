@@ -710,6 +710,18 @@ class EnStrings extends AppStrings {
   String get inboxCancelled => 'Cancelled';
   @override
   String get inboxCustomer => 'Customer';
+  String get inboxAccounts => 'Accounts';
+  String get inboxThisChat => 'this chat';
+  String get inboxNotLinked => 'not linked';
+  String get inboxLinkCustomer => 'Link to customer';
+  String get inboxLinkAnotherAccount => 'Link another account';
+  String get inboxUnlinkAccount => 'Unlink';
+  String get inboxNewCustomer => 'New customer';
+  String get inboxLinkSearchHint => 'Search name, phone or account';
+  String get inboxLinkedDone => 'Linked';
+  String get inboxUnlinkedDone => 'This account unlinked';
+  String get inboxDelivered => 'Delivered';
+  String get inboxReturned => 'Returned / cancelled';
   @override
   String get inboxOrders => 'Orders';
   @override

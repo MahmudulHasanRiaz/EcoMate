@@ -220,7 +220,7 @@ pub async fn known_visitor(
     let row: Option<(Option<String>, String)> = sqlx::query_as(
         r#"SELECT cp.id, cp.name FROM "CustomerPhone" ph
            JOIN "CustomerProfile" cp
-             ON cp.tenant_id = ph.tenant_id AND cp.id = ph."customerId"
+             ON cp.tenant_id = ph.tenant_id AND cp.id = ph."customerProfileId"
            WHERE ph.tenant_id = $1::uuid AND ph.phone = ANY($2::text[])
            LIMIT 1"#,
     )
@@ -730,6 +730,9 @@ pub async fn ingest_conversation(
             false,
         )
         .await?;
+        // Known phone -> same customer as their other accounts;
+        // conversations themselves stay separate per account.
+        crate::inbox::auto_link_by_phone(conn, tenant_id, &id, customer_phone).await?;
         return Ok(id);
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -762,6 +765,7 @@ pub async fn ingest_conversation(
             false,
         )
         .await?;
+        crate::inbox::auto_link_by_phone(conn, tenant_id, &id, customer_phone).await?;
         return Ok(id);
     }
     // Race: re-read, then enrich the winning row.
@@ -785,6 +789,7 @@ pub async fn ingest_conversation(
         false,
     )
     .await?;
+    crate::inbox::auto_link_by_phone(conn, tenant_id, &id, customer_phone).await?;
     Ok(id)
 }
 

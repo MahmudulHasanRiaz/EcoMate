@@ -621,7 +621,7 @@ pub async fn customer_summary(
                AND o."trashedAt" IS NULL
                AND o.kind <> 'RETURN'::"OrderKind"
                AND (($2::text IS NOT NULL AND o."customerId" = $2)
-                 OR ($2::text IS NULL AND $3::text IS NOT NULL AND (
+                 OR ($3::text IS NOT NULL AND (
                       right(regexp_replace(COALESCE(o."customerPhone", ''),
                             '[^0-9]', '', 'g'), 10) = $3
                    OR right(regexp_replace(COALESCE(o."guestPhone", ''),

@@ -29,6 +29,7 @@ import '../../core/utils/connectivity.dart';
 import '../../core/utils/logger.dart';
 import 'attendance_pill.dart';
 import 'customer_avatar.dart';
+import 'customer_identity.dart';
 import 'inbox_access.dart';
 import 'inbox_background_send.dart';
 import 'inbox_cache.dart';
@@ -6967,6 +6968,21 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               ),
             ),
           ),
+          // One customer, many accounts: organized profile +
+          // report + every linked account, link/unlink.
+          if (_real)
+            CustomerIdentitySection(
+              api: _api,
+              conversationId: fresh.id,
+              onOpenConversation: (conversationId) {
+                final target = _conversations.where(
+                  (item) => item.id == conversationId,
+                );
+                if (target.isNotEmpty) {
+                  _openConversation(target.first, mobile: true);
+                }
+              },
+            ),
           // Order-history summary (backend customerSummary): count,
           // success ratio, per-status counts, limited recent orders
           // with See all, tap for detail, one-click tracking send.

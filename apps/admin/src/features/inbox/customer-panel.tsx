@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ExternalLink, MapPin, Send } from 'lucide-react'
+import { ChevronDown, ExternalLink, Link2, MapPin, Send, Unlink, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import { CustomerContactActions } from '@/components/customer-contact-actions'
 import { Button } from '@/components/ui/button'
@@ -15,11 +15,21 @@ import { CourierCustomerHistoryCard } from '@/features/orders/courier-customer-h
 import { CustomerAvatar } from './customer-avatar'
 import {
   inboxApi,
+  linkInboxCustomer,
+  searchInboxCustomers,
+  unlinkInboxCustomer,
+  type CustomerAccount,
   type CustomerPanelData,
+  type CustomerSearchResult,
   type OrderDispatch,
   type RecentOrder,
 } from './api'
-import { ChannelIdentityBadge, type ChannelIdentity } from './shared'
+import { useAdminLanguage } from '@/lib/language'
+import {
+  ChannelIdentityBadge,
+  channelLabel,
+  type ChannelIdentity,
+} from './shared'
 
 function ratio(part?: number, total?: number): string {
   if (part === undefined || !total) return ''
@@ -80,6 +90,37 @@ export function CustomerPanel({
 }) {
   const queryClient = useQueryClient()
   const [showAllOrders, setShowAllOrders] = useState(false)
+  const bn = useAdminLanguage().language === 'bn'
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [identityBusy, setIdentityBusy] = useState(false)
+  const accounts = customer.accounts ?? []
+  const runIdentity = async (action: () => Promise<void>, done: string) => {
+    setIdentityBusy(true)
+    try {
+      await action()
+      toast.success(done)
+      setLinkOpen(false)
+      queryClient.invalidateQueries({
+        queryKey: ['inbox-conversation', conversationId],
+      })
+      queryClient.invalidateQueries({ queryKey: ['inbox-conversations'] })
+    } catch (error) {
+      const message =
+        (error as { response?: { data?: { message?: string } } })?.response
+          ?.data?.message ??
+        (bn ? 'কাজটি হয়নি। আবার চেষ্টা করুন।' : 'That did not work. Try again.')
+      toast.error(message)
+    } finally {
+      setIdentityBusy(false)
+    }
+  }
+  const openAccount = (account: CustomerAccount) => {
+    if (account.isCurrent) return
+    window.history.pushState({ inboxConversation: account.conversationId }, '')
+    window.dispatchEvent(
+      new PopStateEvent('popstate', { state: window.history.state }),
+    )
+  }
   /** Order whose dispatch staff must choose (multiple dispatches). */
   const [chooseFor, setChooseFor] = useState<RecentOrder | null>(null)
   const total = customer.totalOrders
@@ -250,6 +291,162 @@ export function CustomerPanel({
         </div>
       )}
 
+      {/* All accounts of this customer — same list from any of
+          them; each account keeps its own conversation. */}
+      {accounts.length > 0 && (
+        <div className='min-w-0'>
+          <p className='mb-1.5 text-xs font-semibold'>
+            {bn ? 'অ্যাকাউন্টসমূহ' : 'Accounts'} ({accounts.length})
+          </p>
+          <ul className='flex flex-col gap-1'>
+            {accounts.map((account) => (
+              <li key={account.conversationId}>
+                <button
+                  type='button'
+                  disabled={account.isCurrent}
+                  onClick={() => openAccount(account)}
+                  className='flex w-full items-center gap-2 rounded-[4px] border px-2 py-1.5 text-left text-xs enabled:hover:bg-muted/60 disabled:cursor-default'
+                >
+                  <CustomerAvatar
+                    name={account.customerName ?? customer.name}
+                    profilePictureUrl={account.profilePictureUrl}
+                    avatarSeed={account.avatarSeed ?? account.conversationId}
+                    className='size-7 shrink-0'
+                  />
+                  <span className='min-w-0 flex-1'>
+                    <span className='block truncate font-medium'>
+                      {account.customerName || customer.name}
+                      {account.isCurrent
+                        ? bn
+                          ? ' · এই চ্যাট'
+                          : ' · this chat'
+                        : ''}
+                    </span>
+                    <span className='block truncate text-[11px] text-muted-foreground'>
+                      {[
+                        channelLabel(account.channel),
+                        account.entityUsername
+                          ? `@${account.entityUsername}`
+                          : account.entityName || account.accountName,
+                        account.customerPhone,
+                        !account.linked
+                          ? bn
+                            ? 'লিংক করা নয়'
+                            : 'not linked'
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </span>
+                  {Boolean(account.unreadCount) && (
+                    <span className='shrink-0 rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground'>
+                      {account.unreadCount}
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Link / unlink this account */}
+      {conversationId && (
+        <div className='flex flex-col gap-1.5'>
+          {customer.matchedBy === 'phone' && customer.customerId && (
+            <button
+              type='button'
+              disabled={identityBusy}
+              onClick={() =>
+                runIdentity(
+                  () =>
+                    linkInboxCustomer(conversationId, {
+                      customerId: customer.customerId as string,
+                    }),
+                  bn ? 'কাস্টমারের সঙ্গে লিংক হয়েছে' : 'Linked to customer',
+                )
+              }
+              className='inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50'
+            >
+              <Link2 className='size-3.5' aria-hidden />
+              {bn
+                ? `ফোন মিলেছে — ${customer.name}-এর সঙ্গে লিংক করুন`
+                : `Phone matches ${customer.name} — link this account`}
+            </button>
+          )}
+          <div className='flex flex-wrap gap-1.5'>
+            <button
+              type='button'
+              disabled={identityBusy}
+              onClick={() => setLinkOpen((v) => !v)}
+              className='inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50'
+            >
+              <Link2 className='size-3.5' aria-hidden />
+              {customer.linked
+                ? bn
+                  ? 'অন্য অ্যাকাউন্ট লিংক করুন'
+                  : 'Link another account'
+                : bn
+                  ? 'কাস্টমারের সঙ্গে লিংক করুন'
+                  : 'Link to customer'}
+            </button>
+            {!customer.linked && !customer.customerId && (
+              <button
+                type='button'
+                disabled={identityBusy}
+                onClick={() =>
+                  runIdentity(
+                    () => linkInboxCustomer(conversationId, { create: true }),
+                    bn ? 'কাস্টমার তৈরি ও লিংক হয়েছে' : 'Customer created and linked',
+                  )
+                }
+                className='inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50'
+              >
+                <UserPlus className='size-3.5' aria-hidden />
+                {bn ? 'নতুন কাস্টমার' : 'New customer'}
+              </button>
+            )}
+            {customer.linked && (
+              <button
+                type='button'
+                disabled={identityBusy}
+                onClick={() =>
+                  runIdentity(
+                    () => unlinkInboxCustomer(conversationId),
+                    bn ? 'এই অ্যাকাউন্ট আনলিংক হয়েছে' : 'This account unlinked',
+                  )
+                }
+                className='inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50'
+              >
+                <Unlink className='size-3.5' aria-hidden />
+                {bn ? 'আনলিংক' : 'Unlink'}
+              </button>
+            )}
+          </div>
+          {linkOpen && (
+            <LinkSearch
+              bn={bn}
+              busy={identityBusy}
+              excludeConversationId={conversationId}
+              onPickCustomer={(id) =>
+                runIdentity(
+                  () => linkInboxCustomer(conversationId, { customerId: id }),
+                  bn ? 'কাস্টমারের সঙ্গে লিংক হয়েছে' : 'Linked to customer',
+                )
+              }
+              onPickConversation={(id) =>
+                runIdentity(
+                  () =>
+                    linkInboxCustomer(conversationId, { conversationId: id }),
+                  bn ? 'অ্যাকাউন্ট লিংক হয়েছে' : 'Accounts linked',
+                )
+              }
+            />
+          )}
+        </div>
+      )}
+
       {/* Recent orders — limited, See all expands; tap opens detail. */}
       {customer.recentOrders.length > 0 && (
         <div className='min-w-0'>
@@ -396,6 +593,108 @@ export function CustomerPanel({
           </ul>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+/** Search customers + other accounts (same platform included) to
+ * link this account to the same person. */
+function LinkSearch({
+  bn,
+  busy,
+  excludeConversationId,
+  onPickCustomer,
+  onPickConversation,
+}: {
+  bn: boolean
+  busy: boolean
+  excludeConversationId: string
+  onPickCustomer: (id: string) => void
+  onPickConversation: (id: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [result, setResult] = useState<CustomerSearchResult | null>(null)
+  useEffect(() => {
+    if (query.trim().length < 2) {
+      setResult(null)
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      searchInboxCustomers(query.trim(), excludeConversationId)
+        .then((r) => {
+          if (!cancelled) setResult(r)
+        })
+        .catch(() => {
+          if (!cancelled) setResult({ customers: [], conversations: [] })
+        })
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [query, excludeConversationId])
+  return (
+    <div className='flex flex-col gap-1.5 rounded-[4px] border p-2'>
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={
+          bn ? 'নাম, ফোন বা অ্যাকাউন্ট খুঁজুন' : 'Search name, phone or account'
+        }
+        className='w-full rounded-[4px] border bg-background px-2 py-1.5 text-xs outline-none focus:ring-1 focus:ring-primary'
+      />
+      {result && result.customers.length === 0 && result.conversations.length === 0 && (
+        <p className='text-xs text-muted-foreground'>
+          {bn ? 'কিছু পাওয়া যায়নি' : 'Nothing found'}
+        </p>
+      )}
+      {result?.customers.map((c) => (
+        <button
+          key={`customer-${c.id}`}
+          type='button'
+          disabled={busy}
+          onClick={() => onPickCustomer(c.id)}
+          className='rounded-[4px] px-2 py-1.5 text-left text-xs hover:bg-muted/60 disabled:opacity-50'
+        >
+          <span className='block truncate font-medium'>{c.name || c.phone}</span>
+          <span className='block truncate text-[11px] text-muted-foreground'>
+            {[
+              bn ? 'কাস্টমার' : 'Customer',
+              c.phone,
+              c.totalConversations
+                ? bn
+                  ? `${c.totalConversations}টি অ্যাকাউন্ট`
+                  : `${c.totalConversations} accounts`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </button>
+      ))}
+      {result?.conversations.map((a) => (
+        <button
+          key={`conversation-${a.conversationId}`}
+          type='button'
+          disabled={busy}
+          onClick={() => onPickConversation(a.conversationId)}
+          className='rounded-[4px] px-2 py-1.5 text-left text-xs hover:bg-muted/60 disabled:opacity-50'
+        >
+          <span className='block truncate font-medium'>
+            {a.customerName || a.customerPhone || a.conversationId}
+          </span>
+          <span className='block truncate text-[11px] text-muted-foreground'>
+            {[
+              channelLabel(a.channel),
+              a.entityUsername ? `@${a.entityUsername}` : a.entityName || a.accountName,
+              a.customerPhone,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </button>
+      ))}
     </div>
   )
 }
