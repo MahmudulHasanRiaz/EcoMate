@@ -812,6 +812,13 @@ export function TenantDetailPage() {
   const version = tenant.subscription?.planVersion ?? tenant.planVersion ?? null;
   const deleted = tenant.status === 'DELETED';
   const provisioningJob = tenant.provisioningJobs?.[0];
+  // Backend reclaim threshold (STALE_RUNNING_MS = 10 min): a RUNNING
+  // job untouched longer is an orphaned run, retryable like FAILED.
+  const provisioningStaleRunning =
+    provisioningJob?.status === 'RUNNING' &&
+    Date.now() - new Date(provisioningJob.updatedAt).getTime() > 10 * 60 * 1000;
+  const provisioningRetryable =
+    provisioningJob?.status === 'FAILED' || provisioningStaleRunning;
   const selectedPlan = plans.find(
     (option) => option.version.id === planVersionId,
   );
@@ -1494,15 +1501,17 @@ export function TenantDetailPage() {
 
       {provisioningJob && provisioningJob.status !== 'SUCCEEDED' ? (
         <div
-          className={`provision-banner${provisioningJob.status === 'FAILED' ? ' provision-banner--failed' : ''}`}
-          role={provisioningJob.status === 'FAILED' ? 'alert' : 'status'}
+          className={`provision-banner${provisioningRetryable ? ' provision-banner--failed' : ''}`}
+          role={provisioningRetryable ? 'alert' : 'status'}
         >
           <p>
             {provisioningJob.status === 'FAILED'
               ? `Provisioning failed at step "${provisioningJob.step}"${provisioningJob.error ? `: ${provisioningJob.error}` : ''} The store is not live yet — retry to resume.`
-              : `Provisioning is ${provisioningJob.status.toLowerCase()} (step: ${provisioningJob.step}). The store becomes live once it succeeds.`}
+              : provisioningStaleRunning
+                ? `Provisioning appears interrupted (step: ${provisioningJob.step}, no progress since ${formatDateTime(provisioningJob.updatedAt)}). The store is not live yet — retry to resume.`
+                : `Provisioning is ${provisioningJob.status.toLowerCase()} (step: ${provisioningJob.step}). The store becomes live once it succeeds.`}
           </p>
-          {provisioningJob.status === 'FAILED' ? (
+          {provisioningRetryable ? (
             <button
               type="button"
               className="button"
