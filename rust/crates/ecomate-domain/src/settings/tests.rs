@@ -197,7 +197,7 @@ fn registry_classification_counts_and_sorted_unique() {
     assert_eq!(GENERAL_ONLY_KEYS.len(), 38);
     assert_eq!(WEBSITE_ONLY_KEYS.len(), 92);
     assert_eq!(OVERRIDE_KEYS.len(), 26);
-    assert_eq!(MODULE_KEYS.len(), 25);
+    assert_eq!(MODULE_KEYS.len(), 26); // + inbox_analytics_config (P1)
     for keys in [GENERAL_ONLY_KEYS, WEBSITE_ONLY_KEYS, OVERRIDE_KEYS] {
         let mut sorted = keys.to_vec();
         sorted.sort_unstable();

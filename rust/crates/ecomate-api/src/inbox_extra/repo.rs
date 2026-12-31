@@ -827,6 +827,7 @@ pub async fn ingest_message(
     status: &str,
     metadata: &Value,
     preview: &str,
+    provider_at: Option<&str>,
 ) -> RepoResult<bool> {
     let existing: Option<String> = sqlx::query_scalar(
         r#"SELECT id FROM "InboxMessage"
@@ -912,6 +913,24 @@ pub async fn ingest_message(
         "unknown"
     };
     crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, actor_kind).await?;
+    // Provider timestamp (P1): preserved beside the ingest
+    // clock so late webhooks keep true chronology in metrics.
+    // Schema-guarded update: code-before-DDL safe, and a
+    // malformed/future provider value is dropped, not stored.
+    if let Some(at) = provider_at {
+        let _ = sqlx::query(
+            r#"UPDATE "InboxMessage"
+                  SET "providerAt" = ($3::timestamptz AT TIME ZONE 'UTC')
+                WHERE tenant_id = $1::uuid AND id = $2
+                  AND $3::timestamptz <= now() + interval '5 minutes'
+                  AND $3::timestamptz >= now() - interval '400 days'"#,
+        )
+        .bind(tenant_id)
+        .bind(&id)
+        .bind(at)
+        .execute(&mut *conn)
+        .await;
+    }
     let prev_status: Option<String> = sqlx::query_scalar(
         r#"SELECT status::text FROM "InboxConversation"
             WHERE tenant_id = $1::uuid AND id = $2"#,

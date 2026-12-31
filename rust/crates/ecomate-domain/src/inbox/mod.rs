@@ -6,6 +6,7 @@
 //! webhooks and OAuth live in the channels/integrations lanes;
 //! this module is the contract they share.
 
+mod analytics;
 mod errors;
 mod model;
 mod rules;
@@ -14,6 +15,10 @@ mod rules_ops;
 #[cfg(test)]
 mod tests;
 
+pub use analytics::{
+    ANALYTICS_CONFIG_KEY, analytics_config_or_default, default_analytics_config,
+    normalize_analytics_config,
+};
 pub use errors::InboxRuleError;
 pub use model::{
     AUTO_REPLY_COOLDOWN_MS, ActorKind, Channel, ConnectionStatus, ConversationStatus, Direction,

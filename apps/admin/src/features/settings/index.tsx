@@ -53,6 +53,7 @@ export function Settings() {
     'integration_google_ads', 'integration_clarity', 'admin_tracking',
   ].some((key) => hasFeature(key))
   const showMenu = hasFeature('admin_cms')
+  const showInbox = hasFeature('admin_unified_inbox')
   const showStorage = hasFeature('s3_storage')
   const showPriceLabel = hasFeature('admin_price_tags')
   const gate = (show: boolean, item: { title: string; href: string; icon: React.ReactElement; searchOnly?: boolean; keywords?: string }) =>
@@ -93,6 +94,7 @@ export function Settings() {
           ? [{ title: 'SMTP / Email', href: '/mon/settings/smtp', icon: <Mail size={18} /> }]
           : []),
         { title: 'SMS Notifications', href: '/mon/settings/sms', icon: <MessageSquare size={18} /> },
+        ...gate(showInbox, { title: 'Inbox Business Hours', href: '/inbox/performance', icon: <CalendarClock size={18} />, searchOnly: true, keywords: 'inbox business hours sla idle timezone staff performance' }),
         { title: 'Auth & Integrations', href: '/mon/settings/auth', icon: <KeyRound size={18} /> },
         // Owner-only: hidden entirely for everyone else.
         ...(isOwner

@@ -159,6 +159,7 @@ fn embedded_checksums_match_node_and_files() {
             "14ad9b985dc633f46a69aeac4ce9eeafe7069caca669d8854a6887f9b3651f17", // 20261230190000_inbox_resolved_by_user
             "85b08f58e9c6b0881010f9a3e2e7814c102c3274160d7335de6808b1596c5910", // 20261231130000_product_image_seed_heal
             "81b16312e379d9ef6dcf0f2c156e0e516977a4571457c2f8c6c8cb4c048c8f78", // 20261231220000_inbox_actor_kind_events
+            "cd4071102f1b70b5e2d1b3f7b5420caaf9969a43d537ec3d7ecbae82f59da666", // 20270101090000_inbox_analytics_p1
             "8206625d5590f4130838562d6b6c15573575f6e7c03ead04deec5caa0086da7b", // 20270101100000_inbox_analytics_p2_indexes
             "4c926720331c266f71a7e3f371d4ff46762ecff4c010e488adb7030ab8029cf0", // 20270101120000_inbox_search_dedupe_indexes
         ]

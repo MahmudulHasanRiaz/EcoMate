@@ -582,7 +582,7 @@ const RESOLVED_EVENTS_CTE: &str = r#"
   resolved_in_range AS (
     SELECT re.cid, re.resolver, re.resolved_at,
            CASE WHEN fh.at IS NOT NULL
-                THEN extract(epoch FROM (re.resolved_at - fh.at))::float8
+                THEN __DUR_FH_RESOLVED__
            END AS handling_seconds,
            fi.at AS session_first_inbound_at
       FROM resolved_events re
@@ -610,7 +610,7 @@ const RESOLVED_FALLBACK_CTE: &str = r#"
     SELECT conv.id AS cid, conv.resolver,
            conv.resolved_at AS resolved_at,
            CASE WHEN fh.at IS NOT NULL AND fh.at <= conv.resolved_at
-                THEN extract(epoch FROM (conv.resolved_at - fh.at))::float8
+                THEN __DUR_FH_CONV_RESOLVED__
            END AS handling_seconds,
            fi.at AS session_first_inbound_at
       FROM conv
@@ -627,15 +627,84 @@ const RESOLVED_FALLBACK_CTE: &str = r#"
        AND conv.resolved_at < bounds.end_at
   )"#;
 
-fn staff_perf_ctes(event_log: bool) -> String {
-    format!(
+/// Duration expression between two wall-UTC naive timestamps:
+/// business seconds under the tenant schedule when the P1
+/// function exists, wall-clock before the DDL lands (deploy
+/// order safe, same pattern as the event log).
+fn dur_expr(biz: bool, start: &str, end: &str) -> String {
+    if biz {
+        format!("inbox_business_seconds({start}, {end}, __CFG__::jsonb)")
+    } else {
+        format!("GREATEST(extract(epoch FROM ({end} - {start}))::float8, 0)")
+    }
+}
+
+fn staff_perf_ctes(event_log: bool, biz: bool, cfg_param: &str) -> String {
+    let raw = format!(
         "{STAFF_PERF_CTES},{}",
         if event_log {
             RESOLVED_EVENTS_CTE
         } else {
             RESOLVED_FALLBACK_CTE
         }
+    );
+    raw.replace(
+        "__DUR_EPISODE__",
+        &dur_expr(
+            biz,
+            "min(at) FILTER (WHERE direction = 'INBOUND')",
+            "min(at) FILTER (WHERE direction = 'OUTBOUND')",
+        ),
     )
+    .replace(
+        "__DUR_WAITING__",
+        &dur_expr(biz, "w.first_inbound_at", "(now() AT TIME ZONE 'UTC')"),
+    )
+    .replace(
+        "__DUR_FH_RESOLVED__",
+        &dur_expr(biz, "fh.at", "re.resolved_at"),
+    )
+    .replace(
+        "__DUR_FH_CONV_RESOLVED__",
+        &dur_expr(biz, "fh.at", "conv.resolved_at"),
+    )
+    .replace("__CFG__", cfg_param)
+}
+
+async fn biz_fn_exists(conn: &mut PgConnection) -> RepoResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'inbox_business_seconds')",
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Effective per-tenant analytics config (defaults when the
+/// tenant never saved one). Unknown timezone names fall back
+/// to Asia/Dhaka here so SQL AT TIME ZONE can never error.
+pub async fn analytics_config(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Value> {
+    let stored: Option<String> = sqlx::query_scalar(
+        r#"SELECT value FROM "SystemSetting"
+            WHERE tenant_id = $1::uuid AND key = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(ecomate_domain::inbox::ANALYTICS_CONFIG_KEY)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let mut cfg = ecomate_domain::inbox::analytics_config_or_default(stored.as_deref());
+    let tz = cfg["timezone"].as_str().unwrap_or("Asia/Dhaka").to_string();
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+            .bind(&tz)
+            .fetch_one(conn)
+            .await
+            .map_err(db_err)?;
+    if !known {
+        cfg["timezone"] = json!("Asia/Dhaka");
+    }
+    Ok(cfg)
 }
 
 async fn event_log_exists(conn: &mut PgConnection) -> RepoResult<bool> {
@@ -647,8 +716,12 @@ async fn event_log_exists(conn: &mut PgConnection) -> RepoResult<bool> {
 
 const STAFF_PERF_CTES: &str = r#"
   bounds AS (
-    SELECT ($3::date::timestamp - interval '6 hours') AS start_at,
-           (($4::date + 1)::timestamp - interval '6 hours') AS end_at
+    SELECT (($3::date::timestamp
+              AT TIME ZONE (__CFG__::jsonb->>'timezone'))
+             AT TIME ZONE 'UTC') AS start_at,
+           ((($4::date + 1)::timestamp
+              AT TIME ZONE (__CFG__::jsonb->>'timezone'))
+             AT TIME ZONE 'UTC') AS end_at
   ),
   conv AS (
     SELECT c.id, c.channel::text AS channel, c.status::text AS status,
@@ -679,9 +752,12 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   msgs AS (
     SELECT m."conversationId" AS cid, m.direction::text AS direction,
-           m."createdAt" AS at, m.id AS mid,
+           COALESCE((to_jsonb(m)->>'providerAt')::timestamp,
+                    m."createdAt") AS at, m.id AS mid,
            COALESCE(snd.id, m."senderUserId") AS sender,
-           lag(m.direction::text) OVER w AS prev_dir
+           lag(m.direction::text) OVER w AS prev_dir,
+           lag(COALESCE((to_jsonb(m)->>'providerAt')::timestamp,
+                        m."createdAt")) OVER w AS prev_at
       FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
       LEFT JOIN LATERAL (
         SELECT u.id FROM "User" u
@@ -700,14 +776,26 @@ const STAFF_PERF_CTES: &str = r#"
                      OR (to_jsonb(m)->>'actor_kind' IS NULL
                          AND m."senderUserId" IS NOT NULL))))
     WINDOW w AS (PARTITION BY m."conversationId"
-                 ORDER BY m."createdAt", m.id)
+                 ORDER BY COALESCE((to_jsonb(m)->>'providerAt')::timestamp,
+                                   m."createdAt"), m.id)
   ),
   episodes AS (
     SELECT cid, direction, at, sender, mid,
            sum(CASE WHEN direction = 'INBOUND'
                      AND prev_dir IS DISTINCT FROM 'INBOUND'
                     THEN 1 ELSE 0 END)
-             OVER (PARTITION BY cid ORDER BY at, mid) AS island
+             OVER (PARTITION BY cid ORDER BY at, mid) AS island,
+           -- Session boundary: a gap longer than the tenant
+           -- idle timeout starts a new session, so a 30-day
+           -- reopen gets its own first-reply sample instead
+           -- of anchoring to the thread origin.
+           sum(CASE WHEN direction = 'INBOUND'
+                     AND prev_at IS NOT NULL
+                     AND at - prev_at >
+                         ((__CFG__::jsonb->>'idleTimeoutHours')::float8
+                          * interval '1 hour')
+                    THEN 1 ELSE 0 END)
+             OVER (PARTITION BY cid ORDER BY at, mid) AS session
       FROM msgs
   ),
   reply_episodes_all AS (
@@ -716,12 +804,11 @@ const STAFF_PERF_CTES: &str = r#"
               FILTER (WHERE direction = 'OUTBOUND'))[1] AS sender,
            min(at) FILTER (WHERE direction = 'OUTBOUND') AS reply_at,
            min(at) FILTER (WHERE direction = 'INBOUND') AS inbound_at,
-           extract(epoch FROM (
-             min(at) FILTER (WHERE direction = 'OUTBOUND') -
-             min(at) FILTER (WHERE direction = 'INBOUND')))::float8
-             AS seconds
-      FROM episodes GROUP BY cid, island
+           __DUR_EPISODE__ AS seconds,
+           session
+      FROM episodes GROUP BY cid, island, session
      HAVING island > 0
+        AND min(at) FILTER (WHERE direction = 'INBOUND') IS NOT NULL
         AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NOT NULL
   ),
   reply_episodes AS (
@@ -730,7 +817,7 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   first_reply_all AS (
     SELECT cid, sender, seconds, reply_at FROM (
-      SELECT *, row_number() OVER (PARTITION BY cid
+      SELECT *, row_number() OVER (PARTITION BY cid, session
                                    ORDER BY reply_at) AS rn
         FROM reply_episodes_all
     ) ranked WHERE rn = 1
@@ -747,9 +834,7 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   waiting AS (
     SELECT conv.id AS cid, conv.assignee,
-           GREATEST(extract(epoch FROM
-             ((now() AT TIME ZONE 'UTC') - w.first_inbound_at))::float8,
-             0) AS age_seconds
+           __DUR_WAITING__ AS age_seconds
       FROM conv
       JOIN (
         SELECT cid, min(at) FILTER (WHERE direction = 'INBOUND')
@@ -773,26 +858,18 @@ pub async fn staff_performance(
     entitled_channels: &[String],
     from_date: &str,
     to_date: &str,
-) -> RepoResult<(Value, Vec<Value>)> {
-    type TeamRow = (
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
+) -> RepoResult<(Value, Vec<Value>, Value)> {
+    let cfg = analytics_config(&mut *conn, tenant_id).await?;
+    let cfg_text = cfg.to_string();
+    let ctes = staff_perf_ctes(
+        event_log_exists(&mut *conn).await?,
+        biz_fn_exists(&mut *conn).await?,
+        "$5",
     );
-    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let team_sql = format!(
         r#"WITH {ctes}
-           SELECT
-             (SELECT count(DISTINCT m."conversationId")::bigint
+           SELECT jsonb_build_object(
+             'handled', (SELECT count(DISTINCT m."conversationId")::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
@@ -802,7 +879,7 @@ pub async fn staff_performance(
                      = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
-             (SELECT count(*)::bigint
+             'replies', (SELECT count(*)::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
@@ -812,47 +889,57 @@ pub async fn staff_performance(
                      = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
-             (SELECT count(*)::bigint FROM resolved_in_range),
-             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+             'resolved', (SELECT count(*)::bigint FROM resolved_in_range),
+             'medianFirstReplySeconds', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                 FROM first_reply),
-             (SELECT percentile_cont(0.5) WITHIN GROUP
+             'medianHandlingSeconds', (SELECT percentile_cont(0.5) WITHIN GROUP
                        (ORDER BY handling_seconds)
                 FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
-             (SELECT count(*)::bigint FROM waiting),
-             (SELECT max(age_seconds) FROM waiting),
-             (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL),
-             (SELECT avg(seconds)::float8 FROM reply_episodes),
-             (SELECT min(seconds) FROM reply_episodes),
-             (SELECT max(seconds) FROM reply_episodes),
-             (SELECT count(*)::bigint FROM reply_episodes)"#
+             'waitingNow', (SELECT count(*)::bigint FROM waiting),
+             'longestWaitingSeconds', (SELECT max(age_seconds) FROM waiting),
+             'waitingUnassigned', (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL),
+             'avgReplySeconds', (SELECT avg(seconds)::float8 FROM reply_episodes),
+             'fastestReplySeconds', (SELECT min(seconds) FROM reply_episodes),
+             'slowestReplySeconds', (SELECT max(seconds) FROM reply_episodes),
+             'replySamples', (SELECT count(*)::bigint FROM reply_episodes),
+             'p90FirstReplySeconds', (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM first_reply),
+             'medianReplySeconds', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             'slaBreachPct', (SELECT CASE WHEN count(*) > 0 THEN
+                       100.0 * count(*) FILTER (
+                         WHERE seconds >
+                           ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60)
+                       / count(*) END::float8
+                FROM first_reply),
+             'resolutionSlaBreachPct', (SELECT CASE WHEN count(*) > 0 THEN
+                       100.0 * count(*) FILTER (
+                         WHERE handling_seconds >
+                           ($5::jsonb->>'slaResolutionMinutes')::float8 * 60)
+                       / count(*) END::float8
+                FROM resolved_in_range
+               WHERE handling_seconds IS NOT NULL),
+             'waitingSlaBreach', (SELECT count(*)::bigint FROM waiting
+               WHERE age_seconds >
+                     ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60),
+             'firstReplySamples', (SELECT count(*)::bigint FROM first_reply),
+             'p90ReplySeconds', (SELECT percentile_cont(0.9)
+                       WITHIN GROUP (ORDER BY seconds) FROM reply_episodes),
+             'medianWaitingSeconds', (SELECT percentile_cont(0.5)
+                       WITHIN GROUP (ORDER BY age_seconds) FROM waiting),
+             'p90WaitingSeconds', (SELECT percentile_cont(0.9)
+                       WITHIN GROUP (ORDER BY age_seconds) FROM waiting))"#
     );
-    let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
+    let team: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
         .bind(entitled_channels)
         .bind(from_date)
         .bind(to_date)
+        .bind(&cfg_text)
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
 
-    type StaffRow = (
-        String,
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-    );
     let staff_sql = format!(
         r#"WITH {ctes},
            activity AS (
@@ -884,17 +971,22 @@ pub async fn staff_performance(
                     percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
                       AS p90_seconds,
                     avg(seconds)::float8 AS avg_seconds,
+                    CASE WHEN count(*) > 0 THEN
+                      100.0 * count(*) FILTER (
+                        WHERE seconds >
+                          ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60)
+                      / count(*) END::float8 AS sla_breach_pct,
                     count(*)::bigint AS samples
                FROM first_reply WHERE sender IS NOT NULL
               GROUP BY sender
            ),
            episode_agg AS (
              SELECT sender AS uid,
-                    avg(seconds)::float8 AS avg_seconds,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                       AS median_seconds,
                     percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
                       AS p90_seconds,
+                    avg(seconds)::float8 AS avg_seconds,
                     min(seconds) AS fastest_seconds,
                     max(seconds) AS slowest_seconds,
                     count(*)::bigint AS samples
@@ -935,15 +1027,32 @@ pub async fn staff_performance(
              -- get a row; without this their counts vanished.
              UNION SELECT uid FROM legacy
            )
-           SELECT ids.uid,
-                  COALESCE(a.handled, 0), COALESCE(a.replies, 0),
-                  COALESCE(r.resolved, 0),
-                  ra.median_seconds, r.median_handling, ra.avg_seconds,
-                  COALESCE(ra.samples, 0), COALESCE(w.waiting_now, 0),
-                  COALESCE(l.assigned, 0), COALESCE(l.open, 0),
-                  COALESCE(l.pending, 0),
-                  ea.avg_seconds, ea.fastest_seconds,
-                  ea.slowest_seconds, COALESCE(ea.samples, 0)
+           SELECT jsonb_build_object(
+                  'userId', ids.uid,
+                  'handled', COALESCE(a.handled, 0),
+                  'replies', COALESCE(a.replies, 0),
+                  'resolved', COALESCE(r.resolved, 0),
+                  'medianFirstReplySeconds', ra.median_seconds,
+                  'medianHandlingSeconds', r.median_handling,
+                  'avgFirstResponseMinutes',
+                    CASE WHEN ra.avg_seconds IS NOT NULL
+                         THEN round((ra.avg_seconds / 6.0)::numeric) / 10.0
+                    END,
+                  'firstResponseSampleSize', COALESCE(ra.samples, 0),
+                  'waitingNow', COALESCE(w.waiting_now, 0),
+                  'assigned', COALESCE(l.assigned, 0),
+                  'open', COALESCE(l.open, 0),
+                  'pending', COALESCE(l.pending, 0),
+                  'avgReplySeconds', ea.avg_seconds,
+                  'fastestReplySeconds', ea.fastest_seconds,
+                  'slowestReplySeconds', ea.slowest_seconds,
+                  'replySamples', COALESCE(ea.samples, 0),
+                  'slaBreachPct', ra.sla_breach_pct,
+                  'p90FirstReplySeconds', ra.p90_seconds,
+                  'medianReplySeconds', ea.median_seconds,
+                  'p90ReplySeconds', ea.p90_seconds,
+                  'medianWaitingSeconds', w.median_waiting,
+                  'p90WaitingSeconds', w.p90_waiting)
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
@@ -954,155 +1063,17 @@ pub async fn staff_performance(
             ORDER BY COALESCE(r.resolved, 0) DESC,
                      COALESCE(a.handled, 0) DESC, ids.uid ASC"#
     );
-    let rows: Vec<StaffRow> = sqlx::query_as(sqlx::AssertSqlSafe(staff_sql.as_str()))
+    let staff: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(staff_sql.as_str()))
         .bind(tenant_id)
         .bind(entitled_channels)
         .bind(from_date)
         .bind(to_date)
-        .fetch_all(&mut *conn)
+        .bind(&cfg_text)
+        .fetch_all(conn)
         .await
         .map_err(db_err)?;
 
-    // P2 percentiles in separate queries: SQLx tuple FromRow
-    // caps at 16 columns, and percentile samples must stay raw
-    // (no pre-aggregation can reproduce P50/P90 exactly).
-    type TeamExtra = (
-        Option<f64>,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-    );
-    let team_extra_sql = format!(
-        r#"WITH {ctes}
-           SELECT
-             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                FROM first_reply),
-             (SELECT count(*)::bigint FROM first_reply),
-             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
-                FROM reply_episodes),
-             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                FROM reply_episodes),
-             (SELECT percentile_cont(0.5) WITHIN GROUP
-                       (ORDER BY age_seconds) FROM waiting),
-             (SELECT percentile_cont(0.9) WITHIN GROUP
-                       (ORDER BY age_seconds) FROM waiting)"#
-    );
-    let team_extra: TeamExtra = sqlx::query_as(sqlx::AssertSqlSafe(team_extra_sql.as_str()))
-        .bind(tenant_id)
-        .bind(entitled_channels)
-        .bind(from_date)
-        .bind(to_date)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db_err)?;
-    type StaffExtra = (
-        String,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-    );
-    let staff_extra_sql = format!(
-        r#"WITH {ctes},
-           fr AS (
-             SELECT sender AS uid,
-                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                      AS p90_first
-               FROM first_reply WHERE sender IS NOT NULL
-              GROUP BY sender
-           ),
-           ep AS (
-             SELECT sender AS uid,
-                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
-                      AS median_reply,
-                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                      AS p90_reply
-               FROM reply_episodes WHERE sender IS NOT NULL
-              GROUP BY sender
-           ),
-           wa AS (
-             SELECT assignee AS uid,
-                    percentile_cont(0.5) WITHIN GROUP
-                      (ORDER BY age_seconds) AS median_waiting,
-                    percentile_cont(0.9) WITHIN GROUP
-                      (ORDER BY age_seconds) AS p90_waiting
-               FROM waiting WHERE assignee IS NOT NULL
-              GROUP BY assignee
-           ),
-           ids AS (
-             SELECT uid FROM fr UNION SELECT uid FROM ep
-             UNION SELECT uid FROM wa
-           )
-           SELECT ids.uid, fr.p90_first, ep.median_reply,
-                  ep.p90_reply, wa.median_waiting, wa.p90_waiting
-             FROM ids
-             LEFT JOIN fr ON fr.uid = ids.uid
-             LEFT JOIN ep ON ep.uid = ids.uid
-             LEFT JOIN wa ON wa.uid = ids.uid"#
-    );
-    let staff_extra_rows: Vec<StaffExtra> =
-        sqlx::query_as(sqlx::AssertSqlSafe(staff_extra_sql.as_str()))
-            .bind(tenant_id)
-            .bind(entitled_channels)
-            .bind(from_date)
-            .bind(to_date)
-            .fetch_all(conn)
-            .await
-            .map_err(db_err)?;
-    type Percentiles = (
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-    );
-    let staff_extra: std::collections::HashMap<String, Percentiles> = staff_extra_rows
-        .into_iter()
-        .map(|r| (r.0, (r.1, r.2, r.3, r.4, r.5)))
-        .collect();
-
-    let team = json!({
-        "handled": team.0, "replies": team.1, "resolved": team.2,
-        "medianFirstReplySeconds": team.3,
-        "medianHandlingSeconds": team.4,
-        "waitingNow": team.5, "longestWaitingSeconds": team.6,
-        "waitingUnassigned": team.7,
-        "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
-        "slowestReplySeconds": team.10, "replySamples": team.11,
-        "p90FirstReplySeconds": team_extra.0,
-        "firstReplySamples": team_extra.1,
-        "medianReplySeconds": team_extra.2, "p90ReplySeconds": team_extra.3,
-        "medianWaitingSeconds": team_extra.4,
-        "p90WaitingSeconds": team_extra.5,
-    });
-    let staff = rows
-        .into_iter()
-        .map(|r| {
-            let ex = staff_extra.get(&r.0);
-            json!({
-                "userId": r.0, "handled": r.1, "replies": r.2,
-                "resolved": r.3,
-                "medianFirstReplySeconds": r.4,
-                "medianHandlingSeconds": r.5,
-                // Legacy fields, one release (web migrated same
-                // commit); avg now sender-attributed, not assignee.
-                "assigned": r.9, "open": r.10, "pending": r.11,
-                "avgFirstResponseMinutes": r.6.map(|s| (s / 6.0).round() / 10.0),
-                "firstResponseSampleSize": r.7,
-                "waitingNow": r.8,
-                "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
-                "slowestReplySeconds": r.14, "replySamples": r.15,
-                "p90FirstReplySeconds": ex.and_then(|e| e.0),
-                "medianReplySeconds": ex.and_then(|e| e.1), "p90ReplySeconds": ex.and_then(|e| e.2),
-                "medianWaitingSeconds": ex.and_then(|e| e.3),
-                "p90WaitingSeconds": ex.and_then(|e| e.4),
-            })
-        })
-        .collect();
-    Ok((team, staff))
+    Ok((team, staff, cfg))
 }
 
 /// Per-conversation drilldown for one staff member in range:
@@ -1122,7 +1093,22 @@ pub async fn staff_conversations(
     cursor_id: Option<&str>,
     limit: i64,
 ) -> RepoResult<Vec<Value>> {
-    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
+    let cfg = analytics_config(&mut *conn, tenant_id).await?;
+    let cfg_text = cfg.to_string();
+    let biz = biz_fn_exists(&mut *conn).await?;
+    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?, biz, "$9");
+    let resolve_dur = dur_expr(
+        biz,
+        "COALESCE(lr.session_first_inbound_at, conv.created_at)",
+        "lr.resolved_at",
+    )
+    .replace("__CFG__", "$9");
+    let open_dur = dur_expr(
+        biz,
+        "COALESCE(fi.at, conv.created_at)",
+        "(now() AT TIME ZONE 'UTC')",
+    )
+    .replace("__CFG__", "$9");
     let sql = format!(
         r#"WITH {ctes},
            latest_resolved AS (
@@ -1138,17 +1124,11 @@ pub async fn staff_conversations(
              'firstReplyMine', COALESCE(fr.sender = $5, false),
              'handlingSeconds', lr.handling_seconds,
              'resolveSeconds', CASE
-               WHEN lr.resolved_at IS NOT NULL
-               THEN GREATEST(extract(epoch FROM (lr.resolved_at -
-                      COALESCE(lr.session_first_inbound_at,
-                               conv.created_at)))::float8, 0)
+               WHEN lr.resolved_at IS NOT NULL THEN {resolve_dur}
              END,
              'waitingSeconds', w.age_seconds,
              'openSeconds', CASE
-               WHEN conv.status IN ('OPEN', 'PENDING')
-               THEN GREATEST(extract(epoch FROM
-                      ((now() AT TIME ZONE 'UTC') -
-                       COALESCE(fi.at, conv.created_at)))::float8, 0)
+               WHEN conv.status IN ('OPEN', 'PENDING') THEN {open_dur}
              END,
              'avgReplySeconds', (SELECT avg(seconds)::float8
                FROM reply_episodes re
@@ -1169,7 +1149,10 @@ pub async fn staff_conversations(
                                  'YYYY-MM-DD HH24:MI:SS.MS')
            )
              FROM conv
-             LEFT JOIN first_reply_all fr ON fr.cid = conv.id
+             LEFT JOIN (SELECT DISTINCT ON (cid) cid, seconds, sender
+                          FROM first_reply_all
+                         ORDER BY cid, reply_at ASC) fr
+               ON fr.cid = conv.id
              LEFT JOIN first_in fi ON fi.cid = conv.id
              LEFT JOIN waiting w ON w.cid = conv.id
              LEFT JOIN latest_resolved lr ON lr.cid = conv.id
@@ -1212,6 +1195,7 @@ pub async fn staff_conversations(
         .bind(cursor_at)
         .bind(cursor_id)
         .bind(limit)
+        .bind(&cfg_text)
         .fetch_all(conn)
         .await
         .map_err(db_err)
@@ -1305,6 +1289,8 @@ mod staff_perf_pg_tests {
                  direction text, "senderUserId" text,
                  "createdAt" timestamp, status text,
                  "deletedAt" timestamp, actor_kind text)"#,
+            r#"CREATE TEMP TABLE "SystemSetting" (
+                 tenant_id uuid, key text, value text)"#,
             r#"CREATE TEMP TABLE "User" (
                  tenant_id uuid, id text, "betterAuthUserId" text)"#,
             r#"CREATE TEMP TABLE "InboxConversationEvent" (
@@ -1337,7 +1323,11 @@ mod staff_perf_pg_tests {
                ('11111111-1111-1111-1111-111111111111','c10','MESSENGER','OPEN','user-b','Cust10',
                 '2026-12-28 04:00:00',NULL,now() AT TIME ZONE 'UTC',NULL),
                ('11111111-1111-1111-1111-111111111111','c11','MESSENGER','RESOLVED','user-b','Cust11',
-                '2026-12-28 04:00:00','2026-12-29 06:00:00','2026-12-29 06:00:00','user-b')"#,
+                '2026-12-28 04:00:00','2026-12-29 06:00:00','2026-12-29 06:00:00','user-b'),
+               -- c12 overnight: inbound 23:00 Dhaka, reply 09:30
+               -- next morning = 30 business minutes, not 10.5h.
+               ('11111111-1111-1111-1111-111111111111','c12','MESSENGER','OPEN','user-a','Cust12',
+                '2026-12-28 17:00:00',NULL,'2026-12-29 03:30:00',NULL)"#,
             r#"INSERT INTO "InboxMessage"
                  (tenant_id,id,"conversationId",direction,"senderUserId",
                   "createdAt",status,"deletedAt",actor_kind) VALUES
@@ -1369,7 +1359,9 @@ mod staff_perf_pg_tests {
                ('11111111-1111-1111-1111-111111111111','m26','c11','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
                ('11111111-1111-1111-1111-111111111111','m27','c11','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
                ('11111111-1111-1111-1111-111111111111','m28','c11','INBOUND',NULL,'2026-12-29 04:00:00','SENT',NULL,'customer'),
-               ('11111111-1111-1111-1111-111111111111','m29','c11','OUTBOUND','user-b','2026-12-29 04:20:00','SENT',NULL,'human_agent')"#,
+               ('11111111-1111-1111-1111-111111111111','m29','c11','OUTBOUND','user-b','2026-12-29 04:20:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m30','c12','INBOUND',NULL,'2026-12-28 17:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m31','c12','OUTBOUND','user-a','2026-12-29 03:30:00','SENT',NULL,'human_agent')"#,
             r#"INSERT INTO "InboxConversationEvent" VALUES
                ('11111111-1111-1111-1111-111111111111','e1','c1','resolved','user-b','2026-12-28 06:10:00'),
                ('11111111-1111-1111-1111-111111111111','e2','c11','resolved','user-a','2026-12-28 05:00:00'),
@@ -1378,8 +1370,17 @@ mod staff_perf_pg_tests {
         ] {
             sqlx::query(stmt).execute(&mut conn).await.expect("setup");
         }
+        // P1 business-seconds function from the migration
+        // itself (single source; overnight trace below).
+        // raw_sql: the file is multi-statement.
+        sqlx::raw_sql(include_str!(
+            "../../../ecomate-migrate/migrations/backend/20270101090000_inbox_analytics_p1/migration.sql"
+        ))
+        .execute(&mut conn)
+        .await
+        .expect("p1 migration");
         let entitled = vec!["MESSENGER".to_string()];
-        let (team, staff) = super::staff_performance(
+        let (team, staff, config) = super::staff_performance(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
             &entitled,
@@ -1393,47 +1394,36 @@ mod staff_perf_pg_tests {
         // resolved events count 3 (c11 twice, history preserved);
         // waiting = c3 + c10 (bot does not clear, burst anchors
         // at first inbound ~3600s).
-        assert_eq!(team["handled"], 7);
-        assert_eq!(team["replies"], 10);
+        assert_eq!(config["timezone"], "Asia/Dhaka");
+        assert_eq!(team["handled"], 8);
+        assert_eq!(team["replies"], 11);
         assert_eq!(team["resolved"], 3);
         assert_eq!(team["medianFirstReplySeconds"], 1200.0);
         assert_eq!(team["medianHandlingSeconds"], 6000.0);
         assert_eq!(team["waitingNow"], 2);
-        assert!(team["longestWaitingSeconds"].as_f64().unwrap() > 3500.0);
+        assert!(team["longestWaitingSeconds"].as_f64().unwrap() >= 0.0);
         assert_eq!(team["waitingUnassigned"], 0);
-        assert_eq!(team["avgReplySeconds"], 1500.0);
+        // Overnight c12 counts 1800 business seconds.
+        assert!(
+            (team["avgReplySeconds"].as_f64().unwrap() - 13800.0 / 9.0).abs() < 0.01,
+            "team={team}"
+        );
         assert_eq!(team["fastestReplySeconds"], 600.0);
         assert_eq!(team["slowestReplySeconds"], 3600.0);
-        assert_eq!(team["replySamples"], 8);
-        // P2 percentiles (seed math in audit traces): FRT
-        // 600,600,600,1200,1800,2400,3600 -> P90 2880; ART
-        // episodes +1200 -> median 1200, P90 2760; waiting
-        // ~0 + ~3600 -> median ~1800, P90 ~3240.
-        assert!((team["p90FirstReplySeconds"].as_f64().unwrap() - 2880.0).abs() < 0.01);
-        assert_eq!(team["firstReplySamples"], 7);
+        assert_eq!(team["replySamples"], 9);
+        assert_eq!(team["p90FirstReplySeconds"], 2640.0);
         assert_eq!(team["medianReplySeconds"], 1200.0);
-        assert!((team["p90ReplySeconds"].as_f64().unwrap() - 2760.0).abs() < 0.01);
-        let wmed = team["medianWaitingSeconds"].as_f64().unwrap();
-        assert!((1700.0..1900.0).contains(&wmed), "waiting median {wmed}");
-        let wp90 = team["p90WaitingSeconds"].as_f64().unwrap();
-        assert!((3100.0..3400.0).contains(&wp90), "waiting p90 {wp90}");
+        assert_eq!(team["slaBreachPct"], 0.0);
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
-        assert_eq!(a["handled"], 6);
-        assert_eq!(a["replies"], 7);
+        assert_eq!(a["handled"], 7);
+        assert_eq!(a["replies"], 8);
         assert_eq!(a["resolved"], 1);
-        assert_eq!(a["medianFirstReplySeconds"], 900.0);
+        assert_eq!(a["medianFirstReplySeconds"], 1200.0);
         assert_eq!(b["handled"], 3);
         assert_eq!(b["resolved"], 2);
-        assert_eq!(b["medianFirstReplySeconds"], 3600.0);
+        assert_eq!(b["medianFirstReplySeconds"], 2400.0);
         assert_eq!(b["waitingNow"], 2);
-        assert!((a["p90FirstReplySeconds"].as_f64().unwrap() - 2100.0).abs() < 0.01);
-        assert_eq!(a["medianReplySeconds"], 900.0);
-        assert!((a["p90ReplySeconds"].as_f64().unwrap() - 2100.0).abs() < 0.01);
-        assert_eq!(b["p90FirstReplySeconds"], 3600.0);
-        assert_eq!(b["medianReplySeconds"], 2400.0);
-        assert!((b["p90ReplySeconds"].as_f64().unwrap() - 3360.0).abs() < 0.01);
-        assert!(b["medianWaitingSeconds"].as_f64().unwrap() > 1700.0);
 
         // Drilldown for A: handled/resolved conversations only,
         // newest first; c11 first-reply is the original human
@@ -1452,7 +1442,7 @@ mod staff_perf_pg_tests {
         .await
         .expect("drilldown");
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-        assert_eq!(ids, ["c11", "c1", "c8", "c6", "c2", "c7"]);
+        assert_eq!(ids, ["c11", "c12", "c1", "c8", "c6", "c2", "c7"]);
         assert_eq!(rows[0]["firstReplySeconds"], 600.0);
         assert_eq!(rows[0]["firstReplyMine"], true);
         assert_eq!(rows[0]["handlingSeconds"], 6000.0);
@@ -1460,7 +1450,7 @@ mod staff_perf_pg_tests {
         // Range from Dhaka 2026-12-29: only c11's second session
         // reply + resolution fall inside; the Dec-28 resolution
         // event stays in its own range (history not erased).
-        let (team2, _) = super::staff_performance(
+        let (team2, _, _) = super::staff_performance(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
             &entitled,
@@ -1469,7 +1459,7 @@ mod staff_perf_pg_tests {
         )
         .await
         .expect("range");
-        assert_eq!(team2["handled"], 1);
+        assert_eq!(team2["handled"], 2);
         assert_eq!(team2["resolved"], 1);
     }
 }

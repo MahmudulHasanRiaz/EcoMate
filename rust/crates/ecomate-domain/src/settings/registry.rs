@@ -215,7 +215,9 @@ pub const MODULE_KEYS: &[(&str, SettingClass)] = &[
         "courier_settlement_residual_threshold",
         SettingClass::GeneralOnly,
     ), // settlement/repo_courier_journal.rs setting()
-    ("default_office_note", SettingClass::GeneralOnly), // courier/handlers.rs SystemSetting upsert
+    ("default_office_note", SettingClass::GeneralOnly),
+    // inbox/analytics.rs ANALYTICS_CONFIG_KEY (tenant-wide).
+    ("inbox_analytics_config", SettingClass::GeneralOnly), // courier/handlers.rs SystemSetting upsert
     ("marketing_allocation_mode", SettingClass::GeneralOnly), // marketing/handlers_allocation.rs key='...'
     ("marketing_app_id", SettingClass::GeneralOnly), // worker bodies_marketing/sync.rs key IN (...)
     ("marketing_app_secret", SettingClass::GeneralOnly), // worker bodies_marketing/sync.rs key IN (...)
