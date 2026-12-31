@@ -245,7 +245,13 @@ function PerformanceBody() {
     {
       label: 'First reply',
       value: team ? duration(team.medianFirstReplySeconds) : null,
-      sub: null,
+      sub: team ? (
+        <>
+          <span>Median</span> · <span>P90</span>{' '}
+          {duration(team.p90FirstReplySeconds)} · n=
+          {team.firstReplySamples}
+        </>
+      ) : null,
       danger: false,
     },
     {
@@ -257,7 +263,13 @@ function PerformanceBody() {
     {
       label: 'Average reply',
       value: team ? duration(team.avgReplySeconds) : null,
-      sub: null,
+      sub: team ? (
+        <>
+          <span>Median</span> {duration(team.medianReplySeconds)} ·{' '}
+          <span>P90</span> {duration(team.p90ReplySeconds)} · n=
+          {team.replySamples}
+        </>
+      ) : null,
       danger: false,
     },
     {
@@ -278,6 +290,9 @@ function PerformanceBody() {
       sub:
         team && team.waitingNow > 0 ? (
           <>
+            <span>Median waiting</span>{' '}
+            {duration(team.medianWaitingSeconds)} · <span>P90</span>{' '}
+            {duration(team.p90WaitingSeconds)} ·{' '}
             <span>Longest waiting</span> {duration(longest)}
             {team.waitingUnassigned > 0 && (
               <>

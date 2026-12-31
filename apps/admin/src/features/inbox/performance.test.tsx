@@ -42,6 +42,12 @@ const REPORT = {
     fastestReplySeconds: 60,
     slowestReplySeconds: 3600,
     replySamples: 20,
+    p90FirstReplySeconds: 2400,
+    firstReplySamples: 12,
+    medianReplySeconds: 600,
+    p90ReplySeconds: 2700,
+    medianWaitingSeconds: 1800,
+    p90WaitingSeconds: 4800,
   },
   staff: [
     {
@@ -61,6 +67,11 @@ const REPORT = {
       fastestReplySeconds: 60,
       slowestReplySeconds: 3600,
       replySamples: 15,
+      p90FirstReplySeconds: 1800,
+      medianReplySeconds: 540,
+      p90ReplySeconds: 2100,
+      medianWaitingSeconds: 900,
+      p90WaitingSeconds: 900,
     },
   ],
 }

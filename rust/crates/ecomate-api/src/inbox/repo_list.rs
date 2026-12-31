@@ -757,6 +757,12 @@ pub async fn staff_performance(
         Option<f64>,
         Option<f64>,
         i64,
+        Option<f64>,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
     );
     let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let team_sql = format!(
@@ -794,7 +800,18 @@ pub async fn staff_performance(
              (SELECT avg(seconds)::float8 FROM reply_episodes),
              (SELECT min(seconds) FROM reply_episodes),
              (SELECT max(seconds) FROM reply_episodes),
-             (SELECT count(*)::bigint FROM reply_episodes)"#
+             (SELECT count(*)::bigint FROM reply_episodes),
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM first_reply),
+             (SELECT count(*)::bigint FROM first_reply),
+             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting),
+             (SELECT percentile_cont(0.9) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting)"#
     );
     let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
@@ -822,6 +839,11 @@ pub async fn staff_performance(
         Option<f64>,
         Option<f64>,
         i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
     );
     let staff_sql = format!(
         r#"WITH {ctes},
@@ -851,6 +873,8 @@ pub async fn staff_performance(
              SELECT sender AS uid,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                       AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     avg(seconds)::float8 AS avg_seconds,
                     count(*)::bigint AS samples
                FROM first_reply WHERE sender IS NOT NULL
@@ -859,6 +883,10 @@ pub async fn staff_performance(
            episode_agg AS (
              SELECT sender AS uid,
                     avg(seconds)::float8 AS avg_seconds,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     min(seconds) AS fastest_seconds,
                     max(seconds) AS slowest_seconds,
                     count(*)::bigint AS samples
@@ -873,7 +901,11 @@ pub async fn staff_performance(
               GROUP BY resolver
            ),
            waiting_agg AS (
-             SELECT assignee AS uid, count(*)::bigint AS waiting_now
+             SELECT assignee AS uid, count(*)::bigint AS waiting_now,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY age_seconds) AS median_waiting,
+                    percentile_cont(0.9) WITHIN GROUP
+                      (ORDER BY age_seconds) AS p90_waiting
                FROM waiting WHERE assignee IS NOT NULL
               GROUP BY assignee
            ),
@@ -903,7 +935,9 @@ pub async fn staff_performance(
                   COALESCE(l.assigned, 0), COALESCE(l.open, 0),
                   COALESCE(l.pending, 0),
                   ea.avg_seconds, ea.fastest_seconds,
-                  ea.slowest_seconds, COALESCE(ea.samples, 0)
+                  ea.slowest_seconds, COALESCE(ea.samples, 0),
+                  ra.p90_seconds, ea.median_seconds, ea.p90_seconds,
+                  w.median_waiting, w.p90_waiting
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
@@ -931,6 +965,11 @@ pub async fn staff_performance(
         "waitingUnassigned": team.7,
         "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
         "slowestReplySeconds": team.10, "replySamples": team.11,
+        "p90FirstReplySeconds": team.12,
+        "firstReplySamples": team.13,
+        "medianReplySeconds": team.14, "p90ReplySeconds": team.15,
+        "medianWaitingSeconds": team.16,
+        "p90WaitingSeconds": team.17,
     });
     let staff = rows
         .into_iter()
@@ -948,6 +987,10 @@ pub async fn staff_performance(
                 "waitingNow": r.8,
                 "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
                 "slowestReplySeconds": r.14, "replySamples": r.15,
+                "p90FirstReplySeconds": r.16,
+                "medianReplySeconds": r.17, "p90ReplySeconds": r.18,
+                "medianWaitingSeconds": r.19,
+                "p90WaitingSeconds": r.20,
             })
         })
         .collect();
