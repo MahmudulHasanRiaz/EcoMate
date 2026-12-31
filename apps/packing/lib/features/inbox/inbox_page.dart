@@ -8375,10 +8375,12 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                                     visualDensity: VisualDensity.compact,
                                     onSelected: (_) {
                                       _address.text = a.addressLine;
-                                      if (a.fullName != null)
+                                      if (a.fullName != null) {
                                         _name.text = a.fullName!;
-                                      if (a.phone != null)
+                                      }
+                                      if (a.phone != null) {
                                         _phone.text = a.phone!;
+                                      }
                                       _update(
                                         _draft.copyWith(
                                           address: a.addressLine,
