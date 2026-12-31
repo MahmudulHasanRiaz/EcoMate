@@ -120,6 +120,7 @@ impl InboxState {
 }
 
 /// Tx error wrapper for `with_tenant`.
+#[derive(Debug)]
 pub(super) struct ApiErr(pub(super) HttpError);
 
 impl From<DbError> for ApiErr {
