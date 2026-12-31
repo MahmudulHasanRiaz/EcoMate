@@ -174,7 +174,10 @@ pub fn shape_product(p: &mut Value) {
     o.entry("brand".to_string()).or_insert(Value::Null);
 }
 
-/// Product list SQL. $4 categoryId binds as text: tenant ids are
+/// Product list SQL. Search ($2) covers name/slug/product SKU
+/// AND variant SKU — barcode scan is SKU match (no barcode
+/// column), so a scanned variant code must find its product
+/// (inbox/POS picker, Boss 2026-12-31). $4 categoryId binds as text: tenant ids are
 /// text columns, and `text = uuid` has no operator in Postgres.
 /// $9 status: 'draft' filters drafts; 'active' (admin Published
 /// tab) is status active AND switch ON — a switch-OFF product must
@@ -207,7 +210,11 @@ fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> Strin
            FROM "Product" p
            WHERE p.tenant_id = $1::uuid
              AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
-                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
+                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%'
+                  OR EXISTS (SELECT 1 FROM "ProductVariant" v
+                             WHERE v."productId" = p.id
+                               AND v.tenant_id = p.tenant_id
+                               AND v.sku ILIKE '%' || $2 || '%'))
              AND ($3::text IS NULL OR p.type = $3)
              AND ($4::text IS NULL OR p."categoryId" = $4)
              AND ($5::numeric IS NULL OR p."effectivePrice" >= $5)
@@ -252,7 +259,11 @@ fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> Strin
            WHERE p.tenant_id = $1::uuid
              AND COALESCE(wo.hidden, false) = false
              AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%'
-                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%')
+                  OR p.slug ILIKE '%' || $2 || '%' OR p.sku ILIKE '%' || $2 || '%'
+                  OR EXISTS (SELECT 1 FROM "ProductVariant" v
+                             WHERE v."productId" = p.id
+                               AND v.tenant_id = p.tenant_id
+                               AND v.sku ILIKE '%' || $2 || '%'))
              AND ($3::text IS NULL OR p.type = $3)
              AND ($4::text IS NULL OR p."categoryId" = $4)
              AND ($5::numeric IS NULL OR {WEBSITE_EFFECTIVE_PRICE} >= $5)
@@ -312,6 +323,18 @@ mod tests {
     /// Phase 4 dark guarantee: no website context = legacy SQL
     /// byte-identical, no override table referenced (safe
     /// before Phase 1 DDL exists anywhere).
+    #[test]
+    fn list_search_covers_variant_sku_for_scan() {
+        for website in [false, true] {
+            let sql = list_products_sql_website("p.\"createdAt\"", "DESC", website);
+            assert!(
+                sql.contains("v.sku ILIKE '%' || $2 || '%'"),
+                "variant SKU search missing (website={website}): {sql}"
+            );
+            assert!(sql.contains("v.tenant_id = p.tenant_id"), "{sql}");
+        }
+    }
+
     #[test]
     fn website_sql_dark_is_legacy_byte_identical() {
         for col in ["p.\"createdAt\"", "p.\"effectivePrice\"", "p.name"] {
