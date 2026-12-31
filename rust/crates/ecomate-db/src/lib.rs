@@ -810,8 +810,7 @@ mod tests {
                 ("DATABASE_URL", "postgres://owner:p@h/ecomate"),
                 ("TENANT_DATABASE_URL", "postgres://ecomate_app:p@h/ecomate"),
             ]),
-        )
-        ?;
+        )?;
         assert!(ok.url.contains("ecomate_app"));
         Ok(())
     }
