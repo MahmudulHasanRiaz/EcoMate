@@ -1234,11 +1234,6 @@ mod staff_perf_pg_tests {
                  "deletedAt" timestamp, actor_kind text)"#,
             r#"CREATE TEMP TABLE "SystemSetting" (
                  tenant_id uuid, key text, value text)"#,
-            // P1 business-seconds function from the migration
-            // itself (single source; overnight trace below).
-            include_str!(
-                "../../../ecomate-migrate/migrations/backend/20270101090000_inbox_analytics_p1/migration.sql"
-            ),
             r#"CREATE TEMP TABLE "User" (
                  tenant_id uuid, id text, "betterAuthUserId" text)"#,
             r#"CREATE TEMP TABLE "InboxConversationEvent" (
@@ -1318,6 +1313,15 @@ mod staff_perf_pg_tests {
         ] {
             sqlx::query(stmt).execute(&mut conn).await.expect("setup");
         }
+        // P1 business-seconds function from the migration
+        // itself (single source; overnight trace below).
+        // raw_sql: the file is multi-statement.
+        sqlx::raw_sql(include_str!(
+            "../../../ecomate-migrate/migrations/backend/20270101090000_inbox_analytics_p1/migration.sql"
+        ))
+        .execute(&mut conn)
+        .await
+        .expect("p1 migration");
         let entitled = vec!["MESSENGER".to_string()];
         let (team, staff, config) = super::staff_performance(
             &mut conn,
