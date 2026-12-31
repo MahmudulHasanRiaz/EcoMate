@@ -42,9 +42,26 @@ export function LandingOrderProvider({ children, initialItems = [] }: { children
   const [deliveryZone, setDeliveryZone] = useState<DeliveryZone>(DEFAULT_DELIVERY);
 
   const updateItem = useCallback((productId: string, updates: Partial<OrderLineItem>) => {
-    setItems(prev => prev.map(item =>
-      item.productId === productId ? { ...item, ...updates } : item
-    ));
+    setItems(prev => {
+      // Upsert, never a silent no-op: a picker-assigned product
+      // that is not in the page-level initial items (section
+      // productIds can differ from landing productIds) must
+      // still enter the bill, or the Gur selector quantity and
+      // total never move when the customer taps +.
+      if (!prev.some(item => item.productId === productId)) {
+        return [...prev, {
+          productId,
+          productName: updates.productName || "",
+          quantity: 0,
+          price: 0,
+          maxStock: 999,
+          ...updates,
+        }];
+      }
+      return prev.map(item =>
+        item.productId === productId ? { ...item, ...updates } : item
+      );
+    });
   }, []);
 
   const removeItem = useCallback((productId: string) => {
