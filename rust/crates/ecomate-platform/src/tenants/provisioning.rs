@@ -32,6 +32,19 @@ pub struct TenantRef {
     pub owner_phone: Option<String>,
 }
 
+type JobRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+type RepairRow = (String, String, String, Option<String>, Option<String>);
+
 struct JobLoad {
     tenant: TenantRef,
     signup_email: String,
@@ -115,16 +128,7 @@ async fn load_job(
     state
         .read(op, "tenants.provisioning.load", |conn| {
             Box::pin(async move {
-                let row: Option<(
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                )> = sqlx::query_as(
+                let row: Option<JobRow> = sqlx::query_as(
                     r#"SELECT t.id::text, t.slug, t.name, t."ownerEmail", t."ownerPhone",
                               s."ownerEmail", s."ownerPhone", s."passwordHash"
                        FROM "ProvisioningJob" j
@@ -392,18 +396,17 @@ pub async fn repair_owner(
     let loaded = state
         .read(op, "tenants.repair_owner.load", |conn| {
             Box::pin(async move {
-                let row: Option<(String, String, String, Option<String>, Option<String>)> =
-                    sqlx::query_as(
-                        r#"SELECT t.slug, t.name, t."ownerEmail", t."ownerPhone",
+                let row: Option<RepairRow> = sqlx::query_as(
+                    r#"SELECT t.slug, t.name, t."ownerEmail", t."ownerPhone",
                                   (SELECT s."passwordHash" FROM "SignupRequest" s
                                     WHERE s.slug = t.slug AND s."ownerEmail" = t."ownerEmail"
                                     ORDER BY s."createdAt" DESC LIMIT 1)
                            FROM "Tenant" t WHERE t.id::text = $1::text LIMIT 1"#,
-                    )
-                    .bind(tenant_id.to_string())
-                    .fetch_optional(&mut *conn)
-                    .await
-                    .map_err(db_err)?;
+                )
+                .bind(tenant_id.to_string())
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(db_err)?;
                 let stored = setting_value(conn, "domains").await?;
                 let config = DomainConfig::load(Some(&stored));
                 Ok::<_, ApiError>(row.map(|r| (r, config.primary_domain)))

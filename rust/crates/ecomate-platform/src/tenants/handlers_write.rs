@@ -46,8 +46,8 @@ fn retention_days() -> i64 {
 /// POST /api/tenants (SUPERADMIN/BILLING/SUPPORT). With an
 /// ownerPassword the tenant is provisioned synchronously through
 /// the same path as a verified signup (synthetic VERIFIED signup
-/// + provisioning run); the response is the post-run detail
-/// (TRIAL on success, PROVISIONING + FAILED job on failure).
+/// plus provisioning run); the response is the post-run detail:
+/// TRIAL on success, PROVISIONING with a FAILED job on failure.
 /// Without a password the tenant is created unprovisioned.
 pub async fn create_tenant(
     State(state): State<PlatformState>,
