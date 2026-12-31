@@ -197,6 +197,28 @@ export function parseArgs(argv) {
     }
     for (const service of services) updates.set(service, tag);
   }
+  // Force-include auth with saas-api/tenant-api: both call auth
+  // internal routes (impersonation issue, membership, MFA), so a
+  // backend deploy that leaves auth on the old image version-skews
+  // the pair and new internal routes 404 live (2027-01-01: PR #67
+  // wired /internal/impersonation/issue in auth, staging deploy
+  // omitted `auth`, console Impersonate kept 404ing at 53803bc).
+  if (!updates.has('auth') &&
+      [...updates.keys()].some((svc) => svc === 'saas-api' || svc === 'tenant-api')) {
+    let authTag = tag;
+    if (!authTag) {
+      const tags = new Set([...updates.entries()]
+        .filter(([svc]) => svc === 'saas-api' || svc === 'tenant-api')
+        .map(([, v]) => v.split('@')[0].replace(/^rust-/, '')));
+      if (tags.size !== 1) {
+        throw new Error(
+          'saas-api/tenant-api deploy at differing tags without auth: ' +
+          'include auth=<tag> explicitly so auth internal routes match.');
+      }
+      [authTag] = tags;
+    }
+    updates.set('auth', authTag);
+  }
   // Force-include db-migrate with any backend deploy (Deploy #353).
   if (!updates.has('db-migrate') &&
       [...updates.keys()].some((svc) => BACKEND_SERVICES.has(svc))) {

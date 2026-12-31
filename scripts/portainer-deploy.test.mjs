@@ -57,6 +57,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
       ['caddy', '957e35c'],
       ['tenant-api', 'rust-2774e17'],
       ['tenant-storefront', '2774e17'],
+      ['auth', 'rust-2774e17'],
       ['db-migrate', 'rust-2774e17'],
     ],
   );
@@ -73,6 +74,7 @@ test('parseArgs maps --tag/--services and --set, rejects unknowns', () => {
     [
       ['tenant-api', 'rust-2774e17'],
       ['tenant-worker', 'rust-2774e17'],
+      ['auth', 'rust-2774e17'],
       ['db-migrate', 'rust-2774e17'],
     ],
   );
@@ -955,12 +957,19 @@ test('verifyRollout ignores stale failed one-shot task from previous deploy (#34
   }), true);
 });
 
+test('saas-api/tenant-api deploy force-includes auth (impersonation 404 skew)', () => {
+  assert.equal(parseArgs(['--tag','2774e17','--services','saas-api']).updates.get('auth'),'rust-2774e17');
+  assert.equal(parseArgs(['--set','tenant-api=2774e17']).updates.get('auth'),'rust-2774e17');
+  assert.equal(parseArgs(['--tag','2774e17','--services','tenant-admin,tenant-storefront']).updates.has('auth'),false);
+  assert.equal(parseArgs(['--tag','2774e17','--services','auth']).updates.get('auth'),'rust-2774e17');
+});
+
 test('backend deploy force-includes db-migrate (#353), frontend/env do not', () => {
   assert.equal(parseArgs(['--tag','2774e17','--services','tenant-api,tenant-worker']).updates.get('db-migrate'),'rust-2774e17');
   assert.equal(parseArgs(['--set','saas-api=2774e17']).updates.get('db-migrate'),'rust-2774e17');
   assert.equal(parseArgs(['--tag','2774e17','--services','tenant-admin,tenant-storefront']).updates.has('db-migrate'),false);
   assert.equal(parseArgs(['--env','X=1']).updates.size,0);
-  assert.throws(()=>parseArgs(['--set','tenant-api=2774e17','--set','saas-api=957e35c']),/include db-migrate/);
+  assert.throws(()=>parseArgs(['--set','tenant-api=2774e17','--set','saas-api=957e35c']),/include auth/);
   const digest='sha256:'+'c'.repeat(64);
   assert.equal(parseArgs(['--tag','2774e17','--services','tenant-api','--pin',`db-migrate=${digest}`]).updates.get('db-migrate'),`rust-2774e17@${digest}`);
 });

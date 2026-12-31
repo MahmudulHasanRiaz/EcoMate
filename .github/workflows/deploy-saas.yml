@@ -140,6 +140,15 @@ jobs:
           # Deploy #353: backend without db-migrate crash-looped prod on
           # a pending migration. Force-include BEFORE manifest pins so
           # db-migrate is digest-pinned too; script re-checks (fail-closed).
+          # Auth internal routes are called by saas-api/tenant-api;
+          # deploying either without auth version-skews the pair and
+          # new routes 404 live (PR #67 impersonation, 2027-01-01).
+          # Force-include BEFORE manifest pins so auth is pinned too.
+          if echo ",$SERVICES," | grep -Eq ',(tenant-api|saas-api),' \
+             && ! echo ",$SERVICES," | grep -q ',auth,'; then
+            SERVICES="auth,$SERVICES"
+            echo "auth force-included with backend deploy: $SERVICES"
+          fi
           if echo ",$SERVICES," | grep -Eq ',(tenant-api|tenant-worker|saas-api|auth|downloads-sync),' \
              && ! echo ",$SERVICES," | grep -q ',db-migrate,'; then
             SERVICES="db-migrate,$SERVICES"
