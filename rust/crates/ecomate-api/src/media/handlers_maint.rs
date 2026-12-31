@@ -718,11 +718,12 @@ mod tests {
             ])
         });
         let mut source = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut source, image::ImageFormat::Jpeg)
-            .expect("encode source");
+        let encoded = image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut source, image::ImageFormat::Jpeg);
+        assert!(encoded.is_ok(), "encode source: {encoded:?}");
         let source = source.into_inner();
-        let thumb = make_thumbnail(&source, 320).expect("thumbnail");
+        let thumb = make_thumbnail(&source, 320).unwrap_or_default();
+        assert!(!thumb.is_empty(), "thumbnail must be generated");
         assert!(
             thumb.len() * 4 < source.len(),
             "thumb {}B must be far below source {}B",
@@ -731,9 +732,9 @@ mod tests {
         );
         let dims = image::ImageReader::new(std::io::Cursor::new(&thumb))
             .with_guessed_format()
-            .expect("guess")
-            .into_dimensions()
-            .expect("dims");
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .unwrap_or((0, 0));
         assert_eq!(dims.0, 320);
         // Never upscale / never fake: small source -> None.
         assert!(make_thumbnail(&thumb, 640).is_none());
