@@ -41,7 +41,7 @@ pub(super) fn read_opts_pub() -> TxOptions {
     }
 }
 
-fn is_staff(staff: &Option<Extension<StaffContext>>) -> bool {
+pub(super) fn is_staff(staff: &Option<Extension<StaffContext>>) -> bool {
     staff.as_ref().map(|Extension(s)| s.0).unwrap_or(false)
 }
 
@@ -53,9 +53,19 @@ pub async fn list_products(
     State(state): State<CatalogState>,
     ctx: Option<Extension<TenantContext>>,
     staff: Option<Extension<StaffContext>>,
-    Query(q): Query<ProductListQuery>,
+    Query(mut q): Query<ProductListQuery>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
+    // Public list (search suggestions, archive, rails) must never
+    // surface switch-OFF/draft products: without an explicit
+    // isActive param the SQL ELSE branch only hid drafts, so
+    // deactivated products leaked into storefront search while
+    // their slug 404'd. Staff keep full filter control (admin
+    // Published/Inactive/Draft tabs).
+    if !is_staff(&staff) {
+        q.is_active = Some("true".to_string());
+        q.status = Some("active".to_string());
+    }
     let page = clamp_page(q.page);
     let per_page = clamp_per_page(q.per_page);
     let (sort, ascending) = normalise_sort(q.sort.as_deref(), q.order.as_deref());
@@ -325,8 +335,21 @@ pub struct ActiveQuery {
 pub async fn list_categories(
     State(state): State<CatalogState>,
     ctx: Option<Extension<TenantContext>>,
+    staff: Option<Extension<StaffContext>>,
     Query(q): Query<ActiveQuery>,
 ) -> HandlerResult {
+    if !is_staff(&staff) {
+        // Public: active categories only, and a category whose
+        // products are ALL deactivated/draft must not leak onto
+        // the storefront (empty categories stay — merchant/demo
+        // intent). Staff see everything for management.
+        let tenant_id = tenant_uuid_pub(&ctx)?;
+        let rows = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
+            Box::pin(async move { repo::list_categories_public(conn, tenant_id).await })
+        })
+        .await?;
+        return Ok(Json(Value::Array(rows)));
+    }
     let filter = match q.is_active.as_deref() {
         Some("true") => Some(true),
         Some("false") => Some(false),

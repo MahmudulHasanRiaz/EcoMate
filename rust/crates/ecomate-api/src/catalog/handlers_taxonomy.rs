@@ -9,8 +9,8 @@ use ecomate_db::{TxOptions, with_tenant};
 use ecomate_domain::catalog::build_category_tree;
 use serde_json::{Value, json};
 
-use super::dto::{ApiError, WriteBody};
-use super::handlers::{CatalogState, HandlerResult, read_opts_pub, tenant_uuid_pub};
+use super::dto::{ApiError, StaffContext, WriteBody};
+use super::handlers::{CatalogState, HandlerResult, is_staff, read_opts_pub, tenant_uuid_pub};
 use super::handlers_write::{ids_from, parse_id};
 use super::repo::{self, SimpleTable};
 use super::repo_write::{self as rw, Col};
@@ -99,10 +99,12 @@ async fn patch_simple(
 pub async fn category_tree(
     State(state): State<CatalogState>,
     ctx: Option<Extension<TenantContext>>,
+    staff: Option<Extension<StaffContext>>,
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
+    let public_only = !is_staff(&staff);
     let rows = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { rw::category_rows(conn, tenant_id, false).await })
+        Box::pin(async move { rw::category_rows(conn, tenant_id, false, public_only).await })
     })
     .await?;
     Ok(Json(Value::Array(build_category_tree(rows))))
@@ -115,7 +117,7 @@ pub async fn category_menu(
 ) -> HandlerResult {
     let tenant_id = tenant_uuid_pub(&ctx)?;
     let rows = with_tenant(&state.db, tenant_id, read_opts_pub(), |conn| {
-        Box::pin(async move { rw::category_rows(conn, tenant_id, true).await })
+        Box::pin(async move { rw::category_rows(conn, tenant_id, true, true).await })
     })
     .await?;
     Ok(Json(Value::Array(build_category_tree(rows))))

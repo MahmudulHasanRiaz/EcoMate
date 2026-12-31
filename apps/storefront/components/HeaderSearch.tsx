@@ -89,7 +89,7 @@ export function HeaderSearch({
 
     const timer = setTimeout(async () => {
       try {
-        const res = await getProductCards({ search: trimmed, perPage: 5, signal: controller.signal });
+        const res = await getProductCards({ search: trimmed, perPage: 5, isActive: true, signal: controller.signal });
         if (controller.signal.aborted) return;
         autocompleteCache.set(cacheKey, res.data || []);
         if (autocompleteCache.size > AUTOCOMPLETE_CACHE_MAX) {
