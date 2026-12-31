@@ -335,6 +335,53 @@ pub async fn files(
         )
             .into_response());
     }
+    // Single-range support: Accept-Ranges was advertised but
+    // Range ignored, so Meta's media fetcher range-probing a
+    // voice URL got a full 200 with no Content-Range. Honour
+    // bytes=start-end / start- / -suffix with 206; an
+    // unsatisfiable range is 416, never a silent full body.
+    let total = bytes.len();
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| parse_single_range(raw, total));
+    if let Some(range) = range {
+        let Some((start, end)) = range else {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [
+                    (header::CONTENT_RANGE, format!("bytes */{total}")),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                ],
+            )
+                .into_response());
+        };
+        let slice = bytes[start..=end].to_vec();
+        let content_length = slice.len().to_string();
+        let content_range = format!("bytes {start}-{end}/{total}");
+        return Ok((
+            StatusCode::PARTIAL_CONTENT,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CONTENT_LENGTH, content_length.as_str()),
+                (header::CONTENT_RANGE, content_range.as_str()),
+                (header::ETAG, etag.as_str()),
+                (header::ACCEPT_RANGES, "bytes"),
+                (header::CONTENT_SECURITY_POLICY, "sandbox"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (
+                    axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+                    "cross-origin",
+                ),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                ),
+            ],
+            slice,
+        )
+            .into_response());
+    }
     let content_length = bytes.len().to_string();
     Ok((
         StatusCode::OK,
@@ -357,6 +404,46 @@ pub async fn files(
         bytes,
     )
         .into_response())
+}
+
+/// Parse one `Range: bytes=...` spec against `total`.
+/// Outer None = not a bytes range we honour (ignore, serve
+/// 200); inner None = well-formed but unsatisfiable (416).
+fn parse_single_range(raw: &str, total: usize) -> Option<Option<(usize, usize)>> {
+    let spec = raw.trim().strip_prefix("bytes=")?.trim();
+    if spec.contains(',') || total == 0 {
+        // Multi-range: not honoured (200 full body is legal);
+        // empty body has no satisfiable range either way.
+        return if total == 0 && !spec.contains(',') {
+            Some(None)
+        } else {
+            None
+        };
+    }
+    let (start_raw, end_raw) = spec.split_once('-')?;
+    if start_raw.is_empty() {
+        // Suffix: last N bytes.
+        let suffix: usize = end_raw.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(None);
+        }
+        let start = total.saturating_sub(suffix);
+        return Some(Some((start, total - 1)));
+    }
+    let start: usize = start_raw.trim().parse().ok()?;
+    if start >= total {
+        return Some(None);
+    }
+    let end = if end_raw.trim().is_empty() {
+        total - 1
+    } else {
+        let end: usize = end_raw.trim().parse().ok()?;
+        if end < start {
+            return Some(None);
+        }
+        end.min(total - 1)
+    };
+    Some(Some((start, end)))
 }
 
 // ---- queue maintenance ----
@@ -688,7 +775,6 @@ pub async fn recover_stuck(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     #[test]
@@ -719,11 +805,12 @@ mod tests {
             ])
         });
         let mut source = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut source, image::ImageFormat::Jpeg)
-            .expect("encode source");
+        let encoded =
+            image::DynamicImage::ImageRgb8(img).write_to(&mut source, image::ImageFormat::Jpeg);
+        assert!(encoded.is_ok(), "encode source: {encoded:?}");
         let source = source.into_inner();
-        let thumb = make_thumbnail(&source, 320).expect("thumbnail");
+        let thumb = make_thumbnail(&source, 320).unwrap_or_default();
+        assert!(!thumb.is_empty(), "thumbnail must be generated");
         assert!(
             thumb.len() * 4 < source.len(),
             "thumb {}B must be far below source {}B",
@@ -732,9 +819,9 @@ mod tests {
         );
         let dims = image::ImageReader::new(std::io::Cursor::new(&thumb))
             .with_guessed_format()
-            .expect("guess")
-            .into_dimensions()
-            .expect("dims");
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok())
+            .unwrap_or((0, 0));
         assert_eq!(dims.0, 320);
         // Never upscale / never fake: small source -> None.
         assert!(make_thumbnail(&thumb, 640).is_none());
@@ -746,6 +833,24 @@ mod tests {
         assert_eq!(a, etag_for(b"abc"));
         assert_ne!(a, etag_for(b"abd"));
         assert!(a.starts_with('"') && a.ends_with('"') && a.len() == 66);
+    }
+    #[test]
+    fn single_range_parse() {
+        // Meta voice probe shape.
+        assert_eq!(parse_single_range("bytes=0-0", 100), Some(Some((0, 0))));
+        assert_eq!(parse_single_range("bytes=0-", 100), Some(Some((0, 99))));
+        assert_eq!(
+            parse_single_range("bytes=90-999", 100),
+            Some(Some((90, 99)))
+        );
+        assert_eq!(parse_single_range("bytes=-10", 100), Some(Some((90, 99))));
+        assert_eq!(parse_single_range("bytes=100-", 100), Some(None));
+        assert_eq!(parse_single_range("bytes=50-40", 100), Some(None));
+        assert_eq!(parse_single_range("bytes=-0", 100), Some(None));
+        // Not honoured -> caller serves the full 200 body.
+        assert_eq!(parse_single_range("items=0-1", 100), None);
+        assert_eq!(parse_single_range("bytes=0-1,5-6", 100), None);
+        assert_eq!(parse_single_range("garbage", 100), None);
     }
     #[test]
     fn key_parse() {
