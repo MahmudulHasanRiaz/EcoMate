@@ -48,7 +48,8 @@ describe("A3 food card anatomy", () => {
     expect(screen.getByText(/Save ৳250/)).toBeDefined();
     expect(screen.getByText("১ কেজি")).toBeDefined();
     expect(screen.getByText("Add to Cart")).toBeDefined();
-    expect(container.innerHTML).toContain("text-[#f26b4f]");
+    expect(container.querySelector(".price-row .price")).not.toBeNull();
+    expect(container.querySelector(".price-row .save")).not.toBeNull();
     expect(container.innerHTML).not.toContain("shadow-");
     expect(container.querySelector('[data-card-variant="food"]')).not.toBeNull();
     expect(container.innerHTML).not.toContain("text-brand-blue");
