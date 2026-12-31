@@ -1415,7 +1415,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                   <div className='space-y-1.5'>
                     <Label>Slug</Label>
                     <div className='relative'>
-                      <Input value={slug} onChange={e => { slugTouchedRef.current = true; setSlug(e.target.value); setSlugError(''); setSlugAvailable(null) }} placeholder='product-slug' className={slugError ? 'border-destructive' : ''} />
+                      <Input value={slug} onChange={e => { slugTouchedRef.current = true; setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '')); setSlugError(''); setSlugAvailable(null) }} onBlur={() => setSlug(slugifyLatin(slug))} placeholder='product-slug' className={slugError ? 'border-destructive' : ''} />
                       <div className='absolute right-2 top-1/2 -translate-y-1/2'>
                         {slugChecking && <EcoMateLoader size="sm" />}
                         {!slugChecking && slugAvailable === false && !slugError && <X className='h-3.5 w-3.5 text-destructive' />}

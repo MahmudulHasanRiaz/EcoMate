@@ -320,7 +320,7 @@ export function Categories() {
               </div>
               <div className='space-y-1.5'>
                 <Label>Slug</Label>
-                <Input value={form.slug} onChange={e => setForm({ ...form, slug: e.target.value })} placeholder='category-slug' />
+                <Input value={form.slug} onChange={e => setForm({ ...form, slug: e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '') })} onBlur={() => setForm(f => ({ ...f, slug: f.slug.replace(/-+$/, '') }))} placeholder='category-slug' />
               </div>
               <div className='space-y-1.5'>
                 <Label>Parent Category</Label>

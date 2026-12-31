@@ -136,7 +136,7 @@ export function Brands() {
             </div>
             <div className='grid gap-2'>
               <Label>Slug</Label>
-              <Input value={form.slug} onChange={e => setForm(f => ({ ...f, slug: e.target.value }))} />
+              <Input value={form.slug} onChange={e => setForm(f => ({ ...f, slug: e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '') }))} onBlur={() => setForm(f => ({ ...f, slug: f.slug.replace(/-+$/, '') }))} />
             </div>
             
             <div className='grid gap-2'>

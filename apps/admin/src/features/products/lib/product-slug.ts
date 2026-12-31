@@ -1,13 +1,15 @@
 // Latin-only slug helpers (shared by the product form).
 //
-// A Bengali-only name derives "-" from the latin-only regex, and "-"
-// is truthy, so `slug || derivedSlug || ...` silently keeps it. Any
-// derived/provided slug with no latin letter or digit is treated as
-// EMPTY so the fallback chain actually triggers.
+// Smart normalize (Boss 2026-12-31): lowercase, space/special runs
+// -> '-', collapsed, edge dashes trimmed. A Bengali-only value
+// derives "" so the fallback chain actually triggers.
 
-/** Latin-only slug derivation (lowercase, spaces → -, strip the rest). */
+/** Latin-only smart slug: lowercase, special runs -> -, trimmed. */
 export function slugifyLatin(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
 }
 
 /** True when the slug contains at least one latin letter or digit. */
@@ -17,17 +19,17 @@ export function slugHasChars(slug: string): boolean {
 
 /**
  * Resolve the slug a save actually sends. Fallback order: the provided
- * slug (when usable) → derived from the name → derived from the SKU →
- * `product-<base36 timestamp>`. A product whose info is entirely in
- * Bengali with no SKU still yields a valid ASCII, unique slug; no
- * transliteration is attempted.
+ * slug (smart-normalized, when usable) → derived from the name →
+ * derived from the SKU → `product-<base36 timestamp>`. A product whose
+ * info is entirely in Bengali with no SKU still yields a valid ASCII,
+ * unique slug; no transliteration is attempted.
  */
 export function resolveProductSlug(input: {
   slug?: string
   name?: string
   sku?: string
 }): string {
-  const provided = input.slug || ''
+  const provided = slugifyLatin(input.slug || '')
   if (provided && slugHasChars(provided)) return provided
   const derived = slugifyLatin(input.name || '')
   if (derived && slugHasChars(derived)) return derived

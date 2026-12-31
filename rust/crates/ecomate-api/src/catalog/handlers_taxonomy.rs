@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{TxOptions, with_tenant};
-use ecomate_domain::catalog::build_category_tree;
+use ecomate_domain::catalog::{build_category_tree, slugify};
 use serde_json::{Value, json};
 
 use super::dto::{ApiError, StaffContext, WriteBody};
@@ -550,7 +550,7 @@ pub async fn create_combo(
                     "SELECT EXISTS(SELECT 1 FROM \"Combo\" WHERE tenant_id=$1::uuid AND slug=$2)",
                 )
                 .bind(tenant_id)
-                .bind(slug)
+                .bind(slugify(slug))
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(super::repo::db_err_pub)?;

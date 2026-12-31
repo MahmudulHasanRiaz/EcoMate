@@ -30,6 +30,18 @@ pub fn slugify(name: &str) -> String {
     out
 }
 
+/// Smart-normalize an explicit slug (Boss 2026-12-31): lowercase,
+/// space/special runs -> '-', collapsed, edge dashes trimmed.
+/// Garbage-only input falls back to slugifying `fallback` (name).
+pub fn normalize_slug(raw: &str, fallback: &str) -> String {
+    let slug = slugify(raw);
+    if slug.is_empty() {
+        slugify(fallback)
+    } else {
+        slug
+    }
+}
+
 /// Slug shape accepted by catalog writes.
 pub fn is_valid_slug(slug: &str) -> bool {
     !slug.is_empty()

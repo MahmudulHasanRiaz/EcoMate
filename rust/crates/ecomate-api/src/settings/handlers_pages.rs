@@ -7,6 +7,7 @@ use crate::tenant_middleware::TenantContext;
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use ecomate_db::with_tenant;
+use ecomate_domain::catalog::slugify;
 use ecomate_domain::settings::{validate_landing_create, validate_landing_slug};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -399,11 +400,12 @@ pub async fn landing_published(
 pub async fn landing_create(
     State(s): State<SettingsState>,
     ctx: Option<Extension<TenantContext>>,
-    Json(d): Json<LandingPageDto>,
+    Json(mut d): Json<LandingPageDto>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     assert_custom_code_write(&ctx, &d)?;
     validate_landing_arrays(&d)?;
+    d.slug = d.slug.as_deref().map(slugify);
     validate_landing_create(d.title.as_deref(), d.slug.as_deref())
         .map_err(|e| ApiError::bad(e.to_string()))?;
     let website = landing_website(&d)?;
@@ -455,11 +457,12 @@ pub async fn landing_update(
     State(s): State<SettingsState>,
     ctx: Option<Extension<TenantContext>>,
     Path(id): Path<String>,
-    Json(d): Json<LandingPageDto>,
+    Json(mut d): Json<LandingPageDto>,
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     assert_custom_code_write(&ctx, &d)?;
     validate_landing_arrays(&d)?;
+    d.slug = d.slug.as_deref().map(slugify);
     if let Some(title) = &d.title
         && title.trim().is_empty()
     {
@@ -979,7 +982,7 @@ fn cms_fields(b: &Map<String, Value>) -> CmsFields {
     let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
     let so = |k: &str| b.get(k).map(|v| v.as_str().map(str::to_string));
     (
-        s("slug"),
+        s("slug").map(|v| slugify(&v)),
         s("title"),
         s("content"),
         b.get("isActive").and_then(Value::as_bool),
@@ -1001,6 +1004,9 @@ pub async fn cms_create(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let f = cms_fields(&b);
+    if f.0.as_deref() == Some("") {
+        return Err(ApiError::bad("slug should not be empty"));
+    }
     let row: (Value,) = with_tenant(&s.db, t, rw(), |conn| {
         Box::pin(async move {
             let dup: Option<(String,)> = sqlx::query_as(
@@ -1057,6 +1063,9 @@ pub async fn cms_update(
 ) -> HandlerResult {
     let t = tenant(&ctx)?;
     let f = cms_fields(&b);
+    if f.0.as_deref() == Some("") {
+        return Err(ApiError::bad("slug should not be empty"));
+    }
     let row: Option<(Value,)> = with_tenant(&s.db, t, rw(), |conn| Box::pin(async move {
         if let Some(slug) = &f.0 {
             let dup: Option<(String,)> = sqlx::query_as(
