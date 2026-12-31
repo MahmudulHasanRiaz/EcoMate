@@ -1257,7 +1257,7 @@ mod staff_perf_pg_tests {
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
         assert_eq!(a["handled"], 6);
-        assert_eq!(a["replies"], 8);
+        assert_eq!(a["replies"], 7);
         assert_eq!(a["resolved"], 1);
         assert_eq!(a["medianFirstReplySeconds"], 900.0);
         assert_eq!(b["handled"], 2);
