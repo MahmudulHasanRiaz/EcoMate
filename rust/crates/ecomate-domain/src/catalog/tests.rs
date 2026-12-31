@@ -43,7 +43,10 @@ fn normalize_slug_smart() {
         "premium-panjabi-eid-2026"
     );
     assert_eq!(normalize_slug("A__B  --  C", "fallback"), "a-b-c");
-    assert_eq!(normalize_slug("---already-good---", "fallback"), "already-good");
+    assert_eq!(
+        normalize_slug("---already-good---", "fallback"),
+        "already-good"
+    );
     // Garbage-only explicit slug falls back to the name.
     assert_eq!(normalize_slug("!!!", "Nice Shirt"), "nice-shirt");
     assert_eq!(normalize_slug("", "Nice Shirt"), "nice-shirt");
