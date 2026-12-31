@@ -213,7 +213,11 @@ export interface StaffPerformanceTeam {
   slowestReplySeconds: number | null
   replySamples: number
   p90FirstReplySeconds: number | null
+  firstReplySamples: number
   medianReplySeconds: number | null
+  p90ReplySeconds: number | null
+  medianWaitingSeconds: number | null
+  p90WaitingSeconds: number | null
   slaBreachPct: number | null
   resolutionSlaBreachPct: number | null
   waitingSlaBreach: number
@@ -502,6 +506,11 @@ export interface StaffPerformanceRow {
   fastestReplySeconds: number | null
   slowestReplySeconds: number | null
   replySamples: number
+  p90FirstReplySeconds: number | null
+  medianReplySeconds: number | null
+  p90ReplySeconds: number | null
+  medianWaitingSeconds: number | null
+  p90WaitingSeconds: number | null
   slaBreachPct: number | null
 }
 
@@ -2502,7 +2511,11 @@ export const inboxApi = {
             slowestReplySeconds: numOrNull(team.slowestReplySeconds),
             replySamples: num(team.replySamples),
             p90FirstReplySeconds: numOrNull(team.p90FirstReplySeconds),
+            firstReplySamples: num(team.firstReplySamples),
             medianReplySeconds: numOrNull(team.medianReplySeconds),
+            p90ReplySeconds: numOrNull(team.p90ReplySeconds),
+            medianWaitingSeconds: numOrNull(team.medianWaitingSeconds),
+            p90WaitingSeconds: numOrNull(team.p90WaitingSeconds),
             slaBreachPct: numOrNull(team.slaBreachPct),
             resolutionSlaBreachPct: numOrNull(team.resolutionSlaBreachPct),
             waitingSlaBreach: num(team.waitingSlaBreach),
@@ -2526,6 +2539,11 @@ export const inboxApi = {
             fastestReplySeconds: numOrNull(row.fastestReplySeconds),
             slowestReplySeconds: numOrNull(row.slowestReplySeconds),
             replySamples: num(row.replySamples),
+            p90FirstReplySeconds: numOrNull(row.p90FirstReplySeconds),
+            medianReplySeconds: numOrNull(row.medianReplySeconds),
+            p90ReplySeconds: numOrNull(row.p90ReplySeconds),
+            medianWaitingSeconds: numOrNull(row.medianWaitingSeconds),
+            p90WaitingSeconds: numOrNull(row.p90WaitingSeconds),
             slaBreachPct: numOrNull(row.slaBreachPct),
           })),
         }

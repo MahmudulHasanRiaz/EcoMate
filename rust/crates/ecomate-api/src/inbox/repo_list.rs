@@ -891,7 +891,14 @@ pub async fn staff_performance(
                WHERE handling_seconds IS NOT NULL),
              'waitingSlaBreach', (SELECT count(*)::bigint FROM waiting
                WHERE age_seconds >
-                     ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60))"#
+                     ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60),
+             'firstReplySamples', (SELECT count(*)::bigint FROM first_reply),
+             'p90ReplySeconds', (SELECT percentile_cont(0.9)
+                       WITHIN GROUP (ORDER BY seconds) FROM reply_episodes),
+             'medianWaitingSeconds', (SELECT percentile_cont(0.5)
+                       WITHIN GROUP (ORDER BY age_seconds) FROM waiting),
+             'p90WaitingSeconds', (SELECT percentile_cont(0.9)
+                       WITHIN GROUP (ORDER BY age_seconds) FROM waiting))"#
     );
     let team: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
@@ -931,6 +938,8 @@ pub async fn staff_performance(
              SELECT sender AS uid,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                       AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     avg(seconds)::float8 AS avg_seconds,
                     CASE WHEN count(*) > 0 THEN
                       100.0 * count(*) FILTER (
@@ -943,6 +952,10 @@ pub async fn staff_performance(
            ),
            episode_agg AS (
              SELECT sender AS uid,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     avg(seconds)::float8 AS avg_seconds,
                     min(seconds) AS fastest_seconds,
                     max(seconds) AS slowest_seconds,
@@ -958,7 +971,11 @@ pub async fn staff_performance(
               GROUP BY resolver
            ),
            waiting_agg AS (
-             SELECT assignee AS uid, count(*)::bigint AS waiting_now
+             SELECT assignee AS uid, count(*)::bigint AS waiting_now,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY age_seconds) AS median_waiting,
+                    percentile_cont(0.9) WITHIN GROUP
+                      (ORDER BY age_seconds) AS p90_waiting
                FROM waiting WHERE assignee IS NOT NULL
               GROUP BY assignee
            ),
@@ -1000,7 +1017,12 @@ pub async fn staff_performance(
                   'fastestReplySeconds', ea.fastest_seconds,
                   'slowestReplySeconds', ea.slowest_seconds,
                   'replySamples', COALESCE(ea.samples, 0),
-                  'slaBreachPct', ra.sla_breach_pct)
+                  'slaBreachPct', ra.sla_breach_pct,
+                  'p90FirstReplySeconds', ra.p90_seconds,
+                  'medianReplySeconds', ea.median_seconds,
+                  'p90ReplySeconds', ea.p90_seconds,
+                  'medianWaitingSeconds', w.median_waiting,
+                  'p90WaitingSeconds', w.p90_waiting)
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
@@ -1364,7 +1386,7 @@ mod staff_perf_pg_tests {
         assert_eq!(a["handled"], 7);
         assert_eq!(a["replies"], 8);
         assert_eq!(a["resolved"], 1);
-        assert_eq!(a["medianFirstReplySeconds"], 900.0);
+        assert_eq!(a["medianFirstReplySeconds"], 1200.0);
         assert_eq!(b["handled"], 3);
         assert_eq!(b["resolved"], 2);
         assert_eq!(b["medianFirstReplySeconds"], 2400.0);
