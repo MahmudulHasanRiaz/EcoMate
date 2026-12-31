@@ -959,15 +959,14 @@ pub async fn staff_performance(
              (SELECT percentile_cont(0.9) WITHIN GROUP
                        (ORDER BY age_seconds) FROM waiting)"#
     );
-    let team_extra: TeamExtra =
-        sqlx::query_as(sqlx::AssertSqlSafe(team_extra_sql.as_str()))
-            .bind(tenant_id)
-            .bind(entitled_channels)
-            .bind(from_date)
-            .bind(to_date)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(db_err)?;
+    let team_extra: TeamExtra = sqlx::query_as(sqlx::AssertSqlSafe(team_extra_sql.as_str()))
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
     type StaffExtra = (
         String,
         Option<f64>,
