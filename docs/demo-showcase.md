@@ -37,3 +37,27 @@ template-hardcoded fallback).
 - Demo photos are reference pack images in product data until
   Boss uploads own media; replace in Admin product edit.
 - Production multi-website/lifecycle flags unchanged by this.
+
+## Food Space content (2027-01-01)
+- Preset composition is the full Space home sequence: hero,
+  categories, BEST SELLERS, NEWLY ADDED, Homemade, Functional
+  Food, Honey, PURE GHEE banner, Oil & Ghee, Jaggery, BLACK
+  SEED MIX banner, Semai, Nuts & Seeds, then RECENTLY VIEWED
+  when the shopper has viewed a product. Category rails resolve
+  by category slug, so demo categories must use the Space slugs
+  (fresh-mango, homemade, functional-food, honey, oil-and-ghee,
+  jaggery, semai, nuts-and-seeds) — the seed creates them plus
+  all 28 Space products.
+- Demo config for exact Space footer/header (merchant config,
+  never hardcoded): store name ফুড লাভার, logo
+  /templates/food/logo.webp, footer description
+  "সাধ্যের মধ্যে সেরা মানের পন্য আপনার ও আপনার পরিবারের জন্য, যা আমরা পাঠাই একদম মাঠ পর্যায় থেকে, তাই পাচ্ছেন সাশ্রয়ী দামে সেরা মানের পন্যের নিশ্চয়তা।",
+  socials facebook.com/WeAreFoodLover,
+  instagram.com/wearefoodlover, youtube.com/@food.lover.11,
+  free-delivery minimum ৳2600 for the announce bar, footer
+  groups Information / Shop (categories) / Support with the
+  Space link lists. Newsletter has no engine backend and stays
+  hidden (no fake form).
+- After deploy: re-apply Food preset in demo admin + Publish
+  (published doc keeps the old partial composition until then),
+  run the seed, then Pixel + desktop side-by-side proof.

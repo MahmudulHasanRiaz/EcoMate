@@ -116,6 +116,9 @@ describe("Food hero/categories old-document heal", () => {
     expect(screen.getByText("আমাদের ক্যাটাগরিসমূহ")).toBeDefined();
     expect(screen.getByText("Jaggery গুড়")).toBeDefined();
     expect(screen.queryByText("Uncategorized")).toBeNull();
+    // Imageless known Food category uses the shipped Space
+    // category tile (preset asset, not a product image).
+    expect(document.querySelector('img')?.getAttribute("src") || "").toContain("cat-jaggery");
   });
 
   it("stale preset hero/banner heal to Space preset; merchant text wins", () => {
@@ -128,6 +131,8 @@ describe("Food hero/categories old-document heal", () => {
     expect(container.querySelector('source[media="(max-width:767px)"]')?.getAttribute("srcSet"))
       .toContain("banner-ghee-m.webp");
     expect(screen.getByText(/খাঁটি ঘি/)).toBeDefined();
+    // Space highlights PURE GHEE whole, not only GHEE.
+    expect(container.querySelector(".banner .txt h2 .hl")?.textContent).toBe("PURE GHEE");
   });
 
   it("old English rail headings heal; See More on newly added", () => {

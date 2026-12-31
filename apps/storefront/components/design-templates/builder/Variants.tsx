@@ -172,10 +172,17 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
         <div style={{ textAlign: "center" }}><h2 className="sec-title"><span className="bn" style={{ display: "inline", margin: 0 }}><span className="hl go">{!s.heading || s.heading === "ক্যাটাগরি থেকে বেছে নিন" ? FOOD_CATEGORIES_HEADING : s.heading}</span></span></h2></div>
         <div className="cat-row no-scrollbar" id="catRow">
           {visible.map((c: any) => {
-            const parts = String(c.name).split("-");
+            // Space home label override for functional-food;
+            // nav/footer keep the full tenant label.
+            const label = c.slug === "functional-food" ? "Functional-ফুড" : String(c.name);
+            const parts = label.split("-");
+            // Merchant category image wins; the template's own
+            // Space category tile (shipped preset asset, not a
+            // product image) fills only the known Food slugs.
+            const tile = c.image || (["fresh-mango","homemade","functional-food","honey","oil-and-ghee","jaggery","semai","nuts-and-seeds"].includes(c.slug) ? `/templates/food/cat-${c.slug}.webp` : "");
             return (
               <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className="cat-item">
-                <span className="im">{c.image ? <Image src={c.image} alt={c.name} fill sizes="112px" /> : <span aria-hidden="true" style={{ display: "flex", height: "100%", width: "100%", alignItems: "center", justifyContent: "center", background: "#fde68a", fontSize: 34, fontWeight: 700, color: "#92400e" }}>{String(c.name).trim().charAt(0)}</span>}</span>
+                <span className="im">{tile ? <Image src={tile} alt={c.name} fill sizes="112px" /> : <span aria-hidden="true" style={{ display: "flex", height: "100%", width: "100%", alignItems: "center", justifyContent: "center", background: "#fde68a", fontSize: 34, fontWeight: 700, color: "#92400e" }}>{String(c.name).trim().charAt(0)}</span>}</span>
                 <span className="lab"><span className="en">{parts[0]}</span>{parts.length > 1 ? <><span className="hy">-</span><span className="bn">{parts.slice(1).join("-")}</span></> : null}</span>
               </Link>
             );
@@ -341,9 +348,13 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
     const isBlackSeed = /blackseed|black-seed/i.test(imgD) || /BLACK SEED/i.test(String(b.heading || ""));
     const hlColor = isBlackSeed ? "#B8D8BA" : "#F4A261";
     const words = String(b.heading || "").trim().split(/\s+/).filter(Boolean);
-    const headNode = words.length > 1
-      ? <>{words.slice(0, -1).join(" ")} <span className="hl" style={{ backgroundImage: `linear-gradient(${hlColor},${hlColor})` }}>{words[words.length - 1]}</span></>
-      : b.heading;
+    // Space: PURE GHEE is highlighted whole; BLACK SEED MIX
+    // highlights only MIX.
+    const headNode = /PURE GHEE/i.test(String(b.heading || ""))
+      ? <span className="hl" style={{ backgroundImage: `linear-gradient(${hlColor},${hlColor})` }}>{b.heading}</span>
+      : words.length > 1
+        ? <>{words.slice(0, -1).join(" ")} <span className="hl" style={{ backgroundImage: `linear-gradient(${hlColor},${hlColor})` }}>{words[words.length - 1]}</span></>
+        : b.heading;
     const inner = (
       <div className="banner reveal">
         {imgD ? (

@@ -37,6 +37,7 @@ const Variants = nextDynamic(() => import("./Variants"));
 const EssentialCategoryGrid = nextDynamic(
   () => import("@/components/design-templates/essential/EssentialCategoryGrid"),
 );
+const FoodRecent = nextDynamic(() => import("./FoodRecent"));
 
 async function railProducts(section: ThemeSection, config: any) {
   const s = section.settings as Record<string, any>;
@@ -44,9 +45,19 @@ async function railProducts(section: ThemeSection, config: any) {
   try {
     if (s.source === "new_arrivals") return await getNewArrivalsServer(limit);
     if (s.source === "popular") return await getPopularItemsServer(limit);
-    if (s.source === "category" && s.categoryId) {
+    if (s.source === "category") {
+      // Preset category rails carry a slug (tenant category ids
+      // are unknowable in a template preset); resolve slug -> id
+      // from real tenant categories. Unresolved = hidden, never
+      // a featured-products substitute under a category heading.
+      let categoryId = s.categoryId;
+      if (!categoryId && s.categorySlug) {
+        const cats = await getCategoriesServer().catch(() => []);
+        categoryId = (cats as any[]).find((c) => c?.slug === s.categorySlug)?.id;
+      }
+      if (!categoryId) return [];
       const res = await fetchProductCardsServer({
-        categoryId: s.categoryId, isActive: true, perPage: limit,
+        categoryId, isActive: true, perPage: limit,
         hasStock: config?.features?.hideOosFromArchive === true || undefined,
       });
       return res.data;
@@ -159,6 +170,10 @@ export default function SectionRenderer({
             return null;
         }
       })}
+      {/* Space home ends with RECENTLY VIEWED (only when the
+          shopper has viewed products; FoodRecent hides itself
+          otherwise). */}
+      {doc.templateId === "food" && page === "home" ? <FoodRecent /> : null}
     </>
   );
 }
