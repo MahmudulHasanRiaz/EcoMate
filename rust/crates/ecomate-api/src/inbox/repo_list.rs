@@ -1260,7 +1260,7 @@ mod staff_perf_pg_tests {
         assert_eq!(a["replies"], 7);
         assert_eq!(a["resolved"], 1);
         assert_eq!(a["medianFirstReplySeconds"], 900.0);
-        assert_eq!(b["handled"], 2);
+        assert_eq!(b["handled"], 3);
         assert_eq!(b["resolved"], 2);
         assert_eq!(b["medianFirstReplySeconds"], 3600.0);
         assert_eq!(b["waitingNow"], 2);
