@@ -293,8 +293,8 @@ const PROVISIONING_JOBS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build_o
   FROM "ProvisioningJob" j WHERE j."tenantId"::text = t.id::text), '[]'::jsonb)"#;
 
 /// Detail with domains/planVersion/subscription/provisioningJobs
-/// + invoice/payment counts. Invoice/binding includes: next
-/// slice (labelled in coverage doc), counts already exact.
+/// + invoice/payment counts. Invoice/binding includes next
+/// slice (labelled in coverage doc); counts already exact.
 pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {tenant} || jsonb_build_object(
