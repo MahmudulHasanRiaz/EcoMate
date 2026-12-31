@@ -1,124 +1,84 @@
 "use client";
-/**
- * Food header = mangolover.com.bd exact anatomy (Boss 2026-12-30):
- * amber announce strip (10px uppercase, black bottom border, deep
- * green amount, red-underlined Shop now; amount is config truth,
- * hidden when unconfigured) -> sticky light bar (#F6F6F6/80 blur,
- * 56px mobile / 80px desktop): burger+logo mobile, logo left +
- * category text links centre (10px uppercase, gold hover) on
- * desktop, search + cart icons right (cart badge on the icon).
- * No pill search, no chip row, no phone/account pills — search
- * opens the reference overlay box with engine autocomplete.
- */
+/** Food header — exact Space DOM (announce/nav/dock) with verbatim
+ * food-space.css. Amount/logo/categories are tenant config truth;
+ * absent = hidden. */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Menu, Search, ShoppingBag, X } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useCart } from "@/context/CartContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { StoreBrand } from "@/components/StoreBrand";
 import { HeaderSearch } from "@/components/HeaderSearch";
+import "./food-space.css";
 
+const Ico = {
+  menu: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>,
+  search: <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>,
+  bag: <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8h15l-1.5 12h-12z" /><path d="M6 8a6 6 0 0 1 12 0" /></svg>,
+  home: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg>,
+  grid: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /></svg>,
+};
 export default function FoodHeader({ settings }: {
   settings?: { showSearch?: boolean; showCategories?: boolean; sticky?: boolean };
 }) {
   const { cartCount } = useCart();
   const { config } = useStorefrontConfig();
+  const pathname = usePathname();
   const [searchOpen, setSearchOpen] = useState(false);
   const navItems = config.menu?.header?.items || [];
   const freeMin = config.delivery?.freeDeliveryMin || 0;
-
   useEffect(() => {
     const open = () => setSearchOpen(true);
     window.addEventListener("open-mobile-search", open);
     return () => window.removeEventListener("open-mobile-search", open);
   }, []);
-
   const hrefOf = (it: any) =>
     it.type === "category"
-      ? it.slug ? `/products?category=${it.slug}`
-        : it.categoryId ? `/products?categoryId=${it.categoryId}` : "/products"
+      ? it.slug ? `/products?category=${it.slug}` : it.categoryId ? `/products?categoryId=${it.categoryId}` : "/products"
       : it.url || "/";
-
   return (
-    <>
+    <div className="food-space">
       {freeMin > 0 && (
-        <div className="border-b border-black bg-[#fbbb14] px-4 md:px-10 xl:px-16">
-          <p className="mx-auto flex min-h-[34px] md:min-h-[42px] max-w-[1440px] items-center justify-center py-1.5 md:py-2.5 text-center text-[9.5px] md:text-[12px] font-semibold uppercase tracking-[0.05em] md:tracking-[0.12em] text-black whitespace-nowrap overflow-hidden">
-            Free shipping on orders over&nbsp;
-            <strong className="text-[#163b33]">৳{freeMin.toLocaleString()}</strong>
-            <span aria-hidden="true">&nbsp;—&nbsp;</span>
-            <Link href="/products"
-              className="underline decoration-[#e53935] decoration-2 underline-offset-4 hover:text-[#e53935]">
-              Shop now
-            </Link>
-          </p>
-        </div>
+        <div className="announce"><div className="announce-in"><p>Free shipping on orders over <strong>৳{freeMin.toLocaleString()}</strong> <span aria-hidden="true">—</span> <Link href="/products">Shop now</Link></p></div></div>
       )}
-      <header data-header-variant="food-bar"
-        className={`${settings?.sticky === false ? "relative" : "sticky top-0"} z-50 w-full bg-[#f6f6f6]/80 backdrop-blur-md`}>
-        <div className="flex h-14 md:h-20 items-center justify-between gap-4 pl-2.5 pr-1.5 md:px-10 xl:px-16">
-          <div className="flex flex-1 md:flex-none md:basis-64 items-center">
-            <button type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}
-              aria-label="Open menu"
-              className="md:hidden flex h-11 w-11 items-center justify-center text-black">
-              <Menu size={22} />
-            </button>
-            <Link href="/" className="hidden md:flex items-center [&_img]:h-10 [&_img]:w-auto"
-              aria-label={config.store?.name || "Home"}>
-              <StoreBrand />
-            </Link>
+      <nav className="top" data-header-variant="food-bar" style={settings?.sticky === false ? { position: "relative" } : undefined}>
+        <div className="nav-in">
+          <div className="nav-left">
+            <div className="nav-burger"><button type="button" className="icon-btn" aria-label="Open menu" onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}>{Ico.menu}</button></div>
+            <Link className="nav-logo-d" href="/" aria-label={config.store?.name || "Home"}><StoreBrand /></Link>
           </div>
-          <Link href="/" className="md:hidden flex items-center [&_img]:h-7 [&_img]:w-auto"
-            aria-label={config.store?.name || "Home"}>
-            <StoreBrand />
-          </Link>
+          <Link className="nav-logo-m" href="/" aria-label={config.store?.name || "Home"}><StoreBrand /></Link>
           {navItems.length > 0 && settings?.showCategories !== false && (
-            <nav aria-label="Categories"
-              className="hidden md:flex min-w-0 flex-1 items-center justify-start xl:justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              <div className="flex w-max items-center gap-5 xl:gap-8 text-[10px] font-medium uppercase tracking-[0.16em] text-black/70">
-                {navItems.map((item: any) => (
-                  <Link key={item.id} href={hrefOf(item)}
-                    className="whitespace-nowrap py-2.5 transition-colors hover:text-[#c5a059]">
-                    {item.label}
-                  </Link>
-                ))}
-              </div>
-            </nav>
+            <div className="nav-cats no-scrollbar"><div className="nav-cats-in">
+              {navItems.map((item: any) => <Link key={item.id} href={hrefOf(item)}>{item.label}</Link>)}
+            </div></div>
           )}
-          <div className="flex flex-1 md:flex-none md:basis-44 items-center justify-end gap-1">
+          <div className="nav-right">
             {settings?.showSearch !== false && (
-              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search"
-                className="flex h-11 w-11 items-center justify-center text-black">
-                <Search size={21} />
-              </button>
+              <button type="button" className="icon-btn" aria-label="Search" onClick={() => setSearchOpen(true)}>{Ico.search}</button>
             )}
-            <Link href="/cart" aria-label={`Cart, ${cartCount} items`}
-              className="relative flex h-11 w-11 items-center justify-center text-black">
-              <ShoppingBag size={21} />
-              {cartCount > 0 && (
-                <span className="absolute right-0.5 top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#163b33] px-1 text-[10px] font-bold text-[#c8f45a]">
-                  {cartCount}
-                </span>
-              )}
+            <Link className="icon-btn" href="/cart" aria-label={`Cart, ${cartCount} items`}>
+              {Ico.bag}
+              {cartCount > 0 && <span className="cart-badge">{cartCount > 99 ? "99+" : cartCount}</span>}
             </Link>
           </div>
         </div>
-      </header>
+      </nav>
+      <nav className="dock" id="dock" aria-label="Mobile navigation">
+        <Link href="/" className={pathname === "/" ? "on" : ""}>{Ico.home}<span>Home</span></Link>
+        <Link href="/products" className={pathname?.startsWith("/products") ? "on" : ""}>{Ico.grid}<span>Products</span></Link>
+        <Link className="dock-cart" href="/cart" aria-label="Cart">{Ico.bag}{cartCount > 0 && <span className="cb">{cartCount > 99 ? "99+" : cartCount}</span>}</Link>
+        <button type="button" onClick={() => setSearchOpen(true)}>{Ico.search}<span>Search</span></button>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}>{Ico.menu}<span>Menu</span></button>
+      </nav>
       {searchOpen && (
         <div className="fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-label="Search">
-          <button type="button" aria-label="Close search"
-            className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-            onClick={() => setSearchOpen(false)} />
+          <button type="button" aria-label="Close search" className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setSearchOpen(false)} />
           <div className="relative mx-auto mt-3 md:mt-[16vh] w-[calc(100%-24px)] max-w-xl rounded-[12px] md:rounded-[16px] bg-white p-5 pb-8 md:p-3 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.25)]">
-            <button type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}
-              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full text-black/50 hover:bg-black/5">
-              <X size={19} />
-            </button>
             <HeaderSearch autoFocus onCloseMobile={() => setSearchOpen(false)} />
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }
