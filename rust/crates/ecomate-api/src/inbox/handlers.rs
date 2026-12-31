@@ -14,11 +14,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbError, DbPool, TxOptions, with_tenant};
+use ecomate_domain::catalog::{clamp_page, clamp_per_page};
 use ecomate_domain::inbox::{
     Channel, ConversationStatus, InboxRuleError, base64url_encode, messaging_window,
     waiting_priority,
 };
-use ecomate_domain::catalog::{clamp_page, clamp_per_page};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -378,18 +378,9 @@ pub async fn products(
     };
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
-            crate::catalog::list_products_repo(
-                conn,
-                tid,
-                &query,
-                page,
-                per_page,
-                None,
-                false,
-                None,
-            )
-            .await
-            .map_err(|e| ApiErr(e.0))
+            crate::catalog::list_products_repo(conn, tid, &query, page, per_page, None, false, None)
+                .await
+                .map_err(|e| ApiErr(e.0))
         })
     })
     .await;

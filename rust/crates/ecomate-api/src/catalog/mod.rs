@@ -25,12 +25,12 @@ mod repo_write;
 use axum::Router;
 use axum::routing::{delete, get, post, put};
 
-pub use dto::StaffContext;
-pub use handlers::CatalogState;
 /// Bridge for the staff-only inbox product picker
 /// (`GET /api/inbox/products`): same repo list the public
 /// `/api/products` handler uses, without its public forcing.
 pub(crate) use dto::ProductListQuery;
+pub use dto::StaffContext;
+pub use handlers::CatalogState;
 pub(crate) use repo::list_products as list_products_repo;
 
 use handlers as h;
