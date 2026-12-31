@@ -384,6 +384,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261229230000_mint_counter_backfill_all",
             "20261230010000_order_idempotency_unique",
             "20261230190000_inbox_resolved_by_user",
+            "20261231130000_product_image_seed_heal",
         )),
         "platform-api" => Ok(embedded!(
             "platform-api",
