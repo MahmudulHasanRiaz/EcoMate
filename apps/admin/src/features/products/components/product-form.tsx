@@ -223,20 +223,28 @@ export function ProductForm({ open, onOpenChange, currentRow, mode }: Props) {
   // request settles, against the draft id that request created.
   const draftSaveInFlightRef = useRef(false)
   const pendingDraftPayloadRef = useRef<any | null>(null)
+  // Identity of this session's autosave draft, mirrored in a ref so
+  // Create can await an in-flight autosave and still know the draft id
+  // (state updates land after the click handler's closure).
+  const serverDraftIdRef = useRef<string | null>(null)
+  const draftSavePromiseRef = useRef<Promise<void> | null>(null)
   const queueDraftSave = (payload: any) => {
     if (draftSaveInFlightRef.current) {
       pendingDraftPayloadRef.current = payload
       return
     }
-    const targetId = serverDraftId || (isDraftEdit && currentRow ? currentRow.id : null)
+    const targetId = serverDraftIdRef.current || serverDraftId || (isDraftEdit && currentRow ? currentRow.id : null)
     draftSaveInFlightRef.current = true
     const req = targetId
       ? productsApi.updateDraft(targetId, { ...payload, isActive: false })
       : productsApi.createDraft({ ...payload, isActive: false })
-    req.then((res: any) => {
+    draftSavePromiseRef.current = req.then((res: any) => {
       notifySaveErrorRef.current = false
       const created = res.data || res
-      if (!targetId && created?.id) setServerDraftId(created.id)
+      if (!targetId && created?.id) {
+        serverDraftIdRef.current = created.id
+        setServerDraftId(created.id)
+      }
       queryClient.invalidateQueries({ queryKey: ['products'] })
     }).catch((e: any) => notifyDraftSaveFailure(e))
       .finally(() => {
@@ -341,6 +349,7 @@ export function ProductForm({ open, onOpenChange, currentRow, mode }: Props) {
   useEffect(() => {
     if (!open || isEdit) return
     hasSavedRef.current = false
+    serverDraftIdRef.current = null
     setServerDraftId(null)
     openStateRef.current = null // captured fresh after row-load settles
     try {
@@ -632,6 +641,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     setAvailabilityMode('MANAGED_STOCK'); setStandardCost(''); setImages([]); setTags(''); setSizeChartId(''); setSeoTitle(''); setSeoDesc(''); setSeoKeywords('');
     setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     setCreatedProductId(null); setRegenerateConfirm(false); setClearVariantConfirm(false); setLocalVariants([]);
+    serverDraftIdRef.current = null;
     setServerDraftId(null);
     setBulkUpdateOpen(false); setIsBulkUpdating(false);
     setOverrideFormState({
@@ -702,6 +712,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
           toast.warning('The leftover auto-saved draft could not be cleaned up — remove it from the Drafts tab')
         })
       }
+      serverDraftIdRef.current = null;
       setServerDraftId(null);
       hasSavedRef.current = true;
       setLocalVariants([]);
@@ -766,7 +777,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     },
     onSuccess: (res: any) => {
       const created = res.data || res
-      if (created?.id && !serverDraftId) setServerDraftId(created.id)
+      if (created?.id && !serverDraftId) { serverDraftIdRef.current = created.id; setServerDraftId(created.id) }
       queryClient.invalidateQueries({ queryKey: ['products'] })
       toast.success(`Draft saved${created?.name ? `: ${created.name}` : ''} (Draft${created?.id ? ` · ID ${String(created.id).slice(0, 8)}` : ''}) — find it in the Drafts tab`)
       // Feedback AND close: staying open read as "nothing happened"
@@ -930,7 +941,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     return payload
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     let payload: any
     try {
       payload = buildPayload()
@@ -940,7 +951,20 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
     }
     if (isDraftEdit && currentRow) publishDraftMut.mutate({ id: currentRow.id, data: payload })
     else if ((isEdit && currentRow) || createdProductId) updateMut.mutate({ id: (currentRow?.id || createdProductId)!, data: payload })
-    else createMut.mutate(payload)
+    else {
+      // Create must promote this session's own autosave draft (same
+      // identity) instead of inserting a row that slug-conflicts with
+      // it. Await an in-flight autosave so the draft id is known.
+      if (draftSaveInFlightRef.current && draftSavePromiseRef.current) {
+        await draftSavePromiseRef.current.catch(() => {})
+        // A queued pending snapshot may have started a follow-up save.
+        if (draftSaveInFlightRef.current && draftSavePromiseRef.current) {
+          await draftSavePromiseRef.current.catch(() => {})
+        }
+      }
+      const draftId = serverDraftIdRef.current || serverDraftId
+      createMut.mutate(draftId ? { ...payload, draftId } : payload)
+    }
   }
 
   const toggleAttr = (id: string) => {

@@ -9,8 +9,8 @@ use axum::extract::{Extension, Path, Query, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use ecomate_domain::catalog::{
-    clamp_page, clamp_per_page, effective_price, normalise_sort, slugify, strip_public_product,
-    validate_create_product,
+    clamp_page, clamp_per_page, effective_price, normalise_sort, normalize_slug, slugify,
+    strip_public_product, validate_create_product,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::dto::{ApiError, ProductListQuery, StaffContext, WriteBody};
 use super::repo::{self, SimpleTable};
+use super::repo_write::{self as rw};
 use crate::tenant_middleware::TenantContext;
 use crate::website_commerce;
 
@@ -195,9 +196,42 @@ pub async fn check_sku(
     Ok(Json(json!({ "available": available })))
 }
 
+/// Patch body promoting the merchant's own autosave draft on Create
+/// (2026-12-31: Create conflicted with its own draft's slug).
+/// `existing_status` is the draftId row's status (None = no such row
+/// in this tenant); `slug_taken_by_other` excludes that row, so a
+/// genuine other-product holder still conflicts.
+pub fn promote_own_draft_body(
+    body: &Value,
+    existing_status: Option<&str>,
+    slug_taken_by_other: bool,
+) -> Result<Value, ApiError> {
+    match existing_status {
+        None => return Err(ApiError::not_found("Product")),
+        Some("draft") => {}
+        Some(_) => {
+            return Err(ApiError(HttpError::bad_request("Product is not a draft")));
+        }
+    }
+    if slug_taken_by_other {
+        return Err(ApiError::slug_exists());
+    }
+    let mut patch = body.clone();
+    if let Some(obj) = patch.as_object_mut() {
+        obj.remove("draftId");
+    }
+    patch["status"] = json!("active");
+    if patch.get("isActive").and_then(Value::as_bool).is_none() {
+        patch["isActive"] = json!(true);
+    }
+    Ok(patch)
+}
+
 /// POST /api/products — validated, slug conflict 409, effective
-/// price persisted via domain rule. Variant/category/tag link
-/// writes remain (mod.rs table).
+/// price persisted via domain rule. With `draftId` (the form's own
+/// autosave draft) that same row is patched + promoted instead of
+/// inserting a second row conflicting with the draft's slug.
+/// Variant/category/tag link writes remain (mod.rs table).
 pub async fn create_product(
     State(state): State<CatalogState>,
     ctx: Option<Extension<TenantContext>>,
@@ -219,8 +253,35 @@ pub async fn create_product(
         dec("salePrice"),
         &[],
     );
+    let draft_id = body
+        .get("draftId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let created = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
-        Box::pin(async move { repo::insert_product(conn, tenant_id, &body, effective).await })
+        Box::pin(async move {
+            let Some(draft_id) = draft_id else {
+                return repo::insert_product(conn, tenant_id, &body, effective).await;
+            };
+            let existing = repo::product_by_id(conn, tenant_id, &draft_id).await?;
+            let slug = normalize_slug(
+                body["slug"].as_str().unwrap_or_default(),
+                body["name"].as_str().unwrap_or_default(),
+            );
+            let taken_by_other =
+                rw::slug_taken(conn, tenant_id, &slug, Some(&draft_id)).await?;
+            let patch = promote_own_draft_body(
+                &body,
+                existing.as_ref().and_then(|r| r["status"].as_str()),
+                taken_by_other,
+            )?;
+            rw::patch_row(conn, "\"Product\"", tenant_id, &draft_id, &patch, rw::PRODUCT_COLS)
+                .await?;
+            rw::sync_effective_price(conn, tenant_id, &draft_id)
+                .await?
+                .ok_or_else(|| ApiError::not_found("Product"))
+        })
     })
     .await?;
     Ok(Json(created))
