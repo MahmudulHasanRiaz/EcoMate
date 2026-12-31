@@ -321,7 +321,10 @@ mod tests {
         // BA-operator-only (no platform role) stays blocked.
         assert!(!can_impersonate_target(None, Some("operator")));
         // Non-exact spellings fail closed.
-        assert!(!can_impersonate_target(Some("superadmin"), Some("operator")));
+        assert!(!can_impersonate_target(
+            Some("superadmin"),
+            Some("operator")
+        ));
         assert!(!can_impersonate_target(Some("READONLY"), Some("operator")));
         // Ordinary owners: every authorized operator passes
         // this gate (operator_can_impersonate runs first).
