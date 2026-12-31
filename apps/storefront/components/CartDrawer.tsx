@@ -113,7 +113,7 @@ const fmt = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 
 }
 
 export default function CartDrawer() {
-  const { items, updateQuantity, removeFromCart, cartTotal, isCartOpen, setIsCartOpen } = useCart();
+  const { items, updateQuantity, removeFromCart, cartTotal, isCartOpen, setIsCartOpen, clearBuyNow } = useCart();
   // Discount V2: show automatic campaign discounts in the drawer (the
   // drawer previously showed plain totals even with an active sitewide
   // discount). Evaluated only while open; the empty cart while closed
@@ -392,6 +392,9 @@ export default function CartDrawer() {
             
             <button 
               onClick={() => {
+                // Drawer checkout bills the CART: drop any pending Buy Now
+                // item (same as cart page) or checkout silently bills it.
+                clearBuyNow();
                 setIsCartOpen(false);
                 router.push('/checkout');
               }}

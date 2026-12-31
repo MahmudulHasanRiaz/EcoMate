@@ -117,7 +117,7 @@ describe('validateCheckoutPayload — parent rebuilds the order', () => {
     expect(JSON.stringify(r.payload)).not.toContain('"price"');
   });
 
-  it('rejects unassigned products, bad quantity, bad phone, online payment', () => {
+  it('rejects unassigned products, bad quantity, bad phone, unknown payment', () => {
     expect(validateCheckoutPayload(
       { ...base, items: [{ productId: 'other-tenant', quantity: 1 }] }, allowed).ok).toBe(false);
     expect(validateCheckoutPayload(
@@ -142,8 +142,8 @@ describe('checkout config parity', () => {
     };
     const r = validateCheckoutPayload({ ...base, shippingOptionId: 'opt-2' }, allowed, config);
     expect(r.ok && r.payload.selectedShippingOptionId).toBe('opt-2');
-    const fallback = validateCheckoutPayload({ ...base, shippingOptionId: 'forged' }, allowed, config);
-    expect(fallback.ok && fallback.payload.selectedShippingOptionId).toBe('opt-1');
+    const forged = validateCheckoutPayload({ ...base, shippingOptionId: 'forged' }, allowed, config);
+    expect(forged.ok).toBe(false);
   });
 
   it('enforces tenant-required district/thana/email and COD availability', () => {
@@ -154,6 +154,22 @@ describe('checkout config parity', () => {
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ok.payload).toMatchObject({ district: 'Dhaka', thana: 'Mirpur', guestEmail: 'a@b.com' });
     expect(validateCheckoutPayload(base, allowed, { codEnabled: false }).ok).toBe(false);
+  });
+
+  it('online/partial payment runs the same engine (parent popup)', () => {
+    const full = validateCheckoutPayload(
+      { ...base, paymentOptionType: 'FULL_PAYMENT', gatewayCode: 'bkash', notes: 'call first' }, allowed);
+    expect(full.ok).toBe(true);
+    if (full.ok) expect(full.payload).toMatchObject({
+      paymentOptionType: 'FULL_PAYMENT', gatewayCode: 'bkash', customerNotes: 'call first' });
+    const partial = validateCheckoutPayload(
+      { ...base, paymentOptionType: 'PARTIAL_PAYMENT', partialAmount: 200 }, allowed);
+    expect(partial.ok && partial.payload.partialAmount).toBe(200);
+    expect(validateCheckoutPayload(
+      { ...base, paymentOptionType: 'PARTIAL_PAYMENT' }, allowed).ok).toBe(false);
+    expect(validateCheckoutPayload(
+      { ...base, paymentOptionType: 'FULL_PAYMENT' }, allowed,
+      { paymentOptions: { FULL_PAYMENT: false } }).ok).toBe(false);
   });
 
   it('lead payload keeps only assigned items and a valid phone', () => {

@@ -782,6 +782,12 @@ export default function CheckoutPage() {
     if (config.shippingMode === 'options' && config.shippingOptions?.length > 0 && !selectedShippingOptionId) {
       errors.shippingOption = 'Please select a delivery option';
     }
+    if (paymentOptionType === 'PARTIAL_PAYMENT') {
+      const amt = parseFloat(partialAmount);
+      if (!Number.isFinite(amt) || amt <= 0 || amt >= totalWithDelivery) {
+        errors.partialAmount = 'Enter an advance amount greater than 0 and less than the total';
+      }
+    }
     if (!deliveryConfigured) {
       // No rate set: never promise Free, never place the order
       // (backend rejects it too — shown charge = cut charge).
@@ -802,7 +808,7 @@ export default function CheckoutPage() {
     const errorKeys = Object.keys(errors);
     if (errorKeys.length > 0) {
       // Find the first error in visual order: Phone -> Name -> District -> Thana -> Address Detail
-      const visualOrder = ['guestPhone', 'guestName', 'guestEmail', 'district', 'thana', 'addressLine', 'shippingOption'];
+      const visualOrder = ['guestPhone', 'guestName', 'guestEmail', 'district', 'thana', 'addressLine', 'shippingOption', 'partialAmount'];
       const firstErrorField = visualOrder.find(k => k in errors);
       if (firstErrorField) {
         setTimeout(() => {
@@ -1164,13 +1170,16 @@ export default function CheckoutPage() {
           <div className="bg-[#fafafa] border border-gray-200 rounded-lg p-4 space-y-2 mt-2">
             <label className="text-xs text-gray-500 font-bold uppercase tracking-wide block">Partial Payment Amount ({s})</label>
             <input
+              id="checkout-partialAmount"
               type="number"
+              min={1}
               value={partialAmount}
               onChange={e => setPartialAmount(e.target.value)}
               placeholder="Enter amount to pay now"
               max={totalWithDelivery}
               className="w-full border border-gray-200 rounded-md px-3.5 py-2 text-xs outline-none focus:border-brand-blue bg-white font-semibold"
             />
+            {fieldErrors.partialAmount && <p className="text-[11px] font-semibold text-red-600">{fieldErrors.partialAmount}</p>}
             <p className="text-[11px] text-gray-500">
               Remaining <span className="font-bold text-gray-900">{s}{Math.max(0, totalWithDelivery - (parseFloat(partialAmount) || 0)).toLocaleString('en-US', {minimumFractionDigits: 2})}</span> will be collected on delivery
             </p>
@@ -1636,6 +1645,16 @@ export default function CheckoutPage() {
           isBuyNow={isBuyNow}
           popupStyle={checkoutStyle.popup}
           onSuccess={() => paymentSuccessCallback.current?.()}
+          onGatewayRedirect={() => {
+            // PGW: clear cart/storage, do NOT navigate to thank-you —
+            // PaymentPopup sets window.location to the gateway next.
+            setIsRedirectingToThankYou(true);
+            coClear();
+            try {
+              ['checkout_guestName','checkout_guestPhone','checkout_guestEmail','checkout_district','checkout_thana',
+               'checkout_address','checkout_notes','checkout_paymentOptionType'].forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
+            } catch (err) { console.error('Failed to clear checkout storage:', err); }
+          }}
           onClose={() => {
             paymentSuccessCallback.current = null;
             setPaymentPopup(null);

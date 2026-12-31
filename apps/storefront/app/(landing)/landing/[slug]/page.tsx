@@ -209,6 +209,7 @@ export default async function LandingPage(props: {
           productIds={page.productIds || []}
           title={page.title}
           currency={storefrontConfig?.currency?.code || "BDT"}
+          landingSlug={page.slug}
         />
       )}
 

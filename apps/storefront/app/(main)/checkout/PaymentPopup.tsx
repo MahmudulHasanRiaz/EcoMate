@@ -15,7 +15,7 @@ import { submitPayment } from '@/lib/api/payments';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
-export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken, onClose, onSuccess, isBuyNow, popupStyle = 'center' }: {
+export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken, onClose, onSuccess, onGatewayRedirect, isBuyNow, popupStyle = 'center' }: {
   orderId: string;
   total: number;
   guestPhone?: string;
@@ -23,6 +23,8 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
   viewToken?: string;
   onClose: () => void;
   onSuccess?: () => void;
+  /** PGW redirect: clear cart/storage only, NO thank-you navigation. */
+  onGatewayRedirect?: () => void;
   isBuyNow?: boolean;
   /** A4 template popup presentation; payment logic untouched. */
   popupStyle?: 'center' | 'bottom-sheet' | 'full-screen';
@@ -76,10 +78,10 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
       });
       const data = await res.json();
       if (data.redirectURL) {
-        onSuccess?.();
+        (onGatewayRedirect ?? onSuccess)?.();
         window.location.href = data.redirectURL;
       } else if (data.bkashURL) {
-        onSuccess?.();
+        (onGatewayRedirect ?? onSuccess)?.();
         window.location.href = data.bkashURL;
       } else {
         toast.error('Payment initiation failed. Order saved as pending.');
@@ -101,7 +103,7 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
       });
       const data = await res.json();
       if (data.ppUrl || data.redirectURL) {
-        onSuccess?.();
+        (onGatewayRedirect ?? onSuccess)?.();
         window.location.href = data.ppUrl || data.redirectURL;
       } else {
         toast.error(data?.message || 'Payment initiation failed. Order saved as pending.');
@@ -127,7 +129,6 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
         notes: senderPhone ? `Sent from: ${senderPhone}` : undefined,
         ...(viewToken ? { token: viewToken } : {}),
       });
-      onSuccess?.();
       setSubmitted(true);
       toast.success('Payment info submitted! Awaiting verification.');
     } catch {
@@ -155,7 +156,7 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
           <CheckCircle size={48} className="mx-auto mb-4 text-green-500" />
           <h3 className="text-lg font-bold text-gray-800 mb-2">Payment Submitted!</h3>
           <p className="text-sm text-gray-500 mb-6">Your payment info has been received. We will verify it shortly.</p>
-          <button onClick={() => router.push(`/checkout/thank-you?orderId=${orderId}&t=${viewToken || ''}&pending=true${isBuyNow ? '&mode=buynow' : ''}`)}
+          <button onClick={() => { if (onSuccess) onSuccess(); else router.push(`/checkout/thank-you?orderId=${orderId}&t=${viewToken || ''}&pending=true${isBuyNow ? '&mode=buynow' : ''}`); }}
             className="w-full bg-brand-blue text-white font-bold py-3 rounded-lg hover:bg-brand-blue/90 transition-colors">
             View Order Status
           </button>
