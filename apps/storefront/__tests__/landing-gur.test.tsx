@@ -192,4 +192,19 @@ describe('Gur Lover landing — Space exact port', () => {
     const ids = [...container.querySelectorAll('#rows .row')].map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
+  it('gallery is canonical six slides, Bangla display name, 500g label', () => {
+    const names = ['গুড়ের ২.৫ কেজি কম্বো | Combo', 'ফ্যামিলি কম্বো-০২', 'ইট পাটালি গুড়', 'ঝোলা গুড় | Jhola', 'বীজ গুড়', 'ফয়েল পাটালি গুড়', 'খেজুরের বীজ গুড় ৫০০ গ্রাম'];
+    const assigned = names.map((name, i) => ({ id: `g${i}`, name, salePrice: 400, basePrice: 400, images: [`${IMG}/g${i}.webp`], variants: [], stock: 10 }));
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}><AuthProvider>
+        <LandingTemplateRenderer sections={SECTIONS} products={assigned} />
+      </AuthProvider></StorefrontConfigProvider>,
+    );
+    expect(container.querySelectorAll('.gal-slide')).toHaveLength(6);
+    expect(container.querySelectorAll('#galCapsule button')).toHaveLength(6);
+    expect(container.textContent).not.toContain('Date Palm');
+    expect(container.textContent).not.toContain('| Jhola');
+    const row500 = [...container.querySelectorAll('#rows .row')].find((r) => r.textContent?.includes('৫০০ গ্রাম'));
+    expect(row500?.querySelector('.rprice')?.textContent).toContain('/ ৫০০ গ্রাম');
+  });
 });

@@ -14,9 +14,10 @@
 }@media(max-width:374px){.gur-space .memo-main{padding-inline:8px}.gur-space .paper{padding-inline:10px}
 }
 
-/* CF lane: mobile hero carousel + thank-you (Space behaviour
-   the verbatim CSS assumed Embla/body.thankyou for). */
-@media(max-width:740px){.gur-space .prints-wrap{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch}.gur-space .prints-wrap::-webkit-scrollbar{display:none}.gur-space .print{scroll-snap-align:center}}
+/* CH lane: hero slider is real Embla (Space engine). Viewport
+   clips horizontally only while active (<=740px); desktop fan
+   keeps Space overflow. No scroll-snap substitute. */
+@media(max-width:740px){.gur-space .prints-wrap{overflow:hidden}}
 .gur-space.thankyou .uthon,.gur-space.thankyou .nb,.gur-space.thankyou .bar{display:none!important}
 .gur-space.thankyou .memo-main{padding-top:52px}
 .gur-space.thankyou footer{margin-top:64px}
