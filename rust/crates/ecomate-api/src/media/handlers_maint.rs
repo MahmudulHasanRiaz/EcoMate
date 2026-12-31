@@ -223,9 +223,7 @@ pub async fn files(
     let content_type = match mime_for_key(&key) {
         // Legacy extensionless voice keys: Meta rejects
         // octet-stream even when provider path ends .m4a.
-        "application/octet-stream" if key.contains("/inbox/voice/") => {
-            "audio/mp4"
-        }
+        "application/octet-stream" if key.contains("/inbox/voice/") => "audio/mp4",
         other => other,
     };
     let content_length = bytes.len().to_string();
