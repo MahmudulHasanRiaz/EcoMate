@@ -23,8 +23,8 @@ type Settings = Record<string, any>;
  *  published Food documents carry empty section settings, which
  *  rendered no hero and a heading-less category row on staging;
  *  merchant-set values always win over these defaults. */
-const FOOD_HERO_HEADING = "খাঁটি খাবার, সরাসরি আপনার ঘরে";
-const FOOD_HERO_SUB = "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য।";
+const FOOD_HERO_HEADING = "খেজুরের\nখাঁটি গুড়";
+const FOOD_HERO_SUB = "শীতের ভোরের রস, মাটির চুলায় জ্বাল।";
 const FOOD_CATEGORIES_HEADING = "আমাদের ক্যাটাগরিসমূহ";
 /** Pre-preset documents stored plain English rail headings. */
 const FOOD_RAIL_HEADINGS: Record<string, string> = {
@@ -62,7 +62,7 @@ export function HeroVariant({ section, config, demoGhost, templateId }: { sectio
       heading={s.heading || FOOD_HERO_HEADING}
       subheading={s.subheading || FOOD_HERO_SUB}
       demoBadge={demo?.badge}
-      ctaLabel={s.ctaLabel || "এখনই অর্ডার করুন"} ctaHref={s.ctaHref || "/products"} />;
+      ctaLabel={s.ctaLabel || "অর্ডার করুন"} ctaHref={s.ctaHref || "/products?category=jaggery"} />;
   }
   const slide = config?.hero?.slides?.[0];
   const image = (s.imageRef as string) || slide?.image || "";
@@ -125,7 +125,7 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
     // row shows real categories only.
     .filter((c) => c?.slug && c?.name && c.slug !== "uncategorized"
       && String(c.name).trim().toLowerCase() !== "uncategorized")
-    .slice(0, Math.min(Number(s.limit) || 12, 24));
+    .slice(0, Math.min(Number(s.limit) || 8, 24));
   if (!visible.length && demoGhost && section.variant === "snap-row") {
     const demo = demoContentFor(templateId);
     return (
@@ -239,13 +239,20 @@ export function ProductRailVariant({
     : undefined;
   const columns = Math.min(Math.max(Number(s.columns) || 4, 2), 5);
   if (section.variant === "food-grid") {
+    // Space rail kinds: best = blk best-sec + grid mt-best;
+    // newly = blk + grid; category = blk catprod-sec +
+    // sec-head gap24 + catprod-title + grid (food.js secHead).
+    const kind = s.source === "category" ? "category"
+      : s.source === "new_arrivals" || /newly/i.test(String(s.heading || "")) ? "newly" : "best";
+    const secCls = kind === "category" ? "blk catprod-sec" : kind === "newly" ? "blk" : "blk best-sec";
+    const viewHref = kind === "category" && s.categorySlug ? `/products?category=${s.categorySlug}` : "/products";
     return (
-      <div className="food-space"><section className="blk best-sec"><div className="wrap">
-          <div className="sec-head reveal">
-            {foodRailHeading(s.heading) ? <h2 className="sec-title"><FoodTitle heading={foodRailHeading(s.heading)!} /></h2> : <span />}
-            <Link href="/products" className="view-all">{s.source === "new_arrivals" || /newly/i.test(String(s.heading || "")) ? "See More" : "View All"}</Link>
+      <div className="food-space"><section className={secCls}><div className="wrap">
+          <div className={`sec-head reveal${kind === "category" ? " gap24" : ""}`}>
+            {foodRailHeading(s.heading) ? <h2 className={kind === "category" ? "catprod-title" : "sec-title"}><FoodTitle heading={foodRailHeading(s.heading)!} /></h2> : <span />}
+            <Link href={viewHref} className="view-all">{kind === "newly" ? "See More" : "View All"}</Link>
           </div>
-          <div className="grid mt-best" data-card-variant={cardVariant || "food"}>
+          <div className={`grid${kind === "best" ? " mt-best" : ""}`} data-card-variant={cardVariant || "food"}>
             {products.map((product, index) => (
               <ProductCard key={product.id} product={product} index={index}
                 priority={false} variant={cardVariant || "food"} />
@@ -299,21 +306,41 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
   if (!visible.length) return null;
   if (section.variant === "full-bleed") {
     const b: any = visible[0];
+    // Space banners: <picture> mobile/desktop sources, title
+    // last word on inline-gradient .hl, shade .35 (ghee) /
+    // .3 (black seed), ghee flush (no banner-sec padding),
+    // black seed inside banner-sec. Template assets ship
+    // -d/-m pairs; derive the mobile source from that naming.
+    const imgD: string = b.imageRef || "";
+    const imgM: string = b.imageRefMobile || (/-d\.(webp|png|jpe?g)$/.test(imgD) ? imgD.replace(/-d\./, "-m.") : "");
+    const isBlackSeed = /blackseed|black-seed/i.test(imgD) || /BLACK SEED/i.test(String(b.heading || ""));
+    const hlColor = isBlackSeed ? "#B8D8BA" : "#F4A261";
+    const words = String(b.heading || "").trim().split(/\s+/).filter(Boolean);
+    const headNode = words.length > 1
+      ? <>{words.slice(0, -1).join(" ")} <span className="hl" style={{ backgroundImage: `linear-gradient(${hlColor},${hlColor})` }}>{words[words.length - 1]}</span></>
+      : b.heading;
     const inner = (
       <div className="banner reveal">
-        {b.imageRef ? <picture><img src={b.imageRef} alt="" loading="lazy" /></picture> : null}
-        <div className="shade"></div>
+        {imgD ? (
+          <picture>
+            {imgM && imgM !== imgD ? <source media="(max-width:767px)" srcSet={imgM} /> : null}
+            <img src={imgD} alt="" loading="lazy" />
+          </picture>
+        ) : null}
+        <div className="shade" style={isBlackSeed ? { background: "rgba(0,0,0,.3)" } : undefined}></div>
         <div className="txt">
-          {b.heading ? <h2>{b.heading}</h2> : null}
+          {b.heading ? <h2>{headNode}</h2> : null}
           {b.subheading ? <p>{b.subheading}</p> : null}
-          {b.href ? <span className="shop">Shop Now</span> : null}
+          {b.href ? <Link className="shop" href={b.href}>Shop Now</Link> : null}
         </div>
       </div>
     );
     return (
-      <div className="food-space"><section className="banner-sec">
-        {b.href ? <Link href={b.href}>{inner}</Link> : inner}
-      </section></div>
+      <div className="food-space">
+        {isBlackSeed
+          ? <section className="banner-sec">{inner}</section>
+          : <section style={{ background: "#f6f6f6" }}>{inner}</section>}
+      </div>
     );
   }
   return (

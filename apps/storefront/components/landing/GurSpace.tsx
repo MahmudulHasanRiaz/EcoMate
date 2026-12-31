@@ -134,11 +134,18 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   useEffect(() => {
     const root = rootRef.current; if (!root) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Space: shop art/thread reveal at threshold 0, nb/footer
+    // at 0.2 — one merged 0.2 observer held shop rows invisible.
     const io = new IntersectionObserver((es) => es.forEach((e) => {
       if (e.isIntersecting) e.target.classList.add("in", "revealed");
       e.target.classList.toggle("in-view", e.isIntersecting);
     }), { threshold: 0.2 });
-    root.querySelectorAll(".nb, footer, .products article, .products .thread").forEach((el) => io.observe(el));
+    root.querySelectorAll(".nb, footer").forEach((el) => io.observe(el));
+    const ioShop = new IntersectionObserver((es) => es.forEach((e) => {
+      if (e.isIntersecting) e.target.classList.add("in", "revealed");
+      e.target.classList.toggle("in-view", e.isIntersecting);
+    }), { threshold: 0 });
+    root.querySelectorAll(".products article, .products .thread").forEach((el) => ioShop.observe(el));
     if (!reduced) root.querySelector(".products")?.classList.add("motion-ready");
     const seen = new Set<Element>();
     const barObs = new IntersectionObserver((es) => {
@@ -146,7 +153,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
       setBarShow(seen.size === 0);
     });
     ["hero", "orderK", "footer"].forEach((id) => { const el = root.querySelector("#" + id); if (el) barObs.observe(el); });
-    return () => { io.disconnect(); barObs.disconnect(); };
+    return () => { io.disconnect(); ioShop.disconnect(); barObs.disconnect(); };
   }, [products.length]);
 
   const shop = SHOP_META.map((m) => ({ meta: m, p: products.find((x) => gurKey(x.name) === m.key) })).filter((x) => x.p);
@@ -345,8 +352,8 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                             ) : <span className="add" aria-hidden="true">যোগ করুন</span>}
                           </div>
                           {NOTE[key] ? <p className="row-note"><mark>{NOTE[key]}</mark></p> : null}
-                          {key === "family" ? <p className="perk-gift"><span>সাথে ৫০০ গ্রাম ঝোলা গুড়</span><b>ফ্রি</b></p> : null}
-                          {["combo", "family"].includes(key) ? <p className="perk-ship">হোম ডেলিভারি <b>ফ্রি</b></p> : null}
+                          {key === "family" ? <p className="perk-gift"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" /><path d="M5 12v9h14v-9M12 8v13M12 8s-4 0-4-2.5S11 2 12 8Zm0 0s4 0 4-2.5S13 2 12 8Z" /></svg><span>সাথে ৫০০ গ্রাম ঝোলা গুড়</span><b>ফ্রি</b></p> : null}
+                          {["combo", "family"].includes(key) ? <p className="perk-ship"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4l3 3v4h-7z" /><circle cx="6.5" cy="17.5" r="1.8" /><circle cx="17" cy="17.5" r="1.8" /></svg>হোম ডেলিভারি <b>ফ্রি</b></p> : null}
                         </div>
                       );
                     })}
@@ -375,7 +382,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
           <span className="ftd pop" style={{ "--d": "200ms", right: "16%", top: "4%", width: 24, height: 24 } as React.CSSProperties}><span className="twk" style={{ display: "block", width: "100%", height: "100%" }}><Shape name="sparkle" color="#f6a623" /></span></span>
           <span className="ftd pop" style={{ "--d": "300ms", right: "5%", top: "6%", width: 30, height: 30 } as React.CSSProperties}><span className="spin r" style={{ "--t": "24s", display: "block", width: "100%", height: "100%" } as React.CSSProperties}><Shape name="flower" color="#3f8f6b" /></span></span>
           <div className="ft-badge">
-            <span className="ring spin" style={{ "--t": "40s" } as React.CSSProperties}><Shape name="scallop" color="#ffffff" /></span>
+            <span className="ft-badge-bg spin" style={{ "--t": "60s" } as React.CSSProperties}><Shape name="scallop" color="#fffaf2" /></span>
             <div className="brand-logo ft-logo"><img src={`${A}/logo.webp`} alt="" width={240} height={171} /><span className="brand-word" aria-hidden="true"><span>গুড়</span><span>লাভার</span></span></div>
           </div>
           <p className="ft-tag">প্রকৃতির স্বাদ, যত্নের সঙ্গে পৌঁছে দিই আপনার ঘরে।</p>
@@ -410,7 +417,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
       </div>
 
       {lb && (
-        <dialog className="lightbox" open aria-label="ছবির অ্যালবাম" onClick={(e) => { if (e.target === e.currentTarget) setLb(null); }}>
+        <dialog className="lightbox" ref={(el) => { if (el && !el.open) el.showModal(); }} aria-label="ছবির অ্যালবাম" onClose={() => setLb(null)} onClick={(e) => { if (e.target === e.currentTarget) setLb(null); }}>
           <button type="button" className="lb-close" aria-label="বন্ধ করুন" onClick={() => setLb(null)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
           <img src={lb.set[lb.i]?.src} alt={lb.set[lb.i]?.alt || ""} />
           <div className="lb-controls">

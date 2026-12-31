@@ -8,15 +8,16 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import "./food-space.css";
 
-export interface FoodSlide { image?: string; title?: string; subtitle?: string; alt?: string; href?: string }
+export interface FoodSlide { image?: string; title?: string; subtitle?: string; time?: string; step?: string; caption?: string; at?: number; alt?: string; href?: string }
+// Space HERO verbatim (food.js): time/step/title/caption/at.
 const FALLBACK: FoodSlide[] = [
-  { image: "/templates/food/hero-1.webp", title: "ভোর ৪টা", subtitle: "গাছে ওঠা" },
-  { image: "/templates/food/hero-2.webp", title: "ভোর ৬টা", subtitle: "রস নিয়ে পথে" },
-  { image: "/templates/food/hero-3.webp", title: "সকাল ৮টা", subtitle: "উঠোনে রস জ্বাল" },
-  { image: "/templates/food/hero-4.webp", title: "দুপুর ১২টা", subtitle: "গুড় তৈরি" },
+  { image: "/templates/food/hero-1.webp", alt: "গ্রামের পটভূমিতে ফুড লাভার খেজুরের বীজ গুড় ও ঝোলা গুড়ের জার, পাটালি ও মাটির বাটিতে গুড়", title: "শীতের প্রথম ব্যাচ", step: "রস নামানো", time: "ভোর ৪টা", at: 0, caption: "গ্রামের গাছিদের হাতে বানানো খেজুরের গুড়" },
+  { image: "/templates/food/hero-2.webp", alt: "ফুড লাভার খেজুরের ঝোলা গুড়ের জার ও চামচে গুড়", title: "ঝোলা গুড়", step: "ঝোলা গুড়", time: "সকাল ৮টা", at: 50, caption: "রুটি, মুড়ি আর পায়েসে এক চামচ" },
+  { image: "/templates/food/hero-3.webp", alt: "ফুড লাভার খেজুরের বীজ গুড়ের জার", title: "বীজ গুড়", step: "বীজ গুড়", time: "সকাল ১০টা", at: 75, caption: "দানাদার আর ঘন, পিঠার জন্য সেরা" },
+  { image: "/templates/food/hero-4.webp", alt: "তালপাতার উপর খেজুরের পাটালি", title: "পাটালি", step: "পাটালি", time: "দুপুর ১২টা", at: 100, caption: "ভেতরে দানাদার, শীতের সকালের সঙ্গী" },
 ];
 const Arrow = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9" /></svg>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
 );
 export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHref }: {
   slides: FoodSlide[]; heading?: string; subheading?: string;
@@ -35,7 +36,8 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
   }, [paused, list.length]);
   const slide = list[active] || {};
   const go = (d: number) => setActive((a) => (a + d + list.length) % Math.max(list.length, 1));
-  const head = heading || "খেজুরের খাঁটি গুড়";
+  const head = heading || "খেজুরের\nখাঁটি গুড়";
+  const headNode = head.split("\n").map((part, i) => <span key={i}>{i > 0 ? <br /> : null}{part}</span>);
   const sub = subheading || "শীতের ভোরের রস, মাটির চুলায় জ্বাল।";
   const cta = ctaLabel && ctaHref ? { label: ctaLabel, href: slide.href || ctaHref } : { label: "অর্ডার করুন", href: "/products" };
   const bars = (
@@ -48,20 +50,20 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
   return (
     <div className="food-space">
       <section className="hero" aria-label={head}
-        onPointerDown={() => setPaused(true)} onPointerUp={() => setPaused(false)} onPointerLeave={() => setPaused(false)}
+        onPointerDown={(e) => { if (!(e.target as HTMLElement).closest("a")) setPaused(true); }} onPointerUp={() => setPaused(false)} onPointerLeave={() => setPaused(false)}
         onKeyDown={(e) => { if (e.key === "ArrowRight") go(1); if (e.key === "ArrowLeft") go(-1); }}>
         <div className="hero-m">
           <div className="hero-m-head">
-            <h1>{head}</h1><p className="sub">{sub}</p>
+            <h1>{headNode}</h1><p className="sub">{sub}</p>
             <div className="timeline"><ol>
               <span className="tl-line"></span>
-              <span className="tl-fill" id="tlFill" style={{ transform: `scaleX(${list.length > 1 ? active / (list.length - 1) : 0})` }}></span>
+              <span className="tl-fill" id="tlFill" style={{ transform: `scaleX(${typeof slide.at === "number" ? slide.at / 100 : list.length > 1 ? active / (list.length - 1) : 0})` }}></span>
               {list.map((s, i) => {
-                const at = list.length > 1 ? (i / (list.length - 1)) * 100 : 0;
+                const at = typeof s.at === "number" ? s.at : list.length > 1 ? (i / (list.length - 1)) * 100 : 0;
                 const above = i % 2 === 0;
                 return (
                   <li key={i} className="tl-item" style={at === 100 ? { right: 0 } : { left: `${at}%` }}>
-                    <button type="button" onClick={() => setActive(i)} aria-label={`${s.title || ""} · ${s.subtitle || ""}`} style={at === 100 ? { right: 0 } : { left: 0 }}>
+                    <button type="button" onClick={() => setActive(i)} aria-label={`${s.time || s.title || ""} · ${s.step || s.subtitle || ""}`} style={at === 100 ? { right: 0 } : { left: 0 }}>
                       <span className="tl-dot" data-dot={i} style={{
                         ...(at === 100 ? { right: 0 } : at === 0 ? { left: 0 } : { left: 0, transform: "translate(-50%,-50%)" }),
                         background: i === active ? "#f28c1b" : i < active ? "#3d1c0c" : "#f6f6f6",
@@ -72,7 +74,7 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
                         ...(at === 0 ? { left: 0, alignItems: "flex-start", textAlign: "left" } : at === 100 ? { right: 0, alignItems: "flex-end", textAlign: "right" } : { transform: "translateX(-50%)", alignItems: "center", textAlign: "center" }),
                         ...(above ? { bottom: "calc(50% + 22px)" } : { top: "calc(50% + 22px)" }),
                       } as React.CSSProperties}>
-                        <span className="t">{s.title}</span><span className={`s${i === active ? " on" : ""}`}>{s.subtitle}</span>
+                        <span className="t">{s.time || s.title}</span><span className={`s${i === active ? " on" : ""}`}>{s.step || s.subtitle}</span>
                       </span>
                     </button>
                   </li>
@@ -87,7 +89,7 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
               <div key={i} className={`hero-slide${i === active ? " on" : ""}`} data-slide={i}>
                 <img src={s.image} alt={s.alt || s.title || ""} draggable={false} {...(i === 0 ? { fetchPriority: "high" as const } : { loading: "lazy" as const })} />
                 <div className="hero-grad"></div>
-                <div className="hero-slide-txt"><p className="ttl">{s.title}</p><p className="cap">{s.subtitle}</p></div>
+                <div className="hero-slide-txt"><p className="ttl">{s.title}</p><p className="cap">{s.caption || s.subtitle}</p></div>
               </div>
             ))}
             {bars}
@@ -97,17 +99,17 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
           </div>
         </div>
         <div className="hero-d">
-          <div className="hero-d-head"><div><h1>{head}</h1><p className="sub">{sub}</p></div>
+          <div className="hero-d-head"><div><h1>{headNode}</h1><p className="sub">{sub}</p></div>
             <Link className="btn-order-d" href={cta.href}>{cta.label} <Arrow /></Link></div>
           <div className="hero-panels" id="heroPanels">
             {list.map((s, i) => (
               <button key={i} type="button" className={`panel${i === active ? " on" : ""}`} data-panel={i}
-                style={{ flexGrow: i === active ? 3.6 : 1 }} onClick={() => setActive(i)} aria-label={`${s.title || ""} · ${s.subtitle || ""}`}>
+                style={{ flexGrow: i === active ? 3.6 : 1 }} onClick={() => setActive(i)} aria-label={`${s.time || s.title || ""} · ${s.step || s.subtitle || ""}`}>
                 <img src={s.image} alt={s.alt || s.title || ""} draggable={false} {...(i === 0 ? { fetchPriority: "high" as const } : { loading: "lazy" as const })} />
                 <div className="panel-grad"></div>
-                <div className="panel-mini"><span className="t">{s.title}</span><b>{s.subtitle}</b></div>
-                <div className="panel-full">{bars}<span className="when">{s.title} · {s.subtitle}</span>
-                  <div className="txt"><p className="ttl">{s.title}</p><p className="cap">{s.subtitle}</p></div></div>
+                <div className="panel-mini"><span className="t">{s.time || s.title}</span><b>{s.step || s.subtitle}</b></div>
+                <div className="panel-full">{bars}<span className="when">{s.time || s.title} · {s.step || s.subtitle}</span>
+                  <div className="txt"><p className="ttl">{s.title}</p><p className="cap">{s.caption || s.subtitle}</p></div></div>
               </button>
             ))}
           </div>

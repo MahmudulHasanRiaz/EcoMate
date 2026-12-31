@@ -102,8 +102,11 @@ describe("A3 food footer anatomy", () => {
 
 describe("Food hero/categories old-document heal", () => {
   it("empty hero settings render template heading, not nothing", () => {
-    render(<HeroVariant section={{ type: "hero", variant: "timeline", settings: {} } as any} config={{}} templateId="food" />);
-    expect(screen.getAllByText("খাঁটি খাবার, সরাসরি আপনার ঘরে")).toHaveLength(2);
+    const { container } = render(<HeroVariant section={{ type: "hero", variant: "timeline", settings: {} } as any} config={{}} templateId="food" />);
+    // Space hero H1 with hard line break, mobile + desktop.
+    const h1s = container.querySelectorAll("h1");
+    expect(h1s).toHaveLength(2);
+    h1s.forEach((h) => expect(h.textContent).toBe("খেজুরেরখাঁটি গুড়"));
   });
 
   it("category row heading defaults and Uncategorized is hidden", async () => {

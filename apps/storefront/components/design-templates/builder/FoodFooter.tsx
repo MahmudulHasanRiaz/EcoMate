@@ -87,16 +87,17 @@ export default function FoodFooter({ config, settings }: {
           <div className="foot-orn"><span className="ln"></span><span className="dm"></span><span className="ln"></span></div>
           <p className="foot-name">{store.name}</p>
           <div className="foot-feats">
-            {feats.map(({ Icon, label }) => <div key={label}><Icon size={20} /><span>{label}</span></div>)}
+            {feats.map(({ Icon, label }) => <div key={label}><Icon size={22} color="#FBBB14" strokeWidth={1.6} /><span>{label}</span></div>)}
           </div>
           <FooterAppLinks playStoreUrl={(config as any).playStoreUrl || ""} appStoreUrl={(config as any).appStoreUrl || ""} tone="light" />
         </div>
         <div className="foot-bot"><div className="foot-bot-in">
           <div style={{ textAlign: "center" }}>
+            <a className="arc" href="https://www.arc-bangladesh.com/" target="_blank" rel="noopener noreferrer"><span className="by">Designed &amp; Engineered by</span><span className="sep"></span><img src="/templates/food/arc.webp" alt="Arc Labs Corporation" loading="lazy" /></a>
             <span className="copy">© {new Date().getFullYear()} {store.name}</span>
           </div>
           <div className="foot-loc">
-            <div>{store.address || "Dhaka, Bangladesh"}</div>
+            <div><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z" /></svg> {store.address || "Dhaka, Bangladesh"}</div>
             <div className="bst">{bst} BST</div>
           </div>
         </div></div>

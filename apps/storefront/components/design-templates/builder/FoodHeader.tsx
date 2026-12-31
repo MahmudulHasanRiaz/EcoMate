@@ -12,11 +12,12 @@ import { HeaderSearch } from "@/components/HeaderSearch";
 import "./food-space.css";
 
 const Ico = {
-  menu: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>,
-  search: <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>,
-  bag: <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8h15l-1.5 12h-12z" /><path d="M6 8a6 6 0 0 1 12 0" /></svg>,
-  home: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg>,
-  grid: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /></svg>,
+  menu: <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>,
+  search: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>,
+  bag: <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"><path d="M5.5 8h13l-1 12.5H6.5L5.5 8Z" /><path d="M9 10.5V6a3 3 0 0 1 6 0v4.5" strokeLinecap="round" /></svg>,
+  bag32: <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M5.5 8h13l-1 12.5H6.5L5.5 8Z" /><path d="M9 10.5V6a3 3 0 0 1 6 0v4.5" strokeLinecap="round" /></svg>,
+  home: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"><path d="m3 10.5 9-7.5 9 7.5V21h-6v-6H9v6H3z" /></svg>,
+  grid: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1" /><rect x="13.5" y="3.5" width="7" height="7" rx="1" /><rect x="3.5" y="13.5" width="7" height="7" rx="1" /><rect x="13.5" y="13.5" width="7" height="7" rx="1" /></svg>,
 };
 export default function FoodHeader({ settings }: {
   settings?: { showSearch?: boolean; showCategories?: boolean; sticky?: boolean };
@@ -27,6 +28,31 @@ export default function FoodHeader({ settings }: {
   const [searchOpen, setSearchOpen] = useState(false);
   const navItems = config.menu?.header?.items || [];
   const freeMin = config.delivery?.freeDeliveryMin || 0;
+  // Space initReveal + initDock: .reveal/.card start hidden in
+  // the verbatim CSS and only become visible with .inview.
+  useEffect(() => {
+    const els = document.querySelectorAll(".food-space .reveal, .food-space .card");
+    let io: IntersectionObserver | null = null;
+    if (!("IntersectionObserver" in window)) {
+      els.forEach((el) => el.classList.add("inview"));
+    } else {
+      io = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) { en.target.classList.add("inview"); io?.unobserve(en.target); }
+        });
+      }, { threshold: 0, rootMargin: "-10% 0px -10% 0px" });
+      els.forEach((el) => io?.observe(el));
+    }
+    const dock = document.getElementById("dock");
+    const onScroll = () => {
+      if (!dock) return;
+      const max = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+      dock.classList.toggle("hide", window.innerHeight + window.scrollY >= max - 24);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => { io?.disconnect(); window.removeEventListener("scroll", onScroll); };
+  }, [pathname]);
   useEffect(() => {
     const open = () => setSearchOpen(true);
     window.addEventListener("open-mobile-search", open);
@@ -37,7 +63,9 @@ export default function FoodHeader({ settings }: {
       ? it.slug ? `/products?category=${it.slug}` : it.categoryId ? `/products?categoryId=${it.categoryId}` : "/products"
       : it.url || "/";
   return (
-    <div className="food-space">
+    // display:contents: sticky nav must travel the whole page,
+    // not be trapped in this short wrapper (Space #app > nav.top).
+    <div className="food-space" style={{ display: "contents" }}>
       {freeMin > 0 && (
         <div className="announce"><div className="announce-in"><p>Free shipping on orders over <strong>৳{freeMin.toLocaleString()}</strong> <span aria-hidden="true">—</span> <Link href="/products">Shop now</Link></p></div></div>
       )}
@@ -67,7 +95,7 @@ export default function FoodHeader({ settings }: {
       <nav className="dock" id="dock" aria-label="Mobile navigation">
         <Link href="/" className={pathname === "/" ? "on" : ""}>{Ico.home}<span>Home</span></Link>
         <Link href="/products" className={pathname?.startsWith("/products") ? "on" : ""}>{Ico.grid}<span>Products</span></Link>
-        <Link className="dock-cart" href="/cart" aria-label="Cart">{Ico.bag}{cartCount > 0 && <span className="cb">{cartCount > 99 ? "99+" : cartCount}</span>}</Link>
+        <Link className="dock-cart" href="/cart" aria-label="Cart">{Ico.bag32}{cartCount > 0 && <span className="cb">{cartCount > 99 ? "99+" : cartCount}</span>}</Link>
         <button type="button" onClick={() => setSearchOpen(true)}>{Ico.search}<span>Search</span></button>
         <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("open-mobile-menu"))}>{Ico.menu}<span>Menu</span></button>
       </nav>
