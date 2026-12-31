@@ -212,24 +212,47 @@ function HeroSection({ section }: SectionProps) {
           {isDefaultTitle ? (
             <p className="mt-2 text-xl md:text-2xl font-extrabold">খেজুরের গুড়</p>
           ) : null}
-          <div className="relative mx-auto mt-3 max-w-[560px]">
-            {packs.length ? (
-              <div className="relative z-10 flex justify-center items-start">
-                {packs.map((src: string, i: number) => (
-                  <figure key={i} className="w-16 md:w-28" style={{ transform: `rotate(${(i - (packs.length - 1) / 2) * 5}deg)`, marginInline: i ? "-6px" : 0, zIndex: i }}>
-                    <span className="relative block aspect-[3/4] bg-[#fffdf6] p-1 pb-3 rounded-[3px] shadow-[0_10px_22px_-10px_rgba(88,43,19,.27)]">
-                      <Image src={src} alt={labels[i]?.title || ""} fill className="object-cover p-1 pb-3" sizes="112px" priority={i === 1} />
-                    </span>
-                    {labels[i]?.title ? (
-                      <figcaption className="mt-1.5 text-xs md:text-sm font-extrabold leading-tight">{labels[i].title}</figcaption>
-                    ) : null}
-                  </figure>
-                ))}
-              </div>
+          {/* One composite stage, not packs floating over a basket:
+              packs sit BEHIND the transparent basket image, so the
+              woven front occludes their bottoms and they read as
+              held inside it (rim ~60% down the basket asset, pack
+              bottoms tucked to ~69%). Labels ride above the rim as
+              chips on each pack. Geometry verified against the
+              original asset (1180x1078) before shipping. */}
+          <div data-gur-hero-stage className="relative mx-auto mt-2 aspect-[1180/1078] w-full max-w-[480px] sm:max-w-[540px]">
+            {isDefaultTitle ? (
+              <span aria-hidden="true" className="absolute left-1/2 top-[46%] block aspect-square w-[72%] -translate-x-1/2 -translate-y-1/2 opacity-[0.13]">
+                <Image src="https://www.mangolover.com.bd/new-khejurer-gur/wheel.webp" alt="" fill className="object-contain" sizes="400px" />
+              </span>
             ) : null}
-            <div className="relative mx-auto -mt-8 h-36 w-64 md:-mt-12 md:h-48 md:w-80">
-              <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="320px" priority />
-            </div>
+            {packs.map((src: string, i: number) => {
+              const center = packs.length === 1 ? 48 : 24 + (i * 49) / (packs.length - 1);
+              return (
+                <span
+                  key={i}
+                  className="absolute bottom-[31%] block aspect-[3/5] w-[22%] drop-shadow-[0_10px_14px_rgba(88,43,19,.25)]"
+                  style={{ left: `${center}%`, transform: `translateX(-50%) rotate(${(i - (packs.length - 1) / 2) * 4}deg)`, zIndex: i }}
+                >
+                  <Image src={src} alt={labels[i]?.title || ""} fill className="object-contain" sizes="140px" priority={i === 1} />
+                </span>
+              );
+            })}
+            <span data-gur-hero-basket className="pointer-events-none absolute inset-0 z-10 block">
+              <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="540px" priority />
+            </span>
+            {packs.map((src: string, i: number) => {
+              if (!labels[i]?.title) return null;
+              const center = packs.length === 1 ? 48 : 24 + (i * 49) / (packs.length - 1);
+              return (
+                <span
+                  key={`label-${i}`}
+                  className="absolute top-[52%] z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#ab3819]/40 bg-[#fffdf6]/95 px-1.5 py-0.5 text-[10px] font-extrabold leading-tight shadow-sm sm:px-2.5 sm:py-1 sm:text-xs"
+                  style={{ left: `${center}%` }}
+                >
+                  {labels[i].title}
+                </span>
+              );
+            })}
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
             {section.subtitle ? (
