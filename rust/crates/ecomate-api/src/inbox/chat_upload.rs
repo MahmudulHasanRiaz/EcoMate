@@ -475,7 +475,12 @@ pub async fn store_chat_media(
     let kind = validate_chat_media(&file)?;
     check_rate(&tenant_id.to_string(), conversation_id)?;
     if kind == "voice" {
-        file.buffer = transcode_voice(&file).await?;
+        // Already-universal AAC M4A (EcoChat recording) passes
+        // through untouched; only non-AAC / non-MP4 voice pays
+        // the ffmpeg conversion.
+        if voice_needs_transcode(&file) {
+            file.buffer = transcode_voice(&file).await?;
+        }
         file.mimetype = "audio/mp4".to_string();
         let stem = file
             .filename
