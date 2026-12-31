@@ -93,6 +93,19 @@ describe('WebsiteChatWidget', () => {
     expect(byLabel('Open live chat')).toBeNull();
   });
 
+  it('renders nothing and does not fetch when the landing page turned the widget off', async () => {
+    document.documentElement.dataset.ecomateLandingContactWidget = 'off';
+    try {
+      const fetchMock = vi.fn(async () => jsonResponse({ enabled: true }));
+      vi.stubGlobal('fetch', fetchMock);
+      await renderWidget();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(byLabel('Open live chat')).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.ecomateLandingContactWidget;
+    }
+  });
+
   it('starts conversationally: phone bubble, optional name, then chat', async () => {
     const calls: { url: string; init?: any }[] = [];
     const fetchMock = vi.fn(async (url: string, init?: any) => {

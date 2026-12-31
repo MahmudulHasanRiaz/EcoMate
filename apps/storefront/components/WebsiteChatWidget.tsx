@@ -537,7 +537,14 @@ function WidgetCatalogCard({
 
 export default function WebsiteChatWidget() {
   const { config } = useStorefrontConfig();
-  const settingOn = isWebsiteLiveChatSettingOn(config);
+  // Per-landing toggle: the landing page server-renders this dataset
+  // flag when its contact widget is off (all templates + custom code).
+  const [landingWidgetOff] = useState(
+    () =>
+      typeof document !== "undefined" &&
+      document.documentElement.dataset.ecomateLandingContactWidget === "off",
+  );
+  const settingOn = isWebsiteLiveChatSettingOn(config) && !landingWidgetOff;
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
