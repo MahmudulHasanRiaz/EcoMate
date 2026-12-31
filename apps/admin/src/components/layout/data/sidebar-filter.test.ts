@@ -546,7 +546,7 @@ describe('workspace mapping (sections, flag scope, nothing lost)', () => {
 
   it('inbox: Saved Replies + Analytics are menus, gated by inbox feature + permission', () => {
     const inbox = sidebarData.navGroups.find(g => g.panel === 'inbox')!
-    expect(inbox.items.map(i => i.title)).toEqual(['Inbox', 'Saved Replies', 'Analytics & Performance'])
+    expect(inbox.items.map(i => i.title)).toEqual(['Inbox', 'Saved Replies', 'Staff performance'])
     expect(filterNavItems(inbox.items, [], ['view_inbox'])).toHaveLength(0)
     expect(filterNavItems(inbox.items, ['admin_unified_inbox'], [])).toHaveLength(0)
     expect(filterNavItems(inbox.items, ['admin_unified_inbox'], ['view_inbox'])).toHaveLength(3)
@@ -575,7 +575,7 @@ describe('workspace mapping (sections, flag scope, nothing lost)', () => {
     }
     const internal = urls.filter(u => u.startsWith('/'))
     // 100 before - Notifications (into Settings) + Saved Replies +
-    // Analytics & Performance + 4 dedicated Media Libraries +
+    // Staff performance + 4 dedicated Media Libraries +
     // Access Presets link + 3 Packing tabs = 109.
     expect(internal).toHaveLength(109)
     expect(internal.filter(u => u === '/hr/presets')).toHaveLength(2)
