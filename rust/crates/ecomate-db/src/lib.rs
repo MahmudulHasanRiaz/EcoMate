@@ -144,9 +144,6 @@ pub struct PoolConfig {
     pub statement_timeout: Duration,
     pub lock_timeout: Duration,
     pub idle_in_transaction_timeout: Duration,
-    /// DEPLOYMENT_ENV=production (staging also runs
-    /// NODE_ENV=production, so NODE_ENV cannot decide this).
-    pub production: bool,
 }
 
 /// Finite env number or fallback — NaN/garbage must never unbound the
@@ -221,7 +218,6 @@ impl PoolConfig {
                 60_000,
                 1_000,
             )),
-            production,
         })
     }
 
@@ -307,12 +303,14 @@ impl DbPool {
         )
         .fetch_optional(&self.pool)
         .await;
+        let production = std::env::var("DEPLOYMENT_ENV")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("production"));
         match row {
             Ok(Some((false, false))) => {
                 tracing::info!("tenant db role assertion ok (NOSUPERUSER NOBYPASSRLS)");
             }
             Ok(other) => {
-                if self.config.production {
+                if production {
                     panic!(
                         "tenant db role is superuser/BYPASSRLS ({other:?});                          refusing to boot in production — set                          TENANT_DATABASE_URL to the ecomate_app role"
                     );
@@ -323,7 +321,7 @@ impl DbPool {
                 );
             }
             Err(e) => {
-                if self.config.production {
+                if production {
                     panic!("tenant db role assertion query failed: {e}");
                 }
                 tracing::warn!(error = %e, "tenant db role assertion skipped");
@@ -796,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn production_tenant_pool_rejects_owner_fallback() {
+    fn production_tenant_pool_rejects_owner_fallback() -> DbResult<()> {
         let r = PoolConfig::from_env_map(
             DbKind::Tenant,
             &env(&[
@@ -813,9 +811,9 @@ mod tests {
                 ("TENANT_DATABASE_URL", "postgres://ecomate_app:p@h/ecomate"),
             ]),
         )
-        .expect("app role url");
+        ?;
         assert!(ok.url.contains("ecomate_app"));
-        assert!(ok.production);
+        Ok(())
     }
 
     #[test]
@@ -994,7 +992,6 @@ mod tests {
             statement_timeout: Duration::from_millis(30_000),
             lock_timeout: Duration::from_millis(5_000),
             idle_in_transaction_timeout: Duration::from_millis(60_000),
-            production: false,
         })
     }
 
