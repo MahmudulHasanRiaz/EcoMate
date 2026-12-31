@@ -266,7 +266,7 @@ pub async fn run_job(
     .await
     {
         Ok(result) => result,
-        Err(join_error) => Err(ApiError(HttpError::internal(format!(
+        Err(join_error) => Err(ApiError(HttpError::new(500, format!(
             "provisioning run task failed: {join_error}"
         )))),
     }
