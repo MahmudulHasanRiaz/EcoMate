@@ -384,7 +384,7 @@ describe('ProductForm edit-mode initialization (staging regression)', () => {
 
   it('Create after autosave sends its own draftId so the draft is promoted, not slug-conflicted (2026-12-31)', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-    const ui = render(
+    const ui = await render(
       <QueryClientProvider client={client}>
         <ProductForm open onOpenChange={() => {}} mode='add' />
       </QueryClientProvider>,
