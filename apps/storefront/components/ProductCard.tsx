@@ -78,9 +78,9 @@ export default function ProductCard({ product, index = 99, priority, variant }: 
   // cards keep the generic placeholder exactly as before.
   const effectiveImage = product.image
     || (variant === "food" ? foodSeedImageForProduct(product.name) : undefined);
-  const derivativeUrl = resolveDerivativeUrl(product.mediaMeta, effectiveImage, 'small');
+  const derivativeUrl = resolveDerivativeUrl(product.mediaMeta, effectiveImage ?? '', 'small');
   // P3/P6: per-image blur stored by the backend, generic constant as fallback.
-  const blurUrl = resolveBlurUrl(product.mediaMeta, effectiveImage) || PRODUCT_BLUR_DATA_URL;
+  const blurUrl = resolveBlurUrl(product.mediaMeta, effectiveImage ?? '') || PRODUCT_BLUR_DATA_URL;
 
   React.useEffect(() => {
     retriesRef.current = 0;
