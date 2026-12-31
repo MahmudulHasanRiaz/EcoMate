@@ -222,7 +222,8 @@ describe('Gur Lover landing renderer', () => {
     expect(cards[1].textContent).toContain('হোম ডেলিভারি ফ্রি');
     expect(cards[2].textContent).not.toContain('হোম ডেলিভারি ফ্রি');
     // Bill: delivery ফ্রি despite tenant ৳60, total stays ৳৯৯০.
-    expect(screen.getByText('ফ্রি')).toBeTruthy();
+    // Two free-delivery badges + bill delivery each render ফ্রি.
+    expect(screen.getAllByText('ফ্রি')).toHaveLength(3);
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
   });
 
