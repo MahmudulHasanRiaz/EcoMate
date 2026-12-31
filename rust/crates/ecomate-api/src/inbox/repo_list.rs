@@ -851,6 +851,8 @@ pub async fn staff_performance(
              SELECT sender AS uid,
                     percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                       AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     avg(seconds)::float8 AS avg_seconds,
                     count(*)::bigint AS samples
                FROM first_reply WHERE sender IS NOT NULL
@@ -859,6 +861,10 @@ pub async fn staff_performance(
            episode_agg AS (
              SELECT sender AS uid,
                     avg(seconds)::float8 AS avg_seconds,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_seconds,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_seconds,
                     min(seconds) AS fastest_seconds,
                     max(seconds) AS slowest_seconds,
                     count(*)::bigint AS samples
@@ -873,7 +879,11 @@ pub async fn staff_performance(
               GROUP BY resolver
            ),
            waiting_agg AS (
-             SELECT assignee AS uid, count(*)::bigint AS waiting_now
+             SELECT assignee AS uid, count(*)::bigint AS waiting_now,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY age_seconds) AS median_waiting,
+                    percentile_cont(0.9) WITHIN GROUP
+                      (ORDER BY age_seconds) AS p90_waiting
                FROM waiting WHERE assignee IS NOT NULL
               GROUP BY assignee
            ),
@@ -919,9 +929,110 @@ pub async fn staff_performance(
         .bind(entitled_channels)
         .bind(from_date)
         .bind(to_date)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
+
+    // P2 percentiles in separate queries: SQLx tuple FromRow
+    // caps at 16 columns, and percentile samples must stay raw
+    // (no pre-aggregation can reproduce P50/P90 exactly).
+    type TeamExtra = (
+        Option<f64>,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let team_extra_sql = format!(
+        r#"WITH {ctes}
+           SELECT
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM first_reply),
+             (SELECT count(*)::bigint FROM first_reply),
+             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting),
+             (SELECT percentile_cont(0.9) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting)"#
+    );
+    let team_extra: TeamExtra = sqlx::query_as(sqlx::AssertSqlSafe(team_extra_sql.as_str()))
+        .bind(tenant_id)
+        .bind(entitled_channels)
+        .bind(from_date)
+        .bind(to_date)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    type StaffExtra = (
+        String,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let staff_extra_sql = format!(
+        r#"WITH {ctes},
+           fr AS (
+             SELECT sender AS uid,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_first
+               FROM first_reply WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
+           ep AS (
+             SELECT sender AS uid,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_reply,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_reply
+               FROM reply_episodes WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
+           wa AS (
+             SELECT assignee AS uid,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY age_seconds) AS median_waiting,
+                    percentile_cont(0.9) WITHIN GROUP
+                      (ORDER BY age_seconds) AS p90_waiting
+               FROM waiting WHERE assignee IS NOT NULL
+              GROUP BY assignee
+           ),
+           ids AS (
+             SELECT uid FROM fr UNION SELECT uid FROM ep
+             UNION SELECT uid FROM wa
+           )
+           SELECT ids.uid, fr.p90_first, ep.median_reply,
+                  ep.p90_reply, wa.median_waiting, wa.p90_waiting
+             FROM ids
+             LEFT JOIN fr ON fr.uid = ids.uid
+             LEFT JOIN ep ON ep.uid = ids.uid
+             LEFT JOIN wa ON wa.uid = ids.uid"#
+    );
+    let staff_extra_rows: Vec<StaffExtra> =
+        sqlx::query_as(sqlx::AssertSqlSafe(staff_extra_sql.as_str()))
+            .bind(tenant_id)
+            .bind(entitled_channels)
+            .bind(from_date)
+            .bind(to_date)
+            .fetch_all(conn)
+            .await
+            .map_err(db_err)?;
+    type Percentiles = (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let staff_extra: std::collections::HashMap<String, Percentiles> = staff_extra_rows
+        .into_iter()
+        .map(|r| (r.0, (r.1, r.2, r.3, r.4, r.5)))
+        .collect();
 
     let team = json!({
         "handled": team.0, "replies": team.1, "resolved": team.2,
@@ -931,10 +1042,16 @@ pub async fn staff_performance(
         "waitingUnassigned": team.7,
         "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
         "slowestReplySeconds": team.10, "replySamples": team.11,
+        "p90FirstReplySeconds": team_extra.0,
+        "firstReplySamples": team_extra.1,
+        "medianReplySeconds": team_extra.2, "p90ReplySeconds": team_extra.3,
+        "medianWaitingSeconds": team_extra.4,
+        "p90WaitingSeconds": team_extra.5,
     });
     let staff = rows
         .into_iter()
         .map(|r| {
+            let ex = staff_extra.get(&r.0);
             json!({
                 "userId": r.0, "handled": r.1, "replies": r.2,
                 "resolved": r.3,
@@ -948,6 +1065,10 @@ pub async fn staff_performance(
                 "waitingNow": r.8,
                 "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
                 "slowestReplySeconds": r.14, "replySamples": r.15,
+                "p90FirstReplySeconds": ex.and_then(|e| e.0),
+                "medianReplySeconds": ex.and_then(|e| e.1), "p90ReplySeconds": ex.and_then(|e| e.2),
+                "medianWaitingSeconds": ex.and_then(|e| e.3),
+                "p90WaitingSeconds": ex.and_then(|e| e.4),
             })
         })
         .collect();
@@ -1254,6 +1375,18 @@ mod staff_perf_pg_tests {
         assert_eq!(team["fastestReplySeconds"], 600.0);
         assert_eq!(team["slowestReplySeconds"], 3600.0);
         assert_eq!(team["replySamples"], 8);
+        // P2 percentiles (seed math in audit traces): FRT
+        // 600,600,600,1200,1800,2400,3600 -> P90 2880; ART
+        // episodes +1200 -> median 1200, P90 2760; waiting
+        // ~0 + ~3600 -> median ~1800, P90 ~3240.
+        assert!((team["p90FirstReplySeconds"].as_f64().unwrap() - 2880.0).abs() < 0.01);
+        assert_eq!(team["firstReplySamples"], 7);
+        assert_eq!(team["medianReplySeconds"], 1200.0);
+        assert!((team["p90ReplySeconds"].as_f64().unwrap() - 2760.0).abs() < 0.01);
+        let wmed = team["medianWaitingSeconds"].as_f64().unwrap();
+        assert!((1700.0..1900.0).contains(&wmed), "waiting median {wmed}");
+        let wp90 = team["p90WaitingSeconds"].as_f64().unwrap();
+        assert!((3100.0..3400.0).contains(&wp90), "waiting p90 {wp90}");
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
         assert_eq!(a["handled"], 6);
@@ -1264,6 +1397,13 @@ mod staff_perf_pg_tests {
         assert_eq!(b["resolved"], 2);
         assert_eq!(b["medianFirstReplySeconds"], 3600.0);
         assert_eq!(b["waitingNow"], 2);
+        assert!((a["p90FirstReplySeconds"].as_f64().unwrap() - 2100.0).abs() < 0.01);
+        assert_eq!(a["medianReplySeconds"], 900.0);
+        assert!((a["p90ReplySeconds"].as_f64().unwrap() - 2100.0).abs() < 0.01);
+        assert_eq!(b["p90FirstReplySeconds"], 3600.0);
+        assert_eq!(b["medianReplySeconds"], 2400.0);
+        assert!((b["p90ReplySeconds"].as_f64().unwrap() - 3360.0).abs() < 0.01);
+        assert!(b["medianWaitingSeconds"].as_f64().unwrap() > 1700.0);
 
         // Drilldown for A: handled/resolved conversations only,
         // newest first; c11 first-reply is the original human

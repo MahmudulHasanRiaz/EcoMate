@@ -212,6 +212,12 @@ export interface StaffPerformanceTeam {
   fastestReplySeconds: number | null
   slowestReplySeconds: number | null
   replySamples: number
+  p90FirstReplySeconds: number | null
+  firstReplySamples: number
+  medianReplySeconds: number | null
+  p90ReplySeconds: number | null
+  medianWaitingSeconds: number | null
+  p90WaitingSeconds: number | null
 }
 
 export interface StaffPerformanceReport {
@@ -487,6 +493,11 @@ export interface StaffPerformanceRow {
   fastestReplySeconds: number | null
   slowestReplySeconds: number | null
   replySamples: number
+  p90FirstReplySeconds: number | null
+  medianReplySeconds: number | null
+  p90ReplySeconds: number | null
+  medianWaitingSeconds: number | null
+  p90WaitingSeconds: number | null
 }
 
 // ---------------------------------------------------------------------------
@@ -2485,6 +2496,12 @@ export const inboxApi = {
             fastestReplySeconds: numOrNull(team.fastestReplySeconds),
             slowestReplySeconds: numOrNull(team.slowestReplySeconds),
             replySamples: num(team.replySamples),
+            p90FirstReplySeconds: numOrNull(team.p90FirstReplySeconds),
+            firstReplySamples: num(team.firstReplySamples),
+            medianReplySeconds: numOrNull(team.medianReplySeconds),
+            p90ReplySeconds: numOrNull(team.p90ReplySeconds),
+            medianWaitingSeconds: numOrNull(team.medianWaitingSeconds),
+            p90WaitingSeconds: numOrNull(team.p90WaitingSeconds),
           },
           staff: unwrapList(res.data, ['staff']).map((row) => ({
             userId: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
@@ -2504,6 +2521,11 @@ export const inboxApi = {
             fastestReplySeconds: numOrNull(row.fastestReplySeconds),
             slowestReplySeconds: numOrNull(row.slowestReplySeconds),
             replySamples: num(row.replySamples),
+            p90FirstReplySeconds: numOrNull(row.p90FirstReplySeconds),
+            medianReplySeconds: numOrNull(row.medianReplySeconds),
+            p90ReplySeconds: numOrNull(row.p90ReplySeconds),
+            medianWaitingSeconds: numOrNull(row.medianWaitingSeconds),
+            p90WaitingSeconds: numOrNull(row.p90WaitingSeconds),
           })),
         }
       }),
