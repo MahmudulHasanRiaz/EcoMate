@@ -56,9 +56,15 @@ class InboxMediaItem {
 /// (a note's photo is staff-only; it still renders in its bubble).
 List<InboxMediaItem> collectChatMedia(List<InboxMessage> messages) {
   final out = <InboxMediaItem>[];
+  final seenUrls = <String>{};
   for (final m in messages) {
     if (m.deleted || m.isNote) continue;
     for (final a in m.visualAttachments) {
+      // Broken/placeholder tiles are a defect (Boss 2026-12-31):
+      // an attachment with no resolvable URL never becomes a
+      // tile, and the same photo sent twice shows once.
+      if (a.url.trim().isEmpty) continue;
+      if (!seenUrls.add(a.url.trim())) continue;
       out.add(
         InboxMediaItem(
           messageId: m.id,

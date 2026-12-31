@@ -189,6 +189,14 @@ void main() {
       ]);
       expect(media.map((e) => e.url), <String>['a', 'v.mp4']);
     });
+
+    test('empty-url and duplicate photos never become tiles', () {
+      final media = collectChatMedia(<InboxMessage>[
+        msg('1', attachments: [img('a'), img('')]),
+        msg('2', attachments: [img('a'), img('b')]),
+      ]);
+      expect(media.map((e) => e.url), <String>['a', 'b']);
+    });
   });
 
   group('collage plan + decode caps (numbers)', () {

@@ -285,53 +285,70 @@ class _CustomerIdentitySectionState extends State<CustomerIdentitySection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (identity.name.isNotEmpty || identity.phone.isNotEmpty) ...[
+        // Name/phone already in the profile header above —
+        // repeating them here was duplicate UI. Only contact
+        // details the header does not show (email/address).
+        if (identity.email.isNotEmpty || identity.address.isNotEmpty) ...[
           const SizedBox(height: 14),
-          Text(
-            <String>[
-              if (identity.name.isNotEmpty) identity.name,
-              if (identity.phone.isNotEmpty) identity.phone,
-              if (identity.email.isNotEmpty) identity.email,
-            ].join(' · '),
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+          if (identity.email.isNotEmpty)
+            Text(
+              identity.email,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
           if (identity.address.isNotEmpty)
             Text(identity.address, style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 14),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: _stat(
-                strings,
-                strings.inboxOrders,
-                strings.numText(identity.totalOrders),
-              ),
+        // ONE stat band for the whole profile (web gradient
+        // token parity): the order-history section below must
+        // not repeat Orders/Total spent as grey boxes.
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[
+                theme.colorScheme.primaryContainer,
+                theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+              ],
             ),
-            Expanded(
-              child: _stat(
-                strings,
-                strings.inboxTotalSpent,
-                '৳${strings.digits(identity.totalSpent.toStringAsFixed(0))}',
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: _stat(
+                  strings,
+                  strings.inboxOrders,
+                  strings.numText(identity.totalOrders),
+                ),
               ),
-            ),
-            Expanded(
-              child: _stat(
-                strings,
-                strings.inboxDelivered,
-                strings.numText(identity.deliveredOrders),
+              Expanded(
+                child: _stat(
+                  strings,
+                  strings.inboxTotalSpent,
+                  '৳${strings.digits(identity.totalSpent.toStringAsFixed(0))}',
+                ),
               ),
-            ),
-            Expanded(
-              child: _stat(
-                strings,
-                strings.inboxReturned,
-                strings.numText(identity.returnedOrders),
+              Expanded(
+                child: _stat(
+                  strings,
+                  strings.inboxDelivered,
+                  strings.numText(identity.deliveredOrders),
+                ),
               ),
-            ),
-          ],
+              Expanded(
+                child: _stat(
+                  strings,
+                  strings.inboxReturned,
+                  strings.numText(identity.returnedOrders),
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
         Text(
@@ -508,9 +525,24 @@ class _CustomerIdentitySectionState extends State<CustomerIdentitySection> {
       children: <Widget>[
         Text(
           value,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+          ),
         ),
-        Text(label, style: const TextStyle(fontSize: 11)),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          maxLines: 2,
+          style: TextStyle(
+            fontSize: 11,
+            height: 1.15,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       ],
     );
   }
