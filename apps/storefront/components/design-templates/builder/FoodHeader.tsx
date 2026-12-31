@@ -9,6 +9,7 @@ import { useCart } from "@/context/CartContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { StoreBrand } from "@/components/StoreBrand";
 import { HeaderSearch } from "@/components/HeaderSearch";
+import { getMenuCategories } from "@/lib/api/products";
 import "./food-space.css";
 
 const Ico = {
@@ -26,7 +27,27 @@ export default function FoodHeader({ settings }: {
   const { config } = useStorefrontConfig();
   const pathname = usePathname();
   const [searchOpen, setSearchOpen] = useState(false);
-  const navItems = config.menu?.header?.items || [];
+  const menuItems = config.menu?.header?.items || [];
+  // Space nav is the category row; a tenant who never built a
+  // header menu got an empty nav (demo). Menu config wins,
+  // otherwise fall back to real menu categories.
+  const [catItems, setCatItems] = useState<any[]>([]);
+  useEffect(() => {
+    if (menuItems.length || settings?.showCategories === false) return;
+    let live = true;
+    getMenuCategories()
+      .then((cats) => {
+        if (!live) return;
+        setCatItems((cats as any[])
+          .filter((c) => c?.slug && c?.name && c.slug !== "uncategorized")
+          .slice(0, 8)
+          .map((c) => ({ id: c.id ?? c.slug, label: c.name, type: "category", slug: c.slug })));
+      })
+      .catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuItems.length, settings?.showCategories]);
+  const navItems = menuItems.length ? menuItems : catItems;
   const freeMin = config.delivery?.freeDeliveryMin || 0;
   // Space initReveal + initDock: .reveal/.card start hidden in
   // the verbatim CSS and only become visible with .inview.
