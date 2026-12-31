@@ -152,6 +152,38 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
     })
 }
 
+/// CorrectOwnerEmailDto: new owner email + optional password set
+/// in the same audited action (never stored/logged/returned).
+#[derive(Debug)]
+pub struct CorrectOwnerEmail {
+    pub owner_email: String,
+    pub owner_password: Option<String>,
+}
+
+pub fn validate_correct_owner_email(body: &Value) -> Result<CorrectOwnerEmail, String> {
+    let owner_email = str_field(body, "ownerEmail").ok_or("ownerEmail must be an email")?;
+    if !email_shape_ok(owner_email.trim()) {
+        return Err("ownerEmail must be an email".to_string());
+    }
+    let owner_password = match body.get("ownerPassword") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let pw = v.as_str().ok_or("ownerPassword must be a string")?;
+            if !(8..=72).contains(&pw.chars().count()) {
+                return Err(
+                    "ownerPassword must be longer than or equal to 8 and shorter than or equal to 72 characters"
+                        .to_string(),
+                );
+            }
+            Some(pw.to_string())
+        }
+    };
+    Ok(CorrectOwnerEmail {
+        owner_email: owner_email.trim().to_lowercase(),
+        owner_password,
+    })
+}
+
 /// UpdateTenantStatusDto.
 pub fn validate_status(body: &Value) -> Result<(String, Option<String>), String> {
     let status = str_field(body, "status").unwrap_or_default();
@@ -546,6 +578,22 @@ mod tests {
         .unwrap();
         assert_eq!(with_pw.owner_password.as_deref(), Some("long-enough"));
         assert!(ok.owner_password.is_none());
+    }
+
+    #[test]
+    fn correct_owner_email_validation() {
+        let ok = validate_correct_owner_email(
+            &json!({"ownerEmail":"  EcomateBangladesh@Gmail.com ","ownerPassword":"long-enough"}),
+        )
+        .unwrap();
+        assert_eq!(ok.owner_email, "ecomatebangladesh@gmail.com");
+        assert!(validate_correct_owner_email(&json!({"ownerEmail":"nope"})).is_err());
+        assert!(
+            validate_correct_owner_email(
+                &json!({"ownerEmail":"a@b.com","ownerPassword":"short"})
+            )
+            .is_err()
+        );
     }
 
     #[test]

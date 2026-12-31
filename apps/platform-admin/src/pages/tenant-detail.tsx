@@ -113,6 +113,7 @@ type ConfirmKind =
   | 'extend'
   | 'reset'
   | 'repair'
+  | 'owner-email'
   | 'restore'
   | null;
 
@@ -180,6 +181,7 @@ export function TenantDetailPage() {
     setConfirm(kind);
   };
   const [repairPassword, setRepairPassword] = useState('');
+  const [correctedOwnerEmail, setCorrectedOwnerEmail] = useState('');
   const [unbindStoreId, setUnbindStoreId] = useState<string | null>(null);
   const [overrideInputs, setOverrideInputs] = useState<
     Record<string, string>
@@ -703,6 +705,26 @@ export function TenantDetailPage() {
     );
   }
 
+  async function correctOwnerEmail() {
+    if (!tenant) return;
+    const ownerEmail = correctedOwnerEmail.trim().toLowerCase();
+    await runAction(
+      'owner-email',
+      async () => {
+        const response = await api(`/tenants/${tenantId}/owner-email`, {
+          method: 'PATCH',
+          body: JSON.stringify(
+            repairPassword ? { ownerEmail, ownerPassword: repairPassword } : { ownerEmail },
+          ),
+        });
+        await readJson<unknown>(response);
+        setRepairPassword('');
+        setCorrectedOwnerEmail('');
+      },
+      `Owner email corrected to ${ownerEmail}. The owner signs in with it now.`,
+    );
+  }
+
   async function retryProvisioning() {
     await runAction(
       'provision',
@@ -1151,6 +1173,7 @@ export function TenantDetailPage() {
     } else if (kind === 'extend') await extendTrial();
     else if (kind === 'reset') await resetOwnerPassword();
     else if (kind === 'repair') await repairOwner();
+    else if (kind === 'owner-email') await correctOwnerEmail();
     else if (kind === 'restore') await restoreTenant();
   }
 
@@ -1241,6 +1264,12 @@ export function TenantDetailPage() {
         ? `Repair owner access for "${tenant.name}" and set the owner password you entered? The owner signs in with it immediately.`
         : `Repair owner access for "${tenant.name}"? This creates/relinks the owner account and organization so the owner can sign in.`,
       confirmLabel: 'Repair owner access',
+      danger: true,
+    },
+    'owner-email': {
+      title: 'Correct owner email',
+      body: `Change the owner login email from ${tenant.ownerEmail} to ${correctedOwnerEmail.trim().toLowerCase()}?${repairPassword ? ' The owner password you entered will also be set.' : ''} This is audited and the old email stops working.`,
+      confirmLabel: 'Correct owner email',
       danger: true,
     },
     restore: {
@@ -1839,6 +1868,25 @@ export function TenantDetailPage() {
               disabled={!!busy}
             >
               {busy === 'repair-owner' ? 'Repairing…' : 'Repair owner access'}
+            </button>
+            <p className="muted-note">
+              Owner email misspelled? <InfoTip text="Corrects the owner login email everywhere (Super Admin only, audited). The optional password above is set in the same action when entered." />
+            </p>
+            <input
+              type="email"
+              aria-label="Corrected owner email"
+              value={correctedOwnerEmail}
+              onChange={(event) => setCorrectedOwnerEmail(event.target.value)}
+              placeholder={tenant.ownerEmail}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              className="button"
+              onClick={() => setConfirm('owner-email')}
+              disabled={!!busy || !correctedOwnerEmail.trim()}
+            >
+              {busy === 'owner-email' ? 'Correcting…' : 'Correct owner email'}
             </button>
           </div>
 

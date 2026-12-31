@@ -17,7 +17,8 @@ use super::handlers::parse_id;
 use super::provisioning::{self, TenantRef};
 use super::pure::{
     DAY_MS, RESERVED_SLUGS, iso_ms, now_ms, parse_body, validate_cancel, validate_change_plan,
-    validate_create, validate_extend_trial, validate_media_retention, validate_status,
+    validate_correct_owner_email, validate_create, validate_extend_trial, validate_media_retention,
+    validate_status,
 };
 use super::repo::{self, setting_value};
 use super::repo_delete;
@@ -366,6 +367,124 @@ pub async fn reset_owner_password(
         )
         .await;
     Ok(Json(json!({"sent": true, "email": guard.2})))
+}
+
+/// PATCH /api/tenants/{id}/owner-email (SUPERADMIN only, audited).
+/// Corrects a misspelled owner email everywhere it is the login:
+/// central auth user (same user id, sessions/org/member rows keep
+/// working), Tenant.ownerEmail, then repair relinks the tenant
+/// owner profile. Optional ownerPassword sets the password in the
+/// same action. Refuses when the new email belongs to a different
+/// central user — never merges accounts silently.
+pub async fn correct_owner_email(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &SUPERADMIN_ONLY)?;
+    let id = parse_id(&id)?;
+    let dto = validate_correct_owner_email(&parse_body(&body).map_err(bad)?).map_err(bad)?;
+    let guard = state
+        .read(&op, "tenants.correct_owner_email.guard", |conn| {
+            Box::pin(async move { repo_lifecycle::tenant_guard(conn, id).await })
+        })
+        .await?
+        .ok_or_else(repo_lifecycle::tenant_not_found)?;
+    let old_email = guard.2.trim().to_lowercase();
+    let new_email = dto.owner_email.clone();
+    if old_email == new_email && dto.owner_password.is_none() {
+        return Err(bad("ownerEmail is already the tenant owner email".to_string()));
+    }
+    // Central identity first: a conflict/failure here leaves the
+    // tenant row untouched.
+    let lookup = |email: String| async move {
+        super::provisioning_legs::auth_call(
+            "GET",
+            &format!(
+                "/internal/users/by-email?email={}",
+                crate::proxy::encode_component(&email)
+            ),
+            None,
+            200,
+            "fetch central user by email",
+        )
+        .await
+    };
+    let conflict = |m: String| ApiError(HttpError::conflict(m));
+    let old_user = lookup(old_email.clone()).await.map_err(conflict)?;
+    let old_user_id = old_user
+        .as_ref()
+        .and_then(|u| u.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if old_email != new_email {
+        if let Some(existing) = lookup(new_email.clone()).await.map_err(conflict)? {
+            let existing_id = existing.get("id").and_then(Value::as_str);
+            if existing_id != old_user_id.as_deref() {
+                return Err(conflict(
+                    "That email already belongs to a different account; refusing to merge accounts"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    if let Some(user_id) = &old_user_id {
+        let mut patch = json!({"email": new_email, "emailVerified": true});
+        if let Some(pw) = &dto.owner_password {
+            patch["password"] = json!(pw);
+        }
+        super::provisioning_legs::auth_call(
+            "PATCH",
+            &format!(
+                "/internal/users/{}",
+                crate::proxy::encode_component(user_id)
+            ),
+            Some(&patch),
+            200,
+            "correct central user email",
+        )
+        .await
+        .map_err(conflict)?;
+    }
+    // Audited tenant-row update (old -> new in the action name's
+    // event; emails themselves are operator-visible tenant data).
+    let new_for_tx = new_email.clone();
+    state
+        .write_audited(
+            &op,
+            "tenants.owner_email.correct",
+            AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
+            |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        r#"UPDATE "Tenant" SET "ownerEmail" = $2, "updatedAt" = $3::timestamp
+                           WHERE id::text = $1::text"#,
+                    )
+                    .bind(id.to_string())
+                    .bind(&new_for_tx)
+                    .bind(super::pure::wall_ms(now_ms()))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(super::repo::db_err)?;
+                    Ok::<_, ApiError>(())
+                })
+            },
+        )
+        .await?;
+    // Relink tenant owner profile + org under the corrected email;
+    // creates the central user when the old one never existed.
+    let repaired =
+        provisioning::repair_owner(&state, &op, id, dto.owner_password.as_deref()).await?;
+    tracing::info!(slug = %guard.0, "tenant owner email corrected");
+    Ok(Json(json!({
+        "tenantId": id.to_string(),
+        "slug": guard.0,
+        "previousOwnerEmail": old_email,
+        "ownerEmail": new_email,
+        "passwordSet": dto.owner_password.is_some(),
+        "ready": repaired.get("ready").cloned().unwrap_or(json!(true)),
+    })))
 }
 
 /// PATCH /api/tenants/{id}/status (SUPERADMIN/BILLING/SUPPORT)
