@@ -1136,4 +1136,13 @@ class EnStrings extends AppStrings {
   String get staffPerfSlowestReply => 'Slowest reply';
   @override
   String get staffPerfReplyTime => 'Reply time';
+
+  @override
+  String get staffPerfMedian => 'Median';
+
+  @override
+  String get staffPerfSlaBreach => 'SLA breach';
+
+  @override
+  String get staffPerfBusinessHours => 'Business hours';
 }
