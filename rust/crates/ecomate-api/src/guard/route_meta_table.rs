@@ -7,7 +7,9 @@
 //! Hand-added after generation (no Node source): /api/exports/*,
 //! /api/import/customers (residual sweep Lane C) and
 //! GET|HEAD /api/files/:name (named media delivery for provider
-//! fetches, Boss 2026-12-31) — keep them when regenerating.
+//! fetches, Boss 2026-12-31) and GET /api/inbox/products
+//! (staff-only inbox product picker, meta mirrors
+//! /api/inbox/overview) — keep them when regenerating.
 //!
 //! Merge semantics mirror the Node guards: handler overrides
 //! class (getAllAndOverride); RequiresFeature unions both levels.
@@ -8823,6 +8825,23 @@ pub static ROUTE_META_TABLE: &[RouteMetaEntry] = &[
     RouteMetaEntry {
         method: "GET",
         path: "/api/inbox/overview",
+        meta: RouteMeta {
+            public: false,
+            roles: &["superadmin", "admin", "employee"],
+            permissions: &["view_inbox"],
+            permissions_any: &[],
+            own_scoped: false,
+            features: &[("admin_unified_inbox", &[])],
+            billing_areas: &[],
+            revenue_write: false,
+            skip_subscription: false,
+            skip_tenant: false,
+            requires_limit: None,
+        },
+    },
+    RouteMetaEntry {
+        method: "GET",
+        path: "/api/inbox/products",
         meta: RouteMeta {
             public: false,
             roles: &["superadmin", "admin", "employee"],

@@ -57,11 +57,12 @@ pub(crate) use handlers::website_chat_entitled;
 pub use handlers::{EnqueueFn, InboxState, PublishFn};
 pub use service::{InboxService, ResumePage, SocketSend};
 
-/// Admin inbox routes (40). Webhooks/OAuth/public-website/internal
+/// Admin inbox routes (41). Webhooks/OAuth/public-website/internal
 /// routes belong to the channels lane (43 more of 82).
 pub fn router(state: Arc<InboxState>) -> Router {
     Router::new()
         .route("/api/inbox/overview", get(handlers::overview))
+        .route("/api/inbox/products", get(handlers::products))
         .route("/api/inbox/channels", get(handlers::list_channels))
         .route(
             "/api/inbox/channels/website/enable",

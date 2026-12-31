@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
@@ -18,6 +18,8 @@ use ecomate_domain::inbox::{
     Channel, ConversationStatus, InboxRuleError, base64url_encode, messaging_window,
     waiting_priority,
 };
+use ecomate_domain::catalog::{clamp_page, clamp_per_page};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -320,6 +322,92 @@ pub(super) async fn enrich_messages(
             row
         })
         .collect())
+}
+
+/// Query for the staff product picker. Deliberately NOT the full
+/// catalog query: `status`/`isActive` are not accepted, so a caller
+/// cannot narrow (or widen to drafts) what the picker returns.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxProductsQuery {
+    /// Free-text search over name/slug/sku.
+    pub search: Option<String>,
+    /// Page size (clamped in domain, same as catalog list).
+    pub per_page: Option<i64>,
+    /// Page number (offset path).
+    pub page: Option<i64>,
+}
+
+/// GET /api/inbox/products — staff-only product picker for order
+/// creation / send-catalog (route meta mirrors /api/inbox/overview:
+/// non-public, superadmin/admin/employee, view_inbox).
+///
+/// Root cause this fixes: the pickers called the PUBLIC
+/// `GET /api/products`, whose handler forces `isActive=true` +
+/// `status=active` whenever the caller is not resolved as staff —
+/// so inactive products never appeared, and a session that failed
+/// to resolve silently degraded to the public catalogue instead of
+/// erroring. Here the guard fails closed for anonymous/unresolved
+/// callers, and the catalog repo runs with NO forced active/status
+/// and `website_id: None` (staff see the tenant catalogue, never a
+/// per-website filtered view). With status/isActive unset the repo
+/// SQL ELSE branch is `status <> 'draft'`: published + inactive
+/// (switch-OFF) products are included, drafts are excluded — an
+/// order cannot be created from a draft. Same `{data, meta}` shape
+/// as the catalog list; rows are unstripped staff rows.
+pub async fn products(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    Query(q): Query<InboxProductsQuery>,
+) -> Response {
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, "/api/inbox/products"),
+    };
+    let page = clamp_page(q.page);
+    let per_page = clamp_per_page(q.per_page);
+    let query = crate::catalog::ProductListQuery {
+        page: Some(page),
+        per_page: Some(per_page),
+        search: q.search.filter(|s| !s.trim().is_empty()),
+        ..Default::default()
+    };
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            crate::catalog::list_products_repo(
+                conn,
+                tid,
+                &query,
+                page,
+                per_page,
+                None,
+                false,
+                None,
+            )
+            .await
+            .map_err(|e| ApiErr(e.0))
+        })
+    })
+    .await;
+    let (data, total) = match result {
+        Ok(v) => v,
+        Err(ApiErr(e)) => return err_response(&e, "/api/inbox/products"),
+    };
+    let has_more = page * per_page < total;
+    Json(json!({
+        "data": data,
+        "meta": {
+            "total": total, "page": page, "perPage": per_page,
+            "totalPages": (total + per_page - 1) / per_page,
+            "nextCursor": if has_more { json!((page + 1).to_string()) } else { Value::Null },
+            "hasMore": has_more,
+        }
+    }))
+    .into_response()
 }
 
 /// GET /api/inbox/overview

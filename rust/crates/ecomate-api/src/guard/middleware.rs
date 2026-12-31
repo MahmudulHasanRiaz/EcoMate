@@ -22,6 +22,7 @@ use super::errors::GuardError;
 use super::metadata::RouteMeta;
 use super::profile_store::{ActivityRecord, ProfileStore};
 use super::resolve::{AuthUser, ResolveInput, authorize, resolve_user};
+use super::session::session_token_from_cookie;
 use crate::catalog::StaffContext;
 use crate::inbox::InboxActor;
 use crate::orders::OrderActor;
@@ -121,6 +122,20 @@ async fn run(
             // Outage: public routes pass without a user; protected
             // routes fail closed with the upstream error.
             if meta.public {
+                // A session cookie was presented but did not
+                // resolve: the caller is silently downgraded to
+                // anonymous/public semantics (e.g. staff product
+                // picker seeing only the public catalogue). Warn
+                // with route + error kind only — never the cookie.
+                if session_token_from_cookie(cookie.as_deref()).is_some() {
+                    tracing::warn!(
+                        method = %request.method(),
+                        route = %request.uri().path(),
+                        error_status = e.status,
+                        error_code = e.code.unwrap_or("plain"),
+                        "guard.public_route_session_unresolved"
+                    );
+                }
                 None
             } else {
                 return Err(e);

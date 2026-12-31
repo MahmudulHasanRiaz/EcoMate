@@ -63,7 +63,8 @@ abstract class InboxApi {
     int? durationSeconds,
   });
 
-  /// `GET /products?search=&perPage=` — product picker lookup
+  /// `GET /inbox/products?search=&perPage=` — staff-only product
+  /// picker lookup (view_inbox; public /products forces active-only)
   /// (admin product-search.ts). Bare list or `{data|items|results}`.
   Future<List<dynamic>> products({String search = '', int perPage = 20});
 
@@ -322,7 +323,7 @@ class HttpInboxApi implements InboxApi {
   @override
   Future<List<dynamic>> products({String search = '', int perPage = 20}) =>
       _callList(
-        '/products',
+        '/inbox/products',
         query: <String, String>{
           'perPage': '$perPage',
           if (search.trim().isNotEmpty) 'search': search.trim(),

@@ -328,7 +328,7 @@ fn error_body_shapes() {
 fn route_meta_table_lookup() {
     use super::metadata::lookup_route_meta;
     // Generated table: every tenant-api route, decorator-merged.
-    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1219);
+    assert_eq!(super::route_meta_table::ROUTE_META_TABLE.len(), 1220);
     // Guest checkout: public + revenue write, deliberately NO
     // billing area / limit (never-pause; the CSV captured the
     // comment mentioning them, the decorators are absent).
@@ -384,6 +384,20 @@ fn route_meta_table_lookup() {
         assert_eq!(named.path, "/api/files/:name");
         assert!(named.meta.public && named.meta.skip_tenant);
     }
+    // Hand-added staff-only inbox product picker: meta mirrors
+    // /api/inbox/overview exactly (never public like /api/products,
+    // or an unresolved session silently gets the public catalogue).
+    let picker = lookup_route_meta("GET", "/api/inbox/products").expect("inbox products meta");
+    let overview = lookup_route_meta("GET", "/api/inbox/overview").expect("inbox overview meta");
+    assert!(!picker.meta.public);
+    assert_eq!(picker.meta.roles, overview.meta.roles);
+    assert_eq!(picker.meta.roles, &["superadmin", "admin", "employee"]);
+    assert_eq!(picker.meta.permissions, overview.meta.permissions);
+    assert_eq!(picker.meta.permissions, &["view_inbox"]);
+    assert_eq!(
+        picker.meta.required_features(),
+        overview.meta.required_features()
+    );
     // Unknown route: no meta (caller fails closed / 404).
     assert!(lookup_route_meta("GET", "/api/not-a-route").is_none());
     // Every non-public route carries a declaration (Node default-deny

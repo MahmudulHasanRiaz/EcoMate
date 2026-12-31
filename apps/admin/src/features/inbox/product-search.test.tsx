@@ -40,7 +40,7 @@ describe('fetchProductOptions', () => {
   it('searches with the trimmed term', async () => {
     mockGet.mockResolvedValue({ data: { data: [testProduct], meta: { total: 1 } } })
     await expect(fetchProductOptions('  Test ', 10)).resolves.toEqual([testProduct])
-    expect(mockGet).toHaveBeenCalledWith('/products', {
+    expect(mockGet).toHaveBeenCalledWith('/inbox/products', {
       params: { search: 'Test', perPage: 10 },
     })
   })
@@ -51,7 +51,7 @@ describe('fetchProductOptions', () => {
       testProduct,
       otherProduct,
     ])
-    expect(mockGet).toHaveBeenCalledWith('/products', {
+    expect(mockGet).toHaveBeenCalledWith('/inbox/products', {
       params: { perPage: 20 },
     })
   })

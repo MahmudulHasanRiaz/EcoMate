@@ -47,7 +47,10 @@ export async function fetchProductOptions(
   perPage: number,
 ): Promise<ProductOption[]> {
   const trimmed = search.trim()
-  const res = await apiClient.get('/products', {
+  // Staff-only picker endpoint (view_inbox): the public /products
+  // list forces active-only and silently downgrades an unresolved
+  // session to the public catalogue.
+  const res = await apiClient.get('/inbox/products', {
     params: trimmed ? { search: trimmed, perPage } : { perPage },
   })
   return unwrapProductOptions(res.data)
