@@ -155,8 +155,23 @@ export default async function LandingPage(props: {
   );
 
 
+  const contactWidgetEnabled =
+    (page.trackingJson as any)?.contactWidgetEnabled !== false;
+
   return (
     <>
+      {/* Per-landing contact-widget toggle (template, builder and
+          custom-code alike): absent = on. The server-rendered flag
+          lands before the root-layout widget hydrates, so an off
+          page never flashes the default contact widget. */}
+      {!contactWidgetEnabled && (
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "document.documentElement.dataset.ecomateLandingContactWidget='off'",
+          }}
+        />
+      )}
       {isPreview && (
         <div className="fixed top-0 left-0 right-0 z-50 bg-amber-500 text-white text-center text-xs py-1 font-medium">
           Preview Mode — This page is not published

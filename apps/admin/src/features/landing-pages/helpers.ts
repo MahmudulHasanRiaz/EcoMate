@@ -22,8 +22,18 @@ export function getLandingPageStatus(
 export function mergeTrackingJson(
   existing: Record<string, any> | null | undefined,
   primaryColor: string,
+  contactWidgetEnabled = true,
 ): Record<string, any> {
-  return { ...(existing || {}), primaryColor }
+  return { ...(existing || {}), primaryColor, contactWidgetEnabled }
+}
+
+/** Per-landing contact-widget toggle: absent = ON (pages created
+ *  before this setting keep showing the storefront's default
+ *  contact widget); only an explicit false turns it off. */
+export function isContactWidgetEnabled(
+  trackingJson: Record<string, any> | null | undefined,
+): boolean {
+  return trackingJson?.contactWidgetEnabled !== false
 }
 
 export interface SavePayloadInput {
@@ -37,6 +47,7 @@ export interface SavePayloadInput {
   customJs: string
   productIds: string[]
   primaryColor: string
+  contactWidgetEnabled?: boolean
   existingTrackingJson?: Record<string, any> | null
   /** Phase 7: undefined = omit (single-website tenant). */
   websiteId?: string | null
@@ -63,7 +74,7 @@ export function buildSavePayload(input: SavePayloadInput): Record<string, any> {
     customCss: input.customCss,
     customJs: input.customJs,
     productIds: input.productIds,
-    trackingJson: mergeTrackingJson(input.existingTrackingJson, input.primaryColor),
+    trackingJson: mergeTrackingJson(input.existingTrackingJson, input.primaryColor, input.contactWidgetEnabled ?? true),
     ...(input.websiteId !== undefined ? { websiteId: input.websiteId } : {}),
   }
 }

@@ -54,12 +54,12 @@ describe('mergeTrackingJson', () => {
   it('preserves ogImage and other keys, only setting primaryColor', () => {
     expect(
       mergeTrackingJson({ ogImage: 'https://cdn.example.com/og.jpg', foo: 'bar' }, '#123456'),
-    ).toEqual({ ogImage: 'https://cdn.example.com/og.jpg', foo: 'bar', primaryColor: '#123456' })
+    ).toEqual({ ogImage: 'https://cdn.example.com/og.jpg', foo: 'bar', primaryColor: '#123456', contactWidgetEnabled: true })
   })
 
   it('starts from an empty object when nothing was stored', () => {
-    expect(mergeTrackingJson(null, '#123456')).toEqual({ primaryColor: '#123456' })
-    expect(mergeTrackingJson(undefined, '#123456')).toEqual({ primaryColor: '#123456' })
+    expect(mergeTrackingJson(null, '#123456')).toEqual({ primaryColor: '#123456', contactWidgetEnabled: true })
+    expect(mergeTrackingJson(undefined, '#123456')).toEqual({ primaryColor: '#123456', contactWidgetEnabled: true })
   })
 })
 
@@ -89,6 +89,7 @@ describe('buildSavePayload (handleSave)', () => {
     expect(payload.trackingJson).toEqual({
       ogImage: 'https://cdn.example.com/og.jpg',
       primaryColor: '#3730a3',
+      contactWidgetEnabled: true,
     })
   })
 
@@ -99,6 +100,13 @@ describe('buildSavePayload (handleSave)', () => {
     expect(payload.customJs).toBe('console.log(1)')
     expect(payload.sections).toEqual([{ type: 'hero', title: 'Hi' }])
     expect(payload.trackingJson.ogImage).toBe('https://cdn.example.com/og.jpg')
+  })
+
+  it('saves contact widget off for both template and custom pages', () => {
+    for (const pageType of ['template', 'custom']) {
+      const payload = buildSavePayload({ ...base, pageType, contactWidgetEnabled: false })
+      expect(payload.trackingJson.contactWidgetEnabled).toBe(false)
+    }
   })
 
   it('never sends comboIds', () => {

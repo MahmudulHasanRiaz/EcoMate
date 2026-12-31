@@ -99,3 +99,12 @@ Reference modal + Copy AI instructions read the same sections).
 3. Any new checkout feature lands in the shared engine first, then
    every surface inherits it. A feature that only works on one template
    is a bug.
+
+## Contact widget per landing page
+
+Every landing page — template, builder or custom code — has a
+**Contact widget** on/off setting in the editor's General tab
+(`trackingJson.contactWidgetEnabled`, absent = on). Off hides the
+storefront's default contact/live-chat widget on that landing page
+only; the rest of the storefront and other landings are unaffected.
+The tenant-wide contact-widget setting still wins when it is off.

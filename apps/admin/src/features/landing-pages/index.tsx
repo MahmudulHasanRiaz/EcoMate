@@ -34,7 +34,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isContactWidgetEnabled, isCustomCodeEmpty, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
@@ -301,6 +301,7 @@ export function LandingPages() {
   const [searching, setSearching] = useState(false)
   const [showProductDropdown, setShowProductDropdown] = useState(false)
   const [primaryColor, setPrimaryColor] = useState('#3730a3')
+  const [contactWidgetEnabled, setContactWidgetEnabled] = useState(true)
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
   const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const productSearchRef = useRef<HTMLDivElement>(null)
@@ -372,6 +373,7 @@ export function LandingPages() {
         setCustomHtml(row.customHtml || ''); setCustomCss(row.customCss || '')
         setCustomJs(row.customJs || '')
         setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
+        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson))
         setHasUnsaved(false)
       }
       toast.success('Rolled back')
@@ -393,7 +395,7 @@ export function LandingPages() {
 
   const reset = () => {
     setTitle(''); setSlug(''); setWebsiteId(''); setPageType('template'); setTemplateId('clothing'); setSections([])
-    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
+    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setContactWidgetEnabled(true); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
   }
 
   const openEdit = (row: LandingPage) => {
@@ -407,6 +409,7 @@ export function LandingPages() {
     setCodeTab('html')
     setHasUnsaved(false)
     setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
+        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson))
     // Resolve product names from IDs
     const pIds = Array.isArray(row.productIds) ? row.productIds : []
     if (pIds.length > 0) {
@@ -447,6 +450,7 @@ export function LandingPages() {
       title, slug, pageType, templateId, sections, customHtml, customCss, customJs,
       productIds: selectedProducts.map(p => p.id),
       primaryColor,
+      contactWidgetEnabled,
       // Omit entirely for single-website tenants (assignment
       // untouched); null = works without a website.
       websiteId: multiWebsite ? (websiteId || null) : undefined,
@@ -1177,6 +1181,15 @@ export function LandingPages() {
                       Custom code needs the Custom Landing Page add-on.{pageType === 'custom' ? ' Switch to Template to save; stored code is kept.' : ''}
                     </p>
                   )}
+                </div>
+
+                <div className='flex items-center justify-between gap-3 rounded-[4px] border p-2.5'>
+                  <div>
+                    <Label htmlFor='landing-contact-widget'>Contact widget</Label>
+                    <p className='text-xs text-muted-foreground'>Show the storefront contact widget on this landing page</p>
+                  </div>
+                  <Switch id='landing-contact-widget' checked={contactWidgetEnabled}
+                    onCheckedChange={v => { setContactWidgetEnabled(v); markDirty() }} />
                 </div>
 
                 {pageType === 'template' && (
