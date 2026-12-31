@@ -56,9 +56,23 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   if (!page) return { robots };
 
   const ogImage = page.trackingJson?.ogImage || config?.branding?.storefrontOgImage;
+  // Absolute title: the root layout template appends the store name
+  // again ("Gur Lover — Features Test Store — Features Test Store").
+  // Gur landings carry their own identity in the sections (hero
+  // title + badge brand), matching the original page title.
+  const gurHero = (page.sections || []).find(
+    (s: any) => s?.type === "hero" && s?.variant === "gur",
+  );
+  const gurBrand = String(gurHero?.badgeText || "").split("·")[0].trim();
+  const storeName = config?.store?.name || "Offer";
+  const pageTitle = gurHero?.title && gurBrand
+    ? `${gurHero.title} | ${gurBrand}`
+    : page.title.includes(storeName)
+      ? page.title
+      : `${page.title} — ${storeName}`;
 
   return {
-    title: `${page.title} — ${config?.store?.name || "Offer"}`,
+    title: { absolute: pageTitle },
     description: page.title,
     // Paid-traffic-only pages: keep them out of the organic index.
     robots,
