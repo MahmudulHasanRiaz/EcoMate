@@ -4170,31 +4170,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           ),
         ),
         actions: <Widget>[
-          // Chat media gallery (Lane C): hidden until the chat
-          // actually has photos/videos — never a dead button.
-          if (messages.any((m) => m.visualAttachments.isNotEmpty && !m.deleted))
-            IconButton(
-              tooltip: strings.inboxChatMedia,
-              icon: const Icon(Icons.photo_library_outlined),
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                showDragHandle: true,
-                sheetAnimationStyle: InboxMotion.sheetStyle(context),
-                shape: const RoundedRectangleBorder(
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                ),
-                builder: (_) => SizedBox(
-                  height: MediaQuery.sizeOf(context).height * 0.82,
-                  child: InboxMediaGallery(
-                    items: collectChatMedia(
-                      _messages[c.id] ?? const <InboxMessage>[],
-                    ),
-                    origin: _mediaOrigin,
-                  ),
-                ),
-              ),
-            ),
+          // Reserved call space (Boss): call button lands here
+          // later; no dead button until calling is real.
+          const SizedBox(width: 48),
           IconButton(
             tooltip: strings.inboxResolve,
             icon: const Icon(Icons.check_circle_outline),
@@ -6990,6 +6968,98 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           if (fresh.accountName.isNotEmpty) ...<Widget>[
             const SizedBox(height: 18),
             _stat(_channelLabel(fresh.channel), fresh.accountName),
+          ],
+          // Media inside profile: latest 2 rows (3x2) + All media
+          // opens full gallery. No separate header media button.
+          if (collectChatMedia(
+            _messages[fresh.id] ?? const <InboxMessage>[],
+          ).isNotEmpty) ...<Widget>[
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    strings.inboxChatMedia,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    showDragHandle: true,
+                    sheetAnimationStyle: InboxMotion.sheetStyle(context),
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(24),
+                      ),
+                    ),
+                    builder: (_) => SizedBox(
+                      height: MediaQuery.sizeOf(context).height * 0.82,
+                      child: InboxMediaGallery(
+                        items: collectChatMedia(
+                          _messages[fresh.id] ?? const <InboxMessage>[],
+                        ),
+                        origin: _mediaOrigin,
+                      ),
+                    ),
+                  ),
+                  child: Text(strings.inboxAllMedia),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate:
+                  const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    mainAxisSpacing: 4,
+                    crossAxisSpacing: 4,
+                  ),
+              itemCount: collectChatMedia(
+                _messages[fresh.id] ?? const <InboxMessage>[],
+              ).reversed.take(6).length,
+              itemBuilder: (context, index) {
+                final items = collectChatMedia(
+                  _messages[fresh.id] ?? const <InboxMessage>[],
+                ).reversed.take(6).toList();
+                final item = items[index];
+                final url = resolveMediaUrl(item.url, _mediaOrigin);
+                return InkWell(
+                  onTap: () => unawaited(
+                    openInboxMediaViewer(
+                      context,
+                      items: collectChatMedia(
+                        _messages[fresh.id] ?? const <InboxMessage>[],
+                      ),
+                      initialIndex: collectChatMedia(
+                        _messages[fresh.id] ?? const <InboxMessage>[],
+                      ).indexWhere(
+                        (e) =>
+                            e.messageId == item.messageId &&
+                            e.url == item.url,
+                      ),
+                      origin: _mediaOrigin,
+                    ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: item.isVideo || url == null
+                        ? ColoredBox(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            child: Icon(
+                              item.isVideo
+                                  ? Icons.play_circle_outline
+                                  : Icons.image_outlined,
+                            ),
+                          )
+                        : Image.network(url, fit: BoxFit.cover),
+                  ),
+                );
+              },
+            ),
           ],
           const SizedBox(height: 18),
           Text(strings.inboxAssignee, style: theme.textTheme.labelLarge),
