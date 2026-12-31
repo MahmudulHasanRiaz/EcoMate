@@ -48,10 +48,21 @@ pub async fn retry_provisioning(
             "This tenant has no provisioning job to retry".to_string()
         ));
     };
+    // Stale RUNNING = orphaned run (died mid-seeding): fail it
+    // atomically, then fall through to the normal re-run. A
+    // fresh RUNNING job is a live run and returned as-is.
+    if job.get("status").and_then(Value::as_str) == Some("RUNNING") {
+        let job_id = job
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(|| bad("Provisioning job id is invalid".to_string()))?;
+        if !provisioning::reclaim_stale_running(&state, &op, job_id).await? {
+            return Ok(Json(job));
+        }
+    }
     match job.get("status").and_then(Value::as_str) {
-        // Node: SUCCEEDED returned as-is; RUNNING claim refused by
-        // SQL and current job returned.
-        Some("SUCCEEDED") | Some("RUNNING") => Ok(Json(job)),
+        Some("SUCCEEDED") => Ok(Json(job)),
         _ => {
             // Re-run without the owner password (never stored):
             // identity ensure keeps the existing central user.
