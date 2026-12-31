@@ -225,3 +225,25 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByText('মুড়ি আর নারকেলের সঙ্গে মেখে খেতে')).toBeTruthy();
   });
 });
+
+describe('Gur total/footer defects (staging compare)', () => {
+  it('bill has no subtotal row or coupon; sticky has no free-delivery progress', () => {
+    const config = {
+      currency: { code: 'BDT', symbol: '৳' },
+      delivery: { charge: 60, freeDeliveryMin: 1000 },
+      deliveryConfigured: true,
+    } as unknown as StorefrontConfig;
+    render(
+      <StorefrontConfigProvider initialConfig={config}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={SECTIONS} products={PRODUCTS} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    expect(screen.getByText('সর্বমোট')).toBeTruthy();
+    expect(screen.queryByText('পণ্যের মোট')).toBeNull();
+    expect(screen.queryByText(/কুপন কোড/)).toBeNull();
+    expect(screen.queryByText(/হলেই ফ্রি ডেলিভারি/)).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+});

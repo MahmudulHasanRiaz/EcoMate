@@ -18,6 +18,24 @@ import { demoContentFor } from "@/lib/design-templates/demo-content";
 
 type Settings = Record<string, any>;
 
+/** Food template defaults (theme-schema food preset). Older
+ *  published Food documents carry empty section settings, which
+ *  rendered no hero and a heading-less category row on staging;
+ *  merchant-set values always win over these defaults. */
+const FOOD_HERO_HEADING = "খাঁটি খাবার, সরাসরি আপনার ঘরে";
+const FOOD_HERO_SUB = "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য।";
+const FOOD_CATEGORIES_HEADING = "আমাদের ক্যাটাগরিসমূহ";
+/** Pre-preset documents stored plain English rail headings. */
+const FOOD_RAIL_HEADINGS: Record<string, string> = {
+  "Best Sellers": "BEST SELLERS-সবচেয়ে জনপ্রিয়",
+  "Newly Added": "NEWLY ADDED-আমাদের নতুন পণ্য",
+  Featured: "FEATURED-বিশেষ সংগ্রহ",
+};
+export function foodRailHeading(heading?: string): string | undefined {
+  if (!heading) return heading;
+  return FOOD_RAIL_HEADINGS[heading.trim()] || heading;
+}
+
 /** Reference sec-head: "BEST SELLERS-সবচেয়ে জনপ্রিয়" — English
  *  plain, dash, Bangla italic on amber highlight; a heading with
  *  no dash renders whole on the highlight (category title). */
@@ -40,7 +58,8 @@ export function HeroVariant({ section, config, demoGhost, templateId }: { sectio
     // A5 ghost: signed preview only, real slides always win.
     const demo = demoGhost && !real.length ? demoContentFor(templateId) : null;
     return <FoodHero slides={demo ? demo.slides : real}
-      heading={s.heading} subheading={s.subheading}
+      heading={s.heading || FOOD_HERO_HEADING}
+      subheading={s.subheading || FOOD_HERO_SUB}
       demoBadge={demo?.badge}
       ctaLabel={s.ctaLabel || "এখনই অর্ডার করুন"} ctaHref={s.ctaHref || "/products"} />;
   }
@@ -101,14 +120,17 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
   const s = section.settings as Settings;
   const categories = await getCategoriesServer().catch(() => []);
   const visible = (categories as any[])
-    .filter((c) => c?.slug && c?.name)
+    // The system bucket is not a shopper category; the reference
+    // row shows real categories only.
+    .filter((c) => c?.slug && c?.name && c.slug !== "uncategorized"
+      && String(c.name).trim().toLowerCase() !== "uncategorized")
     .slice(0, Math.min(Number(s.limit) || 12, 24));
   if (!visible.length && demoGhost && section.variant === "snap-row") {
     const demo = demoContentFor(templateId);
     return (
       <section className={food.catSection} aria-label="Categories">
         <div className={food.foodWrap}>
-          {s.heading ? <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2><span className={food.ghostBadge}>{demo.badge}</span></div> : null}
+          <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading || FOOD_CATEGORIES_HEADING} /></h2><span className={food.ghostBadge}>{demo.badge}</span></div>
           <div className={food.snapRow}>
             {demo.categories.map((c) => (
               <div key={c.name} className={`${food.snapItem} ${food.ghostSnap}`} aria-hidden="true">
@@ -126,7 +148,7 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
     return (
       <section className={food.catSection} aria-label="Categories">
         <div className={food.foodWrap}>
-          {s.heading ? <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2></div> : null}
+          <div className={`${food.foodHead} ${food.foodHeadCenter}`}><h2 className={food.foodTitle}><FoodTitle heading={s.heading || FOOD_CATEGORIES_HEADING} /></h2></div>
           <div className={food.snapRow}>
             {visible.map((c: any) => (
               <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className={food.snapItem}>
@@ -184,7 +206,7 @@ export function ProductRailVariant({
       <section className={food.foodSection}>
         <div className={food.foodWrap}>
           <div className={food.foodHead}>
-            {s.heading ? <h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2> : <span />}
+            {foodRailHeading(s.heading) ? <h2 className={food.foodTitle}><FoodTitle heading={foodRailHeading(s.heading)!} /></h2> : <span />}
             <span className={food.ghostBadge}>{demo.badge}</span>
           </div>
           <div className={food.foodGrid} aria-hidden="true">
@@ -219,8 +241,8 @@ export function ProductRailVariant({
       <section className={food.foodSection}>
         <div className={food.foodWrap}>
           <div className={food.foodHead}>
-            {s.heading ? <h2 className={food.foodTitle}><FoodTitle heading={s.heading} /></h2> : <span />}
-            <Link href="/products" className={food.viewAll}>সব দেখুন →</Link>
+            {foodRailHeading(s.heading) ? <h2 className={food.foodTitle}><FoodTitle heading={foodRailHeading(s.heading)!} /></h2> : <span />}
+            <Link href="/products" className={food.viewAll}>{s.source === "new_arrivals" || /newly/i.test(String(s.heading || "")) ? "See More" : "View All"}</Link>
           </div>
           <div className={food.foodGrid} data-card-variant={cardVariant || "food"}>
             {products.map((product, index) => (
