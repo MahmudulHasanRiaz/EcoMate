@@ -188,8 +188,8 @@ describe('Gur Lover landing renderer', () => {
     );
     expect(srcs.some((src) => src.includes('pack-foil'))).toBe(true);
     expect(srcs.some((src) => src.includes('pack-bij'))).toBe(true);
-    expect(screen.getByText('ফয়েল পাটালি')).toBeTruthy();
-    expect(screen.getByText('বীজ গুড়')).toBeTruthy();
+    expect(screen.getAllByText('ফয়েল পাটালি').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('বীজ গুড়').length).toBeGreaterThan(0);
   });
 
   it('preselects first assigned product on Gur checkout-only render', () => {
