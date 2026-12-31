@@ -300,6 +300,13 @@ export const SECTION_DEFS = [
       },
       "href": {
         "kind": "href"
+      },
+      "subheading": {
+        "kind": "text",
+        "max": 240
+      },
+      "imageRefMobile": {
+        "kind": "imageRef"
       }
     },
     "blockSettings": {
@@ -312,6 +319,13 @@ export const SECTION_DEFS = [
       },
       "href": {
         "kind": "href"
+      },
+      "subheading": {
+        "kind": "text",
+        "max": 240
+      },
+      "imageRefMobile": {
+        "kind": "imageRef"
       }
     },
     "landing": true,
@@ -980,10 +994,10 @@ export const DEFAULT_DOCUMENTS = {
         "variant": "timeline",
         "enabled": true,
         "settings": {
-          "heading": "খাঁটি খাবার, সরাসরি আপনার ঘরে",
-          "subheading": "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য।",
+          "heading": "খেজুরের\nখাঁটি গুড়",
+          "subheading": "শীতের ভোরের রস, মাটির চুলায় জ্বাল।",
           "ctaLabel": "অর্ডার করুন",
-          "ctaHref": "/products"
+          "ctaHref": "/products?category=jaggery"
         }
       },
       {
@@ -993,7 +1007,7 @@ export const DEFAULT_DOCUMENTS = {
         "enabled": true,
         "settings": {
           "heading": "আমাদের ক্যাটাগরিসমূহ",
-          "limit": 12
+          "limit": 8
         }
       },
       {
@@ -1026,7 +1040,10 @@ export const DEFAULT_DOCUMENTS = {
         "variant": "full-bleed",
         "enabled": true,
         "settings": {
-          "heading": "সরাসরি উৎস থেকে, মাঝখানে কেউ নেই",
+          "heading": "PURE GHEE",
+          "subheading": "উন্নত মানের দুধ থেকে তৈরি, সমৃদ্ধ স্বাদ ও সুগন্ধের খাঁটি ঘি",
+          "imageRef": "/templates/food/banner-ghee-d.webp",
+          "imageRefMobile": "/templates/food/banner-ghee-m.webp",
           "href": "/products"
         }
       },
@@ -1040,6 +1057,19 @@ export const DEFAULT_DOCUMENTS = {
           "source": "featured",
           "limit": 4,
           "columns": 4
+        }
+      },
+      {
+        "id": "banner-blackseed",
+        "type": "banner",
+        "variant": "full-bleed",
+        "enabled": true,
+        "settings": {
+          "heading": "BLACK SEED MIX",
+          "subheading": "প্রাকৃতিক কালোজিরার গুণে তৈরি, অনন্য স্বাদ ও পুষ্টিগুণে ভরপুর স্বাস্থ্যকর মিশ্রণ",
+          "imageRef": "/templates/food/banner-blackseed-d.webp",
+          "imageRefMobile": "/templates/food/banner-blackseed-m.webp",
+          "href": "/products"
         }
       }
     ],

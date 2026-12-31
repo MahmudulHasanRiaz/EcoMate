@@ -221,14 +221,14 @@ const isVar = product.type === 'variable' && (
   const aspect = getAspectStyle(config.catalogImageRatio);
 
   return (
-    <div data-card-variant={variant || "fashion-large"} className={`${food ? "food-space card inview bg-transparent" : "bg-white rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`}>
+    <div data-card-variant={variant || "fashion-large"} className={`${food ? "food-space card bg-transparent" : "bg-white rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`} style={food ? { transitionDelay: `${Math.min((index || 0) * 0.08, 0.48)}s` } : undefined}>
       {!food && (product.saveAmount && product.originalPrice) && (
         <div className={`absolute top-2 right-2 bg-brand-success-dark rounded-sm ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} text-white z-10 font-extrabold shadow-sm`}>
           {`Save ${Math.round((product.saveAmount / product.originalPrice) * 100)}%`}
         </div>
       )}
-      {isOos && (
-        <div className={`absolute ${food ? "top-2 left-2" : "top-2 left-12"} z-10`}>
+      {isOos && !food && (
+        <div className="absolute top-2 left-12 z-10">
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
             Out of Stock
           </span>
@@ -236,7 +236,7 @@ const isVar = product.type === 'variable' && (
       )}
 
       <Link href={linkUrl} className={`relative w-full ${aspect.className} ${food ? "ph bg-[#e5e5e5]" : "bg-gray-50"} flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
-        style={'style' in aspect ? aspect.style : undefined}
+        style={food ? { aspectRatio: '1' } : 'style' in aspect ? aspect.style : undefined}
         scroll={true}>
         {!effectiveImage ? (
           <Image
@@ -266,6 +266,7 @@ const isVar = product.type === 'variable' && (
             onError={handleImageError}
           />
         )}
+        {food && isOos && <span className="soldout">Sold out</span>}
         {hasPlanFeature(config, 'storefront_wishlist') && (
         <button
           onClick={(e) => { e.stopPropagation(); toggle(product.id); }}
@@ -280,35 +281,35 @@ const isVar = product.type === 'variable' && (
         )}
       </Link>
 
-      <div className={`${food ? "meta px-0 pt-3 pb-4 md:pb-5 grid gap-2" : "p-2 md:p-3 bg-white"} flex flex-col flex-1`}>
+      <div className={`${food ? "meta" : "p-2 md:p-3 bg-white"} flex flex-col flex-1`} style={food ? { display: "flex", flexDirection: "column", flex: 1 } : undefined}>
         <Link href={linkUrl} className={`${food ? "text-[14px] md:text-[16px] font-bold uppercase leading-[1.25] tracking-[0.06em] md:tracking-[0.08em] text-black whitespace-nowrap overflow-hidden text-ellipsis" : "text-[13px] md:text-[15px] line-clamp-2 mb-2 leading-snug min-h-[2.2rem] md:min-h-[2.5rem] font-medium text-gray-800 hover:text-brand-blue"} cursor-pointer transition-colors`}
           scroll={true}>
           {product.name}
         </Link>
 
         {food && weightLabel ? <span className="text-[12px] font-semibold text-black/60">{weightLabel}</span> : null}
-        <div className={`${food ? "" : "mt-auto space-y-3"}`}>
+        <div className={`${food ? "mt-auto grid gap-2" : "mt-auto space-y-3"}`}>
           <div className={food ? "price-row" : "flex items-center gap-1.5 flex-wrap"}>
             {product.priceRange ? (
-              <span className={`${food ? "text-[18px] md:text-[24px] font-bold text-[#f26b4f]" : "text-[16px] md:text-[20px] font-black text-brand-blue-text"}`}>{config.currency.symbol}{product.priceRange.min.toLocaleString()} – {config.currency.symbol}{product.priceRange.max.toLocaleString()}</span>
+              <span className={`${food ? "price" : "text-[16px] md:text-[20px] font-black text-brand-blue-text"}`}>{config.currency.symbol}{product.priceRange.min.toLocaleString()} – {config.currency.symbol}{product.priceRange.max.toLocaleString()}</span>
             ) : (
               <>
                 {isVar && <span className="text-[11px] text-gray-500 font-medium">{food ? "থেকে" : "From"}</span>}
-                <span className={`${food ? "text-[18px] md:text-[24px] font-bold text-[#f26b4f]" : "text-[16px] md:text-[20px] font-black text-brand-blue-text"}`}>{config.currency.symbol}{product.price.toLocaleString()}</span>
+                <span className={`${food ? "price" : "text-[16px] md:text-[20px] font-black text-brand-blue-text"}`}>{config.currency.symbol}{product.price.toLocaleString()}</span>
               </>
             )}
             {product.originalPrice && (
-              <span className={`${food ? "text-[14px] md:text-[16px] text-black/75" : "text-[12px] md:text-[14px] font-medium text-gray-500"} line-through`}>{config.currency.symbol}{product.originalPrice.toLocaleString()}</span>
+              <span className={`${food ? "compare" : "text-[12px] md:text-[14px] font-medium text-gray-500 line-through"}`}>{config.currency.symbol}{product.originalPrice.toLocaleString()}</span>
             )}
             {food && product.saveAmount && product.originalPrice ? (
-              <span className="ml-1 inline-flex shrink-0 whitespace-nowrap rounded-full bg-[#fbbb14]/35 px-2.5 py-1 text-[10px] font-medium text-black">
+              <span className="save">
                 Save {config.currency.symbol}{Math.round(product.saveAmount).toLocaleString()}
               </span>
             ) : null}
           </div>
 
           {inCart ? (
-            <div className={`flex items-center w-full overflow-hidden ${food ? "h-11 bg-[#fbbb14] border border-black/15" : "h-[34px] md:h-[40px] border-2 border-brand-blue/20 rounded-lg"}`}>
+            <div className={`flex items-center w-full overflow-hidden ${food ? "bg-[#fbbb14] border border-black/15" : "h-[34px] md:h-[40px] border-2 border-brand-blue/20 rounded-lg"}`}>
               <button onClick={() => updateQuantity(product.id, quantity - 1)} aria-label="কমান"
                 className={`w-11 h-full flex items-center justify-center font-black text-[16px] transition-colors ${food ? "text-[#1a0e04] hover:bg-[#e5a80f]" : "bg-white text-brand-blue-text border-r border-brand-blue/10 hover:bg-brand-blue/5"}`}>-</button>
               <div className={`flex-1 h-full flex items-center justify-center font-black text-[14px] ${food ? "text-[#1a0e04]" : "text-brand-blue-text bg-brand-blue/5"}`}>{quantity}</div>
@@ -317,12 +318,12 @@ const isVar = product.type === 'variable' && (
             </div>
           ) : isOos ? (
             <button disabled
-              className={`w-full font-bold flex items-center justify-center gap-2 cursor-not-allowed ${food ? "h-11 bg-[#fbbb14]/40 text-black/50 text-[10px] uppercase tracking-[0.2em]" : "h-[34px] md:h-[40px] bg-gray-100 text-gray-400 text-[12px] md:text-[13px] rounded-lg"}`}>
-              {food ? "Sold out" : "Out of Stock"}
+              className={`w-full font-bold flex items-center justify-center gap-2 cursor-not-allowed ${food ? "add-btn" : "h-[34px] md:h-[40px] bg-gray-100 text-gray-400 text-[12px] md:text-[13px] rounded-lg"}`}>
+              {food ? "Add to Cart" : "Out of Stock"}
             </button>
           ) : (
             <button onClick={handleAddToCart}
-              className={`w-full ${food ? "add-btn mt-auto h-11 bg-[#fbbb14] border border-black/15 px-3 text-[10px] font-medium uppercase tracking-[0.2em] text-black hover:bg-black hover:text-white" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue font-bold text-[12px] md:text-[13px]"} flex items-center justify-center gap-2 transition-colors group/btn`}>
+              className={`w-full ${food ? "add-btn" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue font-bold text-[12px] md:text-[13px]"} flex items-center justify-center gap-2 transition-colors group/btn`}>
               {!food && <ShoppingCart size={16} strokeWidth={2.5} className="group-hover/btn:scale-110 transition-transform" />}
               {food ? 'Add to Cart' : 'ADD TO CART'}
             </button>
