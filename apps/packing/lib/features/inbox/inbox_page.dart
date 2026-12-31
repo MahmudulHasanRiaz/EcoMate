@@ -4538,9 +4538,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       for (final a in attachments)
         if (a.isVoice) a,
     ];
+    final stickers = <InboxAttachment>[
+      for (final a in attachments)
+        if (a.isSticker) a,
+    ];
     final files = <InboxAttachment>[
       for (final a in attachments)
-        if (!a.isVisual && !a.isVoice) a,
+        if (!a.isVisual && !a.isVoice && !a.isSticker) a,
     ];
     final caption = entry?.caption ?? m.caption;
     final singleImage =
@@ -4588,6 +4592,18 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               ],
             ),
           ),
+        // Messenger like/sticker: small, natural shape, never a
+        // huge photo collage tile (Boss 2027-01-01).
+        for (final sticker in stickers)
+          Image.network(
+            resolveMediaUrl(sticker.url, _mediaOrigin) ?? sticker.url,
+            width: 120,
+            height: 120,
+            fit: BoxFit.contain,
+            cacheWidth: 240,
+            errorBuilder: (context, error, stackTrace) =>
+                Icon(Icons.thumb_up_alt_outlined, color: textColor, size: 48),
+          ),
         for (final voice in voices)
           Padding(
             padding: const EdgeInsets.only(top: 4),
@@ -4602,7 +4618,11 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         if (caption != null)
           Padding(
             padding: EdgeInsets.only(
-              top: media.isNotEmpty || voices.isNotEmpty || files.isNotEmpty
+              top:
+                  media.isNotEmpty ||
+                      voices.isNotEmpty ||
+                      files.isNotEmpty ||
+                      stickers.isNotEmpty
                   ? 6
                   : 0,
             ),
@@ -4614,6 +4634,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         else if (media.isEmpty &&
             voices.isEmpty &&
             files.isEmpty &&
+            stickers.isEmpty &&
             m.catalogProducts.isEmpty)
           Text(m.body, style: TextStyle(fontSize: 15.5, color: textColor)),
       ],
@@ -8034,402 +8055,447 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  _stepPill(
-                    theme,
-                    '1 · ${strings.inboxStepProducts}'
-                    '${_draft.lines.isNotEmpty ? ' (${strings.numText(_draft.lines.length)})' : ''}',
-                    _draft.step == 1,
-                  ),
-                  _stepPill(
-                    theme,
-                    '2 · ${strings.inboxStepCheckout}',
-                    _draft.step == 2,
-                  ),
-                  if (meaningful)
-                    TextButton(
-                      onPressed: _discard,
-                      child: Text(strings.inboxDiscardDraft),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              if (_restored && meaningful)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    strings.inboxDraftRestored,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              if (_draft.step == 1) ...<Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        controller: _search,
-                        decoration: InputDecoration(
-                          hintText: strings.inboxSearchProducts,
-                          prefixIcon: const Icon(Icons.search),
-                          filled: true,
-                          fillColor: theme.colorScheme.surfaceContainerHighest
-                              .withValues(alpha: 0.65),
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 14,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(999),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                        onChanged: (value) {
-                          _debounce?.cancel();
-                          _debounce = Timer(
-                            const Duration(milliseconds: 300),
-                            () => unawaited(_load(value)),
-                          );
-                        },
-                        onSubmitted: (value) => unawaited(_handleCode(value)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filledTonal(
-                      icon: const Icon(Icons.qr_code_scanner),
-                      tooltip: strings.inboxScanBarcode,
-                      onPressed: () => unawaited(_scan()),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (_loading)
-                  // Skeleton rows: page never blocks, no spinner
-                  // void (perceived-speed rule).
-                  Column(
-                    children: <Widget>[
-                      for (var i = 0; i < 4; i++)
-                        Container(
-                          height: 56,
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                        ),
-                    ],
-                  )
-                else if (_failed)
-                  _orderEmptyState(
-                    theme,
-                    Icons.cloud_off_outlined,
-                    strings.inboxProductsFailed,
-                    onRetry: () => unawaited(_load(_search.text)),
-                  )
-                else if (_results.isEmpty)
-                  _orderEmptyState(
-                    theme,
-                    Icons.inventory_2_outlined,
-                    strings.inboxNoProducts,
-                    onRetry: () => unawaited(_load(_search.text)),
-                  )
-                else
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 300),
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: _results.length,
-                      itemBuilder: (context, index) {
-                        final product = _results[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Material(
-                            color: theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(16),
-                            child: ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor:
-                                    theme.colorScheme.primaryContainer,
-                                child: Icon(
-                                  Icons.inventory_2_outlined,
-                                  size: 18,
-                                  color: theme.colorScheme.onPrimaryContainer,
-                                ),
-                              ),
-                              title: Text(
-                                product.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: (product.sku ?? '').isNotEmpty
-                                  ? Text(product.sku!)
-                                  : null,
-                              trailing: Text(
-                                '৳${strings.numText(product.price.toInt())}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              onTap: () => unawaited(_pickProduct(product)),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                if (_draft.lines.isNotEmpty) ...<Widget>[
-                  const Divider(),
-                  for (var i = 0; i < _draft.lines.length; i++)
-                    Row(
-                      children: <Widget>[
-                        SizedBox(
-                          width: 24,
-                          child: Text(
-                            strings.numText(i + 1),
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        Expanded(
-                          child: Text(
-                            _draft.lines[i].name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: () {
-                            final line = _draft.lines[i];
-                            _update(
-                              _draft.copyWith(
-                                lines: line.quantity <= 1
-                                    ? <InboxOrderLine>[
-                                        for (
-                                          var j = 0;
-                                          j < _draft.lines.length;
-                                          j++
-                                        )
-                                          if (j != i) _draft.lines[j],
-                                      ]
-                                    : <InboxOrderLine>[
-                                        for (
-                                          var j = 0;
-                                          j < _draft.lines.length;
-                                          j++
-                                        )
-                                          j == i
-                                              ? line.copyWith(
-                                                  quantity: line.quantity - 1,
-                                                )
-                                              : _draft.lines[j],
-                                      ],
-                              ),
-                            );
-                          },
-                        ),
-                        Text(strings.numText(_draft.lines[i].quantity)),
-                        IconButton(
-                          icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () {
-                            final line = _draft.lines[i];
-                            _update(
-                              _draft.copyWith(
-                                lines: <InboxOrderLine>[
-                                  for (var j = 0; j < _draft.lines.length; j++)
-                                    j == i
-                                        ? line.copyWith(
-                                            quantity: line.quantity + 1,
-                                          )
-                                        : _draft.lines[j],
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                        Text(
-                          '৳${(_draft.lines[i].price * _draft.lines[i].quantity).toInt()}',
-                        ),
-                      ],
-                    ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Text(
-                      '${strings.inboxSubtotal}: ৳${_subtotal.toInt()}',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                ],
-              ] else ...<Widget>[
-                TextField(
-                  controller: _name,
-                  decoration: _fieldDecoration(theme, strings.inboxCustomerName),
-                  onChanged: (v) => _update(_draft.copyWith(name: v)),
-                ),
-                _chipRow(
-                  strings.inboxSavedNames,
-                  summary?.names ?? const <String>[],
-                  _name.text,
-                  (v) {
-                    _name.text = v;
-                    _update(_draft.copyWith(name: v));
-                  },
-                ),
-                TextField(
-                  controller: _phone,
-                  keyboardType: TextInputType.phone,
-                  decoration: _fieldDecoration(theme, strings.inboxPhone),
-                  onChanged: (v) => _update(_draft.copyWith(phone: v)),
-                ),
-                _chipRow(
-                  strings.inboxSavedPhones,
-                  summary?.phones ?? const <String>[],
-                  _phone.text,
-                  (v) {
-                    _phone.text = v;
-                    _update(_draft.copyWith(phone: v));
-                  },
-                ),
-                TextField(
-                  controller: _address,
-                  decoration: _fieldDecoration(theme, strings.inboxAddress),
-                  onChanged: (v) => _update(
-                    _draft.copyWith(address: v, clearAddressId: true),
-                  ),
-                ),
-                if ((summary?.addresses.length ?? 0) > 1)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        Text(
-                          strings.inboxSavedAddresses,
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                        for (final a in summary!.addresses)
-                          ChoiceChip(
-                            label: Text(
-                              a.fullName != null
-                                  ? '${a.fullName} · ${a.addressLine}'
-                                  : a.addressLine,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            selected: a.id == _draft.addressId,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) {
-                              _address.text = a.addressLine;
-                              if (a.fullName != null) _name.text = a.fullName!;
-                              if (a.phone != null) _phone.text = a.phone!;
-                              _update(
-                                _draft.copyWith(
-                                  address: a.addressLine,
-                                  addressId: a.id,
-                                  name: a.fullName ?? _draft.name,
-                                  phone: a.phone ?? _draft.phone,
-                                ),
-                              );
-                            },
-                          ),
-                      ],
-                    ),
-                  ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(strings.inboxDeliverToOther),
-                  value: _draft.deliverToOther,
-                  onChanged: (v) => _update(_draft.copyWith(deliverToOther: v)),
-                ),
-                if (_draft.deliverToOther) ...<Widget>[
-                  TextField(
-                    controller: _recipientName,
-                    decoration: _fieldDecoration(theme, strings.inboxRecipientName),
-                    onChanged: (v) =>
-                        _update(_draft.copyWith(recipientName: v)),
-                  ),
-                  TextField(
-                    controller: _recipientPhone,
-                    keyboardType: TextInputType.phone,
-                    decoration: _fieldDecoration(theme, strings.inboxRecipientPhone),
-                    onChanged: (v) =>
-                        _update(_draft.copyWith(recipientPhone: v)),
-                  ),
-                  TextField(
-                    controller: _recipientAddress,
-                    decoration: _fieldDecoration(theme, strings.inboxRecipientAddress),
-                    onChanged: (v) => _update(
-                      _draft.copyWith(
-                        recipientAddress: v,
-                        clearRecipientAddressId: true,
-                      ),
-                    ),
-                  ),
-                  if ((summary?.addresses.length ?? 0) > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
-                          for (final a in summary!.addresses)
-                            ChoiceChip(
-                              label: Text(
-                                a.fullName != null
-                                    ? '${a.fullName} · ${a.addressLine}'
-                                    : a.addressLine,
-                                overflow: TextOverflow.ellipsis,
+                          _stepPill(
+                            theme,
+                            '1 · ${strings.inboxStepProducts}'
+                            '${_draft.lines.isNotEmpty ? ' (${strings.numText(_draft.lines.length)})' : ''}',
+                            _draft.step == 1,
+                          ),
+                          _stepPill(
+                            theme,
+                            '2 · ${strings.inboxStepCheckout}',
+                            _draft.step == 2,
+                          ),
+                          if (meaningful)
+                            TextButton(
+                              onPressed: _discard,
+                              child: Text(strings.inboxDiscardDraft),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      if (_restored && meaningful)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            strings.inboxDraftRestored,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      if (_draft.step == 1) ...<Widget>[
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: TextField(
+                                controller: _search,
+                                decoration: InputDecoration(
+                                  hintText: strings.inboxSearchProducts,
+                                  prefixIcon: const Icon(Icons.search),
+                                  filled: true,
+                                  fillColor: theme
+                                      .colorScheme
+                                      .surfaceContainerHighest
+                                      .withValues(alpha: 0.65),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(999),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                ),
+                                onChanged: (value) {
+                                  _debounce?.cancel();
+                                  _debounce = Timer(
+                                    const Duration(milliseconds: 300),
+                                    () => unawaited(_load(value)),
+                                  );
+                                },
+                                onSubmitted: (value) =>
+                                    unawaited(_handleCode(value)),
                               ),
-                              selected: a.id == _draft.recipientAddressId,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) {
-                                _recipientAddress.text = a.addressLine;
-                                if (a.fullName != null) {
-                                  _recipientName.text = a.fullName!;
-                                }
-                                if (a.phone != null) {
-                                  _recipientPhone.text = a.phone!;
-                                }
-                                _update(
-                                  _draft.copyWith(
-                                    recipientAddress: a.addressLine,
-                                    recipientAddressId: a.id,
-                                    recipientName:
-                                        a.fullName ?? _draft.recipientName,
-                                    recipientPhone:
-                                        a.phone ?? _draft.recipientPhone,
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton.filledTonal(
+                              icon: const Icon(Icons.qr_code_scanner),
+                              tooltip: strings.inboxScanBarcode,
+                              onPressed: () => unawaited(_scan()),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (_loading)
+                          // Skeleton rows: page never blocks, no spinner
+                          // void (perceived-speed rule).
+                          Column(
+                            children: <Widget>[
+                              for (var i = 0; i < 4; i++)
+                                Container(
+                                  height: 56,
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  decoration: BoxDecoration(
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                            ],
+                          )
+                        else if (_failed)
+                          _orderEmptyState(
+                            theme,
+                            Icons.cloud_off_outlined,
+                            strings.inboxProductsFailed,
+                            onRetry: () => unawaited(_load(_search.text)),
+                          )
+                        else if (_results.isEmpty)
+                          _orderEmptyState(
+                            theme,
+                            Icons.inventory_2_outlined,
+                            strings.inboxNoProducts,
+                            onRetry: () => unawaited(_load(_search.text)),
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 300),
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: _results.length,
+                              itemBuilder: (context, index) {
+                                final product = _results[index];
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Material(
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: 0.45),
+                                    borderRadius: BorderRadius.circular(16),
+                                    child: ListTile(
+                                      leading: CircleAvatar(
+                                        backgroundColor:
+                                            theme.colorScheme.primaryContainer,
+                                        child: Icon(
+                                          Icons.inventory_2_outlined,
+                                          size: 18,
+                                          color: theme
+                                              .colorScheme
+                                              .onPrimaryContainer,
+                                        ),
+                                      ),
+                                      title: Text(
+                                        product.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      subtitle: (product.sku ?? '').isNotEmpty
+                                          ? Text(product.sku!)
+                                          : null,
+                                      trailing: Text(
+                                        '৳${strings.numText(product.price.toInt())}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      onTap: () =>
+                                          unawaited(_pickProduct(product)),
+                                    ),
                                   ),
                                 );
                               },
                             ),
+                          ),
+                        if (_draft.lines.isNotEmpty) ...<Widget>[
+                          const Divider(),
+                          for (var i = 0; i < _draft.lines.length; i++)
+                            Row(
+                              children: <Widget>[
+                                SizedBox(
+                                  width: 24,
+                                  child: Text(
+                                    strings.numText(i + 1),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    _draft.lines[i].name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.remove_circle_outline),
+                                  onPressed: () {
+                                    final line = _draft.lines[i];
+                                    _update(
+                                      _draft.copyWith(
+                                        lines: line.quantity <= 1
+                                            ? <InboxOrderLine>[
+                                                for (
+                                                  var j = 0;
+                                                  j < _draft.lines.length;
+                                                  j++
+                                                )
+                                                  if (j != i) _draft.lines[j],
+                                              ]
+                                            : <InboxOrderLine>[
+                                                for (
+                                                  var j = 0;
+                                                  j < _draft.lines.length;
+                                                  j++
+                                                )
+                                                  j == i
+                                                      ? line.copyWith(
+                                                          quantity:
+                                                              line.quantity - 1,
+                                                        )
+                                                      : _draft.lines[j],
+                                              ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                Text(strings.numText(_draft.lines[i].quantity)),
+                                IconButton(
+                                  icon: const Icon(Icons.add_circle_outline),
+                                  onPressed: () {
+                                    final line = _draft.lines[i];
+                                    _update(
+                                      _draft.copyWith(
+                                        lines: <InboxOrderLine>[
+                                          for (
+                                            var j = 0;
+                                            j < _draft.lines.length;
+                                            j++
+                                          )
+                                            j == i
+                                                ? line.copyWith(
+                                                    quantity: line.quantity + 1,
+                                                  )
+                                                : _draft.lines[j],
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                Text(
+                                  '৳${(_draft.lines[i].price * _draft.lines[i].quantity).toInt()}',
+                                ),
+                              ],
+                            ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              '${strings.inboxSubtotal}: ৳${_subtotal.toInt()}',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
                         ],
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _shipping,
-                  keyboardType: TextInputType.number,
-                  decoration: _fieldDecoration(theme, strings.inboxShippingCharge),
-                  onChanged: (v) => _update(_draft.copyWith(shippingCharge: v)),
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    '${strings.inboxTotal}: ৳${_total.toInt()}',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-              ],
+                      ] else ...<Widget>[
+                        TextField(
+                          controller: _name,
+                          decoration: _fieldDecoration(
+                            theme,
+                            strings.inboxCustomerName,
+                          ),
+                          onChanged: (v) => _update(_draft.copyWith(name: v)),
+                        ),
+                        _chipRow(
+                          strings.inboxSavedNames,
+                          summary?.names ?? const <String>[],
+                          _name.text,
+                          (v) {
+                            _name.text = v;
+                            _update(_draft.copyWith(name: v));
+                          },
+                        ),
+                        TextField(
+                          controller: _phone,
+                          keyboardType: TextInputType.phone,
+                          decoration: _fieldDecoration(
+                            theme,
+                            strings.inboxPhone,
+                          ),
+                          onChanged: (v) => _update(_draft.copyWith(phone: v)),
+                        ),
+                        _chipRow(
+                          strings.inboxSavedPhones,
+                          summary?.phones ?? const <String>[],
+                          _phone.text,
+                          (v) {
+                            _phone.text = v;
+                            _update(_draft.copyWith(phone: v));
+                          },
+                        ),
+                        TextField(
+                          controller: _address,
+                          decoration: _fieldDecoration(
+                            theme,
+                            strings.inboxAddress,
+                          ),
+                          onChanged: (v) => _update(
+                            _draft.copyWith(address: v, clearAddressId: true),
+                          ),
+                        ),
+                        if ((summary?.addresses.length ?? 0) > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                Text(
+                                  strings.inboxSavedAddresses,
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                                for (final a in summary!.addresses)
+                                  ChoiceChip(
+                                    label: Text(
+                                      a.fullName != null
+                                          ? '${a.fullName} · ${a.addressLine}'
+                                          : a.addressLine,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    selected: a.id == _draft.addressId,
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (_) {
+                                      _address.text = a.addressLine;
+                                      if (a.fullName != null)
+                                        _name.text = a.fullName!;
+                                      if (a.phone != null)
+                                        _phone.text = a.phone!;
+                                      _update(
+                                        _draft.copyWith(
+                                          address: a.addressLine,
+                                          addressId: a.id,
+                                          name: a.fullName ?? _draft.name,
+                                          phone: a.phone ?? _draft.phone,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(strings.inboxDeliverToOther),
+                          value: _draft.deliverToOther,
+                          onChanged: (v) =>
+                              _update(_draft.copyWith(deliverToOther: v)),
+                        ),
+                        if (_draft.deliverToOther) ...<Widget>[
+                          TextField(
+                            controller: _recipientName,
+                            decoration: _fieldDecoration(
+                              theme,
+                              strings.inboxRecipientName,
+                            ),
+                            onChanged: (v) =>
+                                _update(_draft.copyWith(recipientName: v)),
+                          ),
+                          TextField(
+                            controller: _recipientPhone,
+                            keyboardType: TextInputType.phone,
+                            decoration: _fieldDecoration(
+                              theme,
+                              strings.inboxRecipientPhone,
+                            ),
+                            onChanged: (v) =>
+                                _update(_draft.copyWith(recipientPhone: v)),
+                          ),
+                          TextField(
+                            controller: _recipientAddress,
+                            decoration: _fieldDecoration(
+                              theme,
+                              strings.inboxRecipientAddress,
+                            ),
+                            onChanged: (v) => _update(
+                              _draft.copyWith(
+                                recipientAddress: v,
+                                clearRecipientAddressId: true,
+                              ),
+                            ),
+                          ),
+                          if ((summary?.addresses.length ?? 0) > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: <Widget>[
+                                  for (final a in summary!.addresses)
+                                    ChoiceChip(
+                                      label: Text(
+                                        a.fullName != null
+                                            ? '${a.fullName} · ${a.addressLine}'
+                                            : a.addressLine,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      selected:
+                                          a.id == _draft.recipientAddressId,
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (_) {
+                                        _recipientAddress.text = a.addressLine;
+                                        if (a.fullName != null) {
+                                          _recipientName.text = a.fullName!;
+                                        }
+                                        if (a.phone != null) {
+                                          _recipientPhone.text = a.phone!;
+                                        }
+                                        _update(
+                                          _draft.copyWith(
+                                            recipientAddress: a.addressLine,
+                                            recipientAddressId: a.id,
+                                            recipientName:
+                                                a.fullName ??
+                                                _draft.recipientName,
+                                            recipientPhone:
+                                                a.phone ??
+                                                _draft.recipientPhone,
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _shipping,
+                          keyboardType: TextInputType.number,
+                          decoration: _fieldDecoration(
+                            theme,
+                            strings.inboxShippingCharge,
+                          ),
+                          onChanged: (v) =>
+                              _update(_draft.copyWith(shippingCharge: v)),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            '${strings.inboxTotal}: ৳${_total.toInt()}',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -8545,9 +8611,7 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
       decoration: BoxDecoration(
         color: active
             ? theme.colorScheme.primary
-            : theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.65,
-              ),
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
@@ -8577,10 +8641,7 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
               radius: 26,
               backgroundColor: theme.colorScheme.surfaceContainerHighest
                   .withValues(alpha: 0.7),
-              child: Icon(
-                icon,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              child: Icon(icon, color: theme.colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 12),
             Text(

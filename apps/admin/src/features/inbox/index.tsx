@@ -503,7 +503,7 @@ function ConversationList({
               id='inbox-search'
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder='Search name, phone, message…'
+              placeholder='Search name, phone, email, ID…'
               aria-label='Search conversations'
               className='h-8 pl-7 text-sm'
             />

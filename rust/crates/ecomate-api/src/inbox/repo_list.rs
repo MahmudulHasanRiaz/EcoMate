@@ -121,10 +121,40 @@ pub async fn list_conversations(
              AND ($16::text IS NULL
                   OR c."customerName" ILIKE $16 ESCAPE '\'
                   OR c."customerPhone" LIKE $16 ESCAPE '\'
+                  OR (length(regexp_replace($16, '[^0-9]', '', 'g')) >= 4
+                      AND regexp_replace(COALESCE(c."customerPhone",''), '[^0-9]', '', 'g')
+                          LIKE '%' || regexp_replace($16, '[^0-9]', '', 'g') || '%')
                   OR c."lastMessagePreview" ILIKE $16 ESCAPE '\'
                   OR c."externalThreadId" LIKE $16 ESCAPE '\'
                   OR conn."displayName" ILIKE $16 ESCAPE '\'
-                  OR ent.name ILIKE $16 ESCAPE '\')
+                  OR ent.name ILIKE $16 ESCAPE '\'
+                  OR ent.username ILIKE $16 ESCAPE '\'
+                  -- Advanced customer search (Boss 2027-01-01): match
+                  -- the CUSTOMER (name/email/any phone) or ANY linked
+                  -- account (platform id/name/phone), return ALL of
+                  -- that customer's conversations, not just the hit.
+                  OR EXISTS (SELECT 1 FROM "CustomerProfile" p
+                       WHERE p.tenant_id = $1::uuid AND p.id = c."customerId"
+                         AND (p.name ILIKE $16 ESCAPE '\'
+                           OR p.email ILIKE $16 ESCAPE '\'
+                           OR p.phone LIKE $16 ESCAPE '\'
+                           OR (length(regexp_replace($16, '[^0-9]', '', 'g')) >= 4
+                               AND regexp_replace(COALESCE(p.phone,''), '[^0-9]', '', 'g')
+                                   LIKE '%' || regexp_replace($16, '[^0-9]', '', 'g') || '%')
+                           OR EXISTS (SELECT 1 FROM "CustomerPhone" ph
+                                WHERE ph.tenant_id = $1::uuid
+                                  AND ph."customerProfileId" = p.id
+                                  AND (ph.phone LIKE $16 ESCAPE '\'
+                                    OR (length(regexp_replace($16, '[^0-9]', '', 'g')) >= 4
+                                        AND regexp_replace(ph.phone, '[^0-9]', '', 'g')
+                                            LIKE '%' || regexp_replace($16, '[^0-9]', '', 'g') || '%')))))
+                  OR EXISTS (SELECT 1 FROM "InboxConversation" sib
+                       WHERE sib.tenant_id = $1::uuid
+                         AND c."customerId" IS NOT NULL
+                         AND sib."customerId" = c."customerId"
+                         AND (sib."customerName" ILIKE $16 ESCAPE '\'
+                           OR sib."customerPhone" LIKE $16 ESCAPE '\'
+                           OR sib."externalThreadId" LIKE $16 ESCAPE '\')))
              AND ($21::text[] IS NULL OR c.channel::text = ANY($21))
              {website_pred}
              AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc

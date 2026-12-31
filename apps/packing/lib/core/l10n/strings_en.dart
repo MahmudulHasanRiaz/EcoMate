@@ -661,7 +661,7 @@ class EnStrings extends AppStrings {
   @override
   String get inboxFolderWaiting => 'Waiting';
   @override
-  String get inboxSearchHint => 'Search name, message, phone';
+  String get inboxSearchHint => 'Search name, phone, email, ID';
   @override
   String get inboxAssignToMe => 'Assign to me';
   @override

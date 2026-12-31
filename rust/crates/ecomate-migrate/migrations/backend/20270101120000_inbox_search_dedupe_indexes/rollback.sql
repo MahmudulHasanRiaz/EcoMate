@@ -1,0 +1,12 @@
+DROP INDEX IF EXISTS "InboxMessage_tenant_external_uidx";
+DROP INDEX IF EXISTS "InboxMessage_tenant_conv_client_uidx";
+DROP INDEX IF EXISTS "InboxConversation_tenant_customer_idx";
+DROP INDEX IF EXISTS "InboxConversation_tenant_external_thread_idx";
+DROP INDEX IF EXISTS "CustomerPhone_tenant_phone_idx";
+DROP INDEX IF EXISTS "CustomerPhone_tenant_profile_idx";
+DROP INDEX IF EXISTS "CustomerProfile_tenant_phone_idx";
+DROP INDEX IF EXISTS "CustomerProfile_tenant_email_lower_idx";
+DROP INDEX IF EXISTS "CustomerProfile_name_trgm_idx";
+DROP INDEX IF EXISTS "CustomerProfile_email_trgm_idx";
+DROP INDEX IF EXISTS "InboxConversation_customer_name_trgm_idx";
+DROP INDEX IF EXISTS "InboxConversation_external_thread_trgm_idx";

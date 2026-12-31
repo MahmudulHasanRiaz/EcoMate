@@ -680,7 +680,7 @@ class BnStrings extends AppStrings {
   @override
   String get inboxFolderWaiting => 'অপেক্ষায়';
   @override
-  String get inboxSearchHint => 'নাম, মেসেজ, ফোন খুঁজুন';
+  String get inboxSearchHint => 'নাম, ফোন, ইমেইল, আইডি খুঁজুন';
   @override
   String get inboxAssignToMe => 'আমাকে অ্যাসাইন করুন';
   @override

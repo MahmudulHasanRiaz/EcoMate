@@ -761,14 +761,29 @@ pub async fn customer_search(
                 "SELECT jsonb_build_object('id',p.id,'name',p.name,\
                  'phone',p.phone,'email',p.email,\
                  'totalConversations',(SELECT count(*) FROM \"InboxConversation\" c \
-                   WHERE c.tenant_id = p.tenant_id AND c.\"customerId\" = p.id)) AS j \
+                   WHERE c.tenant_id = p.tenant_id AND c.\"customerId\" = p.id),\
+                 'accounts',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                     'conversationId',c2.id,'channel',c2.channel::text,\
+                     'externalThreadId',c2.\"externalThreadId\",\
+                     'customerName',c2.\"customerName\",\
+                     'customerPhone',c2.\"customerPhone\",\
+                     'status',c2.status::text) ORDER BY c2.\"lastMessageAt\" DESC NULLS LAST) \
+                   FROM \"InboxConversation\" c2 \
+                   WHERE c2.tenant_id = p.tenant_id AND c2.\"customerId\" = p.id\
+                     ), '[]'::jsonb)) AS j \
                  FROM \"CustomerProfile\" p \
                  WHERE p.tenant_id = $1::uuid \
                    AND (p.name ILIKE $2 OR p.phone ILIKE $2 OR p.email ILIKE $2 \
+                     OR (length(regexp_replace($2, '[^0-9]', '', 'g')) >= 4 \
+                         AND regexp_replace(COALESCE(p.phone,''), '[^0-9]', '', 'g') \
+                             LIKE '%' || regexp_replace($2, '[^0-9]', '', 'g') || '%') \
                      OR EXISTS (SELECT 1 FROM \"CustomerPhone\" ph \
                           WHERE ph.tenant_id = p.tenant_id \
                             AND ph.\"customerProfileId\" = p.id \
-                            AND ph.phone ILIKE $2)) \
+                            AND (ph.phone ILIKE $2 \
+                                OR (length(regexp_replace($2, '[^0-9]', '', 'g')) >= 4 \
+                                    AND regexp_replace(ph.phone, '[^0-9]', '', 'g') \
+                                        LIKE '%' || regexp_replace($2, '[^0-9]', '', 'g') || '%')))) \
                  ORDER BY p.name ASC NULLS LAST, p.id ASC LIMIT 20",
                 &[Some(tenant_id.clone()), Some(pattern.clone())],
             )
@@ -796,7 +811,11 @@ pub async fn customer_search(
                    AND c.channel::text = ANY($3::text[]) \
                    AND ($4::text IS NULL OR c.id <> $4) \
                    AND (c.\"customerName\" ILIKE $2 OR c.\"customerPhone\" ILIKE $2 \
-                     OR c.\"externalThreadId\" ILIKE $2) \
+                     OR c.\"externalThreadId\" ILIKE $2 \
+                     OR ent.username ILIKE $2 \
+                     OR (length(regexp_replace($2, '[^0-9]', '', 'g')) >= 4 \
+                         AND regexp_replace(COALESCE(c.\"customerPhone\",''), '[^0-9]', '', 'g') \
+                             LIKE '%' || regexp_replace($2, '[^0-9]', '', 'g') || '%')) \
                  ORDER BY c.\"lastMessageAt\" DESC NULLS LAST, c.id ASC LIMIT 20",
                 repo::TS
             );

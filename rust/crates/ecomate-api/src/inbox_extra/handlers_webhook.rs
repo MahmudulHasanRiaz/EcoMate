@@ -354,7 +354,15 @@ fn meta_attachment(a: &Value) -> Value {
     let coords = rec(&payload["coordinates"]);
     let url = s(&payload["url"]);
     let mut out = json!({
-        "kind": if kind_raw == "audio" { "voice" } else { &kind_raw },
+        "kind": if kind_raw == "audio" {
+            "voice"
+        } else if !payload["sticker_id"].is_null() {
+            // Messenger like/sticker arrives type=image + sticker_id;
+            // kind=image rendered it huge as a photo (Boss 2027-01-01).
+            "sticker"
+        } else {
+            &kind_raw
+        },
         "url": url,
     });
     if kind_raw == "audio" {
@@ -389,6 +397,21 @@ fn meta_attachment(a: &Value) -> Value {
 /// (`wire_attachments`); both legs are required or clients render
 /// exactly one photo.
 fn meta_attachments_metadata(attachments: &[Value]) -> Value {
+    // One like/sticker must never store twice (primary+standby or
+    // singular+plural copies): dedupe by stickerId, else kind+url.
+    let mut seen = std::collections::HashSet::new();
+    let attachments: Vec<Value> = attachments
+        .iter()
+        .filter(|a| {
+            let key = match a["stickerId"].as_str() {
+                Some(id) if !id.is_empty() => format!("sticker:{id}"),
+                _ => format!("{}|{}", s(&a["kind"]), s(&a["url"])),
+            };
+            seen.insert(key)
+        })
+        .cloned()
+        .collect();
+    let attachments = &attachments[..];
     let mut metadata = json!({});
     if let Some(first) = attachments.first() {
         metadata["attachment"] = first.clone();

@@ -211,15 +211,35 @@ pub fn wire_attachments(metadata: &Value, deleted: bool) -> Value {
     if deleted {
         return json!([]);
     }
-    if let Some(all) = metadata.get("attachments").and_then(Value::as_array)
-        && !all.is_empty()
-    {
-        return Value::Array(all.clone());
+    let raw: Vec<Value> = match metadata.get("attachments").and_then(Value::as_array) {
+        Some(all) if !all.is_empty() => all.clone(),
+        _ => match metadata.get("attachment") {
+            Some(first) if !first.is_null() => vec![first.clone()],
+            _ => Vec::new(),
+        },
+    };
+    // Heal legacy rows (like stored kind=image + stickerId) and
+    // dedupe singular/plural copies so one sticker renders once,
+    // small — never a huge double photo (Boss 2027-01-01).
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut a in raw {
+        if a.get("stickerId").is_some_and(|v| !v.is_null()) {
+            a["kind"] = json!("sticker");
+        }
+        let key = match a["stickerId"].as_str() {
+            Some(id) if !id.is_empty() => format!("sticker:{id}"),
+            _ => format!(
+                "{}|{}",
+                a["kind"].as_str().unwrap_or_default(),
+                a["url"].as_str().unwrap_or_default()
+            ),
+        };
+        if seen.insert(key) {
+            out.push(a);
+        }
     }
-    match metadata.get("attachment") {
-        Some(first) if !first.is_null() => json!([first]),
-        _ => json!([]),
-    }
+    Value::Array(out)
 }
 
 /// Node `realtimeMessage` wire shape from a message row JSON.
@@ -599,6 +619,24 @@ mod wire_attachment_tests {
         assert_eq!(all[2]["url"], "https://cdn/3.jpg");
         // Singular stays for older clients.
         assert_eq!(wire["attachment"]["url"], "https://cdn/1.jpg");
+    }
+
+    #[test]
+    fn like_sticker_heals_kind_and_dedupes() {
+        let metadata = json!({
+            "attachment": {"kind": "image", "url": "https://cdn/like.png",
+                           "stickerId": "369239263222822"},
+            "attachments": [
+                {"kind": "image", "url": "https://cdn/like.png",
+                 "stickerId": "369239263222822"},
+                {"kind": "sticker", "url": "https://cdn/like.png",
+                 "stickerId": "369239263222822"},
+            ],
+        });
+        let wire = wire_attachments(&metadata, false);
+        let all = wire.as_array().expect("array");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["kind"], "sticker");
     }
 
     #[test]

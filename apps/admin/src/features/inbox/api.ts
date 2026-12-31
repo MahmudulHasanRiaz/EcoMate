@@ -794,7 +794,11 @@ function normalizeMessage(rawInput: unknown): InboxMessage {
           kind:
             asString(attachmentRaw.kind) === 'contacts'
               ? 'contact'
-              : (asString(attachmentRaw.kind) ?? ''),
+              : // Messenger like arrives kind=image + stickerId;
+                // heal to sticker so it renders small, not huge.
+                asString(attachmentRaw.stickerId)
+                ? 'sticker'
+                : (asString(attachmentRaw.kind) ?? ''),
           url: asString(attachmentRaw.url) ?? '',
           latitude:
             asNumber(pick(attachmentRaw, ['latitude', 'lat'])) ??

@@ -353,6 +353,38 @@ void main() {
       expect(deduped.last.id, 'm3');
     });
 
+    test('echo duplicate collapses pending staff + sent echo', () {
+      final t0 = DateTime.utc(2027, 1, 1, 0, 56);
+      final staff = _msg(
+        'm1',
+        body: '1',
+        fromCustomer: false,
+        clientMessageId: 'app-1',
+        status: InboxMessageStatus.sending,
+        createdAt: t0,
+      );
+      final echo = _msg(
+        'm2',
+        body: '1',
+        fromCustomer: false,
+        status: InboxMessageStatus.sent,
+        createdAt: t0.add(const Duration(seconds: 2)),
+      );
+      final deduped = dedupeThreadMessages(<InboxMessage>[staff, echo]);
+      expect(deduped, hasLength(1));
+      expect(deduped.single.status, InboxMessageStatus.sent);
+      // Two genuine staff sends of "1" never collapse.
+      final again = _msg(
+        'm3',
+        body: '1',
+        fromCustomer: false,
+        clientMessageId: 'app-2',
+        status: InboxMessageStatus.sent,
+        createdAt: t0.add(const Duration(seconds: 3)),
+      );
+      expect(dedupeThreadMessages(<InboxMessage>[staff, again]), hasLength(2));
+    });
+
     test('list delta moves row to top and counts unread when closed', () {
       const a = InboxConversation(
         id: 'a',

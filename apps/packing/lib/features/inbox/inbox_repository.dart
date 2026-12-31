@@ -610,8 +610,13 @@ List<InboxAttachment> messageAttachments(
   void add(Map<String, dynamic> raw) {
     final url = _string(raw['url']) ?? _string(raw['mediaUrl']);
     if (url == null || url.isEmpty) return;
-    final kind = _string(raw['kind']) ?? _string(raw['type']) ?? 'file';
-    if (!seen.add('$kind|$url')) return;
+    final stickerId = _string(raw['stickerId']);
+    final kind = stickerId != null
+        ? 'sticker'
+        : _string(raw['kind']) ?? _string(raw['type']) ?? 'file';
+    // One like once: singular/plural copies may differ in kind
+    // (image vs sticker) — dedupe by stickerId, else by URL.
+    if (!seen.add(stickerId != null ? 'sticker:$stickerId' : url)) return;
     out.add(
       InboxAttachment(
         kind: kind,
@@ -621,6 +626,7 @@ List<InboxAttachment> messageAttachments(
         sizeBytes: _int(raw['sizeBytes']) ?? _int(raw['size']),
         durationSeconds: _int(raw['durationSeconds']) ?? _int(raw['duration']),
         mediaId: _string(raw['mediaId']),
+        stickerId: stickerId,
       ),
     );
   }
@@ -800,7 +806,42 @@ List<InboxMessage> dedupeThreadMessages(List<InboxMessage> messages) {
       indexByKey[key] = index;
     }
   }
-  return out;
+  // Echo duplicate (Boss 2027-01-01 sent "1" once, pending Retry
+  // + sent showed): staff copy (clientMessageId) + provider echo
+  // copy (no client id), same body/kind within 3 min = one
+  // message, keep furthest-settled. Two staff sends never merge.
+  final result = <InboxMessage>[];
+  for (final m in out) {
+    final dupIndex = result.indexWhere((e) {
+      if (m.fromCustomer || e.fromCustomer || m.isNote || e.isNote) {
+        return false;
+      }
+      final staff = m.clientMessageId != null ? m : e;
+      final echo = staff == m ? e : m;
+      if (staff.clientMessageId == null || echo.clientMessageId != null) {
+        return false;
+      }
+      if (m.body.trim() != e.body.trim()) return false;
+      String kindOf(InboxMessage x) =>
+          x.effectiveAttachments.firstOrNull?.normalizedKind ?? '';
+      if (kindOf(m) != kindOf(e)) return false;
+      final a = m.createdAt, b = e.createdAt;
+      return a != null &&
+          b != null &&
+          a.difference(b).abs() <= const Duration(minutes: 3);
+    });
+    if (dupIndex == -1) {
+      result.add(m);
+    } else if (rank(m.status) > rank(result[dupIndex].status)) {
+      result[dupIndex] = m.copyWith(status: m.status);
+      // Keep staff identity (clientMessageId) on the winner.
+      if (result[dupIndex].clientMessageId == null &&
+          m.clientMessageId != null) {
+        result[dupIndex] = m;
+      }
+    }
+  }
+  return result;
 }
 
 /// Fold a realtime message into the list row: preview, unread (only

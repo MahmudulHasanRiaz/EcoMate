@@ -74,8 +74,30 @@ void main() {
         },
       });
       expect(m.effectiveAttachments, hasLength(2));
-      expect(m.visualAttachments.single.normalizedKind, 'image');
+      // Sticker is NOT a photo: no album/gallery, small render.
+      expect(m.visualAttachments, isEmpty);
+      expect(m.effectiveAttachments.first.isSticker, isTrue);
       expect(m.caption, 'dekhen');
+    });
+
+    test('one like once: image+sticker copies dedupe by stickerId', () {
+      final out = messageAttachments(<String, dynamic>{
+        'attachment': <String, dynamic>{
+          'kind': 'image',
+          'url': 'https://x/like.png',
+          'stickerId': '369239263222822',
+        },
+        'attachments': <dynamic>[
+          <String, dynamic>{
+            'kind': 'sticker',
+            'url': 'https://x/like.png',
+            'stickerId': '369239263222822',
+          },
+        ],
+      }, const <String, dynamic>{});
+      expect(out, hasLength(1));
+      expect(out.single.isSticker, isTrue);
+      expect(out.single.isVisual, isFalse);
     });
 
     test('caption: placeholder body hidden, real caption kept', () {
@@ -236,9 +258,7 @@ void main() {
     );
 
     test('preview is newest 6 (3x2), newest first', () {
-      final items = <InboxMediaItem>[
-        for (var i = 0; i < 10; i++) item('u$i'),
-      ];
+      final items = <InboxMediaItem>[for (var i = 0; i < 10; i++) item('u$i')];
       expect(profileMediaPreview(items).map((e) => e.url), <String>[
         'u9',
         'u8',
@@ -247,8 +267,10 @@ void main() {
         'u5',
         'u4',
       ]);
-      expect(profileMediaPreview(items.sublist(0, 2)).map((e) => e.url),
-          <String>['u1', 'u0']);
+      expect(
+        profileMediaPreview(items.sublist(0, 2)).map((e) => e.url),
+        <String>['u1', 'u0'],
+      );
       expect(profileMediaPreview(const <InboxMediaItem>[]), isEmpty);
     });
 

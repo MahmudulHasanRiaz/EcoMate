@@ -546,6 +546,7 @@ class InboxAttachment {
     this.durationSeconds,
     this.name,
     this.mediaId,
+    this.stickerId,
   });
 
   /// image | voice | video | file (server kinds; document -> file).
@@ -559,15 +560,17 @@ class InboxAttachment {
   final int? durationSeconds;
   final String? name;
   final String? mediaId;
+  final String? stickerId;
 
   String get normalizedKind => switch (kind.toLowerCase()) {
-    'photo' || 'sticker' => 'image',
+    'photo' => 'image',
     'audio' => 'voice',
     'document' => 'file',
     final other => other,
   };
 
   bool get isImage => normalizedKind == 'image';
+  bool get isSticker => normalizedKind == 'sticker' || stickerId != null;
   bool get isVideo => normalizedKind == 'video';
   bool get isVoice => normalizedKind == 'voice';
   bool get isFile => normalizedKind == 'file';

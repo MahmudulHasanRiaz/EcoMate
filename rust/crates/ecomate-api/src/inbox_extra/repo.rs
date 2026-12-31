@@ -840,6 +840,37 @@ pub async fn ingest_message(
     if existing.is_some() {
         return Ok(false);
     }
+    // Echo of our own send (Boss 2027-01-01: sent "1" once, thread
+    // showed pending Retry + sent): Meta echo can land before the
+    // worker stamps externalMessageId on the staff row. Inserting
+    // it created a second OUTBOUND bubble. Claim the recent staff
+    // row instead: stamp provider id + SENT, insert nothing.
+    if direction == "OUTBOUND" && metadata.get("echo").and_then(Value::as_bool) == Some(true) {
+        let claimed: Option<String> = sqlx::query_scalar(
+            r#"UPDATE "InboxMessage" SET "externalMessageId" = $4,
+                 status = CASE WHEN status = 'QUEUED' THEN 'SENT' ELSE status END,
+                 "updatedAt" = (now() AT TIME ZONE 'UTC')
+               WHERE id = (SELECT id FROM "InboxMessage"
+                 WHERE tenant_id = $1::uuid AND "conversationId" = $2
+                   AND direction = 'OUTBOUND' AND body = $3
+                   AND "externalMessageId" IS NULL
+                   AND status IN ('QUEUED','SENT')
+                   AND metadata->>'clientMessageId' IS NOT NULL
+                   AND "createdAt" >= (now() AT TIME ZONE 'UTC') - interval '10 minutes'
+                 ORDER BY "createdAt" DESC LIMIT 1)
+               RETURNING id"#,
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(body)
+        .bind(external_message_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        if claimed.is_some() {
+            return Ok(false);
+        }
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let sql = format!(
         r#"INSERT INTO "InboxMessage"
