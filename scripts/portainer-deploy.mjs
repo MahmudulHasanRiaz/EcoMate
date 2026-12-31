@@ -629,9 +629,22 @@ export async function escalateSpecs({
       `/api/endpoints/${endpointId}/docker/services`, {}, { log, sleep });
     return (await res.json()) ?? [];
   };
+  // Deploy #433: re-deploying the SAME db-migrate digest (#432 had
+  // already applied it) leaves the spec byte-identical, so Swarm
+  // creates NO new one-shot task and verifyRollout — which rightly
+  // ignores the previous deploy's completed task (#346) — waits the
+  // full 300s on "(no task)". An unchanged one-shot must therefore
+  // be force-updated so a fresh task runs (migrations are
+  // idempotent; env/compose changes at the same image also need the
+  // re-run, e.g. a migrate-approval flag flip). It is pending from
+  // the start and never waits out the spec grace: Swarm will not
+  // move an identical spec on its own.
+  const forceRerun = (change) => ONE_SHOT_SERVICES.has(change.service)
+    && Boolean(change.previous) && change.previous === change.next;
   const pendingOf = (services) => changes.filter((change) => {
     const svc = services.find((x) => x?.Spec?.Name === `${stackName}_${change.service}`);
     if (!svc) return true;
+    if (forceRerun(change)) return true;
     const block = composeServiceBlock(composeContent, change.service);
     return specDrifted(svc.Spec?.TaskTemplate?.ContainerSpec, change, block, env);
   });
@@ -639,14 +652,16 @@ export async function escalateSpecs({
   let pending = pendingOf(services);
   if (!pending.length) return { escalated: [] };
   const deadline = now() + graceMs;
-  while (pending.length && now() < deadline) {
+  while (pending.some((c) => !forceRerun(c)) && now() < deadline) {
     log(`spec grace: waiting for Swarm to move ${pending.map((c) => c.service).join(',')} before Docker-API escalation`);
     await sleep(intervalMs);
     services = await listServices();
     pending = pendingOf(services);
   }
   if (!pending.length) return { escalated: [] };
-  log(`specs still not moved (${pending.map((c) => c.service).join(',')}) — escalating via Docker API proxy`);
+  log(`escalating via Docker API proxy (${pending.map((c) => forceRerun(c)
+    ? `${c.service}: unchanged one-shot, force re-run`
+    : `${c.service}: spec not moved`).join('; ')})`);
   const escalated = [];
   for (const change of pending) {
     const name = `${stackName}_${change.service}`;

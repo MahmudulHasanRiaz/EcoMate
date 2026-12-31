@@ -974,3 +974,50 @@ test('empty ACME_EMAIL heals to ops default, never expands empty', () => {
   assert.equal(keep.env.find((i)=>i.name==='ACME_EMAIL').value,'ops@example.com');
   assert.equal(resolveEnvTemplate('${ACME_EMAIL:-commerciansbd@gmail.com}',[{name:'ACME_EMAIL',value:''}]),'commerciansbd@gmail.com');
 });
+
+test('Deploy #433: unchanged db-migrate digest is force re-run, not left taskless', async () => {
+  const { escalateSpecs } = await import('./portainer-deploy.mjs');
+  const compose = [
+    'services:',
+    '  db-migrate:',
+    '    image: ghcr.io/owner/ecomate-db-migrate:${DB_MIGRATE_IMAGE_TAG:-latest}',
+    '    command: ["all"]',
+    '    environment:',
+    '      DEPLOYMENT_ENV: staging',
+    '',
+  ].join('\n');
+  const tag = 'rust-54e52e2@sha256:' + '9'.repeat(64);
+  const services = [{
+    ID: 'mig1',
+    Spec: { Name: 'ecomate-staging_db-migrate', TaskTemplate: {
+      ForceUpdate: 3,
+      ContainerSpec: {
+        Image: `ghcr.io/owner/ecomate-db-migrate:${tag}`,
+        Args: ['all'], Env: ['DEPLOYMENT_ENV=staging'],
+      },
+    } },
+  }];
+  const updates = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/docker/services') && !init.method) return { ok: true, json: async () => services };
+    if (u.endsWith('/docker/services/mig1')) return { ok: true, json: async () => ({ ID: 'mig1', Version: { Index: 9 }, Spec: structuredClone(services[0].Spec) }) };
+    if (u.includes('/docker/services/mig1/update')) { updates.push(JSON.parse(init.body)); return { ok: true, json: async () => ({}) }; }
+    throw new Error(`unexpected ${u}`);
+  };
+  const { escalated } = await escalateSpecs({
+    fetchImpl, baseUrl: 'https://p.test', apiKey: 'k', endpointId: '6',
+    stackName: 'ecomate-staging',
+    changes: [{ service: 'db-migrate', previous: tag, next: tag }],
+    env: [{ name: 'DB_MIGRATE_IMAGE_TAG', value: tag }],
+    composeContent: compose,
+    // Grace must not be waited out for an identical spec.
+    graceMs: 60000, intervalMs: 1,
+    sleep: () => { throw new Error('must not sleep in spec grace'); },
+  });
+  assert.deepEqual(escalated, ['db-migrate']);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].TaskTemplate.ForceUpdate, 4);
+  assert.equal(updates[0].TaskTemplate.ContainerSpec.Image,
+    `ghcr.io/owner/ecomate-db-migrate:${tag}`);
+});

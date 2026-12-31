@@ -8435,30 +8435,42 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                 ),
               ),
               const SizedBox(height: 14),
+              // Footer must fit a 360px sheet (Flutter #112: Cancel +
+              // Back + Create order overflowed 78px). Step 2 drops
+              // Cancel (the header close remains) and the primary
+              // action expands instead of sizing to its label.
               Row(
                 children: <Widget>[
-                  TextButton(
-                    onPressed: _submitting
-                        ? null
-                        : () => Navigator.of(context).pop(),
-                    child: Text(strings.cancel),
-                  ),
-                  const Spacer(),
+                  if (_draft.step == 1) ...<Widget>[
+                    TextButton(
+                      onPressed: _submitting
+                          ? null
+                          : () => Navigator.of(context).pop(),
+                      child: Text(strings.cancel),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   if (_draft.step == 1)
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 22,
-                          vertical: 14,
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 14,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999),
+                        onPressed: _draft.lines.isEmpty
+                            ? null
+                            : () => _update(_draft.copyWith(step: 2)),
+                        child: Text(
+                          '${strings.inboxStepCheckout} →',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      onPressed: _draft.lines.isEmpty
-                          ? null
-                          : () => _update(_draft.copyWith(step: 2)),
-                      child: Text('${strings.inboxStepCheckout} →'),
                     )
                   else ...<Widget>[
                     TextButton(
@@ -8468,28 +8480,34 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                       child: Text('← ${strings.inboxBack}'),
                     ),
                     const SizedBox(width: 8),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 22,
-                          vertical: 14,
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 14,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                      onPressed: _canSubmit
-                          ? () => unawaited(_submit())
-                          : null,
-                      child: _submitting
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
+                        onPressed: _canSubmit
+                            ? () => unawaited(_submit())
+                            : null,
+                        child: _submitting
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(
+                                strings.inboxCreateOrder,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            )
-                          : Text(strings.inboxCreateOrder),
+                      ),
                     ),
                   ],
                 ],
