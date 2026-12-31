@@ -757,12 +757,6 @@ pub async fn staff_performance(
         Option<f64>,
         Option<f64>,
         i64,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
     );
     let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let team_sql = format!(
@@ -800,18 +794,7 @@ pub async fn staff_performance(
              (SELECT avg(seconds)::float8 FROM reply_episodes),
              (SELECT min(seconds) FROM reply_episodes),
              (SELECT max(seconds) FROM reply_episodes),
-             (SELECT count(*)::bigint FROM reply_episodes),
-             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                FROM first_reply),
-             (SELECT count(*)::bigint FROM first_reply),
-             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
-                FROM reply_episodes),
-             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
-                FROM reply_episodes),
-             (SELECT percentile_cont(0.5) WITHIN GROUP
-                       (ORDER BY age_seconds) FROM waiting),
-             (SELECT percentile_cont(0.9) WITHIN GROUP
-                       (ORDER BY age_seconds) FROM waiting)"#
+             (SELECT count(*)::bigint FROM reply_episodes)"#
     );
     let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
@@ -839,11 +822,6 @@ pub async fn staff_performance(
         Option<f64>,
         Option<f64>,
         i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
     );
     let staff_sql = format!(
         r#"WITH {ctes},
@@ -935,9 +913,7 @@ pub async fn staff_performance(
                   COALESCE(l.assigned, 0), COALESCE(l.open, 0),
                   COALESCE(l.pending, 0),
                   ea.avg_seconds, ea.fastest_seconds,
-                  ea.slowest_seconds, COALESCE(ea.samples, 0),
-                  ra.p90_seconds, ea.median_seconds, ea.p90_seconds,
-                  w.median_waiting, w.p90_waiting
+                  ea.slowest_seconds, COALESCE(ea.samples, 0)
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
@@ -957,6 +933,110 @@ pub async fn staff_performance(
         .await
         .map_err(db_err)?;
 
+    // P2 percentiles in separate queries: SQLx tuple FromRow
+    // caps at 16 columns, and percentile samples must stay raw
+    // (no pre-aggregation can reproduce P50/P90 exactly).
+    type TeamExtra = (
+        Option<f64>,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let team_extra_sql = format!(
+        r#"WITH {ctes}
+           SELECT
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM first_reply),
+             (SELECT count(*)::bigint FROM first_reply),
+             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                FROM reply_episodes),
+             (SELECT percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting),
+             (SELECT percentile_cont(0.9) WITHIN GROUP
+                       (ORDER BY age_seconds) FROM waiting)"#
+    );
+    let team_extra: TeamExtra =
+        sqlx::query_as(sqlx::AssertSqlSafe(team_extra_sql.as_str()))
+            .bind(tenant_id)
+            .bind(entitled_channels)
+            .bind(from_date)
+            .bind(to_date)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    type StaffExtra = (
+        String,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let staff_extra_sql = format!(
+        r#"WITH {ctes},
+           fr AS (
+             SELECT sender AS uid,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_first
+               FROM first_reply WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
+           ep AS (
+             SELECT sender AS uid,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+                      AS median_reply,
+                    percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+                      AS p90_reply
+               FROM reply_episodes WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
+           wa AS (
+             SELECT assignee AS uid,
+                    percentile_cont(0.5) WITHIN GROUP
+                      (ORDER BY age_seconds) AS median_waiting,
+                    percentile_cont(0.9) WITHIN GROUP
+                      (ORDER BY age_seconds) AS p90_waiting
+               FROM waiting WHERE assignee IS NOT NULL
+              GROUP BY assignee
+           ),
+           ids AS (
+             SELECT uid FROM fr UNION SELECT uid FROM ep
+             UNION SELECT uid FROM wa
+           )
+           SELECT ids.uid, fr.p90_first, ep.median_reply,
+                  ep.p90_reply, wa.median_waiting, wa.p90_waiting
+             FROM ids
+             LEFT JOIN fr ON fr.uid = ids.uid
+             LEFT JOIN ep ON ep.uid = ids.uid
+             LEFT JOIN wa ON wa.uid = ids.uid"#
+    );
+    let staff_extra_rows: Vec<StaffExtra> =
+        sqlx::query_as(sqlx::AssertSqlSafe(staff_extra_sql.as_str()))
+            .bind(tenant_id)
+            .bind(entitled_channels)
+            .bind(from_date)
+            .bind(to_date)
+            .fetch_all(conn)
+            .await
+            .map_err(db_err)?;
+    let staff_extra: std::collections::HashMap<
+        String,
+        (
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+        ),
+    > = staff_extra_rows
+        .into_iter()
+        .map(|r| (r.0, (r.1, r.2, r.3, r.4, r.5)))
+        .collect();
+
     let team = json!({
         "handled": team.0, "replies": team.1, "resolved": team.2,
         "medianFirstReplySeconds": team.3,
@@ -965,15 +1045,16 @@ pub async fn staff_performance(
         "waitingUnassigned": team.7,
         "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
         "slowestReplySeconds": team.10, "replySamples": team.11,
-        "p90FirstReplySeconds": team.12,
-        "firstReplySamples": team.13,
-        "medianReplySeconds": team.14, "p90ReplySeconds": team.15,
-        "medianWaitingSeconds": team.16,
-        "p90WaitingSeconds": team.17,
+        "p90FirstReplySeconds": team_extra.0,
+        "firstReplySamples": team_extra.1,
+        "medianReplySeconds": team_extra.2, "p90ReplySeconds": team_extra.3,
+        "medianWaitingSeconds": team_extra.4,
+        "p90WaitingSeconds": team_extra.5,
     });
     let staff = rows
         .into_iter()
         .map(|r| {
+            let ex = staff_extra.get(&r.0);
             json!({
                 "userId": r.0, "handled": r.1, "replies": r.2,
                 "resolved": r.3,
@@ -987,10 +1068,10 @@ pub async fn staff_performance(
                 "waitingNow": r.8,
                 "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
                 "slowestReplySeconds": r.14, "replySamples": r.15,
-                "p90FirstReplySeconds": r.16,
-                "medianReplySeconds": r.17, "p90ReplySeconds": r.18,
-                "medianWaitingSeconds": r.19,
-                "p90WaitingSeconds": r.20,
+                "p90FirstReplySeconds": ex.and_then(|e| e.0),
+                "medianReplySeconds": ex.and_then(|e| e.1), "p90ReplySeconds": ex.and_then(|e| e.2),
+                "medianWaitingSeconds": ex.and_then(|e| e.3),
+                "p90WaitingSeconds": ex.and_then(|e| e.4),
             })
         })
         .collect();
