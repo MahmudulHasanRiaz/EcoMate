@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { slugifyLatin, slugHasChars, resolveProductSlug } from './product-slug'
 
 describe('slugifyLatin', () => {
-  it('derives a Bengali-only name to "-" (the bug shape)', () => {
-    expect(slugifyLatin('টেস্ট পণ্য')).toBe('-')
+  it('derives a Bengali-only name to "" (fallback chain triggers)', () => {
+    expect(slugifyLatin('টেস্ট পণ্য')).toBe('')
   })
 
   it('lowercases and hyphenates latin names', () => {

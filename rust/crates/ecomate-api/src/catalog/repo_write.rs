@@ -71,6 +71,27 @@ macro_rules! bind_col {
     }};
 }
 
+/// Normalized bind value for an explicit `slug` key (Boss
+/// 2026-12-31 smart normalize); None for other keys/non-strings.
+/// Empty string means garbage-only slug — caller rejects.
+pub fn slug_bind_value(body: &Value, key: &str) -> Option<String> {
+    if key != "slug" {
+        return None;
+    }
+    body.get(key)
+        .and_then(Value::as_str)
+        .map(ecomate_domain::catalog::slugify)
+}
+
+fn reject_empty_slug(body: &Value, cols: &[(&str, &str, Col)]) -> Result<(), ApiError> {
+    if cols.iter().any(|(key, _, _)| *key == "slug")
+        && slug_bind_value(body, "slug").as_deref() == Some("")
+    {
+        return Err(ApiError(HttpError::bad_request("slug should not be empty")));
+    }
+    Ok(())
+}
+
 /// Patch allowlisted columns present in `body`; returns updated row
 /// JSON or None when absent. `alias` maps body key -> column name.
 pub async fn patch_row(
@@ -81,6 +102,7 @@ pub async fn patch_row(
     body: &Value,
     cols: &[(&str, &str, Col)],
 ) -> Result<Option<Value>, ApiError> {
+    reject_empty_slug(body, cols)?;
     let present: Vec<(&str, &str, Col)> = cols
         .iter()
         .filter(|(key, _, _)| body.get(key).is_some())
@@ -111,7 +133,10 @@ pub async fn patch_row(
         .bind(tenant_id)
         .bind(id);
     for (key, _, kind) in &present {
-        q = bind_col!(q, *kind, &body[*key]);
+        q = match slug_bind_value(body, key) {
+            Some(slug) => q.bind(Some(slug)),
+            None => bind_col!(q, *kind, &body[*key]),
+        };
     }
     q.fetch_optional(&mut *conn).await.map_err(db_err_pub)
 }
@@ -126,6 +151,7 @@ pub async fn insert_row(
     cols: &[(&str, &str, Col)],
     stamps: bool,
 ) -> Result<Value, ApiError> {
+    reject_empty_slug(body, cols)?;
     let present: Vec<(&str, &str, Col)> = cols
         .iter()
         .filter(|(key, _, _)| body.get(key).is_some())
@@ -150,7 +176,10 @@ pub async fn insert_row(
     );
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant_id);
     for (key, _, kind) in &present {
-        q = bind_col!(q, *kind, &body[*key]);
+        q = match slug_bind_value(body, key) {
+            Some(slug) => q.bind(Some(slug)),
+            None => bind_col!(q, *kind, &body[*key]),
+        };
     }
     q.fetch_one(&mut *conn).await.map_err(db_err_pub)
 }

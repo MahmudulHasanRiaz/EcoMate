@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::dto::{ApiError, ProductListQuery};
 use ecomate_core::error::HttpError;
+use ecomate_domain::catalog::{normalize_slug, slugify};
 
 pub(super) fn db_err_pub(e: sqlx::Error) -> ApiError {
     if let sqlx::Error::Database(db) = &e
@@ -603,6 +604,7 @@ pub async fn product_by_slug(
     staff: bool,
     website_id: Option<Uuid>,
 ) -> Result<Option<Value>, ApiError> {
+    let slug = slugify(slug);
     let sql = product_by_slug_sql(website_id.is_some());
     let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
@@ -628,7 +630,7 @@ pub async fn slug_available(
         r#"SELECT EXISTS(SELECT 1 FROM "Product" WHERE tenant_id = $1::uuid AND slug = $2)"#,
     )
     .bind(tenant_id)
-    .bind(slug)
+    .bind(slugify(slug))
     .fetch_one(conn)
     .await
     .map_err(db_err_pub)?;
@@ -687,7 +689,10 @@ pub async fn insert_product(
     )
     .bind(tenant_id)
     .bind(body["name"].as_str().unwrap_or_default())
-    .bind(body["slug"].as_str().unwrap_or_default())
+    .bind(normalize_slug(
+        body["slug"].as_str().unwrap_or_default(),
+        body["name"].as_str().unwrap_or_default(),
+    ))
     .bind(body.get("type").and_then(Value::as_str))
     .bind(body.get("description").and_then(Value::as_str))
     .bind(body.get("shortDesc").and_then(Value::as_str))
@@ -904,7 +909,7 @@ pub async fn insert_named(
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant_id)
         .bind(name)
-        .bind(slug)
+        .bind(normalize_slug(slug, name))
         .fetch_one(conn)
         .await
         .map_err(db_err_pub)

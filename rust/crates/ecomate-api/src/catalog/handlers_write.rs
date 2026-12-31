@@ -7,7 +7,9 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use ecomate_core::error::HttpError;
 use ecomate_db::{TxOptions, with_tenant};
-use ecomate_domain::catalog::{cartesian, generated_variant_sku, publish_draft_error, slugify};
+use ecomate_domain::catalog::{
+    cartesian, generated_variant_sku, normalize_slug, publish_draft_error, slugify,
+};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
@@ -66,7 +68,7 @@ pub async fn update_product(
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
         Box::pin(async move {
             if let Some(slug) = body.get("slug").and_then(Value::as_str)
-                && rw::slug_taken(conn, tenant_id, slug, Some(&id)).await?
+                && rw::slug_taken(conn, tenant_id, &slugify(slug), Some(&id)).await?
             {
                 return Err(ApiError::slug_exists());
             }
@@ -100,12 +102,10 @@ pub async fn create_draft(
     {
         body["name"] = json!("Untitled Draft");
     }
-    let base_slug = body
-        .get("slug")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| slugify(body["name"].as_str().unwrap_or("draft")));
+    let base_slug = normalize_slug(
+        body.get("slug").and_then(Value::as_str).unwrap_or_default(),
+        body["name"].as_str().unwrap_or("draft"),
+    );
     body["status"] = json!("draft");
     body["isActive"] = json!(false);
     if body.get("basePrice").is_none() {
