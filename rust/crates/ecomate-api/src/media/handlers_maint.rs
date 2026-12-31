@@ -95,7 +95,10 @@ fn etag_for(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     format!(
         "\"{}\"",
-        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     )
 }
 fn is_uuid(s: &str) -> bool {
@@ -324,7 +327,10 @@ pub async fn files(
             StatusCode::NOT_MODIFIED,
             [
                 (header::ETAG, etag.as_str()),
-                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                ),
             ],
         )
             .into_response());
