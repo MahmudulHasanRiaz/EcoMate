@@ -75,6 +75,10 @@ pub fn router(state: PlatformState) -> Router {
             "/api/tenants/{id}/reset-owner-password",
             post(handlers_write::reset_owner_password),
         )
+        .route(
+            "/api/tenants/{id}/owner-email",
+            patch(handlers_write::correct_owner_email),
+        )
         .route("/api/tenants/{id}/purge", post(handlers_write::purge))
         .route(
             "/api/tenants/{id}/provisioning/retry",
