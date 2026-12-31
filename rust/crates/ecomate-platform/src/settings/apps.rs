@@ -48,13 +48,27 @@ pub fn oauth_public(rows: &Rows, env: Env) -> Value {
 }
 
 pub fn oauth_providers_public(rows: &Rows, env: Env) -> Value {
+    // Effective configured set — mirrors the auth service merge
+    // (ecomate-auth oauth_settings) exactly, so every login surface
+    // (console, Flutter, tenant, storefront, POS) shows the same
+    // providers: stored enabled+creds, or env AUTH_*_ID/SECRET
+    // complete; stored enabled:false WITH creds is an explicit
+    // disable and wins over env. Anything else is unconfigured and
+    // never listed (absent = hidden, never a guessed button).
     let providers: Vec<&str> = OAUTH_PROVIDERS
         .iter()
         .filter(|p| {
             let cfg = provider_row(rows, "oauth", p);
-            as_bool(cfg.and_then(|m| m.get("enabled")), false)
-                && present(cfg.and_then(|m| m.get("clientId")))
-                && present(cfg.and_then(|m| m.get("clientSecret")))
+            let enabled = as_bool(cfg.and_then(|m| m.get("enabled")), false);
+            let has_id = present(cfg.and_then(|m| m.get("clientId")));
+            let has_secret = present(cfg.and_then(|m| m.get("clientSecret")));
+            if !enabled && (has_id || has_secret) {
+                return false;
+            }
+            let upper = p.to_uppercase();
+            let env_complete = !env_trim(env, &format!("AUTH_{upper}_ID")).is_empty()
+                && !env_trim(env, &format!("AUTH_{upper}_SECRET")).is_empty();
+            env_complete || (enabled && has_id && has_secret)
         })
         .copied()
         .collect();
@@ -345,4 +359,76 @@ pub fn ad_tracking_public(rows: &Rows) -> Value {
         out.insert(platform.into(), ad_platform_public(rows, platform));
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn env_with(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    fn providers(rows: &Rows, env: Env) -> Vec<String> {
+        oauth_providers_public(rows, env)["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn oauth_providers_env_configured_is_listed() {
+        // Config truth: a provider configured only via env (the auth
+        // service reads AUTH_*_ID/SECRET) must appear on the console /
+        // Flutter source too — never hidden while tenant login shows it.
+        let rows = Rows::new();
+        let env = env_with(&[("AUTH_GOOGLE_ID", "id"), ("AUTH_GOOGLE_SECRET", "secret")]);
+        assert_eq!(providers(&rows, &env), vec!["google"]);
+    }
+
+    #[test]
+    fn oauth_providers_unconfigured_never_listed() {
+        let rows = Rows::new();
+        let env = env_with(&[("AUTH_GOOGLE_ID", "id-only")]);
+        assert!(providers(&rows, &env).is_empty());
+        let env = env_with(&[]);
+        assert!(providers(&rows, &env).is_empty());
+    }
+
+    #[test]
+    fn oauth_providers_stored_disable_with_creds_wins_over_env() {
+        // Auth merge rule: stored enabled:false WITH creds disables
+        // even when env is complete — the public list must match, or
+        // the button renders and the flow answers PROVIDER_NOT_FOUND.
+        let mut rows = Rows::new();
+        rows.insert(
+            "oauth".into(),
+            json!({"google": {"enabled": false, "clientId": "id", "clientSecret": "shh"}}),
+        );
+        let env = env_with(&[("AUTH_GOOGLE_ID", "id"), ("AUTH_GOOGLE_SECRET", "secret")]);
+        assert!(providers(&rows, &env).is_empty());
+    }
+
+    #[test]
+    fn oauth_providers_stored_enabled_creds_listed_without_env() {
+        let mut rows = Rows::new();
+        rows.insert(
+            "oauth".into(),
+            json!({"facebook": {"enabled": true, "clientId": "id", "clientSecret": "shh"}}),
+        );
+        let env = env_with(&[]);
+        assert_eq!(providers(&rows, &env), vec!["facebook"]);
+    }
 }

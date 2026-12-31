@@ -83,18 +83,26 @@ fn central_auth_host() -> String {
     }
 }
 
-/// Node parity: union env providers with platform
-/// `GET /public/oauth-providers` ids (already enabled+creds
-/// filtered platform-side). Pure; tested.
+/// Effective social providers for tenant/storefront/POS login.
+/// The platform `GET /public/oauth-providers` list is the
+/// configured set (stored + env, stored-disable respected — the
+/// same merge the auth service runs), so when it answers it is
+/// authoritative: re-adding env here would resurrect a provider
+/// the operator disabled in console settings. Env is only the
+/// fallback when the platform fetch failed. Pure; tested.
 fn merge_social_providers(env: &[&str], platform: Option<&Value>) -> Vec<&'static str> {
-    let listed: Vec<&str> = platform
-        .and_then(|r| r.get("providers"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+    let listed: Option<Vec<&str>> = platform.map(|r| {
+        r.get("providers")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    });
     ["google", "github", "facebook"]
         .into_iter()
-        .filter(|p| env.contains(p) || listed.contains(p))
+        .filter(|p| match &listed {
+            Some(listed) => listed.contains(p),
+            None => env.contains(p),
+        })
         .collect()
 }
 
@@ -1219,14 +1227,19 @@ mod tests {
         assert_eq!(clean_name("  a   b "), "a b");
     }
     #[test]
-    fn social_merge_platform_union() {
+    fn social_merge_platform_authoritative_env_fallback() {
+        // Platform list is the effective configured set (stored +
+        // env, stored-disable respected): when it answers, it wins
+        // outright — re-adding env here resurrects a provider the
+        // operator disabled in console settings. Env is only the
+        // fallback when the platform fetch failed.
         let root = json!({"providers":["google","unknown"]});
         assert_eq!(
             merge_social_providers(&["facebook"], Some(&root)),
-            vec!["google", "facebook"]
+            vec!["google"]
         );
         assert_eq!(merge_social_providers(&["github"], None), vec!["github"]);
-        assert!(merge_social_providers(&[], Some(&json!({"providers":[]}))).is_empty());
+        assert!(merge_social_providers(&["google"], Some(&json!({"providers":[]}))).is_empty());
     }
     #[test]
     fn central_host_rules() {

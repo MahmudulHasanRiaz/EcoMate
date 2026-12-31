@@ -150,7 +150,7 @@ export function SocialSignIn({
               title={single ? label : `Continue with ${p.label}`}
               onClick={() => handleSocial(p.id)}
               style={{ animationDelay: `${index * 60}ms` }}
-              className={`oauth-btn flex h-[38px] sm:h-10 items-center justify-center gap-2 rounded-[3px] border bg-white px-3 text-sm font-semibold text-gray-700 hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 ${pending ? 'oauth-btn--pending border-brand-blue' : 'border-gray-200'}`}
+              className={`oauth-btn flex h-[38px] sm:h-10 items-center justify-center gap-2 rounded-[4px] border bg-white px-3 text-sm font-semibold text-gray-700 hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 ${pending ? 'oauth-btn--pending border-brand-blue' : 'border-gray-200'}`}
             >
               <span className="oauth-mark"><Mark /></span>
               {pending && <EcoMateLoader size="sm" tone="current" />}
