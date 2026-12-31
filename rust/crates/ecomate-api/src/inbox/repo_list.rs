@@ -890,6 +890,7 @@ pub async fn staff_performance(
              'waitingSlaBreach', (SELECT count(*)::bigint FROM waiting
                WHERE age_seconds >
                      ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60))"#
+    );
     let team: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
         .bind(entitled_channels)
