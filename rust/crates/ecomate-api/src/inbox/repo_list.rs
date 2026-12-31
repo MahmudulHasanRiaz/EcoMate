@@ -929,7 +929,7 @@ pub async fn staff_performance(
         .bind(entitled_channels)
         .bind(from_date)
         .bind(to_date)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
 
