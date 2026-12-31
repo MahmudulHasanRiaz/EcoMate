@@ -13,6 +13,7 @@ import { trackAddToCart } from "@/lib/tracking";
 import { resolveCatalogId } from "@/lib/catalog-id";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { useAuth } from "@/context/AuthContext";
+import EmblaCarousel from "embla-carousel";
 import "./gur-space.css";
 
 const A = "/templates/gur";
@@ -107,6 +108,14 @@ const NOTE: Record<string, string> = {
 const priceOf = (p: any) => parseFloat(String(p?.variants?.find((v: any) => v.isActive)?.price || p?.salePrice || p?.basePrice || p?.price || 0)) || 0;
 const compareOf = (p: any) => { const c = parseFloat(String(p?.basePrice || 0)) || 0; return c > priceOf(p) ? c : 0; };
 const imgOf = (p: any) => p?.images?.[0] || p?.variants?.find((v: any) => v?.image)?.image || "";
+/* Gur surface is Bangla-only (never mix languages): a bilingual
+ * catalogue name "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur" shows
+ * its Bangla part, like the Space copy; product data unchanged. */
+const nameOf = (p: any) => String(p?.name || "").split("|")[0].trim() || String(p?.name || "");
+/* Pack weight from the product name when it carries one (৫০০ গ্রাম
+ * sibling was labelled ১ কেজি); canonical pack otherwise. */
+const kgOf = (p: any) => /৫০০\s*গ্রাম|500\s*g/i.test(String(p?.name || "")) ? 0.5 : KG[gurKey(p.name)];
+const labelOf = (p: any) => /৫০০\s*গ্রাম|500\s*g/i.test(String(p?.name || "")) ? "৫০০ গ্রাম" : LABEL[gurKey(p.name)];
 
 export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   products: any[]; checkoutNode: ReactNode; freeDelivery?: boolean;
@@ -120,7 +129,19 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   const [barShow, setBarShow] = useState(false);
   const [thankyou, setThankyou] = useState(false);
   const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
-  const setQty = (p: any, next: number) => {
+  /* Order gallery = Space PRODUCTS[6]: canonical packs only,
+   * deduped by key (500g sibling must not add a 7th slide and
+   * shrink the capsule), imageless products get no blank slide.
+   * Unknown-only catalogues keep their assigned products. */
+  const galProducts = (() => {
+    const rank = ["combo", "family", "it", "jhola", "bij", "foil"];
+    const known = rank.map((k) => {
+      const cands = products.filter((x) => gurKey(x.name) === k && imgOf(x));
+      return cands.find((x) => !/৫০০|500/.test(String(x.name || ""))) || cands[0];
+    }).filter(Boolean);
+    return known.length ? known : products.filter((x) => imgOf(x));
+  })();
+  const setQty = (p: any, next: number, noSlide = false) => {
     const min = MINQ[gurKey(p.name)] || 1;
     const cur = qtyOf(p.id);
     let v = next <= 0 ? 0 : next < min ? (next < cur ? 0 : min) : Math.min(10, next);
@@ -141,8 +162,8 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
         country: "BD",
       });
     }
-    if (cur === 0 && v > 0) {
-      const idx = products.findIndex((x) => x.id === p.id);
+    if (cur === 0 && v > 0 && !noSlide) {
+      const idx = galProducts.findIndex((x) => x.id === p.id || gurKey(x.name) === gurKey(p.name));
       const rail = document.getElementById("galRail");
       if (rail && idx >= 0) {
         const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -153,13 +174,13 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   };
   const scrollOrder = () => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    document.getElementById("orderK")?.scrollIntoView({ behavior: reduced ? "auto" : "smooth" });
     document.getElementById("km-heading")?.focus({ preventScroll: true });
+    document.getElementById("orderK")?.scrollIntoView({ behavior: reduced ? "instant" as ScrollBehavior : "smooth" });
   };
 
   const selected = products.filter((p) => qtyOf(p.id) > 0);
   const units = selected.reduce((s, p) => s + qtyOf(p.id), 0);
-  const kg = selected.reduce((s, p) => s + KG[gurKey(p.name)] * qtyOf(p.id), 0);
+  const kg = selected.reduce((s, p) => s + kgOf(p) * qtyOf(p.id), 0);
   const hasCombo = selected.some((p) => ["combo", "family"].includes(gurKey(p.name)));
   const giftOffered = !hasCombo;
   const giftEarned = giftOffered && kg >= 4;
@@ -169,6 +190,11 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   useEffect(() => {
     const root = rootRef.current; if (!root) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof IntersectionObserver === "undefined") {
+      root.querySelectorAll(".nb, footer, .products article, .products .thread").forEach((el) => el.classList.add("in", "revealed", "in-view"));
+      setBarShow(true);
+      return;
+    }
     // Space: shop art/thread reveal at threshold 0, nb/footer
     // at 0.2 — one merged 0.2 observer held shop rows invisible.
     const io = new IntersectionObserver((es) => es.forEach((e) => {
@@ -189,17 +215,26 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
     });
     ["hero", "orderK", "footer"].forEach((id) => { const el = root.querySelector("#" + id); if (el) barObs.observe(el); });
     return () => { io.disconnect(); ioShop.disconnect(); barObs.disconnect(); };
-  }, [products.length]);
+  }, [products]);
 
-  // Mobile hero carousel (Space: Embla <=740px, startIndex 2):
-  // native scroll-snap track centred on print 2 on mount, so
-  // neighbours peek like the Space screenshots. Desktop fan
-  // untouched (media query in gur-space.css).
+  // Mobile hero slider: the exact Space engine and options —
+  // Embla, inactive on desktop (fan), active <=740px, loop,
+  // centre-aligned, starts on the middle print (index 2),
+  // default duration 25, no autoplay, reduced-motion duration 0.
+  // The previous scroll-snap substitute had no loop, no drag
+  // physics, opened the lightbox after a swipe and lost its
+  // centring on resize/font load — Boss-visible on mobile.
   useEffect(() => {
     const wrap = rootRef.current?.querySelector<HTMLElement>("#printsWrap");
-    const mid = wrap?.querySelector<HTMLElement>(".p2");
-    if (!wrap || !mid || window.innerWidth > 740) return;
-    wrap.scrollLeft = mid.offsetLeft - (wrap.clientWidth - mid.clientWidth) / 2;
+    if (!wrap) return;
+    const embla = EmblaCarousel(wrap, {
+      active: false, align: "center", loop: true, startIndex: 2,
+      breakpoints: {
+        "(max-width: 740px)": { active: true },
+        "(prefers-reduced-motion: reduce)": { duration: 0 },
+      },
+    });
+    return () => embla.destroy();
   }, []);
 
   useEffect(() => {
@@ -213,6 +248,17 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
     return () => window.removeEventListener("gur-thankyou", onDone);
   }, []);
 
+  const lbOpener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!lb) return;
+    lbOpener.current = document.activeElement as HTMLElement;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      lbOpener.current?.focus?.({ preventScroll: true });
+    };
+  }, [Boolean(lb)]);
   useEffect(() => {
     if (!lb) return;
     const onKey = (e: KeyboardEvent) => {
@@ -281,18 +327,18 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
               {shopRows.map(({ meta, p }, i) => (
                 <article key={p.id}>
                   {i > 0 && <div className="thread" aria-hidden="true"><svg viewBox="0 0 440 100" fill="none" preserveAspectRatio="none"><path d="M0 0 C50 100 255 86 244 38 C234 -3 176 58 250 68 Q305 77 440 100" stroke="currentColor" strokeDasharray="5 7" strokeWidth="1.6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /></svg></div>}
-                  <button type="button" className="product-art" aria-label={`${p.name} বড় করে দেখুন`} onClick={() => imgOf(p) && setLb({ set: shopRows.filter((x) => imgOf(x.p)).map((x) => ({ src: imgOf(x.p), alt: x.p.name })), i: shopRows.filter((x) => imgOf(x.p)).findIndex((x) => x.p.id === p.id) })}>
+                  <button type="button" className="product-art" aria-label={`${nameOf(p)} বড় করে দেখুন`} onClick={() => imgOf(p) && setLb({ set: shopRows.filter((x) => imgOf(x.p)).map((x) => ({ src: imgOf(x.p), alt: nameOf(x.p) })), i: shopRows.filter((x) => imgOf(x.p)).findIndex((x) => x.p.id === p.id) })}>
                     <span className="shp"><Shape name={meta.shape} color={meta.color} /></span>
-                    <span className="product-print">{imgOf(p) ? <img src={imgOf(p)} alt={p.name} width={960} height={1280} loading="lazy" /> : null}</span>
+                    <span className="product-print">{imgOf(p) ? <img src={imgOf(p)} alt={nameOf(p)} width={960} height={1280} loading="lazy" /> : null}</span>
                     <span className="pairing"><Sweet name={meta.sweet} /></span>
                   </button>
                   <div className="detail">
                     <span className="flavour">০{bn(i + 1)} · {meta.texture}</span>
-                    <h3>{p.name}</h3>
+                    <h3>{nameOf(p)}</h3>
                     <p>{meta.line}</p>
                     {meta.packNote ? <p className="pack-note"><mark>{meta.packNote}</mark></p> : null}
-                    <div className="price"><span>{taka(priceOf(p))} <small>/ {LABEL[gurKey(p.name)] === "১ কেজি" ? "কেজি" : LABEL[gurKey(p.name)]}</small></span>
-                      <button type="button" className="pbtn sm" aria-label={`${p.name} অর্ডার করুন`} onClick={() => { if (!qtyOf(p.id)) setQty(p, MINQ[gurKey(p.name)] || 1); scrollOrder(); }}><span className="back"></span><span className="front">অর্ডার করুন <Plane /></span></button></div>
+                    <div className="price"><span>{taka(priceOf(p))} <small>/ {labelOf(p) === "১ কেজি" ? "কেজি" : labelOf(p)}</small></span>
+                      <button type="button" className="pbtn sm" aria-label={`${nameOf(p)} অর্ডার করুন`} onClick={() => { if (!qtyOf(p.id)) setQty(p, MINQ[gurKey(p.name)] || 1, true); scrollOrder(); }}><span className="back"></span><span className="front">অর্ডার করুন <Plane /></span></button></div>
                   </div>
                 </article>
               ))}
@@ -394,14 +440,14 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                   {!thankyou && (<>
                   <div className="gal">
                     <div className="gal-rail" id="galRail" role="region" aria-label="খেজুরের গুড়ের ছবি" tabIndex={0}
-                      onScroll={(e) => { const el = e.currentTarget; setGalIdx(Math.round(el.scrollLeft / Math.max(el.clientWidth, 1))); }}>
-                      {products.map((p) => (
-                        <div key={p.id} className="gal-slide">{imgOf(p) ? <img src={imgOf(p)} alt={p.name} width={960} height={1200} loading="lazy" draggable={false} /> : null}</div>
+                      onScroll={(e) => { const el = e.currentTarget; const idx = Math.min(galProducts.length - 1, Math.max(0, Math.round(el.scrollLeft / Math.max(el.clientWidth, 1)))); if (idx !== galIdx) setGalIdx(idx); }}>
+                      {galProducts.map((p) => (
+                        <div key={p.id} className="gal-slide">{imgOf(p) ? <img src={imgOf(p)} alt={nameOf(p)} width={960} height={1200} loading="lazy" draggable={false} /> : null}</div>
                       ))}
                     </div>
                     <div className="gal-capsule" id="galCapsule">
-                      {products.map((p, i) => (
-                        <button key={p.id} type="button" aria-label={`${p.name} ছবি দেখুন`} aria-current={i === galIdx ? "true" : "false"}
+                      {galProducts.map((p, i) => (
+                        <button key={p.id} type="button" aria-label={`${nameOf(p)} ছবি দেখুন`} aria-current={i === galIdx ? "true" : "false"}
                           onClick={() => { setGalIdx(i); const rail = document.getElementById("galRail"); rail?.scrollTo({ left: i * rail.clientWidth, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }}>
                           {imgOf(p) ? <img src={imgOf(p)} alt="" width={44} height={44} loading="lazy" /> : null}
                         </button>
@@ -421,13 +467,13 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                             <input className="sr-only" id={dup ? `chk-${key}-${pi}` : `chk-${key}`} type="checkbox" checked={q > 0} onChange={(e) => setQty(p, e.target.checked ? (MINQ[key] || 1) : 0)} />
                             <span className="thumb-wrap">{imgOf(p) ? <img className="thumb" src={imgOf(p)} alt="" width={56} height={56} loading="lazy" /> : null}
                               <svg className="check" viewBox="0 0 32 32" aria-hidden="true"><polygon className="ring" points={pts} /><polygon className="edge" points={pts} /><polygon className="fill" points={pts} /><path className="tick" d="M10.5 16.5l3.6 3.6 7.6-8.2" /></svg></span>
-                            <span className="copy"><b>{p.name}</b><span className="rprice">{taka(priceOf(p))}<small> / {LABEL[key]}</small>{compareOf(p) ? <s>{taka(compareOf(p))}</s> : null}</span></span>
+                            <span className="copy"><b>{nameOf(p)}</b><span className="rprice">{taka(priceOf(p))}<small>{labelOf(p) ? ` / ${labelOf(p)}` : ""}</small>{compareOf(p) ? <s>{taka(compareOf(p))}</s> : null}</span></span>
                           </label>
                           <div className="ctl">
                             {q > 0 ? (
-                              <div className="qty" role="group" aria-label={`${p.name} পরিমাণ`}>
+                              <div className="qty" role="group" aria-label={`${nameOf(p)} পরিমাণ`}>
                                 <button type="button" aria-label="কমান" onClick={() => setQty(p, q - 1)}>−</button>
-                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && typeof el.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(KG[key] * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
+                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && typeof el.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(kgOf(p) * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
                                 <button type="button" aria-label="বাড়ান" disabled={q >= 10} onClick={() => setQty(p, q + 1)}>+</button>
                               </div>
                             ) : <span className="add" aria-hidden="true">যোগ করুন</span>}
