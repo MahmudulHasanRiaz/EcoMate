@@ -267,25 +267,24 @@ pub(super) async fn save_shipping_address(
             .flatten()
             .unwrap_or(false)
     });
-    let sql = format!(
+    sqlx::query(
         "INSERT INTO \"CustomerAddress\" (tenant_id, id, \"customerProfileId\", \
          type, \"isDefault\", \"fullName\", phone, \"addressLine\", country, \
          \"normalizedHash\", \"createdAt\", \"updatedAt\") \
-         VALUES ($1::uuid, $2, $3, 'SHIPPING', {}, $4, $5, $6, 'Bangladesh', $7, \
+         VALUES ($1::uuid, $2, $3, 'SHIPPING', $4, $5, $6, $7, 'Bangladesh', $8, \
          (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))",
-        if has_default { "false" } else { "true" }
-    );
-    sqlx::query(&sql)
-        .bind(tid)
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(customer_id)
-        .bind(&input.full_name)
-        .bind(&input.phone)
-        .bind(&input.line)
-        .bind(&hash)
-        .execute(&mut *conn)
-        .await
-        .map_err(internal)?;
+    )
+    .bind(tid)
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(customer_id)
+    .bind(!has_default)
+    .bind(&input.full_name)
+    .bind(&input.phone)
+    .bind(&input.line)
+    .bind(&hash)
+    .execute(&mut *conn)
+    .await
+    .map_err(internal)?;
     Ok(())
 }
 
