@@ -286,6 +286,7 @@ describe('tracking', () => {
     fresh.initMetaPixel();
     vi.mocked(window.fbq).mockClear();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as any);
+    fetchSpy.mockClear(); // init's own PageView mirror
 
     // /tracking/config not resolved yet: no pixel, no mirror POST.
     fresh.trackEvent('AddToCart', { value: 10 });
