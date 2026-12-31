@@ -251,6 +251,33 @@ pub async fn run_job(
     job_id: Uuid,
     owner_password: Option<&str>,
 ) -> Result<Value, ApiError> {
+    // Detached: seeding can outlive the create/retry HTTP
+    // request (proxy/client timeout, tab close). Awaiting the
+    // run inline meant a dropped request cancelled the future
+    // mid-leg and orphaned the job RUNNING/seeding forever.
+    // Spawned, the run always reaches a recorded outcome; a
+    // caller that stays still gets the post-run job.
+    let state = state.clone();
+    let op = op.clone();
+    let owner_password = owner_password.map(str::to_string);
+    match tokio::spawn(async move {
+        run_job_inner(&state, &op, job_id, owner_password.as_deref()).await
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(join_error) => Err(ApiError(HttpError::internal(format!(
+            "provisioning run task failed: {join_error}"
+        )))),
+    }
+}
+
+async fn run_job_inner(
+    state: &PlatformState,
+    op: &OperatorContext,
+    job_id: Uuid,
+    owner_password: Option<&str>,
+) -> Result<Value, ApiError> {
     let claimed = state
         .write(op, "tenants.provisioning.claim", |conn| {
             Box::pin(async move {
@@ -321,6 +348,12 @@ pub async fn run_job(
         // it RUNNING/seeding forever. Later steps are bounded
         // separately (probe 90s) and must not roll back a seed.
         match tokio::time::timeout(SEEDING_TIMEOUT, async {
+            // Per-leg step + log: a hang must name its leg in
+            // the console and in saas-api logs, not just
+            // "seeding".
+            let leg_started = std::time::Instant::now();
+            tracing::info!(slug = %tenant.slug, leg = "identity", "provisioning leg started");
+            let _ = set_job(state, op, job_id, None, "identity", None).await;
             super::provisioning_legs::ensure_owner_identity(
                 &tenant,
                 &load.signup_email,
@@ -328,14 +361,29 @@ pub async fn run_job(
                 false,
             )
             .await?;
-            super::provisioning_legs::bootstrap(
+            tracing::info!(
+                slug = %tenant.slug, leg = "identity",
+                elapsed_ms = leg_started.elapsed().as_millis() as u64,
+                "provisioning leg done"
+            );
+            let leg_started = std::time::Instant::now();
+            tracing::info!(slug = %tenant.slug, leg = "bootstrap", "provisioning leg started");
+            let _ = set_job(state, op, job_id, None, "bootstrap", None).await;
+            let seeded = super::provisioning_legs::bootstrap(
                 &tenant,
                 &load.signup_email,
                 load.signup_phone.as_deref(),
                 &load.password_hash,
                 &host,
             )
-            .await
+            .await;
+            tracing::info!(
+                slug = %tenant.slug, leg = "bootstrap",
+                elapsed_ms = leg_started.elapsed().as_millis() as u64,
+                ok = seeded.is_ok(),
+                "provisioning leg done"
+            );
+            seeded
         })
         .await
         {
