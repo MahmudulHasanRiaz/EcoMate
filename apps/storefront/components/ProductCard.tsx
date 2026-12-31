@@ -269,7 +269,7 @@ const isVar = product.type === 'variable' && (
         {food && isOos && <span className="soldout">Sold out</span>}
         {hasPlanFeature(config, 'storefront_wishlist') && (
         <button
-          onClick={(e) => { e.stopPropagation(); toggle(product.id); }}
+          onClick={(e) => { e.stopPropagation(); toggle(product.id, resolveCatalogId(product)); }}
           aria-label={isWishlisted(product.id) ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
           className={`absolute ${food ? "top-2 right-2" : "top-2 left-2"} w-8 h-8 rounded-full flex items-center justify-center transition-all z-10 ${
             isWishlisted(product.id)

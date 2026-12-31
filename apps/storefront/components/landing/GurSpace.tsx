@@ -9,6 +9,10 @@
  * as checkoutNode (real COD order), styled with Space classes. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOrder } from "./LandingOrderContext";
+import { trackAddToCart } from "@/lib/tracking";
+import { resolveCatalogId } from "@/lib/catalog-id";
+import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { useAuth } from "@/context/AuthContext";
 import "./gur-space.css";
 
 const A = "/templates/gur";
@@ -108,6 +112,8 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   products: any[]; checkoutNode: ReactNode; freeDelivery?: boolean;
 }) {
   const { items, updateItem, subtotal } = useOrder();
+  const { config } = useStorefrontConfig();
+  const { user } = useAuth();
   const rootRef = useRef<HTMLDivElement>(null);
   const [lb, setLb] = useState<{ set: { src: string; alt: string }[]; i: number } | null>(null);
   const [galIdx, setGalIdx] = useState(0);
@@ -120,6 +126,21 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
     let v = next <= 0 ? 0 : next < min ? (next < cur ? 0 : min) : Math.min(10, next);
     const fv = p.variants?.find((x: any) => x.isActive);
     updateItem(p.id, { quantity: v, productName: p.name, productImage: imgOf(p) || undefined, price: priceOf(p), variantId: fv?.id });
+    // Backend parity with Classic/Food: every quantity increase is an
+    // AddToCart through the shared funnel (browser Pixel + CAPI mirror,
+    // same event_id). Decrease/deselect fires nothing.
+    if (v > cur) {
+      trackAddToCart({
+        contentId: resolveCatalogId(p, fv),
+        contentName: p.name,
+        contentCategory: typeof p.category === "string" ? p.category : p.category?.name,
+        unitPrice: priceOf(p),
+        quantityAdded: v - cur,
+        currency: config?.currency?.code || "BDT",
+        email: user?.email,
+        country: "BD",
+      });
+    }
     if (cur === 0 && v > 0) {
       const idx = products.findIndex((x) => x.id === p.id);
       const rail = document.getElementById("galRail");

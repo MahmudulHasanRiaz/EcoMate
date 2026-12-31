@@ -6,7 +6,10 @@ import { LandingOrderProvider, useOrder, type OrderLineItem } from "./LandingOrd
 import { CountdownTimer, StockIndicator } from "./LandingUtils";
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { useAuth } from '@/context/AuthContext';
-import { trackAddToCart } from '@/lib/tracking';
+import { trackAddToCart, trackEvent } from '@/lib/tracking';
+import { computeCartSignature } from '@/lib/cart-signature';
+import { getOrCreateCtxId } from '@/lib/tracking-client';
+import { buildPurchaseSharedData, buildPurchaseUserData } from '@/lib/purchase-payload';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { resolveDeliveryCharge } from '@/lib/shipping-charge';
 import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from '@/lib/idempotency-key';
@@ -17,6 +20,13 @@ import {
   type PublicGateway,
 } from '@/lib/landing-checkout';
 import { foldBanglaDigits } from '@/lib/phone-utils';
+import nextDynamic from "next/dynamic";
+// Online-payment popup shared with website checkout; lazy so COD
+// landings (the Gur default) ship none of it.
+const PaymentPopup = nextDynamic(
+  () => import('@/app/(main)/checkout/PaymentPopup').then((m) => m.PaymentPopup),
+  { ssr: false },
+);
 import GurSpace from "./GurSpace";
 
 /**
@@ -28,14 +38,14 @@ import GurSpace from "./GurSpace";
 function useLandingAddToCart() {
   const { config } = useStorefrontConfig();
   const { user } = useAuth();
-  return (p: any) => {
-    const unitPrice = Number(p?.salePrice ?? p?.basePrice ?? p?.price ?? 0) || 0;
+  return (p: any, variant?: any, quantityAdded = 1) => {
+    const unitPrice = Number(variant?.price ?? p?.salePrice ?? p?.basePrice ?? p?.price ?? 0) || 0;
     trackAddToCart({
-      contentId: resolveCatalogId(p),
+      contentId: resolveCatalogId(p, variant),
       contentName: p?.name,
-      contentCategory: p?.category,
+      contentCategory: typeof p?.category === 'string' ? p.category : p?.category?.name,
       unitPrice,
-      quantityAdded: 1,
+      quantityAdded,
       currency: config?.currency?.code || 'BDT',
       email: user?.email,
       country: 'BD',
@@ -803,6 +813,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
   const isValidPhone = phoneRaw.length === 11 && phoneRaw.startsWith("01");
   const { items, subtotal, reset: resetOrder } = useOrder();
   const { config } = useStorefrontConfig();
+  const { user } = useAuth();
+  const [payPopup, setPayPopup] = useState<{
+    orderId: string; total: number; viewToken?: string;
+    guestPhone?: string; guestName?: string;
+  } | null>(null);
   const checkoutCfg = config?.checkout;
   const paymentOptions = checkoutCfg?.paymentOptions;
 
@@ -918,8 +933,6 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     const couponCode = val("couponCode") || undefined;
     const partialAmount = Number(val("partialAmount")) || undefined;
 
-    window.EcoMate?.track?.("Lead", { section: "checkout" });
-
     const gurErr = section.variant === "gur";
     if (gurErr) {
       const errs: Record<string, string> = {};
@@ -973,6 +986,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     }
     if (!validatePhone(phone)) return;
 
+    // Lead only for a validated checkout attempt, with the phone the
+    // bridge forwards as user data (previously fired pre-validation
+    // with no phone, counting invalid submits as leads).
+    window.EcoMate?.track?.("Lead", { section: "checkout", phone, name, email: email || undefined });
+
     const orderItems = items
       .filter(i => i.quantity > 0)
       .map(i => ({
@@ -988,10 +1006,32 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       return;
     }
 
+    // InitiateCheckout at genuine checkout start (validated submit),
+    // Classic payload shape + cart-signature dedup id. Previously this
+    // was called after order creation into a bridge that dropped it.
+    {
+      const lines = items.filter(i => i.quantity > 0);
+      const sig = computeCartSignature(lines.map(i => ({ id: i.productId, quantity: i.quantity, price: i.price })));
+      const bucket = Math.floor(Date.now() / 5000);
+      trackEvent('InitiateCheckout', {
+        value: subtotal,
+        currency: config?.currency?.code || 'BDT',
+        content_type: 'product',
+        content_ids: lines.map(i => i.productId),
+        num_items: lines.reduce((s, i) => s + i.quantity, 0),
+        contents: lines.map(i => ({ id: i.productId, quantity: i.quantity, item_price: i.price })),
+        content_name: lines[0]?.productName,
+      }, { phone, name, email: email || undefined, city: district || undefined, country: 'BD' },
+      `initiate_checkout_${sig}_${getOrCreateCtxId().slice(-8)}_${bucket}`);
+    }
+
     setStep("submitting");
 
     const signals = collectCheckoutSignals();
     const payload: Record<string, any> = {
+      // Logged-in shopper attaches to the order, same as website
+      // checkout (landing previously always ordered as guest).
+      ...(user?.id ? { customerId: user.id } : {}),
       items: orderItems,
       guestName: name,
       guestPhone: phone,
@@ -1046,7 +1086,43 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
 
       const order = await res.json();
       clearCheckoutIdempotencyKey('landing-template');
-      window.EcoMate?.track?.("InitiateCheckout", { orderId: order.id });
+      // Purchase through the shared funnel (browser Pixel + CAPI mirror,
+      // purchase_{order.id} dedup, per-provider mode gates inside
+      // trackEvent) — landing orders previously fired none. Order
+      // response items may be absent; fall back to the submitted lines.
+      {
+        const lines = items.filter(i => i.quantity > 0);
+        const purchaseOrder = {
+          ...order,
+          total: order.total ?? total,
+          items: Array.isArray(order.items) && order.items.length ? order.items
+            : lines.map(i => ({ productId: i.productId, quantity: i.quantity, price: i.price, product: { name: i.productName } })),
+          guestName: name, guestPhone: phone, guestEmail: email || undefined,
+          shippingAddress: { district: district || undefined, address },
+        };
+        const sessionKey = `tracked_order_${order.id}`;
+        if (!sessionStorage.getItem(sessionKey)) {
+          sessionStorage.setItem(sessionKey, 'true');
+          trackEvent('Purchase',
+            buildPurchaseSharedData(purchaseOrder, config?.currency?.code || 'BDT'),
+            buildPurchaseUserData(purchaseOrder),
+            `purchase_${order.id}`);
+        }
+      }
+      // Online gateway: initiate payment with the same popup as
+      // website checkout (previously the order sat unpaid behind a
+      // success screen). COD needs no popup.
+      if (selectedGateway.paymentOptionType !== "CASH_ON_DELIVERY") {
+        setPayPopup({
+          orderId: order.id,
+          total: selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" && partialAmount
+            ? partialAmount
+            : Number(order.total) || total,
+          viewToken: order.viewToken || undefined,
+          guestPhone: phone,
+          guestName: name,
+        });
+      }
       setPlaced({ order, lines: items.filter(i => i.quantity > 0), total, deliveryCharge, customer: { name, phone, address } });
       if (section.spaceForm) window.dispatchEvent(new Event("gur-thankyou"));
       resetOrder();
@@ -1057,8 +1133,20 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     }
   };
 
+  const paymentPopup = payPopup ? (
+    <PaymentPopup
+      orderId={payPopup.orderId}
+      total={payPopup.total}
+      viewToken={payPopup.viewToken}
+      guestPhone={payPopup.guestPhone}
+      guestName={payPopup.guestName}
+      onClose={() => setPayPopup(null)}
+      onSuccess={() => setPayPopup(null)}
+    />
+  ) : null;
+
   if (step === "success" && section.spaceForm) {
-    const orderNo = String(placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "");
+    const orderNo = String(placed?.order?.displayId || placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "");
     const kgOf = (n: string) => [2.5, 4, 1, 1, 1, 1][gurCardRank(n)] ?? 1;
     const lines = placed?.lines || [];
     const hasCombo = lines.some((i: any) => gurCardRank(i.productName) <= 1);
@@ -1074,6 +1162,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       }
     };
     return (
+      <>
+      {paymentPopup}
       <div id="doneBody">
         <div className="done">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="m8 12.5 2.7 2.7L16 9.5" /></svg>
@@ -1102,13 +1192,16 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           <p>কোনো প্রশ্ন থাকলে <a href="tel:+8801301636461"><b>কল করুন: ০১৩০১-৬৩৬৪৬১</b></a> অথবা <a href="https://wa.me/8801301636461" target="_blank" rel="noopener noreferrer"><b>হোয়াটসঅ্যাপ</b></a> করুন।</p>
         </div>
       </div>
+      </>
     );
   }
 
   if (step === "success") {
     const gur = section.variant === "gur";
-    const orderNo = placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "";
+    const orderNo = placed?.order?.displayId || placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "";
     return (
+      <>
+      {paymentPopup}
       <section className={`py-16 md:py-24 ${gur ? "bg-[#f4eee3] text-[#462615]" : "bg-white"}`}>
         <div className="max-w-lg mx-auto px-6 text-center">
           <div className="text-5xl mb-4" aria-hidden="true">{gur ? "🧾" : "✅"}</div>
@@ -1141,6 +1234,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           </a>
         </div>
       </section>
+      </>
     );
   }
 
@@ -2087,6 +2181,13 @@ export default function LandingTemplateRenderer({
       ),
   );
   const freeDelivery = landingFreeDelivery(sections || []);
+  // Parent product registry for catalog-id resolution in tracking
+  // (same registry custom mode sets; template mode previously had
+  // none, so landing events could only carry internal ids).
+  useEffect(() => {
+    const eco = ((window as any).EcoMate ||= {});
+    eco.products = products || [];
+  }, [products]);
   const orderedProducts = gurPicker
     ? gurOrderedProducts(
         gurSection

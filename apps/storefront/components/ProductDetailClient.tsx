@@ -637,7 +637,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
   }
 
   function handleWishlistToggle() {
-    toggle(product.id);
+    toggle(product.id, resolveCatalogId(product));
     setHeartPop(true);
     setTimeout(() => setHeartPop(false), 300);
   }

@@ -55,7 +55,31 @@ function installLandingTrackingBridge() {
         country: 'BD',
       });
     } else if (event === 'Lead') {
-      trackEvent('Lead', {}, { phone: data.phone, country: 'BD' });
+      trackEvent('Lead', {}, { phone: data.phone, name: data.name, email: data.email, country: 'BD' });
+    } else if (event === 'InitiateCheckout') {
+      // Contents/value derive from the product registry, never from
+      // sandbox-supplied numbers.
+      const lines = (Array.isArray(data.items) ? data.items : [])
+        .map((i: any) => {
+          const product = registry.find((p) => p?.id === i?.productId);
+          if (!product) return null;
+          const variant = i.variantId ? product.variants?.find((v: any) => v?.id === i.variantId) : undefined;
+          const price = Number(variant?.price ?? product.salePrice ?? product.basePrice ?? product.price ?? 0) || 0;
+          const quantity = Math.max(1, Number(i.quantity) || 1);
+          return { id: resolveCatalogId(product, variant), quantity, item_price: price, name: product.name };
+        })
+        .filter(Boolean) as any[];
+      if (lines.length) {
+        trackEvent('InitiateCheckout', {
+          value: lines.reduce((s, l) => s + l.item_price * l.quantity, 0),
+          currency: data.currency ?? 'BDT',
+          content_type: 'product',
+          content_ids: lines.map((l) => l.id),
+          num_items: lines.reduce((s, l) => s + l.quantity, 0),
+          contents: lines.map(({ id, quantity, item_price }) => ({ id, quantity, item_price })),
+          content_name: lines[0]?.name,
+        }, { phone: data.phone, name: data.name, email: data.email, country: 'BD' });
+      }
     }
   };
 }
@@ -394,10 +418,18 @@ export function isConsentResolved(): boolean {
 let _optOut = typeof window !== 'undefined' && getCookie('ecomate_tracking_optout') !== '';
 
 /** Set both the requirement flag and the current grant state (TrackingScripts, from /tracking/config). */
+const _consentQueue: Array<() => void> = [];
+function flushConsentQueue() {
+  const queued = _consentQueue.splice(0);
+  if (!isTrackingAllowed()) return; // declined: drop, never send
+  queued.forEach((fn) => fn());
+}
+
 export function setConsent(required: boolean, granted: boolean) {
   _consentRequired = required;
   _consentGranted = granted;
   _consentResolved = true;
+  flushConsentQueue();
   debug('Consent state set:', { required: _consentRequired, granted: _consentGranted });
   emitConsentChange();
 }
@@ -406,6 +438,7 @@ export function setConsent(required: boolean, granted: boolean) {
 export function setTrackingConsent(granted: boolean) {
   _consentGranted = granted;
   _consentResolved = true;
+  flushConsentQueue();
   try {
     localStorage.setItem('ecomate_tracking_consent', granted ? 'granted' : 'revoked');
   } catch {
@@ -897,6 +930,14 @@ export function isSyntheticEmail(email?: string): boolean {
 export function trackEvent(event: EventName, data?: Record<string, any>, userData?: { email?: string; phone?: string; name?: string; city?: string; country?: string; zip?: string; state?: string; address?: string }, eventId?: string) {
   debug('trackEvent called:', { event, data, userData, eventId });
   if (typeof window === 'undefined') return;
+  // Consent race: before /tracking/config resolves we do not know if
+  // this tenant requires consent. Queue in memory only; flush on
+  // resolution if allowed, drop on decline. No mirror POST can leak
+  // pre-consent (PageView/context already waited; events now do too).
+  if (!_consentResolved) {
+    _consentQueue.push(() => trackEvent(event, data, userData, eventId));
+    return;
+  }
   // Wave-2.3 — hard gate: no pixel send and no mirror POST when consent/opt-out blocks tracking.
   if (!isTrackingAllowed()) {
     debug('trackEvent suppressed — tracking not allowed:', event);
