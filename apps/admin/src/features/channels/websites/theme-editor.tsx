@@ -34,6 +34,7 @@ const L = {
     customize: 'Customize', editBuilder: 'Edit with builder', close: 'Close', openTab: 'Open in new tab', saving: 'Saving…', unsaved: 'Unsaved',
     draft: 'Draft', preview: 'Preview', discard: 'Discard',
     publish: 'Publish', confirm: 'Confirm publish', published: 'Published',
+    previewFirst: 'Preview first', fixErrors: 'Fix errors first',
     rolledBack: 'Rolled back', colours: 'Colours', history: 'History',
     rollback: 'Rollback', show: 'Show', hide: 'Hide',
     moveUp: 'Move up', moveDown: 'Move down', loading: 'Loading…',
@@ -42,6 +43,7 @@ const L = {
     customize: 'কাস্টমাইজ', editBuilder: 'বিল্ডার দিয়ে এডিট', close: 'বন্ধ', openTab: 'নতুন ট্যাবে খুলুন', saving: 'সেভ হচ্ছে…', unsaved: 'সেভ হয়নি',
     draft: 'ড্রাফট', preview: 'প্রিভিউ', discard: 'বাদ দিন',
     publish: 'পাবলিশ', confirm: 'পাবলিশ নিশ্চিত করুন', published: 'পাবলিশ হয়েছে',
+    previewFirst: 'আগে প্রিভিউ করুন', fixErrors: 'আগে ত্রুটি ঠিক করুন',
     rolledBack: 'ফেরত নেওয়া হয়েছে', colours: 'রঙ', history: 'ইতিহাস',
     rollback: 'ফেরত নিন', show: 'দেখান', hide: 'লুকান',
     moveUp: 'উপরে', moveDown: 'নিচে', loading: 'লোড হচ্ছে…',
@@ -93,6 +95,10 @@ export function ThemeEditor({ websiteId, domain }: {
   // so server syncs and template switches must remount it.
   const [editorKey, setEditorKey] = useState(0)
   const dirty = useRef(false)
+  // Mirror for render: a ref alone never re-renders, so Publish
+  // stayed disabled after autosave/preview with no visible reason.
+  const [isDirty, setIsDirty] = useState(false)
+  const setDirty = (v: boolean) => { dirty.current = v; setIsDirty(v) }
   const docRef = useRef<ThemeDocument | null>(null)
   const narrow = useNarrow()
   const t = L[lang]
@@ -111,11 +117,11 @@ export function ThemeEditor({ websiteId, domain }: {
 
   const save = useMutation({
     mutationFn: (d: ThemeDocument) => themeApi.saveDraft(websiteId, d, savedRevision),
-    onSuccess: (r) => { setSavedRevision(r.revision); dirty.current = false },
+    onSuccess: (r) => { setSavedRevision(r.revision); setDirty(false) },
     onError: (e: any) => {
       toast.error(e?.response?.data?.message ?? 'Save failed')
       if (e?.response?.status === 409) {
-        dirty.current = false
+        setDirty(false)
         qc.invalidateQueries({ queryKey: ['website-theme', websiteId] })
       }
     },
@@ -136,6 +142,7 @@ export function ThemeEditor({ websiteId, domain }: {
     onSuccess: () => {
       toast.success(t.published)
       setConfirmPublish(false)
+      setPreviewOpen(false)
       qc.invalidateQueries({ queryKey: ['website-theme', websiteId] })
     },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Publish failed'),
@@ -143,7 +150,7 @@ export function ThemeEditor({ websiteId, domain }: {
   const discard = useMutation({
     mutationFn: () => themeApi.discard(websiteId),
     onSuccess: () => {
-      dirty.current = false
+      setDirty(false)
       qc.invalidateQueries({ queryKey: ['website-theme', websiteId] })
     },
   })
@@ -151,7 +158,7 @@ export function ThemeEditor({ websiteId, domain }: {
     mutationFn: (revision: number) => themeApi.rollback(websiteId, revision),
     onSuccess: () => {
       toast.success(t.rolledBack)
-      dirty.current = false
+      setDirty(false)
       qc.invalidateQueries({ queryKey: ['website-theme', websiteId] })
     },
   })
@@ -160,7 +167,7 @@ export function ThemeEditor({ websiteId, domain }: {
 
   const update = (next: ThemeDocument) => {
     docRef.current = next
-    dirty.current = true
+    setDirty(true)
     setDoc(next)
   }
   // Puck may echo its initial data through onChange; an echo is
@@ -170,8 +177,14 @@ export function ThemeEditor({ websiteId, domain }: {
     update(next)
   }
   const errors = validateThemeDocument(doc)
-  const canPublish = errors.length === 0 && !dirty.current
-    && previewedRevision === savedRevision && savedRevision > 0
+  const previewed = previewedRevision === savedRevision && savedRevision > 0
+  const canPublish = errors.length === 0 && !isDirty && previewed
+  // Publish is never mysteriously disabled: the reason shows as
+  // a pill, and clicking Publish before preview opens the
+  // mandatory preview instead of doing nothing.
+  const publishBlocker = errors.length > 0 ? t.fixErrors
+    : isDirty || save.isPending ? t.saving
+    : !previewed ? t.previewFirst : null
 
   const sections = pageSections(doc, page)
   const patchSection = (id: string, patch: Partial<ThemeSection>) =>
@@ -201,7 +214,7 @@ export function ThemeEditor({ websiteId, domain }: {
         const saved = await themeApi.saveDraft(websiteId, doc, savedRevision)
         revision = saved.revision
         setSavedRevision(revision)
-        dirty.current = false
+        setDirty(false)
       }
       const { token } = await themeApi.previewToken(websiteId)
       const host = domain ? `https://${domain}` : ''
@@ -274,7 +287,7 @@ export function ThemeEditor({ websiteId, domain }: {
           </Button>
           <h2 className='text-[13px] font-extrabold'>{t.customize}</h2>
           <span className='text-xs text-muted-foreground'>
-            {save.isPending ? t.saving : dirty.current ? t.unsaved : `${t.draft} r${savedRevision}`}
+            {save.isPending ? t.saving : isDirty ? t.unsaved : `${t.draft} r${savedRevision}`}
           </span>
           <div className='flex flex-wrap items-center gap-1' role='tablist'
             aria-label={lang === 'bn' ? 'পেজ' : 'Page'}>
@@ -307,13 +320,22 @@ export function ThemeEditor({ websiteId, domain }: {
               onClick={() => discard.mutate()}>
               <RotateCcw className='mr-1 h-4 w-4' /> {t.discard}
             </Button>
-            {confirmPublish ? (
+            {publishBlocker && (
+              <span className='rounded-[4px] bg-muted px-2 py-1 text-xs text-muted-foreground'>
+                {publishBlocker}
+              </span>
+            )}
+            {confirmPublish && canPublish ? (
               <Button size='sm' className='h-8 rounded-[4px]'
-                disabled={!canPublish || publish.isPending}
+                disabled={publish.isPending}
                 onClick={() => publish.mutate()}>{t.confirm}</Button>
             ) : (
               <Button size='sm' className='h-8 rounded-[4px]'
-                disabled={!canPublish} onClick={() => setConfirmPublish(true)}>
+                disabled={errors.length > 0 || save.isPending}
+                onClick={() => {
+                  if (!previewed || isDirty) { void openPreview() }
+                  else setConfirmPublish(true)
+                }}>
                 {t.publish}
               </Button>
             )}
@@ -482,6 +504,16 @@ export function ThemeEditor({ websiteId, domain }: {
                     <X className='h-4 w-4' />
                   </Button>
                 </div>
+              </div>
+              <div className='flex items-center gap-1 border-b px-3 py-2'>
+                <span className='text-xs text-muted-foreground'>
+                  {t.draft} r{savedRevision}
+                </span>
+                <Button size='sm' className='ml-auto h-8 rounded-[4px]'
+                  disabled={!canPublish || publish.isPending}
+                  onClick={() => publish.mutate()}>
+                  {t.confirm}
+                </Button>
               </div>
               <div className='min-h-0 flex-1 overflow-auto bg-muted/40'>
                 <iframe title={t.preview} src={previewUrl}

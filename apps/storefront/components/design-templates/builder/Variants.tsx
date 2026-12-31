@@ -32,6 +32,24 @@ const FOOD_RAIL_HEADINGS: Record<string, string> = {
   "Newly Added": "NEWLY ADDED-আমাদের নতুন পণ্য",
   Featured: "FEATURED-বিশেষ সংগ্রহ",
 };
+/** Known pre-Space preset defaults stored in older published
+ *  Food documents heal to the current preset; any other
+ *  merchant text wins unchanged. */
+const FOOD_STALE_HEADINGS: Record<string, string> = {
+  "খাঁটি খাবার, সরাসরি আপনার ঘরে": FOOD_HERO_HEADING,
+};
+const FOOD_STALE_SUBS: Record<string, string> = {
+  "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য।": FOOD_HERO_SUB,
+  "ভেজালমুক্ত ও নিরাপদ খাবার প্রতিটি ঘরে পৌঁছে দেওয়াই আমাদের লক্ষ্য। ক্যাশ অন ডেলিভারিতে সারাদেশে অর্ডার করুন।": FOOD_HERO_SUB,
+};
+export function foodHeroHeading(heading?: string): string {
+  if (!heading) return FOOD_HERO_HEADING;
+  return FOOD_STALE_HEADINGS[heading.trim()] || heading;
+}
+export function foodHeroSub(sub?: string): string {
+  if (!sub) return FOOD_HERO_SUB;
+  return FOOD_STALE_SUBS[sub.trim()] || sub;
+}
 export function foodRailHeading(heading?: string): string | undefined {
   if (!heading) return heading;
   return FOOD_RAIL_HEADINGS[heading.trim()] || heading;
@@ -58,11 +76,13 @@ export function HeroVariant({ section, config, demoGhost, templateId }: { sectio
     const real = config?.hero?.slides || [];
     // A5 ghost: signed preview only, real slides always win.
     const demo = demoGhost && !real.length ? demoContentFor(templateId) : null;
+    const staleHero = !!s.heading && !!FOOD_STALE_HEADINGS[String(s.heading).trim()];
     return <FoodHero slides={demo ? demo.slides : real}
-      heading={s.heading || FOOD_HERO_HEADING}
-      subheading={s.subheading || FOOD_HERO_SUB}
+      heading={foodHeroHeading(s.heading)}
+      subheading={foodHeroSub(s.subheading)}
       demoBadge={demo?.badge}
-      ctaLabel={s.ctaLabel || "অর্ডার করুন"} ctaHref={s.ctaHref || "/products?category=jaggery"} />;
+      ctaLabel={staleHero ? "অর্ডার করুন" : s.ctaLabel || "অর্ডার করুন"}
+      ctaHref={staleHero ? "/products?category=jaggery" : s.ctaHref || "/products?category=jaggery"} />;
   }
   const slide = config?.hero?.slides?.[0];
   const image = (s.imageRef as string) || slide?.image || "";
@@ -125,7 +145,8 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
     // row shows real categories only.
     .filter((c) => c?.slug && c?.name && c.slug !== "uncategorized"
       && String(c.name).trim().toLowerCase() !== "uncategorized")
-    .slice(0, Math.min(Number(s.limit) || 8, 24));
+    // Stale preset stored limit 12; Space row is 8.
+    .slice(0, Math.min(Number(s.limit) === 12 ? 8 : Number(s.limit) || 8, 24));
   if (!visible.length && demoGhost && section.variant === "snap-row") {
     const demo = demoContentFor(templateId);
     return (
@@ -148,13 +169,13 @@ export async function CategoryVariant({ section, demoGhost, templateId }: { sect
   if (section.variant === "snap-row") {
     return (
       <div className="food-space"><section className="blk cat-sec" aria-label="Categories"><div className="wrap">
-        <div style={{ textAlign: "center" }}><h2 className="sec-title"><span className="bn" style={{ display: "inline", margin: 0 }}><span className="hl go">{s.heading || FOOD_CATEGORIES_HEADING}</span></span></h2></div>
+        <div style={{ textAlign: "center" }}><h2 className="sec-title"><span className="bn" style={{ display: "inline", margin: 0 }}><span className="hl go">{!s.heading || s.heading === "ক্যাটাগরি থেকে বেছে নিন" ? FOOD_CATEGORIES_HEADING : s.heading}</span></span></h2></div>
         <div className="cat-row no-scrollbar" id="catRow">
           {visible.map((c: any) => {
             const parts = String(c.name).split("-");
             return (
               <Link key={c.id ?? c.slug} href={`/products?category=${c.slug}`} className="cat-item">
-                <span className="im">{c.image ? <Image src={c.image} alt={c.name} fill sizes="112px" /> : null}</span>
+                <span className="im">{c.image ? <Image src={c.image} alt={c.name} fill sizes="112px" /> : <span aria-hidden="true" style={{ display: "flex", height: "100%", width: "100%", alignItems: "center", justifyContent: "center", background: "#fde68a", fontSize: 34, fontWeight: 700, color: "#92400e" }}>{String(c.name).trim().charAt(0)}</span>}</span>
                 <span className="lab"><span className="en">{parts[0]}</span>{parts.length > 1 ? <><span className="hy">-</span><span className="bn">{parts.slice(1).join("-")}</span></> : null}</span>
               </Link>
             );
@@ -299,9 +320,13 @@ export function BannerVariant({ section }: { section: ThemeSection }) {
       </section>
     );
   }
+  const staleBanner = section.variant === "full-bleed" && !s.imageRef
+    && String(s.heading || "").trim() === "সরাসরি উৎস থেকে, মাঝখানে কেউ নেই";
   const blocks = section.variant === "split-2" && section.blocks?.length
     ? section.blocks.slice(0, 2)
-    : [{ heading: s.heading, imageRef: s.imageRef, href: s.href }];
+    : staleBanner
+      ? [{ heading: "PURE GHEE", subheading: "উন্নত মানের দুধ থেকে তৈরি, সমৃদ্ধ স্বাদ ও সুগন্ধের খাঁটি ঘি", imageRef: "/templates/food/banner-ghee-d.webp", imageRefMobile: "/templates/food/banner-ghee-m.webp", href: "/products" }]
+      : [{ heading: s.heading, subheading: s.subheading, imageRef: s.imageRef, imageRefMobile: s.imageRefMobile, href: s.href }];
   const visible = blocks.filter((b: any) => b?.imageRef || b?.heading);
   if (!visible.length) return null;
   if (section.variant === "full-bleed") {

@@ -8,7 +8,7 @@ import { WishlistProvider } from "@/context/WishlistContext";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import ProductCard from "../ProductCard";
 import FoodFooter from "../design-templates/builder/FoodFooter";
-import { HeroVariant, CategoryVariant, ProductRailVariant, foodRailHeading } from "../design-templates/builder/Variants";
+import { HeroVariant, CategoryVariant, ProductRailVariant, BannerVariant, foodRailHeading, foodHeroHeading } from "../design-templates/builder/Variants";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -116,6 +116,18 @@ describe("Food hero/categories old-document heal", () => {
     expect(screen.getByText("আমাদের ক্যাটাগরিসমূহ")).toBeDefined();
     expect(screen.getByText("Jaggery গুড়")).toBeDefined();
     expect(screen.queryByText("Uncategorized")).toBeNull();
+  });
+
+  it("stale preset hero/banner heal to Space preset; merchant text wins", () => {
+    expect(foodHeroHeading("খাঁটি খাবার, সরাসরি আপনার ঘরে")).toBe("খেজুরের\nখাঁটি গুড়");
+    expect(foodHeroHeading("আমার নিজের হেডিং")).toBe("আমার নিজের হেডিং");
+    const { container } = render(
+      <BannerVariant section={{ type: "banner", variant: "full-bleed", settings: { heading: "সরাসরি উৎস থেকে, মাঝখানে কেউ নেই", href: "/products" } } as any} />,
+    );
+    expect(screen.getByText(/PURE/)).toBeDefined();
+    expect(container.querySelector('source[media="(max-width:767px)"]')?.getAttribute("srcSet"))
+      .toContain("banner-ghee-m.webp");
+    expect(screen.getByText(/খাঁটি ঘি/)).toBeDefined();
   });
 
   it("old English rail headings heal; See More on newly added", () => {
