@@ -1219,14 +1219,19 @@ mod tests {
         assert_eq!(clean_name("  a   b "), "a b");
     }
     #[test]
-    fn social_merge_platform_union() {
+    fn social_merge_platform_authoritative_env_fallback() {
+        // Platform list is the effective configured set (stored +
+        // env, stored-disable respected): when it answers, it wins
+        // outright — re-adding env here resurrects a provider the
+        // operator disabled in console settings. Env is only the
+        // fallback when the platform fetch failed.
         let root = json!({"providers":["google","unknown"]});
         assert_eq!(
             merge_social_providers(&["facebook"], Some(&root)),
-            vec!["google", "facebook"]
+            vec!["google"]
         );
         assert_eq!(merge_social_providers(&["github"], None), vec!["github"]);
-        assert!(merge_social_providers(&[], Some(&json!({"providers":[]}))).is_empty());
+        assert!(merge_social_providers(&["google"], Some(&json!({"providers":[]}))).is_empty());
     }
     #[test]
     fn central_host_rules() {
