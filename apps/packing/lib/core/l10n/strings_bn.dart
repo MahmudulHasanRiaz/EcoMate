@@ -701,45 +701,80 @@ class BnStrings extends AppStrings {
   String get inboxAttachImage => 'ছবি';
   @override
   String get inboxCreateOrder => 'অর্ডার তৈরি করুন';
+  @override
   String get inboxStepProducts => 'পণ্য';
+  @override
   String get inboxStepCheckout => 'চেকআউট';
+  @override
   String get inboxDiscardDraft => 'ড্রাফট বাদ দিন';
+  @override
   String get inboxDraftRestored =>
       'ড্রাফট ফিরে এসেছে — যেখানে ছেড়েছিলেন সেখান থেকে চালিয়ে যান';
+  @override
   String get inboxDeliverToOther => 'অন্য কারো কাছে ডেলিভারি';
+  @override
   String get inboxRecipientName => 'যিনি পাবেন তার নাম';
+  @override
   String get inboxRecipientPhone => 'যিনি পাবেন তার ফোন';
+  @override
   String get inboxRecipientAddress => 'যিনি পাবেন তার ঠিকানা';
+  @override
   String get inboxSavedNames => 'সেভ করা নাম';
+  @override
   String get inboxSavedPhones => 'সেভ করা ফোন';
+  @override
   String get inboxSavedAddresses => 'সেভ করা ঠিকানা';
+  @override
   String get inboxRecentOrders => 'সাম্প্রতিক অর্ডার';
+  @override
   String get inboxSeeAll => 'সব দেখুন';
+  @override
   String get inboxShowLess => 'কম দেখুন';
+  @override
   String get inboxSuccessRatio => 'সফলতার হার';
+  @override
   String get inboxCourierHistory => 'কুরিয়ার হিস্ট্রি';
+  @override
   String get inboxSendTracking => 'ট্র্যাকিং পাঠান';
+  @override
   String get inboxChooseDispatch => 'ডিসপ্যাচ বেছে নিন';
+  @override
   String get inboxTrackingSent => 'কাস্টমারকে ট্র্যাকিং লিংক পাঠানো হয়েছে';
+  @override
   String get inboxScanBarcode => 'বারকোড স্ক্যান করুন';
+  @override
   String get inboxSubtotal => 'সাবটোটাল';
+  @override
   String get inboxBack => 'পেছনে';
+  @override
   String get inboxNoCourierHistory => 'এই নম্বরে কুরিয়ার হিস্ট্রি নেই';
+  @override
   String get inboxDelivered => 'ডেলিভারি হয়েছে';
+  @override
   String get inboxCancelled => 'বাতিল';
   @override
   String get inboxCustomer => 'কাস্টমার';
+  @override
   String get inboxAccounts => 'অ্যাকাউন্টসমূহ';
+  @override
   String get inboxThisChat => 'এই চ্যাট';
+  @override
   String get inboxNotLinked => 'লিংক করা নয়';
+  @override
   String get inboxLinkCustomer => 'কাস্টমারের সঙ্গে লিংক করুন';
+  @override
   String get inboxLinkAnotherAccount => 'অন্য অ্যাকাউন্ট লিংক করুন';
+  @override
   String get inboxUnlinkAccount => 'আনলিংক';
+  @override
   String get inboxNewCustomer => 'নতুন কাস্টমার';
+  @override
   String get inboxLinkSearchHint => 'নাম, ফোন বা অ্যাকাউন্ট খুঁজুন';
+  @override
   String get inboxLinkedDone => 'লিংক হয়েছে';
+  @override
   String get inboxUnlinkedDone => 'এই অ্যাকাউন্ট আনলিংক হয়েছে';
-  String get inboxDelivered => 'ডেলিভারি হয়েছে';
+  @override
   String get inboxReturned => 'রিটার্ন / বাতিল';
   @override
   String get inboxOrders => 'অর্ডার';

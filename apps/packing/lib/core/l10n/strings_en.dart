@@ -682,45 +682,80 @@ class EnStrings extends AppStrings {
   String get inboxAttachImage => 'Image';
   @override
   String get inboxCreateOrder => 'Create order';
+  @override
   String get inboxStepProducts => 'Products';
+  @override
   String get inboxStepCheckout => 'Checkout';
+  @override
   String get inboxDiscardDraft => 'Discard draft';
+  @override
   String get inboxDraftRestored =>
       'Draft restored — continue where you left off';
+  @override
   String get inboxDeliverToOther => 'Deliver to someone else';
+  @override
   String get inboxRecipientName => 'Recipient name';
+  @override
   String get inboxRecipientPhone => 'Recipient phone';
+  @override
   String get inboxRecipientAddress => 'Recipient address';
+  @override
   String get inboxSavedNames => 'Saved names';
+  @override
   String get inboxSavedPhones => 'Saved phones';
+  @override
   String get inboxSavedAddresses => 'Saved addresses';
+  @override
   String get inboxRecentOrders => 'Recent orders';
+  @override
   String get inboxSeeAll => 'See all';
+  @override
   String get inboxShowLess => 'Show less';
+  @override
   String get inboxSuccessRatio => 'Success ratio';
+  @override
   String get inboxCourierHistory => 'Courier history';
+  @override
   String get inboxSendTracking => 'Send tracking';
+  @override
   String get inboxChooseDispatch => 'Choose dispatch';
+  @override
   String get inboxTrackingSent => 'Tracking link sent to customer';
+  @override
   String get inboxScanBarcode => 'Scan barcode';
+  @override
   String get inboxSubtotal => 'Subtotal';
+  @override
   String get inboxBack => 'Back';
+  @override
   String get inboxNoCourierHistory => 'No courier history for this number';
+  @override
   String get inboxDelivered => 'Delivered';
+  @override
   String get inboxCancelled => 'Cancelled';
   @override
   String get inboxCustomer => 'Customer';
+  @override
   String get inboxAccounts => 'Accounts';
+  @override
   String get inboxThisChat => 'this chat';
+  @override
   String get inboxNotLinked => 'not linked';
+  @override
   String get inboxLinkCustomer => 'Link to customer';
+  @override
   String get inboxLinkAnotherAccount => 'Link another account';
+  @override
   String get inboxUnlinkAccount => 'Unlink';
+  @override
   String get inboxNewCustomer => 'New customer';
+  @override
   String get inboxLinkSearchHint => 'Search name, phone or account';
+  @override
   String get inboxLinkedDone => 'Linked';
+  @override
   String get inboxUnlinkedDone => 'This account unlinked';
-  String get inboxDelivered => 'Delivered';
+  @override
   String get inboxReturned => 'Returned / cancelled';
   @override
   String get inboxOrders => 'Orders';

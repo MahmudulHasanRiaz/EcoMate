@@ -403,7 +403,6 @@ abstract class AppStrings {
   String get inboxLinkSearchHint;
   String get inboxLinkedDone;
   String get inboxUnlinkedDone;
-  String get inboxDelivered;
   String get inboxReturned;
   String get inboxOrders;
   String get inboxTotalSpent;

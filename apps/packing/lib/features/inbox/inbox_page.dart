@@ -7600,23 +7600,18 @@ class _CreateOrderDialog extends StatefulWidget {
     required this.conversation,
     required this.repository,
     required this.api,
-    this.draftStore,
   });
 
   final InboxConversation conversation;
   final InboxRepository repository;
   final InboxApi api;
 
-  /// Test seam; production uses secure storage.
-  final OrderDraftStore? draftStore;
-
   @override
   State<_CreateOrderDialog> createState() => _CreateOrderDialogState();
 }
 
 class _CreateOrderDialogState extends State<_CreateOrderDialog> {
-  late final OrderDraftStore _store =
-      widget.draftStore ?? SecureOrderDraftStore();
+  late final OrderDraftStore _store = SecureOrderDraftStore();
 
   late final InboxOrderDraft _prefill = _buildPrefill();
   late InboxOrderDraft _draft = _prefill;
