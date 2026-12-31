@@ -1044,13 +1044,13 @@ pub async fn messages_after(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod staff_perf_pg_tests {
-    /// Real-Postgres proof (rust-ci service): sender attribution
-    /// survives reassignment, resolver attribution, median,
-    /// tenant isolation, unentitled channel excluded, waiting.
-    /// Seed: A first-replies conv1 in 10m, reassigned to B, B
-    /// resolves after 2h handling. A also first-replies conv2 in
-    /// 20m (A median 15m). Other-tenant + WHATSAPP (unentitled)
-    /// rows must be invisible. Conv3 waiting on B.
+    /// Real-Postgres proof (rust-ci service): human-only FRT/ART
+    /// anchors (bot/echo/proactive/failed never poison), waiting
+    /// from first unreplied inbound (burst + bot-clear traces),
+    /// append-only resolved-event history (reopen/re-resolve),
+    /// sender/resolver attribution, tenant + channel isolation.
+    /// Timestamps are naive TIMESTAMP wall-UTC (storage
+    /// convention); bounds are Dhaka days converted in SQL.
     #[tokio::test]
     #[ignore = "needs throwaway Postgres (rust-ci service)"]
     async fn pg_staff_performance_attribution() {
@@ -1067,8 +1067,18 @@ mod staff_perf_pg_tests {
             r#"CREATE TEMP TABLE "InboxMessage" (
                  tenant_id uuid, id text, "conversationId" text,
                  direction text, "senderUserId" text,
-                 "createdAt" timestamp)"#,
-            // conv1: assigned B now, resolved by B, A replied first.
+                 "createdAt" timestamp, status text,
+                 "deletedAt" timestamp, actor_kind text)"#,
+            r#"CREATE TEMP TABLE "User" (
+                 tenant_id uuid, id text, "betterAuthUserId" text)"#,
+            r#"CREATE TEMP TABLE "InboxConversationEvent" (
+                 tenant_id uuid, id text, conversation_id text,
+                 kind text, actor_user_id text, at timestamp)"#,
+            // c1 resolved by B (A first reply, reassigned to B);
+            // c2 open A; c3 waiting B; c4 unentitled; c5 other tenant;
+            // c6 bot-first; c7 proactive-first; c8 failed-first;
+            // c9 echo(unknown)-first; c10 waiting burst + bot;
+            // c11 resolved -> reopened -> resolved again.
             r#"INSERT INTO "InboxConversation" VALUES
                ('11111111-1111-1111-1111-111111111111','c1','MESSENGER','RESOLVED','user-b','Cust1',
                 '2026-12-28 04:00:00','2026-12-28 06:10:00','2026-12-28 06:10:00','user-b'),
@@ -1079,18 +1089,56 @@ mod staff_perf_pg_tests {
                ('11111111-1111-1111-1111-111111111111','c4','WHATSAPP','RESOLVED','user-a','Cust4',
                 '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a'),
                ('22222222-2222-2222-2222-222222222222','c5','MESSENGER','RESOLVED','user-a','Cust5',
-                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a')"#,
-            r#"INSERT INTO "InboxMessage" VALUES
-               ('11111111-1111-1111-1111-111111111111','m1','c1','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m2','c1','OUTBOUND','user-a','2026-12-28 04:10:00'),
-               ('11111111-1111-1111-1111-111111111111','m3','c1','OUTBOUND','user-b','2026-12-28 06:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m4','c2','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m5','c2','OUTBOUND','user-a','2026-12-28 04:20:00'),
-               ('11111111-1111-1111-1111-111111111111','m6','c3','INBOUND',NULL,now() AT TIME ZONE 'UTC'),
-               ('11111111-1111-1111-1111-111111111111','m7','c4','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m8','c4','OUTBOUND','user-a','2026-12-28 04:01:00'),
-               ('22222222-2222-2222-2222-222222222222','m9','c5','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('22222222-2222-2222-2222-222222222222','m10','c5','OUTBOUND','user-a','2026-12-28 04:01:00')"#,
+                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a'),
+               ('11111111-1111-1111-1111-111111111111','c6','MESSENGER','OPEN','user-a','Cust6',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 04:30:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c7','MESSENGER','OPEN','user-a','Cust7',
+                '2026-12-28 03:00:00',NULL,'2026-12-28 04:10:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c8','MESSENGER','OPEN','user-a','Cust8',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 04:40:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c9','MESSENGER','OPEN','user-b','Cust9',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 05:00:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c10','MESSENGER','OPEN','user-b','Cust10',
+                '2026-12-28 04:00:00',NULL,now() AT TIME ZONE 'UTC',NULL),
+               ('11111111-1111-1111-1111-111111111111','c11','MESSENGER','RESOLVED','user-b','Cust11',
+                '2026-12-28 04:00:00','2026-12-29 06:00:00','2026-12-29 06:00:00','user-b')"#,
+            r#"INSERT INTO "InboxMessage"
+                 (tenant_id,id,"conversationId",direction,"senderUserId",
+                  "createdAt",status,"deletedAt",actor_kind) VALUES
+               ('11111111-1111-1111-1111-111111111111','m1','c1','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m2','c1','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m3','c1','OUTBOUND','user-b','2026-12-28 06:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m4','c2','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m5','c2','OUTBOUND','user-a','2026-12-28 04:20:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m6','c3','INBOUND',NULL,now() AT TIME ZONE 'UTC','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m7','c4','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m8','c4','OUTBOUND','user-a','2026-12-28 04:01:00','SENT',NULL,'human_agent'),
+               ('22222222-2222-2222-2222-222222222222','m9','c5','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('22222222-2222-2222-2222-222222222222','m10','c5','OUTBOUND','user-a','2026-12-28 04:01:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m11','c6','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m12','c6','OUTBOUND',NULL,'2026-12-28 04:01:00','SENT',NULL,'system_auto_reply'),
+               ('11111111-1111-1111-1111-111111111111','m13','c6','OUTBOUND','user-a','2026-12-28 04:30:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m14','c7','OUTBOUND','user-a','2026-12-28 03:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m15','c7','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m16','c7','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m17','c8','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m18','c8','OUTBOUND','user-a','2026-12-28 04:05:00','FAILED',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m19','c8','OUTBOUND','user-a','2026-12-28 04:40:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m20','c9','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m21','c9','OUTBOUND',NULL,'2026-12-28 04:10:00','SENT',NULL,'unknown'),
+               ('11111111-1111-1111-1111-111111111111','m22','c9','OUTBOUND','user-b','2026-12-28 05:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m23','c10','INBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '3600 seconds','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m24','c10','INBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '60 seconds','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m25','c10','OUTBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '30 seconds','SENT',NULL,'bot'),
+               ('11111111-1111-1111-1111-111111111111','m26','c11','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m27','c11','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m28','c11','INBOUND',NULL,'2026-12-29 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m29','c11','OUTBOUND','user-b','2026-12-29 04:20:00','SENT',NULL,'human_agent')"#,
+            r#"INSERT INTO "InboxConversationEvent" VALUES
+               ('11111111-1111-1111-1111-111111111111','e1','c1','resolved','user-b','2026-12-28 06:10:00'),
+               ('11111111-1111-1111-1111-111111111111','e2','c11','resolved','user-a','2026-12-28 05:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e3','c11','reopened',NULL,'2026-12-29 04:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e4','c11','resolved','user-b','2026-12-29 06:00:00')"#,
         ] {
             sqlx::query(stmt).execute(&mut conn).await.expect("setup");
         }
@@ -1104,30 +1152,37 @@ mod staff_perf_pg_tests {
         )
         .await
         .expect("staff_performance must not 500 on real Postgres");
-        // Team: c1+c2 handled, 3 replies, 1 resolved (c4 unentitled,
-        // c5 other tenant invisible), median first reply 15m,
-        // handling 2h, one waiting on B.
-        assert_eq!(team["handled"], 2);
-        assert_eq!(team["replies"], 3);
-        assert_eq!(team["resolved"], 1);
-        assert_eq!(team["medianFirstReplySeconds"], 900.0);
-        assert_eq!(team["medianHandlingSeconds"], 7200.0);
-        assert_eq!(team["waitingNow"], 1);
+        // Human-only anchors: bot/echo/proactive/failed traces all
+        // keep their human FRT sample (median 20m, see seed math);
+        // resolved events count 3 (c11 twice, history preserved);
+        // waiting = c3 + c10 (bot does not clear, burst anchors
+        // at first inbound ~3600s).
+        assert_eq!(team["handled"], 7);
+        assert_eq!(team["replies"], 10);
+        assert_eq!(team["resolved"], 3);
+        assert_eq!(team["medianFirstReplySeconds"], 1200.0);
+        assert_eq!(team["medianHandlingSeconds"], 6000.0);
+        assert_eq!(team["waitingNow"], 2);
+        assert!(team["longestWaitingSeconds"].as_f64().unwrap() > 3500.0);
         assert_eq!(team["waitingUnassigned"], 0);
+        assert_eq!(team["avgReplySeconds"], 1500.0);
+        assert_eq!(team["fastestReplySeconds"], 600.0);
+        assert_eq!(team["slowestReplySeconds"], 3600.0);
+        assert_eq!(team["replySamples"], 8);
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
-        // A keeps first-reply credit after reassignment to B.
-        assert_eq!(a["handled"], 2);
-        assert_eq!(a["replies"], 2);
-        assert_eq!(a["resolved"], 0);
+        assert_eq!(a["handled"], 6);
+        assert_eq!(a["replies"], 8);
+        assert_eq!(a["resolved"], 1);
         assert_eq!(a["medianFirstReplySeconds"], 900.0);
-        // B gets the resolve + handling, waiting c3.
-        assert_eq!(b["resolved"], 1);
-        assert_eq!(b["medianHandlingSeconds"], 7200.0);
-        assert_eq!(b["waitingNow"], 1);
-        assert!(b["medianFirstReplySeconds"].is_null());
+        assert_eq!(b["handled"], 2);
+        assert_eq!(b["resolved"], 2);
+        assert_eq!(b["medianFirstReplySeconds"], 3600.0);
+        assert_eq!(b["waitingNow"], 2);
 
-        // Drilldown for A: c1 (handled) + c2, not c4/c5.
+        // Drilldown for A: handled/resolved conversations only,
+        // newest first; c11 first-reply is the original human
+        // reply, handling is the latest resolution session.
         let rows = super::staff_conversations(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
@@ -1142,12 +1197,14 @@ mod staff_perf_pg_tests {
         .await
         .expect("drilldown");
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-        assert_eq!(ids, ["c1", "c2"]);
+        assert_eq!(ids, ["c11", "c1", "c8", "c6", "c2", "c7"]);
         assert_eq!(rows[0]["firstReplySeconds"], 600.0);
         assert_eq!(rows[0]["firstReplyMine"], true);
-        assert_eq!(rows[0]["handlingSeconds"], 7200.0);
+        assert_eq!(rows[0]["handlingSeconds"], 6000.0);
 
-        // Range excludes everything before Dhaka 2026-12-29.
+        // Range from Dhaka 2026-12-29: only c11's second session
+        // reply + resolution fall inside; the Dec-28 resolution
+        // event stays in its own range (history not erased).
         let (team2, _) = super::staff_performance(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
@@ -1157,7 +1214,7 @@ mod staff_perf_pg_tests {
         )
         .await
         .expect("range");
-        assert_eq!(team2["handled"], 0);
-        assert_eq!(team2["resolved"], 0);
+        assert_eq!(team2["handled"], 1);
+        assert_eq!(team2["resolved"], 1);
     }
 }
