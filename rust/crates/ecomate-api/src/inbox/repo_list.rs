@@ -1022,16 +1022,14 @@ pub async fn staff_performance(
             .fetch_all(conn)
             .await
             .map_err(db_err)?;
-    let staff_extra: std::collections::HashMap<
-        String,
-        (
-            Option<f64>,
-            Option<f64>,
-            Option<f64>,
-            Option<f64>,
-            Option<f64>,
-        ),
-    > = staff_extra_rows
+    type Percentiles = (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    );
+    let staff_extra: std::collections::HashMap<String, Percentiles> = staff_extra_rows
         .into_iter()
         .map(|r| (r.0, (r.1, r.2, r.3, r.4, r.5)))
         .collect();
