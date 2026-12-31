@@ -51,6 +51,11 @@ describe('browser Purchase payload (spec §5, §12, §33)', () => {
     expect(d.content_ids).toEqual(['c']);
   });
 
+  it('guest email reaches Purchase user data when no customer relation', () => {
+    const u = buildPurchaseUserData({ id: 'o', guestEmail: 'guest@example.com' } as any);
+    expect(u.email).toBe('guest@example.com');
+  });
+
   it('maps BD geo correctly: ct=district, st=division, country=BD', () => {
     const u = buildPurchaseUserData({
       id: 'o',

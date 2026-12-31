@@ -6,7 +6,10 @@ import { LandingOrderProvider, useOrder, type OrderLineItem } from "./LandingOrd
 import { CountdownTimer, StockIndicator } from "./LandingUtils";
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { useAuth } from '@/context/AuthContext';
-import { trackAddToCart } from '@/lib/tracking';
+import { trackAddToCart, trackEvent } from '@/lib/tracking';
+import { computeCartSignature } from '@/lib/cart-signature';
+import { getOrCreateCtxId } from '@/lib/tracking-client';
+import { buildPurchaseSharedData, buildPurchaseUserData } from '@/lib/purchase-payload';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { resolveDeliveryCharge } from '@/lib/shipping-charge';
 import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from '@/lib/idempotency-key';
@@ -28,14 +31,14 @@ import GurSpace from "./GurSpace";
 function useLandingAddToCart() {
   const { config } = useStorefrontConfig();
   const { user } = useAuth();
-  return (p: any) => {
-    const unitPrice = Number(p?.salePrice ?? p?.basePrice ?? p?.price ?? 0) || 0;
+  return (p: any, variant?: any, quantityAdded = 1) => {
+    const unitPrice = Number(variant?.price ?? p?.salePrice ?? p?.basePrice ?? p?.price ?? 0) || 0;
     trackAddToCart({
-      contentId: resolveCatalogId(p),
+      contentId: resolveCatalogId(p, variant),
       contentName: p?.name,
-      contentCategory: p?.category,
+      contentCategory: typeof p?.category === 'string' ? p.category : p?.category?.name,
       unitPrice,
-      quantityAdded: 1,
+      quantityAdded,
       currency: config?.currency?.code || 'BDT',
       email: user?.email,
       country: 'BD',
@@ -918,8 +921,6 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     const couponCode = val("couponCode") || undefined;
     const partialAmount = Number(val("partialAmount")) || undefined;
 
-    window.EcoMate?.track?.("Lead", { section: "checkout" });
-
     const gurErr = section.variant === "gur";
     if (gurErr) {
       const errs: Record<string, string> = {};
@@ -973,6 +974,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     }
     if (!validatePhone(phone)) return;
 
+    // Lead only for a validated checkout attempt, with the phone the
+    // bridge forwards as user data (previously fired pre-validation
+    // with no phone, counting invalid submits as leads).
+    window.EcoMate?.track?.("Lead", { section: "checkout", phone, name, email: email || undefined });
+
     const orderItems = items
       .filter(i => i.quantity > 0)
       .map(i => ({
@@ -986,6 +992,25 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       setErrorMsg(gurErr ? "আগে গুড় বেছে নিন" : "Please select at least one product above");
       setStep("form");
       return;
+    }
+
+    // InitiateCheckout at genuine checkout start (validated submit),
+    // Classic payload shape + cart-signature dedup id. Previously this
+    // was called after order creation into a bridge that dropped it.
+    {
+      const lines = items.filter(i => i.quantity > 0);
+      const sig = computeCartSignature(lines.map(i => ({ id: i.productId, quantity: i.quantity, price: i.price })));
+      const bucket = Math.floor(Date.now() / 5000);
+      trackEvent('InitiateCheckout', {
+        value: subtotal,
+        currency: config?.currency?.code || 'BDT',
+        content_type: 'product',
+        content_ids: lines.map(i => i.productId),
+        num_items: lines.reduce((s, i) => s + i.quantity, 0),
+        contents: lines.map(i => ({ id: i.productId, quantity: i.quantity, item_price: i.price })),
+        content_name: lines[0]?.productName,
+      }, { phone, name, email: email || undefined, city: district || undefined, country: 'BD' },
+      `initiate_checkout_${sig}_${getOrCreateCtxId().slice(-8)}_${bucket}`);
     }
 
     setStep("submitting");
@@ -1046,7 +1071,29 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
 
       const order = await res.json();
       clearCheckoutIdempotencyKey('landing-template');
-      window.EcoMate?.track?.("InitiateCheckout", { orderId: order.id });
+      // Purchase through the shared funnel (browser Pixel + CAPI mirror,
+      // purchase_{order.id} dedup, per-provider mode gates inside
+      // trackEvent) — landing orders previously fired none. Order
+      // response items may be absent; fall back to the submitted lines.
+      {
+        const lines = items.filter(i => i.quantity > 0);
+        const purchaseOrder = {
+          ...order,
+          total: order.total ?? total,
+          items: Array.isArray(order.items) && order.items.length ? order.items
+            : lines.map(i => ({ productId: i.productId, quantity: i.quantity, price: i.price, product: { name: i.productName } })),
+          guestName: name, guestPhone: phone, guestEmail: email || undefined,
+          shippingAddress: { district: district || undefined, address },
+        };
+        const sessionKey = `tracked_order_${order.id}`;
+        if (!sessionStorage.getItem(sessionKey)) {
+          sessionStorage.setItem(sessionKey, 'true');
+          trackEvent('Purchase',
+            buildPurchaseSharedData(purchaseOrder, config?.currency?.code || 'BDT'),
+            buildPurchaseUserData(purchaseOrder),
+            `purchase_${order.id}`);
+        }
+      }
       setPlaced({ order, lines: items.filter(i => i.quantity > 0), total, deliveryCharge, customer: { name, phone, address } });
       if (section.spaceForm) window.dispatchEvent(new Event("gur-thankyou"));
       resetOrder();

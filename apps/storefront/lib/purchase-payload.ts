@@ -27,6 +27,7 @@ export interface BrowserPurchaseOrder {
   shippingAddress?: Record<string, unknown> | null;
   guestName?: string | null;
   guestPhone?: string | null;
+  guestEmail?: string | null;
   customer?: { email?: string | null } | null;
 }
 
@@ -80,7 +81,7 @@ export function buildPurchaseUserData(
   const district = String(sa.district || sa.city || '');
   const division = String(sa.division || sa.state || '');
   return {
-    email: order.customer?.email || '',
+    email: order.customer?.email || order.guestEmail || '',
     phone: sa.phone || order.guestPhone || '',
     name: sa.name || order.guestName || '',
     city: district,

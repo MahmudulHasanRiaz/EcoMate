@@ -131,6 +131,34 @@ describe('tracking', () => {
     expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/tracking/events'), expect.anything());
   });
 
+  it('queues events before consent resolves, drops them on decline', async () => {
+    vi.resetModules();
+    window.fbq = vi.fn();
+    window.ttq = { track: vi.fn() };
+    window.gtag = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as any);
+    const fresh = await import('../tracking');
+    fresh.setPixelIds('QUEUE-META', '');
+    fresh.initMetaPixel();
+    vi.mocked(window.fbq).mockClear();
+    fetchSpy.mockClear();
+
+    // Consent requirement unknown yet: nothing may leave the client.
+    fresh.trackEvent('AddToCart', { value: 3 });
+    expect(window.fbq).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Decline: queued event is dropped, never sent.
+    fresh.setConsent(true, false);
+    expect(window.fbq).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Grant after resolution: new events fire normally.
+    fresh.setTrackingConsent(true);
+    fresh.trackEvent('AddToCart', { value: 4 });
+    expect(window.fbq).toHaveBeenCalledWith('track', 'AddToCart', { value: 4 }, expect.anything());
+  });
+
   it('fires once tracking consent is granted', () => {
     setConsent(true, false);
     setTrackingConsent(true); // banner grants consent

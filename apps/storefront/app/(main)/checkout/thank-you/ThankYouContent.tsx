@@ -80,10 +80,8 @@ export default function ThankYouContent({
     const sessionKey = `tracked_order_${order.id}`;
     if (sessionStorage.getItem(sessionKey)) return;
 
-    const metaMode = config.meta?.purchaseMode || 'instant';
-    const tiktokMode = config.tiktok?.purchaseMode || 'instant';
-    const fireMeta = metaMode === 'instant';
-    const fireTiktok = tiktokMode === 'instant';
+    // Failed/cancelled orders never fire Purchase (pending COD does).
+    if (paymentStatus === 'failed' || paymentStatus === 'cancelled') return;
 
     // Mark synchronously so a StrictMode double-effect (or refresh race) can
     // never fire a second browser delivery for this order. Server dedup on the
@@ -97,13 +95,14 @@ export default function ThankYouContent({
     void syncContext()
       .catch(() => undefined)
       .then(() => {
-        if (fireMeta || fireTiktok) {
-          const sharedData = buildPurchaseSharedData(order, config.currency.code);
-          const sharedUserData = buildPurchaseUserData(order);
-          trackEvent('Purchase', sharedData, sharedUserData, `purchase_${order.id}`);
-        }
+        // Always call the shared funnel: per-provider mode gates live
+        // inside trackEvent, so GA4 Purchase still fires when both
+        // Meta and TikTok are in validated mode.
+        const sharedData = buildPurchaseSharedData(order, config.currency.code);
+        const sharedUserData = buildPurchaseUserData(order);
+        trackEvent('Purchase', sharedData, sharedUserData, `purchase_${order.id}`);
       });
-  }, [order, clearCart, clearBuyNow, wasBuyNow, config.currency.code, config.meta?.purchaseMode, config.tiktok?.purchaseMode]);
+  }, [order, clearCart, clearBuyNow, wasBuyNow, paymentStatus, config.currency.code, config.meta?.purchaseMode, config.tiktok?.purchaseMode]);
 
   if (!orderId || (!order && !errorMessage)) {
     return (
