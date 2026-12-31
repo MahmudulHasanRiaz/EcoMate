@@ -354,3 +354,22 @@ describe('Gur total/footer defects (staging compare)', () => {
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳২,৪৯০/ })).toBeTruthy();
   });
 });
+
+describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
+  it('hero headline, healed album gallery, short COD form, plain year', () => {
+    const { container } = renderGur();
+    expect(screen.getByText('পিঠা-পায়েসের মিঠে আয়োজন')).toBeTruthy();
+    // Legacy sections carry no album: renderer heals one after journey.
+    expect(container.querySelector('[data-gur-album]')).toBeTruthy();
+    // Original form is name + mobile + address only: optional
+    // email/district/thana and the single-COD selector stay hidden.
+    expect(screen.queryByPlaceholderText('ইমেইল')).toBeNull();
+    expect(screen.queryByPlaceholderText('জেলা')).toBeNull();
+    expect(screen.queryByPlaceholderText('থানা')).toBeNull();
+    expect(screen.queryByText('পেমেন্ট মাধ্যম')).toBeNull();
+    expect(screen.queryByText('Cash on Delivery')).toBeNull();
+    // © year without thousands grouping.
+    expect(container.textContent).not.toContain('২,০২');
+    expect(container.textContent).toContain('© ২০২');
+  });
+});

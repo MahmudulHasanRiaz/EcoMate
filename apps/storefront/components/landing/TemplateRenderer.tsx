@@ -61,6 +61,8 @@ const GUR = {
   cta: "bg-[#fbd772] text-[#18328a] font-extrabold rounded-full shadow-[0_6px_0_#ab3819] active:translate-y-1 active:shadow-none transition-all",
 };
 const bn = (n: number) => Number(n || 0).toLocaleString("bn-BD");
+// Year in Bangla digits without thousands grouping (© ২০২৬, not © ২,০২৬).
+const bnYear = (y: number) => String(y).replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]);
 /** Section-assigned products in assigned order. The page fetch and
  * the products API both reorder; the admin Product Grid order the
  * merchant arranged must be what renders. Empty section assignment
@@ -160,6 +162,12 @@ function HeroSection({ section }: SectionProps) {
     return (
       <section className={GUR.bg}>
         <div className="max-w-[1080px] mx-auto px-5 pt-12 pb-16 text-center">
+          {/* Original hero opens with the brand mark above the
+              badge; seeded fallback like the pack fan (merchant
+              sign-off image is not in this section). */}
+          <span className="relative mx-auto mb-4 block h-16 w-16 md:h-20 md:w-20">
+            <Image src="https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp" alt="" fill className="object-contain" sizes="80px" priority />
+          </span>
           {section.badgeText ? (
             <span className="inline-block bg-[#ffe066] text-[#462615] font-bold px-4 py-1.5 rounded-full text-sm -rotate-2">
               {section.badgeText}
@@ -168,6 +176,9 @@ function HeroSection({ section }: SectionProps) {
           <h1 className="mt-5 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
             {section.title || "খেজুরের গুড়"}
           </h1>
+          {(!section.title || section.title === "খেজুরের গুড়") ? (
+            <p className="mt-3 text-xl md:text-3xl font-extrabold text-[#ab3819]">পিঠা-পায়েসের মিঠে আয়োজন</p>
+          ) : null}
           {section.image ? (
             <div className="relative mx-auto mt-6 h-56 w-72 md:h-72 md:w-96">
               <Image src={section.image} alt={section.title || ""} fill className="object-contain" sizes="384px" priority />
@@ -1087,14 +1098,14 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-green-500 text-xl bg-white rounded-full leading-none shadow-sm">✅</span>
               )}
             </div>
-            {checkoutCfg?.emailEnabled !== false && (
+            {checkoutCfg?.emailEnabled !== false && (!gur || checkoutCfg?.emailRequired) && (
               <input type="email" name="email"
                 placeholder={gur ? "ইমেইল" : checkoutCfg?.emailRequired ? "Email (required)" : "Email (optional)"}
                 required={!!checkoutCfg?.emailRequired} className={inputCls} />
             )}
             <textarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
               className={`${inputCls} resize-none`} />
-            {checkoutCfg?.districtEnabled !== false && (
+            {checkoutCfg?.districtEnabled !== false && (!gur || checkoutCfg?.districtRequired) && (
               <input type="text" name="district"
                 placeholder={gur ? "জেলা" : checkoutCfg?.districtRequired ? "District (required)" : "District"}
                 required={!!checkoutCfg?.districtRequired}
@@ -1102,14 +1113,14 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
                 onChange={(e) => setDistrict(e.target.value)}
                 className={inputCls} />
             )}
-            {checkoutCfg?.thanaEnabled !== false && (
+            {checkoutCfg?.thanaEnabled !== false && (!gur || checkoutCfg?.thanaRequired) && (
               <input type="text" name="thana"
                 placeholder={gur ? "থানা" : checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
                 required={!!checkoutCfg?.thanaRequired} className={inputCls} />
             )}
           </div>
 
-          {shippingOptions.length > 0 ? (
+          {shippingOptions.length > 0 && !landingFree ? (
             <div className="space-y-1.5">
               <p className="text-xs text-gray-500 font-medium">{gur ? "ডেলিভারি অপশন" : "Delivery Option"}</p>
               <div className="grid grid-cols-2 gap-2">
@@ -1156,6 +1167,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
             <p className="text-sm text-red-600">{resolved.noDeliveryError}</p>
           )}
 
+          {!(gur && paymentChoices.length === 1 && selectedGateway?.paymentOptionType === "CASH_ON_DELIVERY") && (
           <div className="space-y-1.5">
             <p className="text-xs text-gray-500 font-medium">{gur ? "পেমেন্ট মাধ্যম" : "Payment Method"}</p>
             <div className="grid grid-cols-2 gap-2">
@@ -1175,6 +1187,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
                 className={inputCls} />
             )}
           </div>
+          )}
 
           {!gur && (
           <div className="space-y-1.5">
@@ -1272,7 +1285,7 @@ function TrustBadgesSection({ section }: SectionProps) {
               </div>
             ) : null}
             <p className="mt-8 text-sm opacity-70">
-              © {bn(new Date().getFullYear())} {section.title.replace(/^বিশ্বাসের সঙ্গে,\s*/, "")}
+              © {bnYear(new Date().getFullYear())} {section.title.replace(/^বিশ্বাসের সঙ্গে,\s*/, "")}
               {section.subtitle ? ` · ${section.subtitle}` : ""}
             </p>
           </div>
@@ -1812,12 +1825,40 @@ export default function LandingTemplateRenderer({
     }
   };
 
+  // Legacy Gur landings were created before the album gallery
+  // joined the preset; heal at render (same pattern as the
+  // free-delivery flag) so the published page gains the photo
+  // gallery without the merchant recreating the landing. A
+  // merchant-added gallery (any non-journey image-gallery) wins.
+  const renderSections = (() => {
+    const list = sections || [];
+    const isGur = list.some((s: any) => s?.variant === "gur");
+    const hasAlbum = list.some(
+      (s: any) => s?.type === "image-gallery" && s?.layout !== "journey" && !s?.hidden,
+    );
+    if (!isGur || hasAlbum) return list;
+    const album = {
+      type: "image-gallery", variant: "gur", layout: "album", title: "",
+      images: [
+        "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp",
+        "https://www.mangolover.com.bd/new-khejurer-gur/tree-still.webp",
+        "https://www.mangolover.com.bd/new-khejurer-gur/village.webp",
+        "https://www.mangolover.com.bd/new-khejurer-gur/boil-still.webp",
+        "https://www.mangolover.com.bd/new-khejurer-gur/uses-jhola.webp",
+        "https://www.mangolover.com.bd/khejurer-gur/uthon/village.webp",
+      ],
+    };
+    const journeyAt = list.findIndex((s: any) => s?.type === "image-gallery" && s?.layout === "journey");
+    if (journeyAt < 0) return list;
+    return [...list.slice(0, journeyAt + 1), album, ...list.slice(journeyAt + 1)];
+  })();
+
   return (
     <LandingOrderProvider initialItems={initialItems}>
       <div className="min-h-screen font-sans antialiased pb-24 md:pb-0"
         style={primaryColor ? { '--brand-primary': primaryColor } as React.CSSProperties : undefined}>
         
-        {sections.map(renderSection)}
+        {renderSections.map(renderSection)}
 
         {/* Mobile Sticky Order Button */}
         <MobileOrderBar gur={sections.some((s: any) => s.variant === "gur")} />

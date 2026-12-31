@@ -25,10 +25,10 @@ describe('landing template gallery presets', () => {
   it('Gur Lover seeds the original khejurer-gur composition in order', () => {
     const gur = LANDING_TEMPLATES.find((t) => t.id === 'gur')!
     const sections = presetSections(gur)
-    expect(sections).toHaveLength(13)
+    expect(sections).toHaveLength(14)
     expect(sections.every((s) => s.variant === 'gur')).toBe(true)
     expect(sections.map((s) => s.layout || s.type)).toEqual([
-      'fan', 'media', 'flavours', 'journey', 'uses', 'asor',
+      'fan', 'media', 'flavours', 'journey', 'album', 'uses', 'asor',
       'nutrition', 'chips', 'closing', 'picker', 'checkout-form',
       'faq', 'signoff',
     ])
@@ -42,23 +42,23 @@ describe('landing template gallery presets', () => {
     expect(sections[3].items.map((i: any) => i.title)).toEqual([
       'ভোর ৪টা', 'ভোর ৬টা', 'সকাল ৮টা',
     ])
-    expect(sections[6].items[0].name).toContain('মুরাদ পারভেজ')
+    expect(sections[7].items[0].name).toContain('মুরাদ পারভেজ')
     // Products/prices stay tenant config, never seeded ids.
-    expect(sections[9].productIds).toEqual([])
-    expect(sections[10].type).toBe('checkout-form')
+    expect(sections[10].productIds).toEqual([])
+    expect(sections[11].type).toBe('checkout-form')
     // Media strip seeds no logos: hidden until merchant uploads.
     expect(sections[1].images).toEqual([])
     // Every flavour carries its original line; order heading lives
     // on the picker so picker+checkout read as one memo block.
     expect(sections[2].items.every((i: any) => i.text.length > 0)).toBe(true)
-    expect(sections[9].badgeText).toContain('রাজশাহী')
+    expect(sections[10].badgeText).toContain('রাজশাহী')
     // Picker card-image seed aligned to original order; sign-off identity mark.
-    expect(sections[9].images).toHaveLength(6)
-    expect(sections[9].images[0]).toContain('card-combo.webp')
-    expect(sections[12].image).toContain('mango-mark.webp')
-    expect(sections[10].title).toBe('')
+    expect(sections[10].images).toHaveLength(6)
+    expect(sections[10].images[0]).toContain('card-combo.webp')
+    expect(sections[13].image).toContain('mango-mark.webp')
+    expect(sections[11].title).toBe('')
     // Original offer: home delivery free (combo/family cards + bill).
-    expect(sections[10].freeDelivery).toBe(true)
+    expect(sections[11].freeDelivery).toBe(true)
   })
 
   it('Food Lover seeds 5 food-variant sections with reference identity/content/images', () => {
