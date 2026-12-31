@@ -630,7 +630,10 @@ fn staff_perf_ctes(event_log: bool, biz: bool, cfg_param: &str) -> String {
         "__DUR_WAITING__",
         &dur_expr(biz, "w.first_inbound_at", "(now() AT TIME ZONE 'UTC')"),
     )
-    .replace("__DUR_FH_RESOLVED__", &dur_expr(biz, "fh.at", "re.resolved_at"))
+    .replace(
+        "__DUR_FH_RESOLVED__",
+        &dur_expr(biz, "fh.at", "re.resolved_at"),
+    )
     .replace(
         "__DUR_FH_CONV_RESOLVED__",
         &dur_expr(biz, "fh.at", "conv.resolved_at"),
@@ -650,10 +653,7 @@ async fn biz_fn_exists(conn: &mut PgConnection) -> RepoResult<bool> {
 /// Effective per-tenant analytics config (defaults when the
 /// tenant never saved one). Unknown timezone names fall back
 /// to Asia/Dhaka here so SQL AT TIME ZONE can never error.
-pub async fn analytics_config(
-    conn: &mut PgConnection,
-    tenant_id: &str,
-) -> RepoResult<Value> {
+pub async fn analytics_config(conn: &mut PgConnection, tenant_id: &str) -> RepoResult<Value> {
     let stored: Option<String> = sqlx::query_scalar(
         r#"SELECT value FROM "SystemSetting"
             WHERE tenant_id = $1::uuid AND key = $2"#,
@@ -1297,7 +1297,9 @@ mod staff_perf_pg_tests {
                  tenant_id uuid, key text, value text)"#,
             // P1 business-seconds function from the migration
             // itself (single source; overnight trace below).
-            include_str!("../../../ecomate-migrate/migrations/backend/20270101090000_inbox_analytics_p1/migration.sql"),
+            include_str!(
+                "../../../ecomate-migrate/migrations/backend/20270101090000_inbox_analytics_p1/migration.sql"
+            ),
             r#"CREATE TEMP TABLE "User" (
                  tenant_id uuid, id text, "betterAuthUserId" text)"#,
             r#"CREATE TEMP TABLE "InboxConversationEvent" (

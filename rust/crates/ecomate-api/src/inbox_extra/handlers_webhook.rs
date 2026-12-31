@@ -539,8 +539,8 @@ impl Ingest {
                         &preview,
                         provider_at.as_deref(),
                     )
-                        .await
-                        .map_err(ApiErr::from)?;
+                    .await
+                    .map_err(ApiErr::from)?;
                     Ok::<String, ApiErr>(cid)
                 })
             })

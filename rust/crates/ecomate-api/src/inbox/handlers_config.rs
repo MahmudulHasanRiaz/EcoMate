@@ -608,7 +608,6 @@ fn resolve_range(
     Ok((fmt_date(from_d), fmt_date(to_d)))
 }
 
-
 /// GET /api/inbox/analytics-config — effective per-tenant
 /// business hours / idle / timezone / SLA config (defaults
 /// when never saved; `configured` says whether a row exists).

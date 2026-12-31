@@ -108,9 +108,9 @@ pub fn normalize_analytics_config(input: &Value) -> Result<Value, Vec<String>> {
                                 )),
                             }
                         }
-                        Some(_) => errors.push(format!(
-                            "weeklyHours.{day} must be [open, close] or null"
-                        )),
+                        Some(_) => {
+                            errors.push(format!("weeklyHours.{day} must be [open, close] or null"))
+                        }
                     }
                 }
             }
