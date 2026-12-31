@@ -12,6 +12,8 @@ import type { Product, ProductCardData, Variant, Review } from "@/lib/types";
 import { trackAddToCart, trackViewContent } from "@/lib/tracking";
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { resolveVariantImage, parentImage } from '@/lib/variant-image';
+import { foodSeedImageForProduct } from '@/lib/design-templates/demo-content';
+import { resolveLiveTemplate } from '@/lib/design-templates/resolve';
 import { useAuth } from "@/context/AuthContext";
 import apiClient from "@/lib/api-client";
 import type { SizeChartData } from "./SizeChartModal";
@@ -536,15 +538,23 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
         ? refPrice
         : undefined)
     : (product.originalPrice && product.originalPrice > displayPrice ? product.originalPrice : undefined);
-  const displayImage = resolveVariantImage(selectedVariant, product);
-  const parentImg = parentImage(product);
+  // Food PDP seeded fallback, same as the Food product card:
+  // imageless reference products show their seeded pack image on
+  // the detail gallery/cart too. Food template only (published
+  // theme document is the source of truth); merchant/variant
+  // images always win; Classic keeps the placeholder exactly.
+  const foodSeedImage = resolveLiveTemplate(config?.themeDocument).id === 'food'
+    ? foodSeedImageForProduct(product.name)
+    : undefined;
+  const displayImage = resolveVariantImage(selectedVariant, product) || foodSeedImage;
+  const parentImg = parentImage(product) || foodSeedImage;
   const variantImages = selectedVariant?.images?.length ? selectedVariant.images : undefined;
   const displayStock = effectiveStock;
   const isOutOfStock = displayStock !== undefined && displayStock <= 0;
 
   const itemGallery: string[] = isVariable
     ? (variantImages || [displayImage ?? '', ...(product.images?.slice(1) || [])]).filter((u): u is string => !!u)
-    : [product.image ?? '', ...(product.images?.slice(1) || [])].filter((u): u is string => !!u);
+    : [parentImg ?? '', ...(product.images?.slice(1) || [])].filter((u): u is string => !!u);
 
   const itemKey = cartItemKey(product.id, selectedVariant?.id);
   // With customization, every add is its own cart line (the selection is

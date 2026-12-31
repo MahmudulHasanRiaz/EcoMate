@@ -567,4 +567,27 @@ describe('ProductDetailClient — PDP redesign matrix', () => {
       apiClientGetMock.mock.calls.filter(([u]) => String(u).includes('/size-charts/')),
     ).toHaveLength(0);
   });
+
+  it('Food PDP imageless product shows seeded pack image; Classic does not', async () => {
+    const bij = { ...simpleProduct, id: 'p-bij', slug: 'bij-gur', name: 'বীজ গুড়', images: [], image: undefined };
+    const foodConfig = { ...CONFIG, themeDocument: { templateId: 'food' } } as unknown as StorefrontConfig;
+    const { container, unmount } = render(
+      <StorefrontConfigProvider initialConfig={foodConfig}>
+        <AuthProvider><CartProvider><WishlistProvider>
+          <ProductDetailClient product={bij} sanitizedDescription="<p>desc</p>" sanitizedSpecifications="" sizeGuideAvailable={false} />
+        </WishlistProvider></CartProvider></AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    await waitFor(() => expect(container.innerHTML).toContain('card-bij.webp'));
+    unmount();
+    const classic = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider><CartProvider><WishlistProvider>
+          <ProductDetailClient product={bij} sanitizedDescription="<p>desc</p>" sanitizedSpecifications="" sizeGuideAvailable={false} />
+        </WishlistProvider></CartProvider></AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('buy-box')).toBeInTheDocument());
+    expect(classic.container.innerHTML).not.toContain('card-bij.webp');
+  });
 });
