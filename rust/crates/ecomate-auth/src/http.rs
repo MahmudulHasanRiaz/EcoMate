@@ -14,9 +14,9 @@ use crate::cookies;
 use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
 use crate::http_internal::{
-    internal_create_user, internal_membership, internal_memberships, internal_mfa_reset,
-    internal_mfa_tenant_policy, internal_provision_organization, internal_update_user,
-    internal_user_by_email, internal_users_activity,
+    internal_create_user, internal_impersonation_issue, internal_membership, internal_memberships,
+    internal_mfa_reset, internal_mfa_tenant_policy, internal_provision_organization,
+    internal_update_user, internal_user_by_email, internal_users_activity,
 };
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
@@ -857,6 +857,10 @@ pub fn router(state: AuthState) -> Router {
         .route("/internal/membership", get(internal_membership))
         .route("/internal/memberships", get(internal_memberships))
         .route("/internal/mfa/reset", post(internal_mfa_reset))
+        .route(
+            "/internal/impersonation/issue",
+            post(internal_impersonation_issue),
+        )
         .route("/internal/users/activity", post(internal_users_activity))
         .route("/internal/users/by-email", get(internal_user_by_email))
         .route("/internal/users", post(internal_create_user))

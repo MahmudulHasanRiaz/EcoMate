@@ -98,13 +98,22 @@ pub(super) fn host_origin(host: &str) -> String {
     format!("{scheme}://{host}")
 }
 
+/// Reset-code endpoint on central auth. The console promises a
+/// 6-digit code, which is the email-OTP flow
+/// (`/email-otp/request-password-reset`); the old
+/// `/forget-password` path has no route in Rust auth and fell
+/// into the 501 fallback, surfacing here as 503.
+pub(super) fn password_reset_url(base: &str) -> String {
+    format!("{base}/api/better-auth/email-otp/request-password-reset")
+}
+
 /// Node requestCentralPasswordReset: 200/204/404 success, 400
 /// surfaces the auth message, anything else 503.
 pub(super) async fn request_password_reset(
     email: &str,
     host: Option<&str>,
 ) -> Result<(), ApiError> {
-    let url = format!("{}/api/better-auth/forget-password", base_url());
+    let url = password_reset_url(&base_url());
     let mut request = client()?
         .post(&url)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -148,5 +157,11 @@ mod tests {
         assert_eq!(host_origin("localhost:4000"), "http://localhost:4000");
         assert_eq!(host_origin("127.0.0.1:4000"), "http://127.0.0.1:4000");
         assert_eq!(encode_component("a+b@example.com"), "a%2Bb%40example.com");
+        // Regression: /forget-password is not a Rust auth route
+        // (501 fallback -> owner reset HTTP 503 in console).
+        assert_eq!(
+            password_reset_url("http://auth:4200"),
+            "http://auth:4200/api/better-auth/email-otp/request-password-reset"
+        );
     }
 }

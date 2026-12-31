@@ -275,6 +275,57 @@ pub struct ImpersonationHandoffRow {
     pub admin_session_token_enc: String,
 }
 
+/// Mint an impersonation handoff row (hash only at rest; the
+/// raw token travels once in the returned consume URL).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_impersonation_handoff(
+    pool: &PgPool,
+    token_hash: &str,
+    organization_id: &str,
+    target_user_id: &str,
+    admin_user_id: &str,
+    admin_session_token_enc: &str,
+    expires_at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> sqlx::Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO impersonation_handoff (id, \"tokenHash\", \
+         \"organizationId\", \"targetUserId\", \"adminUserId\", \
+         \"adminSessionTokenEnc\", \"expiresAt\", \"usedAt\", \
+         \"consumedIp\", \"consumedUserAgent\", \"createdAt\") \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,NULL,NULL,$8)",
+    )
+    .bind(&id)
+    .bind(token_hash)
+    .bind(organization_id)
+    .bind(target_user_id)
+    .bind(admin_user_id)
+    .bind(admin_session_token_enc)
+    .bind(expires_at)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The organization's owner member user id, if any (oldest wins
+/// when duplicate owner rows exist).
+pub async fn owner_member_user_id(
+    pool: &PgPool,
+    organization_id: &str,
+) -> sqlx::Result<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT \"userId\" FROM member \
+         WHERE \"organizationId\" = $1 AND role = 'owner' \
+         ORDER BY \"createdAt\" ASC LIMIT 1",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
 /// Atomic single-use impersonation claim.
 pub async fn claim_impersonation_handoff(
     pool: &PgPool,
