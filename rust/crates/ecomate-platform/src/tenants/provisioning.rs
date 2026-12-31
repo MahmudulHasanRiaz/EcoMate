@@ -8,6 +8,8 @@
 //! Secrets: the owner password and signup hash travel only in
 //! internal service-token request bodies; never logged/returned.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -31,6 +33,17 @@ pub struct TenantRef {
     pub owner_email: String,
     pub owner_phone: Option<String>,
 }
+
+/// Hard ceiling for the seeding legs (identity + bootstrap).
+/// Legs are individually bounded (auth 10s each, bootstrap
+/// 120s); this caps their sum so a hung leg can never pin
+/// the job RUNNING/seeding forever.
+pub const SEEDING_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// A RUNNING job untouched for this long is orphaned (process
+/// died / request dropped mid-run): reclaimable by retry. Must
+/// stay above SEEDING_TIMEOUT + probe so a live run is never stolen.
+pub const STALE_RUNNING_MS: i64 = 10 * 60 * 1000;
 
 type JobRow = (
     String,
@@ -197,6 +210,36 @@ async fn set_job(
         .await
 }
 
+/// Atomically fail a stale RUNNING job so retry can re-run it.
+/// Returns true when this call reclaimed the job; a fresh
+/// RUNNING job (live run) is left untouched.
+pub async fn reclaim_stale_running(
+    state: &PlatformState,
+    op: &OperatorContext,
+    job_id: Uuid,
+) -> Result<bool, ApiError> {
+    state
+        .write(op, "tenants.provisioning.reclaim", |conn| {
+            Box::pin(async move {
+                let done = sqlx::query(
+                    r#"UPDATE "ProvisioningJob" SET status = 'FAILED', step = 'failed',
+                         error = 'Provisioning run was interrupted (stale RUNNING); retry to run again',
+                         "updatedAt" = $2::timestamp
+                       WHERE id::text = $1::text AND status = 'RUNNING'
+                         AND "updatedAt" < $3::timestamp"#,
+                )
+                .bind(job_id.to_string())
+                .bind(wall_ms(now_ms()))
+                .bind(wall_ms(now_ms() - STALE_RUNNING_MS))
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+                Ok::<_, ApiError>(done.rows_affected() > 0)
+            })
+        })
+        .await
+}
+
 /// Run one provisioning job synchronously (Node run()): claim,
 /// identity, bootstrap, final status TRIAL (trial intent),
 /// domain ACTIVE, registry refresh, ready probe, complete.
@@ -214,10 +257,14 @@ pub async fn run_job(
                 let done = sqlx::query(
                     r#"UPDATE "ProvisioningJob" SET status = 'RUNNING', step = 'seeding',
                          error = NULL, attempts = attempts + 1, "updatedAt" = $2::timestamp
-                       WHERE id::text = $1::text AND status IN ('PENDING','FAILED')"#,
+                       WHERE id::text = $1::text
+                         AND (status IN ('PENDING','FAILED')
+                              OR (status = 'RUNNING'
+                                  AND "updatedAt" < $3::timestamp))"#,
                 )
                 .bind(job_id.to_string())
                 .bind(wall_ms(now_ms()))
+                .bind(wall_ms(now_ms() - STALE_RUNNING_MS))
                 .execute(&mut *conn)
                 .await
                 .map_err(db_err)?;
@@ -269,21 +316,38 @@ pub async fn run_job(
     let tenant = load.tenant.clone();
     let host = format!("{}.{}", tenant.slug, load.primary_domain);
     let outcome: Result<(), String> = async {
-        super::provisioning_legs::ensure_owner_identity(
-            &tenant,
-            &load.signup_email,
-            owner_password,
-            false,
-        )
-        .await?;
-        super::provisioning_legs::bootstrap(
-            &tenant,
-            &load.signup_email,
-            load.signup_phone.as_deref(),
-            &load.password_hash,
-            &host,
-        )
-        .await?;
+        // Seeding legs (identity + bootstrap) under one hard
+        // ceiling: a hung leg fails the job instead of pinning
+        // it RUNNING/seeding forever. Later steps are bounded
+        // separately (probe 90s) and must not roll back a seed.
+        match tokio::time::timeout(SEEDING_TIMEOUT, async {
+            super::provisioning_legs::ensure_owner_identity(
+                &tenant,
+                &load.signup_email,
+                owner_password,
+                false,
+            )
+            .await?;
+            super::provisioning_legs::bootstrap(
+                &tenant,
+                &load.signup_email,
+                load.signup_phone.as_deref(),
+                &load.password_hash,
+                &host,
+            )
+            .await
+        })
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(format!(
+                    "Provisioning seeding timed out after {}s; \
+                     partial seed rolled back, retry to run again",
+                    SEEDING_TIMEOUT.as_secs()
+                ));
+            }
+        }
         set_job(state, op, job_id, None, "seeded", None)
             .await
             .map_err(|e| {
@@ -493,6 +557,11 @@ pub async fn repair_owner(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_threshold_above_run_timeout() {
+        assert!(STALE_RUNNING_MS > SEEDING_TIMEOUT.as_millis() as i64 + 90_000);
+    }
 
     #[test]
     fn job_sql_shape() {
