@@ -394,7 +394,9 @@ pub async fn correct_owner_email(
     let old_email = guard.2.trim().to_lowercase();
     let new_email = dto.owner_email.clone();
     if old_email == new_email && dto.owner_password.is_none() {
-        return Err(bad("ownerEmail is already the tenant owner email".to_string()));
+        return Err(bad(
+            "ownerEmail is already the tenant owner email".to_string()
+        ));
     }
     // Central identity first: a conflict/failure here leaves the
     // tenant row untouched.

@@ -589,10 +589,8 @@ mod tests {
         assert_eq!(ok.owner_email, "ecomatebangladesh@gmail.com");
         assert!(validate_correct_owner_email(&json!({"ownerEmail":"nope"})).is_err());
         assert!(
-            validate_correct_owner_email(
-                &json!({"ownerEmail":"a@b.com","ownerPassword":"short"})
-            )
-            .is_err()
+            validate_correct_owner_email(&json!({"ownerEmail":"a@b.com","ownerPassword":"short"}))
+                .is_err()
         );
     }
 
