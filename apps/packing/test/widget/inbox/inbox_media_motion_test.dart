@@ -38,8 +38,10 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(Image), findsNWidgets(5));
-    await tester.tap(find.byType(Image).at(3));
+    // Tiles are disk-cached thumbs (skeleton first frame), not
+    // raw Image.network (Boss 2027-01-01 offline cache).
+    expect(find.byType(CachedMediaThumb), findsNWidgets(5));
+    await tester.tap(find.byType(CachedMediaThumb).at(3));
     expect(tapped, 3);
   });
 
@@ -61,7 +63,7 @@ void main() {
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
     expect(find.text('1:05'), findsOneWidget);
     // 8 image tiles (1 video tile is an icon tile).
-    expect(find.byType(Image), findsNWidgets(8));
+    expect(find.byType(CachedMediaThumb), findsNWidgets(8));
   });
 
   testWidgets('viewer: swipe walks chat media, counter updates', (
@@ -97,7 +99,7 @@ void main() {
         ),
       ),
     );
-    final built = find.byType(Image).evaluate().length;
+    final built = find.byType(CachedMediaThumb).evaluate().length;
     // Host structural proof: 3 cols x ~6 rows + 600px cache,
     // nowhere near 300. (Not a device fps claim.)
     // ignore: avoid_print
