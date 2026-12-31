@@ -395,6 +395,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
               const compare = parseFloat(String(prod.basePrice || 0));
               const qty = qtyOf(prod.id);
               const line = items.find((i) => i.productId === prod.id);
+              const cardImage = gurCardImage(section, prod, prodIndex);
               const setQty = (next: number) => {
                 // Preserve the customer's selected variant: the
                 // stepper must not reset price/label/stock to the
@@ -415,8 +416,8 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
               return (
                 <li key={prod.id} className={`flex flex-col gap-3 rounded-[3px] p-3 transition-shadow md:p-4 ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
                   <span className="relative block aspect-[4/3] w-full overflow-hidden rounded-[3px] bg-[#f4eee3]">
-                    {gurCardImage(section, prod, prodIndex) ? (
-                      <Image src={gurCardImage(section, prod, prodIndex)} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
+                    {cardImage ? (
+                      <Image src={cardImage} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
                     ) : null}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -560,7 +561,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
                           if (qty === 0) {
                             updateItem(p.id, {
                               productName: p.name,
-                              productImage: gurPicker ? gurCardImage(gurSection, p, pi) : p.images?.[0],
+                              productImage: p.images?.[0],
                               variantId: firstVariant?.id,
                               variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(' / '),
                               price: parseFloat(String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0)),
@@ -1780,7 +1781,7 @@ export default function LandingTemplateRenderer({
     return {
       productId: p.id,
       productName: p.name,
-      productImage: p.images?.[0],
+      productImage: gurPicker ? gurCardImage(gurSection, p, pi) : p.images?.[0],
       variantId: firstVariant?.id,
       variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(' / '),
       quantity: products?.length === 1 || (gurPicker && pi === 0) ? 1 : 0,

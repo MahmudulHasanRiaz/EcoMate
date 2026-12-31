@@ -88,11 +88,12 @@ pub(super) async fn resolve_shipping(
         if let Some(site) = &prep.website {
             query = query.bind(site.website_id);
         }
-        let row = query.fetch_optional(&mut *conn).await.map_err(repo::internal)?;
+        let row = query
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(repo::internal)?;
         if let Some(row) = row {
-            let sections: Value = row
-                .try_get("sections")
-                .map_err(repo::internal)?;
+            let sections: Value = row.try_get("sections").map_err(repo::internal)?;
             if landing_free_delivery(&sections) {
                 return Ok((Decimal::ZERO, false));
             }
