@@ -682,7 +682,7 @@ pub async fn put_analytics_config(
             .execute(conn)
             .await
             .map_err(|_| ApiErr(HttpError::internal()))?;
-            Ok::<_, ApiErr>(json!({"config": config, "configured": true}))
+            Ok::<_, ApiErr>(json!({"config": config.clone(), "configured": true}))
         })
     })
     .await;

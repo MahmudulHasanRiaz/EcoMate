@@ -827,25 +827,6 @@ pub async fn staff_performance(
     from_date: &str,
     to_date: &str,
 ) -> RepoResult<(Value, Vec<Value>, Value)> {
-    type TeamRow = (
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-    );
     let cfg = analytics_config(&mut *conn, tenant_id).await?;
     let cfg_text = cfg.to_string();
     let ctes = staff_perf_ctes(
@@ -855,8 +836,8 @@ pub async fn staff_performance(
     );
     let team_sql = format!(
         r#"WITH {ctes}
-           SELECT
-             (SELECT count(DISTINCT m."conversationId")::bigint
+           SELECT jsonb_build_object(
+             'handled', (SELECT count(DISTINCT m."conversationId")::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
@@ -866,7 +847,7 @@ pub async fn staff_performance(
                      = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
-             (SELECT count(*)::bigint
+             'replies', (SELECT count(*)::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
@@ -876,41 +857,40 @@ pub async fn staff_performance(
                      = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
-             (SELECT count(*)::bigint FROM resolved_in_range),
-             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+             'resolved', (SELECT count(*)::bigint FROM resolved_in_range),
+             'medianFirstReplySeconds', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                 FROM first_reply),
-             (SELECT percentile_cont(0.5) WITHIN GROUP
+             'medianHandlingSeconds', (SELECT percentile_cont(0.5) WITHIN GROUP
                        (ORDER BY handling_seconds)
                 FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
-             (SELECT count(*)::bigint FROM waiting),
-             (SELECT max(age_seconds) FROM waiting),
-             (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL),
-             (SELECT avg(seconds)::float8 FROM reply_episodes),
-             (SELECT min(seconds) FROM reply_episodes),
-             (SELECT max(seconds) FROM reply_episodes),
-             (SELECT count(*)::bigint FROM reply_episodes),
-             (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
+             'waitingNow', (SELECT count(*)::bigint FROM waiting),
+             'longestWaitingSeconds', (SELECT max(age_seconds) FROM waiting),
+             'waitingUnassigned', (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL),
+             'avgReplySeconds', (SELECT avg(seconds)::float8 FROM reply_episodes),
+             'fastestReplySeconds', (SELECT min(seconds) FROM reply_episodes),
+             'slowestReplySeconds', (SELECT max(seconds) FROM reply_episodes),
+             'replySamples', (SELECT count(*)::bigint FROM reply_episodes),
+             'p90FirstReplySeconds', (SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds)
                 FROM first_reply),
-             (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
+             'medianReplySeconds', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
                 FROM reply_episodes),
-             (SELECT CASE WHEN count(*) > 0 THEN
+             'slaBreachPct', (SELECT CASE WHEN count(*) > 0 THEN
                        100.0 * count(*) FILTER (
                          WHERE seconds >
                            ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60)
                        / count(*) END::float8
                 FROM first_reply),
-             (SELECT CASE WHEN count(*) > 0 THEN
+             'resolutionSlaBreachPct', (SELECT CASE WHEN count(*) > 0 THEN
                        100.0 * count(*) FILTER (
                          WHERE handling_seconds >
                            ($5::jsonb->>'slaResolutionMinutes')::float8 * 60)
                        / count(*) END::float8
                 FROM resolved_in_range
                WHERE handling_seconds IS NOT NULL),
-             (SELECT count(*)::bigint FROM waiting
+             'waitingSlaBreach', (SELECT count(*)::bigint FROM waiting
                WHERE age_seconds >
-                     ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60)"#
-    );
-    let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
+                     ($5::jsonb->>'slaFirstReplyMinutes')::float8 * 60))"#
+    let team: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
         .bind(entitled_channels)
         .bind(from_date)
@@ -920,25 +900,6 @@ pub async fn staff_performance(
         .await
         .map_err(db_err)?;
 
-    type StaffRow = (
-        String,
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-        i64,
-        Option<f64>,
-    );
     let staff_sql = format!(
         r#"WITH {ctes},
            activity AS (
@@ -1016,16 +977,27 @@ pub async fn staff_performance(
              -- get a row; without this their counts vanished.
              UNION SELECT uid FROM legacy
            )
-           SELECT ids.uid,
-                  COALESCE(a.handled, 0), COALESCE(a.replies, 0),
-                  COALESCE(r.resolved, 0),
-                  ra.median_seconds, r.median_handling, ra.avg_seconds,
-                  COALESCE(ra.samples, 0), COALESCE(w.waiting_now, 0),
-                  COALESCE(l.assigned, 0), COALESCE(l.open, 0),
-                  COALESCE(l.pending, 0),
-                  ea.avg_seconds, ea.fastest_seconds,
-                  ea.slowest_seconds, COALESCE(ea.samples, 0),
-                  ra.sla_breach_pct
+           SELECT jsonb_build_object(
+                  'userId', ids.uid,
+                  'handled', COALESCE(a.handled, 0),
+                  'replies', COALESCE(a.replies, 0),
+                  'resolved', COALESCE(r.resolved, 0),
+                  'medianFirstReplySeconds', ra.median_seconds,
+                  'medianHandlingSeconds', r.median_handling,
+                  'avgFirstResponseMinutes',
+                    CASE WHEN ra.avg_seconds IS NOT NULL
+                         THEN round((ra.avg_seconds / 6.0)::numeric) / 10.0
+                    END,
+                  'firstResponseSampleSize', COALESCE(ra.samples, 0),
+                  'waitingNow', COALESCE(w.waiting_now, 0),
+                  'assigned', COALESCE(l.assigned, 0),
+                  'open', COALESCE(l.open, 0),
+                  'pending', COALESCE(l.pending, 0),
+                  'avgReplySeconds', ea.avg_seconds,
+                  'fastestReplySeconds', ea.fastest_seconds,
+                  'slowestReplySeconds', ea.slowest_seconds,
+                  'replySamples', COALESCE(ea.samples, 0),
+                  'slaBreachPct', ra.sla_breach_pct)
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
@@ -1036,7 +1008,7 @@ pub async fn staff_performance(
             ORDER BY COALESCE(r.resolved, 0) DESC,
                      COALESCE(a.handled, 0) DESC, ids.uid ASC"#
     );
-    let rows: Vec<StaffRow> = sqlx::query_as(sqlx::AssertSqlSafe(staff_sql.as_str()))
+    let staff: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(staff_sql.as_str()))
         .bind(tenant_id)
         .bind(entitled_channels)
         .bind(from_date)
@@ -1046,40 +1018,6 @@ pub async fn staff_performance(
         .await
         .map_err(db_err)?;
 
-    let team = json!({
-        "handled": team.0, "replies": team.1, "resolved": team.2,
-        "medianFirstReplySeconds": team.3,
-        "medianHandlingSeconds": team.4,
-        "waitingNow": team.5, "longestWaitingSeconds": team.6,
-        "waitingUnassigned": team.7,
-        "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
-        "slowestReplySeconds": team.10, "replySamples": team.11,
-        "p90FirstReplySeconds": team.12,
-        "medianReplySeconds": team.13,
-        "slaBreachPct": team.14,
-        "resolutionSlaBreachPct": team.15,
-        "waitingSlaBreach": team.16,
-    });
-    let staff = rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "userId": r.0, "handled": r.1, "replies": r.2,
-                "resolved": r.3,
-                "medianFirstReplySeconds": r.4,
-                "medianHandlingSeconds": r.5,
-                // Legacy fields, one release (web migrated same
-                // commit); avg now sender-attributed, not assignee.
-                "assigned": r.9, "open": r.10, "pending": r.11,
-                "avgFirstResponseMinutes": r.6.map(|s| (s / 6.0).round() / 10.0),
-                "firstResponseSampleSize": r.7,
-                "waitingNow": r.8,
-                "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
-                "slowestReplySeconds": r.14, "replySamples": r.15,
-                "slaBreachPct": r.16,
-            })
-        })
-        .collect();
     Ok((team, staff, cfg))
 }
 
