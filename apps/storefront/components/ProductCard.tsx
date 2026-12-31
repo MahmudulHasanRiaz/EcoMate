@@ -35,7 +35,6 @@ import { useAuth } from '@/context/AuthContext';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { getProduct } from '@/lib/api/products';
 import { resolveDerivativeUrl, resolveBlurUrl } from '@/lib/image-derivative';
-import { foodSeedImageForProduct } from '@/lib/design-templates/demo-content';
 
 interface ProductCardProps {
   /**
@@ -72,12 +71,10 @@ export default function ProductCard({ product, index = 99, priority, variant }: 
   const [imageFailed, setImageFailed] = React.useState(false);
   const retriesRef = React.useRef(0);
 
-  // Food test-data products created before pack-photo upload
-  // fall back to their seeded reference pack image (Food card
-  // only); a merchant-uploaded image always wins, and Classic
-  // cards keep the generic placeholder exactly as before.
-  const effectiveImage = product.image
-    || (variant === "food" ? foodSeedImageForProduct(product.name) : undefined);
+  // Product image is product data only (seeded into the
+  // product row / merchant upload). No template name-matched
+  // fallback: card, PDP, cart and picker must agree.
+  const effectiveImage = product.image;
   const derivativeUrl = resolveDerivativeUrl(product.mediaMeta, effectiveImage ?? '', 'small');
   // P3/P6: per-image blur stored by the backend, generic constant as fallback.
   const blurUrl = resolveBlurUrl(product.mediaMeta, effectiveImage ?? '') || PRODUCT_BLUR_DATA_URL;

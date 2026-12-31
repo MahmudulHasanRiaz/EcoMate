@@ -87,29 +87,3 @@ const GENERIC_DEMO: TemplateDemo = {
 export function demoContentFor(templateId: string | undefined): TemplateDemo {
   return templateId === "food" || templateId === "gur" ? FOOD_DEMO : GENERIC_DEMO;
 }
-
-const GUR_CARD = "https://www.mangolover.com.bd/new-khejurer-gur";
-
-/**
- * Food test-data image fallback: staging/reference products are
- * often created before their pack photo is uploaded, so the Food
- * card showed the generic placeholder for products whose exact
- * reference pack image is already seeded above. Name-matched
- * seeded image only, Food variant only, merchant image always
- * wins; unknown products keep the placeholder (nothing invented).
- */
-export function foodSeedImageForProduct(name: string | undefined): string | undefined {
-  const n = (name || "").toLowerCase();
-  if (!n) return undefined;
-  if (n.includes("ফ্যামিলি") || n.includes("family")) return `${GUR_CARD}/card-family.webp`;
-  if (n.includes("কম্বো") || n.includes("combo")) return `${GUR_CARD}/card-combo.webp`;
-  if (n.includes("ফয়েল") || n.includes("foil")) return `${GUR_CARD}/card-foil.webp`;
-  if (n.includes("বীজ") || n.includes("bij")) return `${GUR_CARD}/card-bij.webp`;
-  if (n.includes("ঝোলা") || n.includes("jhola")) return `${GUR_CARD}/card-jhola.webp`;
-  if (n.includes("পাটালি") || n.includes("patali") || n.includes("brick")) return `${GUR_CARD}/card-brick.webp`;
-  if (n.includes("কাটিমন") || n.includes("katimon")) return FOOD_DEMO.products[3].image;
-  if ((n.includes("মধু") || n.includes("honey")) && !n.includes("নাট") && !n.includes("nut")) {
-    return FOOD_DEMO.products[5].image;
-  }
-  return undefined;
-}
