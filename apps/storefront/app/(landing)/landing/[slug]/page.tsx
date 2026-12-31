@@ -5,6 +5,7 @@ import { serverFetch } from "@/lib/api-server";
 import LandingTemplateRenderer from "@/components/landing/TemplateRenderer";
 import LandingCustomRenderer from "@/components/landing/CustomRenderer";
 import LandingPrimaryProductView from "@/components/landing/LandingPrimaryProductView";
+import LandingFooter from "@/components/landing/LandingFooter";
 import type { Metadata } from "next";
 import nextDynamic from "next/dynamic";
 import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
@@ -124,6 +125,11 @@ export default async function LandingPage(props: {
   const primaryIds = new Set(page.productIds || []);
   const primaryProducts = products.filter((p: any) => p?.id && primaryIds.has(p.id));
   const builderDoc = parseThemeDocument((page.trackingJson as any)?.builderDocument);
+  // Gur/Food landings carry their own sign-off/footer; the generic
+  // dark LandingFooter below it was a duplicate footer on staging.
+  const ownFooter = (page.sections || []).some(
+    (s: any) => s?.variant === "gur" || s?.variant === "food",
+  );
 
 
   return (
@@ -180,6 +186,8 @@ export default async function LandingPage(props: {
           currency={storefrontConfig?.currency?.code || "BDT"}
         />
       )}
+
+      {!ownFooter && <LandingFooter />}
     </>
   );
 }

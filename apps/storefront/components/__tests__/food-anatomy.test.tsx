@@ -8,12 +8,19 @@ import { WishlistProvider } from "@/context/WishlistContext";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import ProductCard from "../ProductCard";
 import FoodFooter from "../design-templates/builder/FoodFooter";
+import { HeroVariant, CategoryVariant, ProductRailVariant, foodRailHeading } from "../design-templates/builder/Variants";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api/auth", () => ({ getMe: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/api/products-server", () => ({
+  getCategoriesServer: vi.fn().mockResolvedValue([
+    { id: "c1", slug: "uncategorized", name: "Uncategorized" },
+    { id: "c2", slug: "jaggery", name: "Jaggery গুড়" },
+  ]),
+}));
 
 const CONFIG = {
   currency: { code: "BDT", symbol: "৳" },
@@ -81,5 +88,33 @@ describe("A3 food footer anatomy", () => {
     // logo fill, never the Classic grey or EcoMate blue skin.
     expect(container.innerHTML).toContain("text-black/55");
     expect(container.innerHTML.toLowerCase()).not.toContain("#1446cb");
+  });
+});
+
+describe("Food hero/categories old-document heal", () => {
+  it("empty hero settings render template heading, not nothing", () => {
+    render(<HeroVariant section={{ type: "hero", variant: "timeline", settings: {} } as any} config={{}} templateId="food" />);
+    expect(screen.getByText("খাঁটি খাবার, সরাসরি আপনার ঘরে")).toBeDefined();
+  });
+
+  it("category row heading defaults and Uncategorized is hidden", async () => {
+    const el = await CategoryVariant({ section: { type: "category", variant: "snap-row", settings: {} } as any, templateId: "food" });
+    render(<>{el}</>);
+    expect(screen.getByText("আমাদের ক্যাটাগরিসমূহ")).toBeDefined();
+    expect(screen.getByText("Jaggery গুড়")).toBeDefined();
+    expect(screen.queryByText("Uncategorized")).toBeNull();
+  });
+
+  it("old English rail headings heal; See More on newly added", () => {
+    expect(foodRailHeading("Newly Added")).toBe("NEWLY ADDED-আমাদের নতুন পণ্য");
+    render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider><CartProvider><WishlistProvider>
+          <ProductRailVariant section={{ type: "product-rail", variant: "food-grid", settings: { heading: "Newly Added", source: "new_arrivals" } } as any} products={[foodProduct]} templateId="food" />
+        </WishlistProvider></CartProvider></AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    expect(screen.getByText("See More")).toBeDefined();
+    expect(screen.queryByText("সব দেখুন →")).toBeNull();
   });
 });

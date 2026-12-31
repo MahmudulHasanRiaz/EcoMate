@@ -944,10 +944,12 @@ export function CheckoutFormSection({ section }: SectionProps) {
         </div>
       ))}
       <div className={`border-t pt-2 mt-2 space-y-1 ${gur ? "border-[#462615]/10" : ""}`}>
-        <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
-          <span>{gur ? "পণ্যের মোট" : "Subtotal"}</span>
+        {!gur && (
+        <div className="flex justify-between text-sm text-gray-500">
+          <span>Subtotal</span>
           <span>৳{money(subtotal)}</span>
         </div>
+        )}
         <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
           <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}{gur ? <span className="block text-xs font-semibold opacity-70">{gurDeliveryEstimate()}</span> : null}</span>
           <span className={gur && deliveryCharge === 0 ? "font-extrabold text-[#495322]" : ""}>{gur && deliveryCharge === 0 ? "ফ্রি" : `৳${money(deliveryCharge)}`}</span>
@@ -1097,11 +1099,13 @@ export function CheckoutFormSection({ section }: SectionProps) {
             )}
           </div>
 
+          {!gur && (
           <div className="space-y-1.5">
-            <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}</p>
+            <p className="text-xs text-gray-500 font-medium">Coupon Code (Optional)</p>
             <input type="text" name="couponCode" placeholder={gur ? "কোড লিখুন" : "Enter code"}
               className="w-full px-4 py-3.5 rounded-xl border border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all text-sm bg-white" />
           </div>
+          )}
 
           {gur && summaryBlock}
           <button
@@ -1740,26 +1744,11 @@ export default function LandingTemplateRenderer({
 
 function MobileOrderBar({ gur = false }: { gur?: boolean }) {
   const { items, subtotal } = useOrder();
-  const { config } = useStorefrontConfig();
   const count = items.filter(i => i.quantity > 0).length;
   if (count === 0 && !gur) return null;
-  const freeMin = config?.delivery?.freeDeliveryMin || 0;
   if (gur) {
-    const pct = freeMin > 0 ? Math.min(100, Math.round((subtotal / freeMin) * 100)) : 0;
     return (
       <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#fffdf6]/95 backdrop-blur border-t border-[#462615]/10 shadow-[0_-4px_16px_rgba(58,29,15,0.10)] text-[#462615]">
-        {freeMin > 0 && (
-          <div className="mx-auto max-w-screen-xl px-4 pt-2">
-            <p className="text-[11px] font-bold">
-              {subtotal >= freeMin
-                ? "🎁 ফ্রি ডেলিভারি পেয়ে গেছেন!"
-                : `🎁 আরও ৳${bn(freeMin - subtotal)} হলেই ফ্রি ডেলিভারি`}
-            </p>
-            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[#462615]/10" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-              <div className="h-full bg-[#495322] transition-all" style={{ width: `${pct}%` }} />
-            </div>
-          </div>
-        )}
         <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">
           <div>
             <p className="text-xs opacity-70">{count > 0 ? `${count}টি নির্বাচিত` : "ক্যাশ অন ডেলিভারি"}</p>
