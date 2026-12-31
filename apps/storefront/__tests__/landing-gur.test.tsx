@@ -221,6 +221,15 @@ describe('Gur Lover landing renderer', () => {
     expect(cards[0].textContent).toContain('হোম ডেলিভারি ফ্রি');
     expect(cards[1].textContent).toContain('হোম ডেলিভারি ফ্রি');
     expect(cards[2].textContent).not.toContain('হোম ডেলিভারি ফ্রি');
+    // Units/contents/notes: buyer sees what quantity ১ means.
+    expect(cards[0].textContent).toContain('৳৯৯০ / ২.৫ কেজি');
+    expect(cards[0].textContent).toContain('প্রতিটি ৫০০ গ্রাম');
+    expect(cards[1].textContent).toContain('৳১,৭৮০ / ৪ কেজি');
+    expect(cards[1].textContent).toContain('বীজ গুড় ১ কেজি');
+    expect(cards[1].textContent).toContain('সাথে ৫০০ গ্রাম ঝোলা গুড় ফ্রি');
+    expect(cards[2].textContent).toContain('৳৪০০ / কেজি');
+    expect(cards[2].textContent).toContain('মিনিমাম অর্ডার ২ কেজি');
+    expect(cards[5].textContent).toContain('৳৪১০ / কেজি');
     // Bill: delivery ফ্রি despite tenant ৳60, total stays ৳৯৯০.
     // Two free-delivery badges + bill delivery each render ফ্রি.
     expect(screen.getAllByText('ফ্রি')).toHaveLength(3);
@@ -286,9 +295,11 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
   });
 
-  it('media strip stays hidden until merchant uploads logos', () => {
+  it('media strip heals legacy empty section with original outlet names', () => {
     renderGur();
-    expect(screen.queryByText('সংবাদমাধ্যমে ম্যাংগো লাভার')).toBeNull();
+    expect(screen.getByText('সংবাদমাধ্যমে ম্যাংগো লাভার')).toBeTruthy();
+    expect(screen.getByText('কালের কণ্ঠ')).toBeTruthy();
+    expect(screen.getByText('আরটিভি')).toBeTruthy();
   });
 
   it('flavour selector switches the detail card', () => {
@@ -359,6 +370,11 @@ describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
   it('hero headline, healed album gallery, short COD form, plain year', () => {
     const { container } = renderGur();
     expect(screen.getByText('পিঠা-পায়েসের মিঠে আয়োজন')).toBeTruthy();
+    expect(screen.getByText('পুষ্টিবিদ মুরাদ পারভেজের')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /পাঁচটাই নিন · ৳৯৯০/ })).toBeTruthy();
+    // Sticky bar count in Bangla digits, not mixed numerals.
+    expect(container.textContent).toContain('১টি নির্বাচিত');
+    expect(container.textContent).not.toContain('1টি নির্বাচিত');
     // Legacy sections carry no album: renderer heals one after journey.
     expect(container.querySelector('[data-gur-album]')).toBeTruthy();
     // Original form is name + mobile + address only: optional

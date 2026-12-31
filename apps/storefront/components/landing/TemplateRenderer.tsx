@@ -81,14 +81,18 @@ function orderedSectionProducts(section: any, products: any[] = []): any[] {
  * of the original combo ৳990. Family is checked before combo/
  * brick because its name contains both words. Unknown merchant
  * products keep assigned order after the known six. */
+// unit/detail/note: original card copy (price per pack/kg, combo
+// contents, free-gift and minimum-order notes). A buyer must see
+// what quantity "১" means; merchant description still wins below.
 const GUR_CARDS = [
-  { key: "combo", match: /২\.৫|2\.5|কম্বো|combo/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-combo.webp" },
-  { key: "family", match: /ফ্যামিলি|family/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-family.webp" },
-  { key: "brick", match: /ইট|brick/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp" },
-  { key: "jhola", match: /ঝোলা|jhola/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp" },
-  { key: "bij", match: /বীজ|bij|beej/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp" },
-  { key: "foil", match: /ফয়েল|foil/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-foil.webp" },
+  { key: "combo", match: /২\.৫|2\.5|কম্বো|combo/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-combo.webp", unit: "২.৫ কেজি", detail: "ফয়েল পাটালি, গোল পাটালি, ঝোলা, দানাদার ও বীজ গুড় — প্রতিটি ৫০০ গ্রাম।", note: "" },
+  { key: "family", match: /ফ্যামিলি|family/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-family.webp", unit: "৪ কেজি", detail: "বীজ গুড় ১ কেজি, ঝোলা গুড় ১ কেজি ও ইট পাটালি ২ কেজি।", note: "সাথে ৫০০ গ্রাম ঝোলা গুড় ফ্রি" },
+  { key: "brick", match: /ইট|brick/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp", unit: "কেজি", detail: "", note: "১টি বারের ওজন প্রায় ২ কেজি, তাই মিনিমাম অর্ডার ২ কেজি করার অনুরোধ রইল।" },
+  { key: "jhola", match: /ঝোলা|jhola/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp", unit: "কেজি", detail: "", note: "" },
+  { key: "bij", match: /বীজ|bij|beej/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp", unit: "কেজি", detail: "", note: "" },
+  { key: "foil", match: /ফয়েল|foil/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-foil.webp", unit: "কেজি", detail: "", note: "" },
 ];
+const GUR_MEDIA_OUTLETS = ["কালের কণ্ঠ", "ডিবিসি নিউজ", "দৈনিক ইত্তেফাক", "জিটিভি", "যুগান্তর", "সময় টিভি", "আরটিভি"];
 function gurCardRank(name: any): number {
   const n = String(name || "");
   // Family first: "ফ্যামিলি কম্বো-০২ ইট পাটালি" also matches combo+brick.
@@ -161,7 +165,7 @@ function HeroSection({ section }: SectionProps) {
       section.items?.length ? section.items : ownPacks.length ? [] : seededLabels;
     return (
       <section className={GUR.bg}>
-        <div className="max-w-[1080px] mx-auto px-5 pt-12 pb-16 text-center">
+        <div className="max-w-[1080px] mx-auto px-5 pt-8 pb-10 text-center">
           {/* Original hero opens with the brand mark above the
               badge; seeded fallback like the pack fan (merchant
               sign-off image is not in this section). */}
@@ -173,17 +177,18 @@ function HeroSection({ section }: SectionProps) {
               {section.badgeText}
             </span>
           ) : null}
-          <h1 className="mt-5 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
+          {(!section.title || section.title === "খেজুরের গুড়") ? (
+            <p className="mt-5 text-base md:text-xl font-extrabold text-[#495322]">পুষ্টিবিদ মুরাদ পারভেজের</p>
+          ) : null}
+          <h1 className="mt-2 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
             {section.title || "খেজুরের গুড়"}
           </h1>
           {(!section.title || section.title === "খেজুরের গুড়") ? (
             <p className="mt-3 text-xl md:text-3xl font-extrabold text-[#ab3819]">পিঠা-পায়েসের মিঠে আয়োজন</p>
           ) : null}
-          {section.image ? (
-            <div className="relative mx-auto mt-6 h-56 w-72 md:h-72 md:w-96">
-              <Image src={section.image} alt={section.title || ""} fill className="object-contain" sizes="384px" priority />
-            </div>
-          ) : null}
+          <div className="relative mx-auto mt-4 h-48 w-72 md:h-64 md:w-96">
+            <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="384px" priority />
+          </div>
           {packs.length ? (
             <div className="mt-2 flex justify-center items-start">
               {packs.map((src: string, i: number) => (
@@ -435,10 +440,14 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
                     <h3 className="font-extrabold text-base md:text-lg leading-tight">{prod.name}</h3>
                     <p className="mt-1 text-xl font-extrabold text-[#ab3819]">
                       ৳{bn(price)}
+                      {GUR_CARDS[gurCardRank(prod.name)] ? <span className="text-sm font-bold"> / {GUR_CARDS[gurCardRank(prod.name)].unit}</span> : null}
                       {compare > price ? <s className="ml-2 text-sm font-semibold text-[#462615]/50">৳{bn(compare)}</s> : null}
                     </p>
-                    {(prod.description || prod.shortDescription) ? (
-                      <p className="mt-1 text-sm font-medium opacity-80 line-clamp-2">{prod.description || prod.shortDescription}</p>
+                    {(prod.description || prod.shortDescription || GUR_CARDS[gurCardRank(prod.name)]?.detail) ? (
+                      <p className="mt-1 text-sm font-medium opacity-80">{prod.description || prod.shortDescription || GUR_CARDS[gurCardRank(prod.name)].detail}</p>
+                    ) : null}
+                    {GUR_CARDS[gurCardRank(prod.name)]?.note ? (
+                      <p className="mt-1 text-sm font-bold text-[#495322]">{GUR_CARDS[gurCardRank(prod.name)].note}</p>
                     ) : null}
                     {(gurFree || (pickerConfig?.deliveryConfigured && Number(pickerConfig?.delivery?.charge ?? 1) === 0)) && gurCardRank(prod.name) <= 1 ? (
                       <p className="mt-1 text-sm font-bold">হোম ডেলিভারি <span className="text-[#495322]">ফ্রি</span></p>
@@ -471,7 +480,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
                   </div>
                   <div className="mt-auto flex shrink-0 items-center gap-1 self-start rounded-full bg-[#f4eee3] p-1">
                     <button type="button" aria-label="কমান" onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95">{qty > 0 ? "−" : ""}</button>
-                    <span className="w-8 text-center font-extrabold">{bn(qty)}</span>
+                    <span className="min-w-8 px-1 text-center font-extrabold">{bn(qty)}{qty > 0 && GUR_CARDS[gurCardRank(prod.name)] ? <span className="text-xs font-bold"> {GUR_CARDS[gurCardRank(prod.name)].unit}</span> : null}</span>
                     <button type="button" aria-label="বাড়ান" onClick={() => setQty(qty + 1)} className="h-10 w-10 rounded-full bg-[#fbd772] text-xl font-bold shadow-sm active:scale-95">+</button>
                   </div>
                 </li>
@@ -1027,10 +1036,16 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       </h3>
       {items.filter(i => i.quantity > 0).map(item => (
         <div key={item.productId} className="flex justify-between text-sm md:text-base">
-          <span className={gur ? "font-semibold" : "text-gray-600"}>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''} × {gur ? bn(item.quantity) : item.quantity}</span>
+          <span className={gur ? "font-semibold" : "text-gray-600"}>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''}{gur && GUR_CARDS[gurCardRank(item.productName)] ? ` ${GUR_CARDS[gurCardRank(item.productName)].unit}` : ''} × {gur ? bn(item.quantity) : item.quantity}</span>
           <span className="font-bold">৳{money(item.price * item.quantity)}</span>
         </div>
       ))}
+      {gur && items.some(i => i.quantity > 0 && gurCardRank(i.productName) === 1) ? (
+        <div className="flex justify-between text-sm md:text-base font-semibold text-[#495322]">
+          <span>৫০০ গ্রাম ঝোলা গুড় (উপহার)</span>
+          <span>ফ্রি</span>
+        </div>
+      ) : null}
       <div className={`border-t pt-2 mt-2 space-y-1 ${gur ? "border-[#462615]/10" : ""}`}>
         {!gur && (
         <div className="flex justify-between text-sm text-gray-500">
@@ -1234,9 +1249,11 @@ function TrustBadgesSection({ section }: SectionProps) {
     const items = (section.items || []).filter((b: any) => b.text || b.label);
     const logos: string[] = (section.images || []).filter(Boolean);
     if (section.layout === "media") {
-      // Press strip: merchant-uploaded logos only — absent = hidden,
-      // never invented outlet names.
-      if (!logos.length && !items.length) return null;
+      // Press strip: merchant logos/items win; legacy preset seeded
+      // neither, so heal with the original outlet names as text
+      // wordmarks (no invented logo files).
+      const outlets = items.length ? items : logos.length ? [] : GUR_MEDIA_OUTLETS.map((text) => ({ text }));
+      if (!logos.length && !outlets.length) return null;
       return (
         <section className={`py-10 ${GUR.bg}`}>
           <div className="max-w-5xl mx-auto px-5 text-center">
@@ -1250,8 +1267,12 @@ function TrustBadgesSection({ section }: SectionProps) {
                 ))}
               </div>
             ) : null}
-            {items.length ? (
-              <p className="mt-4 font-semibold opacity-80">{items.map((b: any) => b.text || b.label).join(" · ")}</p>
+            {outlets.length ? (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-8 gap-y-3">
+                {outlets.map((b: any, i: number) => (
+                  <span key={i} className="text-lg md:text-xl font-extrabold opacity-60 grayscale">{b.text || b.label}</span>
+                ))}
+              </div>
             ) : null}
           </div>
         </section>
@@ -1655,7 +1676,10 @@ function ProductInfoSection({ section }: SectionProps) {
               {active.text ? <p className="mt-2 text-base md:text-lg font-semibold opacity-90">{active.text}</p> : null}
             </div>
           </div>
-          <div className="mt-10 flex flex-wrap justify-center gap-3" role="group" aria-label={section.title}>
+          <div className="mt-10 text-center">
+            <button onClick={scrollToCheckout} className={`inline-block px-8 py-3.5 text-lg ${GUR.cta}`}>পাঁচটাই নিন · ৳৯৯০</button>
+          </div>
+          <div className="mt-8 flex flex-wrap justify-center gap-3" role="group" aria-label={section.title}>
             {points.map((point: any, i: number) => (
               <button key={i} type="button" aria-pressed={i === selected} onClick={() => setSelected(i)}
                 className={`rounded-full px-5 py-2.5 font-extrabold transition-all ${i === selected ? "bg-[#ab3819] text-[#fffdf6] shadow-[0_4px_0_#462615]" : "bg-[#fffdf6] shadow-[0_8px_20px_-10px_rgba(88,43,19,.35)]"}`}>
@@ -1876,7 +1900,7 @@ function MobileOrderBar({ gur = false }: { gur?: boolean }) {
       <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#fffdf6]/95 backdrop-blur border-t border-[#462615]/10 shadow-[0_-4px_16px_rgba(58,29,15,0.10)] text-[#462615]">
         <div className="flex items-center justify-between px-4 py-3 max-w-screen-xl mx-auto">
           <div>
-            <p className="text-xs opacity-70">{count > 0 ? `${count}টি নির্বাচিত` : "ক্যাশ অন ডেলিভারি"}</p>
+            <p className="text-xs opacity-70">{count > 0 ? `${bn(count)}টি নির্বাচিত` : "ক্যাশ অন ডেলিভারি"}</p>
             {subtotal > 0 && <p className="text-lg font-extrabold">৳{bn(subtotal)}</p>}
           </div>
           <a href="#checkout"
