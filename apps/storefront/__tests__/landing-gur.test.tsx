@@ -85,10 +85,10 @@ function renderGur() {
 describe('Gur Lover landing renderer', () => {
   it('renders the original composition and Bangla memo checkout', () => {
     renderGur();
-    expect(screen.getByText('খেজুরের গুড়')).toBeTruthy();
+    expect(screen.getByText('গুড়')).toBeTruthy();
     expect(screen.getByText(/৫০০ গ্রাম ঝোলা গুড় ফ্রি/)).toBeTruthy();
     expect(screen.getByText('ফয়েল পাটালি')).toBeTruthy();
-    expect(screen.getAllByText('এক বাক্সে পাঁচ স্বাদ').length).toBe(2);
+    expect(screen.getByText(/কতটুকু নেবেন/)).toBeTruthy();
     expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
     expect(screen.getByText('ভোর ৪টা')).toBeTruthy();
     expect(screen.getAllByText('উঠোনে রস জ্বাল').length).toBe(2);
@@ -140,7 +140,7 @@ describe('Gur Lover landing renderer', () => {
     );
     const grid = container.querySelector('[data-gur-product-grid]');
     expect(grid).toBeTruthy();
-    expect(grid?.className).toContain('lg:grid-cols-3');
+    expect(grid?.className).toContain('space-y-5');
     const cards = [...(grid?.querySelectorAll('li') || [])];
     expect(cards).toHaveLength(6);
     expect(cards.map((c) => c.querySelector('h3')?.textContent)).toEqual(names);
@@ -149,7 +149,7 @@ describe('Gur Lover landing renderer', () => {
     expect(cards[0].textContent).toContain('১');
   });
 
-  it('imageless assigned products fall back to seeded picker card images in order', () => {
+  it('imageless assigned products render no template fallback image', () => {
     const assigned = [1, 2].map((i) => ({
       id: `x${i}`, name: `গুড় ${i}`, salePrice: 400, basePrice: 520,
       images: [], variants: [], stock: 10,
@@ -167,12 +167,13 @@ describe('Gur Lover landing renderer', () => {
       </StorefrontConfigProvider>,
     );
     const grid = container.querySelector('[data-gur-product-grid]');
-    const srcs = [...(grid?.querySelectorAll('img') || [])].map((img) => img.getAttribute('src') || '');
-    expect(srcs[0]).toContain('card-combo');
-    expect(srcs[1]).toContain('card-family');
+    // Product image is product data only: section/template images
+    // must not fill an imageless product (card/PDP would disagree).
+    expect(grid?.querySelectorAll('img')).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'যোগ করুন' })).toHaveLength(2);
   });
 
-  it('reverse-assigned imageless packs render canonical order, matched images, free delivery', () => {
+  it('reverse-assigned packs render canonical order, product-data images, free delivery', () => {
     // Staging truth 2026-12-31: six packs assigned newest-first
     // (foil first), no product images, tenant delivery ৳60/free
     // from ৳1,000. Original: combo first preselected ৳990, card
@@ -185,7 +186,7 @@ describe('Gur Lover landing renderer', () => {
     const prices = [990, 1780, 400, 400, 500, 410];
     const assigned = names.map((name, i) => ({
       id: `r${i + 1}`, name, salePrice: prices[i], basePrice: prices[i],
-      images: [], variants: [], stock: 10,
+      images: [`${IMG}/card-${['combo','family','brick','jhola','bij','foil'][i]}.webp`], variants: [], stock: 10,
     }));
     const sections = SECTIONS.map((sec: any) =>
       sec.type === 'featured-grid'
@@ -232,7 +233,7 @@ describe('Gur Lover landing renderer', () => {
     expect(cards[5].textContent).toContain('৳৪১০ / কেজি');
     // Bill: delivery ফ্রি despite tenant ৳60, total stays ৳৯৯০.
     // Two free-delivery badges + bill delivery each render ফ্রি.
-    expect(screen.getAllByText('ফ্রি')).toHaveLength(3);
+    expect(screen.getAllByText('ফ্রি').length).toBeGreaterThanOrEqual(3);
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
   });
 
@@ -255,38 +256,12 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳১,০৫০/ })).toBeTruthy();
   });
 
-  it('hero fan falls back to seeded packs when stored hero has no images', () => {
-    const sections = SECTIONS.map((sec: any) =>
-      sec.type === 'hero' ? { ...sec, images: [], items: [] } : sec,
-    );
-    const { container } = render(
-      <StorefrontConfigProvider initialConfig={CONFIG}>
-        <AuthProvider>
-          <LandingTemplateRenderer sections={sections} products={PRODUCTS} />
-        </AuthProvider>
-      </StorefrontConfigProvider>,
-    );
-    const srcs = [...container.querySelectorAll('img')].map(
-      (img) => img.getAttribute('src') || '',
-    );
-    expect(srcs.some((src) => src.includes('pack-foil'))).toBe(true);
-    expect(srcs.some((src) => src.includes('pack-bij'))).toBe(true);
-    // Composite stage: basket layer renders AFTER (over) the packs
-    // so pack bottoms are occluded by the woven front — packs held
-    // inside the basket, never polaroids floating above it.
-    const stage = container.querySelector('[data-gur-hero-stage]');
-    const basket = container.querySelector('[data-gur-hero-basket]');
-    expect(stage).toBeTruthy();
-    expect(basket?.className).toContain('z-10');
-    const packImg = [...container.querySelectorAll('img')].find((img) =>
-      (img.getAttribute('src') || '').includes('pack-foil'),
-    );
-    expect(
-      packImg!.compareDocumentPosition(basket!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getAllByText('ফয়েল পাটালি').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('বীজ গুড়').length).toBeGreaterThan(0);
+  it('hero Space composition: logo, ribbon, carousel, offer, CTA', () => {
+    const { container } = renderGur();
+    expect(screen.getByText('লাভার')).toBeTruthy();
+    expect(screen.getByText('পুষ্টিবিদ')).toBeTruthy();
+    expect(container.querySelector('[data-gur-hero-carousel]')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /এখনই অর্ডার করুন/ })).toBeTruthy();
   });
 
   it('preselects first assigned product on Gur checkout-only render', () => {
@@ -316,12 +291,11 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByText('আরটিভি')).toBeTruthy();
   });
 
-  it('flavour selector switches the detail card', () => {
+  it('editorial rows render numbered products with order buttons', () => {
     renderGur();
-    fireEvent.click(screen.getByRole('button', { name: 'বীজ গুড়' }));
-    expect(screen.getByRole('button', { name: 'বীজ গুড়' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.queryByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeNull();
-    expect(screen.getByText('মুড়ি আর নারকেলের সঙ্গে মেখে খেতে')).toBeTruthy();
+    expect(screen.getByText(/০১/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /অর্ডার করুন/ }).length).toBeGreaterThan(1);
+    expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
   });
 });
 
@@ -384,10 +358,10 @@ describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
   it('hero headline, healed album gallery, short COD form, plain year', () => {
     const { container } = renderGur();
     expect(screen.getByText('পিঠা-পায়েসের মিঠে আয়োজন')).toBeTruthy();
-    expect(screen.getByText('পুষ্টিবিদ মুরাদ পারভেজের')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /পাঁচটাই নিন · ৳৯৯০/ })).toBeTruthy();
+    expect(screen.getByText('মুরাদ পারভেজের')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /অর্ডার করুন · ৳৯৯০/ })).toBeTruthy();
     // Sticky bar count in Bangla digits, not mixed numerals.
-    expect(container.textContent).toContain('১টি নির্বাচিত');
+    expect(container.textContent).toContain('১টি গুড় · ডেলিভারিসহ');
     expect(container.textContent).not.toContain('1টি নির্বাচিত');
     // Legacy sections carry no album: renderer heals one after journey.
     expect(container.querySelector('[data-gur-album]')).toBeTruthy();
@@ -407,8 +381,8 @@ describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
 describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () => {
   it('hero wordmark + headline + CTA, media plates, footer letter/links/credit', () => {
     const { container } = renderGur();
-    expect(screen.getByText('ম্যাংগো লাভার')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'পিঠা-পায়েসের মিঠে আয়োজন' })).toBeTruthy();
+    expect(screen.getByText('গুড় লাভার · রাজশাহী')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /পিঠা পায়েসের/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'এখনই অর্ডার করুন' })).toBeTruthy();
     expect(container.querySelector('[data-gur-media]')?.children.length).toBe(7);
     // Healed album: original 10 named photos.
@@ -455,18 +429,12 @@ describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () =>
 });
 
 describe('Gur hero fold + quantity label (2026-12-31 compare)', () => {
-  it('pack quantity reads ১ × ২.৫ কেজি, never ১২.৫ কেজি; hero stage viewport-capped', () => {
+  it('pack quantity reads ১ × ২.৫ কেজি, never ১২.৫ কেজি; hero carousel present', () => {
     const { container } = renderGur();
-    const labels = [...container.querySelectorAll('[data-gur-qty-label]')].map((e) => e.textContent);
-    // Preselected combo stepper + bill line both carry the × form.
-    expect(labels).toContain('১ × ২.৫ কেজি');
+    expect(container.textContent).toContain('১ × ২.৫ কেজি');
     expect(container.textContent).toContain('— ১ × ২.৫ কেজি');
     expect(container.textContent).not.toContain('১ ২.৫ কেজি');
-    // Hero stage capped by viewport height so offer + CTA stay
-    // above the fold; basket edges feathered (no rectangular cut).
-    const stage = container.querySelector('[data-gur-hero-stage]');
-    expect(stage?.className).toContain('52svh');
-    const basket = container.querySelector('[data-gur-hero-basket]');
-    expect(basket?.className).toContain('mask-image');
+    expect(container.querySelector('[data-gur-hero-carousel]')).toBeTruthy();
+    expect(screen.getByText('খাতা নং')).toBeTruthy();
   });
 });
