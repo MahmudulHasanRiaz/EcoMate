@@ -1254,6 +1254,18 @@ mod staff_perf_pg_tests {
         assert_eq!(team["fastestReplySeconds"], 600.0);
         assert_eq!(team["slowestReplySeconds"], 3600.0);
         assert_eq!(team["replySamples"], 8);
+        // P2 percentiles (seed math in audit traces): FRT
+        // 600,600,600,1200,1800,2400,3600 -> P90 2880; ART
+        // episodes +1200 -> median 1200, P90 2760; waiting
+        // ~0 + ~3600 -> median ~1800, P90 ~3240.
+        assert_eq!(team["p90FirstReplySeconds"], 2880.0);
+        assert_eq!(team["firstReplySamples"], 7);
+        assert_eq!(team["medianReplySeconds"], 1200.0);
+        assert_eq!(team["p90ReplySeconds"], 2760.0);
+        let wmed = team["medianWaitingSeconds"].as_f64().unwrap();
+        assert!((1700.0..1900.0).contains(&wmed), "waiting median {wmed}");
+        let wp90 = team["p90WaitingSeconds"].as_f64().unwrap();
+        assert!((3100.0..3400.0).contains(&wp90), "waiting p90 {wp90}");
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
         assert_eq!(a["handled"], 6);
@@ -1264,6 +1276,13 @@ mod staff_perf_pg_tests {
         assert_eq!(b["resolved"], 2);
         assert_eq!(b["medianFirstReplySeconds"], 3600.0);
         assert_eq!(b["waitingNow"], 2);
+        assert_eq!(a["p90FirstReplySeconds"], 2100.0);
+        assert_eq!(a["medianReplySeconds"], 900.0);
+        assert_eq!(a["p90ReplySeconds"], 2100.0);
+        assert_eq!(b["p90FirstReplySeconds"], 3600.0);
+        assert_eq!(b["medianReplySeconds"], 2400.0);
+        assert_eq!(b["p90ReplySeconds"], 3360.0);
+        assert!(b["medianWaitingSeconds"].as_f64().unwrap() > 1700.0);
 
         // Drilldown for A: handled/resolved conversations only,
         // newest first; c11 first-reply is the original human
