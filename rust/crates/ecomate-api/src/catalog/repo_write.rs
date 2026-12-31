@@ -436,18 +436,35 @@ pub async fn insert_variant(
 
 /// Category rows for tree/menu (menu = showInMenu + active only,
 /// Node findMenuCategories; exact repo filter labelled unknown).
+/// Category rows SQL. $3 public_only: active only + hide a
+/// category whose products exist but none is publicly visible
+/// (deactivated last product must not leave a storefront link);
+/// truly empty categories stay (merchant/demo intent).
+fn category_rows_sql() -> &'static str {
+    "SELECT row_to_json(c) FROM \"Category\" c WHERE c.tenant_id=$1::uuid \
+       AND (NOT $2 OR (c.\"showInMenu\" = true AND c.\"isActive\" = true)) \
+       AND (NOT $3 OR (c.\"isActive\" = true \
+         AND (NOT EXISTS (SELECT 1 FROM \"Product\" p \
+                          WHERE p.tenant_id = c.tenant_id \
+                            AND p.\"categoryId\" = c.id) \
+              OR EXISTS (SELECT 1 FROM \"Product\" p \
+                         WHERE p.tenant_id = c.tenant_id \
+                           AND p.\"categoryId\" = c.id \
+                           AND p.status = 'active' \
+                           AND p.\"isActive\" = true)))) \
+     ORDER BY c.\"menuSortOrder\", c.\"sortOrder\", c.\"createdAt\""
+}
+
 pub async fn category_rows(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     menu_only: bool,
+    public_only: bool,
 ) -> Result<Vec<Value>, ApiError> {
-    sqlx::query_scalar(
-        "SELECT row_to_json(c) FROM \"Category\" c WHERE c.tenant_id=$1::uuid \
-           AND (NOT $2 OR (c.\"showInMenu\" = true AND c.\"isActive\" = true)) \
-         ORDER BY c.\"menuSortOrder\", c.\"sortOrder\", c.\"createdAt\"",
-    )
+    sqlx::query_scalar(category_rows_sql())
     .bind(tenant_id)
     .bind(menu_only)
+    .bind(public_only)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err_pub)
@@ -596,13 +613,21 @@ pub async fn combo_with_items(
 
 #[cfg(test)]
 mod tests {
-    use super::{Col, PRODUCT_COLS, combo_item_insert_sql, slug_taken_sql};
+    use super::{Col, PRODUCT_COLS, category_rows_sql, combo_item_insert_sql, slug_taken_sql};
 
     #[test]
     fn slug_taken_exclude_binds_text_not_uuid() {
         let sql = slug_taken_sql();
         assert!(sql.contains("($3::text IS NULL OR id<>$3)"), "{sql}");
         assert!(!sql.contains("$3::uuid"), "{sql}");
+    }
+
+    #[test]
+    fn category_rows_public_hides_dead_categories() {
+        let sql = category_rows_sql();
+        assert!(sql.contains("NOT $3"), "{sql}");
+        assert!(sql.contains("NOT EXISTS"), "{sql}");
+        assert!(sql.contains("p.status = 'active'"), "{sql}");
     }
 
     #[test]

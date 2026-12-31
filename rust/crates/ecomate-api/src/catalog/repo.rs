@@ -283,7 +283,8 @@ const WEBSITE_EFFECTIVE_PRICE: &str =
 mod tests {
     use super::{
         SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql, list_products_sql,
-        list_products_sql_website, product_by_id_sql, product_by_slug_sql, sku_available_sql,
+        list_categories_public_sql, list_products_sql_website, product_by_id_sql,
+        product_by_slug_sql, sku_available_sql,
     };
 
     /// Node buildWhere: drafts hidden from every listing unless
@@ -347,6 +348,15 @@ mod tests {
             slug.contains("COALESCE(wo.hidden, false) = false"),
             "{slug}"
         );
+    }
+
+    #[test]
+    fn public_categories_hide_dead_but_keep_empty() {
+        let sql = list_categories_public_sql();
+        assert!(sql.contains("t.\"isActive\" = true"), "{sql}");
+        assert!(sql.contains("NOT EXISTS"), "{sql}");
+        assert!(sql.contains("p.status = 'active'"), "{sql}");
+        assert!(sql.contains("p.\"isActive\" = true"), "{sql}");
     }
 
     #[test]
@@ -742,6 +752,36 @@ impl SimpleTable {
             Self::Combo => "Combo",
         }
     }
+}
+
+/// Public category list SQL: active only; hide a category whose
+/// products exist but none is publicly visible (status active +
+/// switch ON) — deactivating a category's last product must not
+/// leave its link on the storefront. Truly empty categories stay.
+fn list_categories_public_sql() -> &'static str {
+    r#"SELECT row_to_json(t) FROM "Category" t
+       WHERE t.tenant_id = $1::uuid AND t."isActive" = true
+         AND (NOT EXISTS (SELECT 1 FROM "Product" p
+                          WHERE p.tenant_id = t.tenant_id
+                            AND p."categoryId" = t.id)
+              OR EXISTS (SELECT 1 FROM "Product" p
+                         WHERE p.tenant_id = t.tenant_id
+                           AND p."categoryId" = t.id
+                           AND p.status = 'active'
+                           AND p."isActive" = true))
+       ORDER BY t."createdAt" DESC"#
+}
+
+/// Public categories (see list_categories_public_sql).
+pub async fn list_categories_public(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> Result<Vec<Value>, ApiError> {
+    sqlx::query_scalar(list_categories_public_sql())
+        .bind(tenant_id)
+        .fetch_all(conn)
+        .await
+        .map_err(db_err_pub)
 }
 
 /// List simple-table rows, optional isActive filter where column exists
