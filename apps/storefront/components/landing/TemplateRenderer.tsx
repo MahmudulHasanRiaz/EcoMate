@@ -122,6 +122,14 @@ function gurCardRank(name: any): number {
   const i = GUR_CARDS.findIndex((c) => c.match.test(n));
   return i === -1 ? GUR_CARDS.length : i;
 }
+/** Stepper/bill quantity label. Pack units already carry a number
+ * ("২.৫ কেজি"), so "১ ২.৫ কেজি" reads as ১২.৫ কেজি — pack count
+ * needs the × separator ("১ × ২.৫ কেজি"). Per-kg singles are
+ * counted in kg, so "১ কেজি" is already unambiguous. */
+function gurQtyLabel(qty: number, unit?: string): string {
+  if (!unit) return bn(qty);
+  return /^[০-৯0-9]/.test(unit) ? `${bn(qty)} × ${unit}` : `${bn(qty)} ${unit}`;
+}
 function gurOrderedProducts(products: any[] = []): any[] {
   return products
     .map((p, i) => ({ p, i, rank: gurCardRank(p?.name) }))
@@ -189,28 +197,28 @@ function HeroSection({ section }: SectionProps) {
     const cta = section.ctaText === "অর্ডার করুন" ? "এখনই অর্ডার করুন" : section.ctaText;
     return (
       <section className={GUR.bg}>
-        <div className="max-w-[1080px] mx-auto px-5 pt-6 pb-8 text-center">
+        <div className="max-w-[1080px] mx-auto px-5 pt-4 pb-6 text-center">
           {/* Original hero: full wordmark, endorsement, display
               headline, labelled packs held in the basket, offer
               + CTA — all above the fold. Compact composite so
               nothing pushes below the first viewport. */}
           <div className="flex items-center justify-center gap-3">
-            <span className="relative block h-12 w-12 md:h-14 md:w-14">
+            <span className="relative block h-10 w-10 md:h-12 md:w-12">
               <Image src="https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp" alt="" fill className="object-contain" sizes="56px" priority />
             </span>
             <span className="text-left leading-tight">
-              <span className="block text-2xl md:text-3xl font-extrabold">ম্যাংগো লাভার</span>
+              <span className="block text-xl md:text-2xl font-extrabold">ম্যাংগো লাভার</span>
               <span className="block text-sm font-bold text-[#495322]">{section.badgeText && section.badgeText !== "ম্যাংগো লাভার · রাজশাহী" ? section.badgeText : "রাজশাহী"}</span>
             </span>
           </div>
           {isDefaultTitle ? (
-            <p className="mt-4 text-base md:text-xl font-extrabold text-[#495322]">পুষ্টিবিদ মুরাদ পারভেজের</p>
+            <p className="mt-2 text-sm md:text-lg font-extrabold text-[#495322]">পুষ্টিবিদ মুরাদ পারভেজের</p>
           ) : null}
-          <h1 className="mt-1 font-extrabold leading-[1.08] text-[clamp(38px,5.4vw,76px)] text-[#ab3819]">
+          <h1 className="mt-1 font-extrabold leading-[1.08] text-[clamp(34px,4.6vw,60px)] text-[#ab3819]">
             {isDefaultTitle ? "পিঠা-পায়েসের মিঠে আয়োজন" : section.title}
           </h1>
           {isDefaultTitle ? (
-            <p className="mt-2 text-xl md:text-2xl font-extrabold">খেজুরের গুড়</p>
+            <p className="mt-1 text-lg md:text-xl font-extrabold">খেজুরের গুড়</p>
           ) : null}
           {/* One composite stage, not packs floating over a basket:
               packs sit BEHIND the transparent basket image, so the
@@ -219,7 +227,7 @@ function HeroSection({ section }: SectionProps) {
               bottoms tucked to ~69%). Labels ride above the rim as
               chips on each pack. Geometry verified against the
               original asset (1180x1078) before shipping. */}
-          <div data-gur-hero-stage className="relative mx-auto mt-2 aspect-[1180/1078] w-full max-w-[480px] sm:max-w-[540px]">
+          <div data-gur-hero-stage className="relative mx-auto mt-1 aspect-[1180/1078] w-full max-w-[min(420px,52svh)] sm:max-w-[min(460px,54svh)]">
             {isDefaultTitle ? (
               <span aria-hidden="true" className="absolute left-1/2 top-[46%] block aspect-square w-[72%] -translate-x-1/2 -translate-y-1/2 opacity-[0.13]">
                 <Image src="https://www.mangolover.com.bd/new-khejurer-gur/wheel.webp" alt="" fill className="object-contain" sizes="400px" />
@@ -237,7 +245,7 @@ function HeroSection({ section }: SectionProps) {
                 </span>
               );
             })}
-            <span data-gur-hero-basket className="pointer-events-none absolute inset-0 z-10 block">
+            <span data-gur-hero-basket className="pointer-events-none absolute inset-0 z-10 block [mask-image:radial-gradient(ellipse_92%_92%_at_50%_50%,black_78%,transparent_100%)]">
               <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="540px" priority />
             </span>
             {packs.map((src: string, i: number) => {
@@ -254,14 +262,14 @@ function HeroSection({ section }: SectionProps) {
               );
             })}
           </div>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
             {section.subtitle ? (
               <p className="rounded-full bg-[#495322] px-5 py-2.5 text-sm md:text-base font-bold text-[#fffdf6]">
                 {section.subtitle}
               </p>
             ) : null}
             {cta ? (
-              <button onClick={scrollToCheckout} className={`inline-block px-8 py-3.5 text-lg ${GUR.cta}`}>
+              <button onClick={scrollToCheckout} className={`inline-block px-7 py-3 text-base md:text-lg ${GUR.cta}`}>
                 {cta}
               </button>
             ) : null}
@@ -533,7 +541,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
                   </div>
                   <div className="mt-auto flex shrink-0 items-center gap-1 self-start rounded-full bg-[#f4eee3] p-1">
                     <button type="button" aria-label="কমান" disabled={qty === 0} onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95 disabled:opacity-35">−</button>
-                    <span className="min-w-8 px-1 text-center font-extrabold">{bn(qty)}{qty > 0 && GUR_CARDS[gurCardRank(prod.name)] ? <span className="text-xs font-bold"> {GUR_CARDS[gurCardRank(prod.name)].unit}</span> : null}</span>
+                    <span data-gur-qty-label className="min-w-8 px-1 text-center font-extrabold">{qty > 0 && GUR_CARDS[gurCardRank(prod.name)] ? gurQtyLabel(qty, GUR_CARDS[gurCardRank(prod.name)].unit) : bn(qty)}</span>
                     <button type="button" aria-label="বাড়ান" onClick={() => setQty(qty + 1)} className="h-10 w-10 rounded-full bg-[#fbd772] text-xl font-bold shadow-sm active:scale-95">+</button>
                   </div>
                 </li>
@@ -1089,7 +1097,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       </h3>
       {items.filter(i => i.quantity > 0).map(item => (
         <div key={item.productId} className="flex justify-between text-sm md:text-base">
-          <span className={gur ? "font-semibold" : "text-gray-600"}>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''}{gur && GUR_CARDS[gurCardRank(item.productName)] ? ` ${GUR_CARDS[gurCardRank(item.productName)].unit}` : ''} × {gur ? bn(item.quantity) : item.quantity}</span>
+          <span className={gur ? "font-semibold" : "text-gray-600"}>{item.productName}{item.variantLabel ? ` (${item.variantLabel})` : ''}{gur ? ` — ${gurQtyLabel(item.quantity, GUR_CARDS[gurCardRank(item.productName)]?.unit)}` : ` × ${item.quantity}`}</span>
           <span className="font-bold">৳{money(item.price * item.quantity)}</span>
         </div>
       ))}

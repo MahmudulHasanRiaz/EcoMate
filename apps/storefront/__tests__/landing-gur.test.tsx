@@ -453,3 +453,20 @@ describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () =>
     expect(screen.queryByText('রুটি-পরোটা')).toBeNull();
   });
 });
+
+describe('Gur hero fold + quantity label (2026-12-31 compare)', () => {
+  it('pack quantity reads ১ × ২.৫ কেজি, never ১২.৫ কেজি; hero stage viewport-capped', () => {
+    const { container } = renderGur();
+    const labels = [...container.querySelectorAll('[data-gur-qty-label]')].map((e) => e.textContent);
+    // Preselected combo stepper + bill line both carry the × form.
+    expect(labels).toContain('১ × ২.৫ কেজি');
+    expect(container.textContent).toContain('— ১ × ২.৫ কেজি');
+    expect(container.textContent).not.toContain('১ ২.৫ কেজি');
+    // Hero stage capped by viewport height so offer + CTA stay
+    // above the fold; basket edges feathered (no rectangular cut).
+    const stage = container.querySelector('[data-gur-hero-stage]');
+    expect(stage?.className).toContain('52svh');
+    const basket = container.querySelector('[data-gur-hero-basket]');
+    expect(basket?.className).toContain('mask-image');
+  });
+});
