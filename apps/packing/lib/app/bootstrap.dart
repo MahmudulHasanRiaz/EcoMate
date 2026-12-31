@@ -122,16 +122,20 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // stated in ARCHITECTURE.md and the sync banner copy stays honest:
   // web is not the offline packing surface).
   final connectivity = ConnectivityService();
-  final AppDatabase? database = !hasPacking || kIsWeb ? null : AppDatabase();
+  // Drift/SQLite for EVERY native flavour (Boss 2027-01-01):
+  // EcoChat offline cache (list/threads/profile) shares the
+  // tenant-partitioned CachedQueues store with packing; only
+  // the packing sync/printer stack stays flavour-gated.
+  final AppDatabase? database = kIsWeb ? null : AppDatabase();
+  final QueueCache queueCache = database == null
+      ? InMemoryQueueCache()
+      : DriftQueueCache(database);
   final PackingSyncService? packingSync;
   final PackingRepository? packingRepository;
   if (hasPacking) {
     final outbox = database == null
         ? OutboxStore.memory(connectivity: connectivity)
         : OutboxStore(DriftOutboxBackend(database), connectivity: connectivity);
-    final queueCache = database == null
-        ? InMemoryQueueCache()
-        : DriftQueueCache(database);
     packingSync = PackingSyncService(
       outbox: outbox,
       api: packingApi,
@@ -186,6 +190,8 @@ Future<void> bootstrap(AppFlavor flavor) async {
     ),
   );
   getIt.registerSingleton<ConnectivityService>(connectivity);
+  getIt.registerSingleton<QueueCache>(queueCache);
+  if (database != null) getIt.registerSingleton<AppDatabase>(database);
   if (printerService != null && printerSettingsStore != null) {
     getIt.registerSingleton<PrinterService>(printerService);
     getIt.registerSingleton<StickerPrinter>(printerService);

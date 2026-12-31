@@ -25,6 +25,10 @@ pub struct ListPlan {
     pub assigned: Option<Option<String>>,
     /// Unread gt0 (Some true) / zero (Some false).
     pub unread: Option<bool>,
+    /// Waiting = customer awaiting a human reply (overview
+    /// `queues.waiting` definition, Boss 2027-01-01: count 1
+    /// but list empty when this meant unread-only).
+    pub waiting: bool,
     /// Tag id filter.
     pub tag_id: Option<String>,
     /// Tag name filter (ILIKE exact, escaped).
@@ -79,6 +83,27 @@ pub async fn list_conversations(
     // (flag on), so dark SQL never names website_id. The
     // $22 is bound only when referenced (Postgres rejects
     // surplus bind parameters).
+    let waiting_pred = if plan.waiting {
+        "AND EXISTS (SELECT 1 FROM \"InboxMessage\" m \
+                      WHERE m.tenant_id = $1::uuid \
+                        AND m.\"conversationId\" = c.id \
+                        AND m.direction = 'INBOUND' \
+                        AND COALESCE(to_jsonb(m)->>'actor_kind','customer') = 'customer' \
+                        AND m.status::text <> 'FAILED' \
+                        AND m.\"deletedAt\" IS NULL \
+                        AND NOT EXISTS (SELECT 1 FROM \"InboxMessage\" o \
+                                         WHERE o.tenant_id = $1::uuid \
+                                           AND o.\"conversationId\" = m.\"conversationId\" \
+                                           AND o.direction = 'OUTBOUND' \
+                                           AND (to_jsonb(o)->>'actor_kind' = 'human_agent' \
+                                                OR (to_jsonb(o)->>'actor_kind' IS NULL \
+                                                    AND o.\"senderUserId\" IS NOT NULL)) \
+                                           AND o.status::text <> 'FAILED' \
+                                           AND o.\"deletedAt\" IS NULL \
+                                           AND (o.\"createdAt\", o.id) > (m.\"createdAt\", m.id)))"
+    } else {
+        ""
+    };
     let website_pred = if plan.website_id.is_some() {
         "AND c.website_id = $22::uuid"
     } else {
@@ -156,6 +181,7 @@ pub async fn list_conversations(
                            OR sib."customerPhone" LIKE $16 ESCAPE '\'
                            OR sib."externalThreadId" LIKE $16 ESCAPE '\')))
              AND ($21::text[] IS NULL OR c.channel::text = ANY($21))
+             {waiting_pred}
              {website_pred}
              AND EXISTS (SELECT 1 FROM "InboxChannelConnection" cc
                     WHERE cc.tenant_id = $1::uuid
@@ -226,6 +252,7 @@ async fn count_conversations(
         status_in: plan.status_in.clone(),
         assigned: plan.assigned.clone(),
         unread: plan.unread,
+        waiting: plan.waiting,
         tag_id: plan.tag_id.clone(),
         tag_name: plan.tag_name.clone(),
         activity_from: plan.activity_from.clone(),

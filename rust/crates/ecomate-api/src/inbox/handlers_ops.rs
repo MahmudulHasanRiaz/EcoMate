@@ -59,9 +59,11 @@ pub async fn list_conversations(
         QueueFilter::All => {}
         QueueFilter::Unread => plan.unread = Some(true),
         QueueFilter::Waiting => {
+            // ONE waiting definition (overview count = list):
+            // customer awaiting a human reply, read or unread.
             plan.status = None;
             plan.status_in = Some(vec!["OPEN".into(), "PENDING".into()]);
-            plan.unread = Some(true);
+            plan.waiting = true;
         }
         QueueFilter::Unassigned => {
             plan.assigned = Some(None);

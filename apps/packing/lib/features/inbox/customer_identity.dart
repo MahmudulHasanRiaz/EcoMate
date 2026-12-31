@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/api/inbox_api.dart';
 import '../../core/l10n/app_strings.dart';
 import 'customer_avatar.dart';
+import 'inbox_cache.dart';
 
 class CustomerAccount {
   const CustomerAccount({
@@ -176,10 +177,14 @@ class CustomerIdentitySection extends StatefulWidget {
     required this.api,
     required this.conversationId,
     this.onOpenConversation,
+    this.orgKey = '',
   });
 
   final InboxApi api;
   final String conversationId;
+
+  /// Tenant scope for the offline identity cache.
+  final String orgKey;
   final void Function(String conversationId)? onOpenConversation;
 
   @override
@@ -210,12 +215,24 @@ class _CustomerIdentitySectionState extends State<CustomerIdentitySection> {
   }
 
   Future<void> _load() async {
+    // Cache-first profile: last-known identity paints instantly
+    // offline/slow; server delta replaces it in place.
+    final cached = await InboxCache.loadIdentity(
+      widget.orgKey,
+      widget.conversationId,
+    );
+    if (mounted && cached != null && _identity == null) {
+      setState(() => _identity = parseCustomerIdentity(cached));
+    }
     try {
       final json = await widget.api.customerIdentity(widget.conversationId);
       if (!mounted) return;
       setState(() => _identity = parseCustomerIdentity(json));
+      unawaited(
+        InboxCache.saveIdentity(widget.orgKey, widget.conversationId, json),
+      );
     } catch (_) {
-      // Identity is additive: panel keeps its conversation facts.
+      // Identity is additive: cached/panel facts stay visible.
     }
   }
 

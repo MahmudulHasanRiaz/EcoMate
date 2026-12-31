@@ -455,8 +455,10 @@ abstract final class InboxFilter {
       InboxFolder.unread => c.unread > 0,
       InboxFolder.mine => c.isMine,
       InboxFolder.unassigned => c.assigneeName == null,
-      // Waiting long = customer waiting 30+ minutes (work queue).
-      InboxFolder.waiting => c.waitingMinutes >= 30,
+      // Waiting = customer awaiting a human reply (any age) —
+      // ONE definition for chip count, list and seed filter
+      // (Boss 2027-01-01: count 1, list empty).
+      InboxFolder.waiting => c.waitingMinutes > 0,
     };
   }
 
@@ -497,7 +499,7 @@ abstract final class InboxFilter {
           if (toggles.unread && c.unread == 0) return false;
           if (toggles.mine && !c.isMine) return false;
           if (toggles.unassigned && c.assigneeName != null) return false;
-          if (toggles.waiting && c.waitingMinutes < 30) return false;
+          if (toggles.waiting && c.waitingMinutes <= 0) return false;
           if (channel != null && c.channel != channel) return false;
           if (q.isNotEmpty &&
               !c.customerName.toLowerCase().contains(q) &&
@@ -586,6 +588,7 @@ class InboxAttachment {
     'durationSeconds': ?durationSeconds,
     'name': ?name,
     'mediaId': ?mediaId,
+    'stickerId': ?stickerId,
   };
 }
 

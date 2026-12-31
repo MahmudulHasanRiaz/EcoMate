@@ -23,6 +23,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'inbox_media_widgets.dart' show CachedMediaThumb;
 import 'inbox_models.dart';
 import 'platform_icon.dart';
 import 'staff_avatar.dart' show resolveMediaUrl;
@@ -366,18 +367,12 @@ class CustomerAvatar extends StatelessWidget {
           height: radius * 2,
           child: (url != null && url.isNotEmpty)
               ? ClipOval(
-                  child: Image.network(
-                    url,
-                    width: radius * 2,
-                    height: radius * 2,
-                    fit: BoxFit.cover,
-                    // Decode cap: never decode full-size photos
-                    // for a list avatar (perf budget).
+                  // Disk-cached: avatar paints offline / on flaky
+                  // network, generated fallback while loading.
+                  child: CachedMediaThumb(
+                    url: url,
                     cacheWidth: (radius * 4).round(),
-                    errorBuilder: (context, error, stack) =>
-                        GeneratedCustomerAvatar(seed: seed, radius: radius),
-                    loadingBuilder: (context, child, progress) =>
-                        progress == null ? child : generated(),
+                    fallback: generated(),
                   ),
                 )
               : GeneratedCustomerAvatar(seed: seed, radius: radius),

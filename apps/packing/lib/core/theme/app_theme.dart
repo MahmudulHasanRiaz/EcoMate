@@ -255,6 +255,20 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: borderRadius),
         behavior: SnackBarBehavior.floating,
       ),
+      // Page transitions: shared-axis slide+fade, 280ms
+      // easeOutCubic both ways (web parity) instead of the
+      // stiff default zoom on Android.
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: _EcoPageTransitions(),
+          TargetPlatform.iOS: _EcoPageTransitions(),
+          TargetPlatform.macOS: _EcoPageTransitions(),
+          TargetPlatform.windows: _EcoPageTransitions(),
+          TargetPlatform.linux: _EcoPageTransitions(),
+          TargetPlatform.fuchsia: _EcoPageTransitions(),
+        },
+      ),
+      splashFactory: InkSparkle.splashFactory,
       extensions: <ThemeExtension<dynamic>>[
         _StatusColors(amber: amber, danger: danger, primary: primary),
       ],
@@ -286,6 +300,39 @@ class _StatusColors extends ThemeExtension<_StatusColors> {
       amber: Color.lerp(amber, other.amber, t) ?? amber,
       danger: Color.lerp(danger, other.danger, t) ?? danger,
       primary: Color.lerp(primary, other.primary, t) ?? primary,
+    );
+  }
+}
+
+
+/// Slide 6% + fade, easeOutCubic, interruptible — the same
+/// motion language as InboxMotion sheets/bubbles.
+class _EcoPageTransitions extends PageTransitionsBuilder {
+  const _EcoPageTransitions();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0.06, 0),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
     );
   }
 }

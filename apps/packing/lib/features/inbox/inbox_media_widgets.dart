@@ -150,30 +150,11 @@ class InboxMediaCollage extends StatelessWidget {
         ),
       );
     } else {
-      media = Image.network(
-        url,
-        fit: BoxFit.cover,
+      // Disk-cached thumbnail: loaded photos never re-download
+      // on slow/flaky network or after restart (Boss 2027-01-01).
+      media = CachedMediaThumb(
+        url: thumbnailUrl(url, width: 640),
         cacheWidth: cacheWidth,
-        gaplessPlayback: true,
-        loadingBuilder: (context, child, progress) => progress == null
-            ? child
-            : Container(
-                color: theme.colorScheme.surfaceContainerHighest,
-                child: const Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
-              ),
-        errorBuilder: (context, error, stackTrace) => Container(
-          color: theme.colorScheme.surfaceContainerHighest,
-          child: Icon(
-            Icons.broken_image_outlined,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
       );
     }
     return RepaintBoundary(
@@ -397,21 +378,16 @@ class _InboxMediaViewerState extends State<InboxMediaViewer> {
       minScale: 0.8,
       maxScale: 5,
       child: Center(
-        child: Image.network(
-          url,
+        child: CachedMediaThumb(
+          url: url,
           fit: BoxFit.contain,
-          // ~2x screen width decode cap: pinch headroom without
-          // holding a full camera frame in memory.
           cacheWidth:
               (MediaQuery.sizeOf(context).width *
                       MediaQuery.devicePixelRatioOf(context) *
                       2)
                   .round()
                   .clamp(720, 2048),
-          loadingBuilder: (context, child, progress) => progress == null
-              ? child
-              : const CircularProgressIndicator(color: Colors.white),
-          errorBuilder: (context, error, stackTrace) => const Icon(
+          fallback: const Icon(
             Icons.broken_image_outlined,
             color: Colors.white,
             size: 48,
@@ -846,7 +822,7 @@ class InboxThumbCache {
     }
   }
 
-  /// Keep at most ~240 thumbnails (tens of KB each): delete the
+  /// Keep at most ~600 images (tens of KB each): delete the
   /// oldest beyond that. Best-effort, never blocks a tile.
   static Future<void> _prune(Directory dir) async {
     try {
@@ -855,11 +831,11 @@ class InboxThumbCache {
           .where((e) => e is File && e.path.endsWith('.img'))
           .cast<File>()
           .toList();
-      if (files.length <= 240) return;
+      if (files.length <= 600) return;
       final stats = <(File, DateTime)>[
         for (final f in files) (f, (await f.stat()).modified),
       ]..sort((a, b) => a.$2.compareTo(b.$2));
-      for (final (file, _) in stats.take(files.length - 240)) {
+      for (final (file, _) in stats.take(files.length - 600)) {
         await file.delete().catchError((_) => file);
       }
     } catch (_) {
@@ -924,10 +900,21 @@ class _MediaThumbSkeletonState extends State<MediaThumbSkeleton>
 /// fallback if the cache write failed, broken-image tile on
 /// real failure. Decode is always capped to [cacheWidth] px.
 class CachedMediaThumb extends StatefulWidget {
-  const CachedMediaThumb({super.key, required this.url, this.cacheWidth = 320});
+  const CachedMediaThumb({
+    super.key,
+    required this.url,
+    this.cacheWidth = 320,
+    this.fit = BoxFit.cover,
+    this.fallback,
+  });
 
   final String url;
   final int cacheWidth;
+  final BoxFit fit;
+
+  /// Shown while loading and on failure (avatar initials etc.);
+  /// null = pulsing skeleton / broken tile.
+  final Widget? fallback;
 
   @override
   State<CachedMediaThumb> createState() => _CachedMediaThumbState();
@@ -983,32 +970,34 @@ class _CachedMediaThumbState extends State<CachedMediaThumb> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.url.isEmpty) return _broken(context);
+    if (widget.url.isEmpty) return widget.fallback ?? _broken(context);
     final file = _file;
     if (file != null) {
       return Image.file(
         file,
-        fit: BoxFit.cover,
+        fit: widget.fit,
         cacheWidth: widget.cacheWidth,
         gaplessPlayback: true,
         errorBuilder: (context, error, stack) {
           InboxThumbCache.evict(widget.url);
-          return _broken(context);
+          return widget.fallback ?? _broken(context);
         },
       );
     }
     if (_cacheFailed) {
       return Image.network(
         widget.url,
-        fit: BoxFit.cover,
+        fit: widget.fit,
         cacheWidth: widget.cacheWidth,
         gaplessPlayback: true,
-        loadingBuilder: (context, child, progress) =>
-            progress == null ? child : const MediaThumbSkeleton(),
-        errorBuilder: (context, error, stack) => _broken(context),
+        loadingBuilder: (context, child, progress) => progress == null
+            ? child
+            : widget.fallback ?? const MediaThumbSkeleton(),
+        errorBuilder: (context, error, stack) =>
+            widget.fallback ?? _broken(context),
       );
     }
-    return const MediaThumbSkeleton();
+    return widget.fallback ?? const MediaThumbSkeleton();
   }
 }
 

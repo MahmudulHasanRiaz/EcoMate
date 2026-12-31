@@ -34,7 +34,7 @@ void main() {
       InboxFilter.apply(
         seed,
         folder: InboxFolder.waiting,
-      ).every((c) => c.waitingMinutes >= 30),
+      ).every((c) => c.waitingMinutes > 0),
       isTrue,
     );
     expect(

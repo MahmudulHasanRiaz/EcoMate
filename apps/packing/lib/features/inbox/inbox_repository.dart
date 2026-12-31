@@ -129,7 +129,7 @@ abstract final class InboxWire {
   /// 2026-12-27, handlers_ops.rs): `queue` is a single enum that
   /// SEEDS assigned/unread/status; explicit `assigned`/`unread`
   /// applied after override the seed, everything ANDs in SQL.
-  /// So: Waiting rides `queue=waiting` (OPEN/PENDING + unread>0,
+  /// So: Waiting rides `queue=waiting` (OPEN/PENDING + awaiting human reply,
   /// sort waiting) with assignee explicit; Mine/Unassigned ride
   /// their queue (OPEN/PENDING) with `unread=true` explicit;
   /// Unread alone is `queue=unread`. Mine+Unread,

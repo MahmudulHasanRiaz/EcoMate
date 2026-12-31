@@ -413,6 +413,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           if (!mounted || !online) return;
           _realtime?.reconnectNow();
           _retryPendingSends();
+          // Delta sync on regain: cached content already paints;
+          // refresh list/counts/open thread in place (no blank).
+          unawaited(_loadList());
+          unawaited(_loadOverview());
+          final open = _open;
+          if (open != null) unawaited(_loadThread(open));
         });
       }
       final realtime = _realtime;
@@ -590,7 +596,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   Future<void> _loadOverview() async {
     try {
       final overview = await _repo!.overview();
-      if (mounted) setState(() => _overview = overview);
+      if (!mounted) return;
+      setState(() => _overview = overview);
+      final orgKey = await _resolveOrgKey();
+      unawaited(InboxCache.saveOverview(orgKey, overview));
     } catch (_) {
       // Counts fall back to loaded rows; the list itself reports
       // its own error state.
@@ -608,13 +617,21 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _orgKey = (org?.id.isNotEmpty ?? false) ? org!.id : _orgSlug;
       }
     }
-    if (_orgSlug.isEmpty) return;
-    final cached = await InboxCache.loadList(_orgSlug);
-    if (!mounted || cached.isEmpty || _conversations.isNotEmpty) return;
+    if (_orgKey.isEmpty && _orgSlug.isEmpty) return;
+    final results = await Future.wait<Object?>(<Future<Object?>>[
+      InboxCache.loadList(_orgKey, orgSlug: _orgSlug),
+      InboxCache.loadOverview(_orgKey),
+    ]);
+    if (!mounted) return;
+    final cached = results[0] as List<InboxConversation>;
+    final counts = results[1] as InboxOverviewCounts?;
     setState(() {
-      _conversations = cached;
-      _loading = false;
-      _stale = true; // labelled until server delta lands
+      if (counts != null && _overview == null) _overview = counts;
+      if (cached.isNotEmpty && _conversations.isEmpty) {
+        _conversations = cached;
+        _loading = false;
+        _stale = true; // labelled until server delta lands
+      }
     });
   }
 
@@ -650,7 +667,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _mediaOrigin,
       );
       if (url != null && url.isNotEmpty) {
-        unawaited(precacheImage(NetworkImage(url), context).catchError((_) {}));
+        InboxThumbCache.prefetch(<String>[url]);
       }
     }
     for (final c in ranked.take(5)) {
@@ -662,6 +679,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               if (mounted && (_messages[c.id]?.isEmpty ?? true)) {
                 _messages[c.id] = page.messages;
                 _prefetchProfileMedia(page.messages);
+                unawaited(
+                  _resolveOrgKey().then(
+                    (orgKey) =>
+                        InboxCache.saveThread(orgKey, c.id, page.messages),
+                  ),
+                );
               }
             })
             .catchError((_) {}),
@@ -775,8 +798,17 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _nextCursor = page.nextCursor;
         if (!more) {
           _listTotal = page.total;
-          if (_orgSlug.isNotEmpty) {
-            unawaited(InboxCache.saveList(_orgSlug, page.rows));
+          // Only the unfiltered first page is the offline list;
+          // a filtered/search page must never overwrite it.
+          if (_toggles.isAll &&
+              _channel == null &&
+              _query.trim().isEmpty &&
+              _extraFilters.isEmpty) {
+            unawaited(
+              _resolveOrgKey().then(
+                (orgKey) => InboxCache.saveList(orgKey, page.rows),
+              ),
+            );
           }
           WidgetsBinding.instance.addPostFrameCallback(
             (_) => _warmUp(page.rows),
@@ -820,6 +852,28 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _threadLoading = (_messages[c.id] ?? const <InboxMessage>[]).isEmpty;
       _threadError = false;
     });
+    // Cache-first: a previously opened thread paints from
+    // SQLite immediately (offline/slow network included);
+    // the network page then replaces it in place.
+    if ((_messages[c.id] ?? const <InboxMessage>[]).isEmpty) {
+      unawaited(
+        _resolveOrgKey()
+            .then((orgKey) => InboxCache.loadThread(orgKey, c.id))
+            .then((cached) {
+              if (!mounted || cached.isEmpty) return;
+              if ((_messages[c.id] ?? const <InboxMessage>[]).isNotEmpty) {
+                return;
+              }
+              setState(() {
+                _messages[c.id] = cached;
+                _threadLoading = false;
+                _stale = true;
+              });
+              _prefetchProfileMedia(cached);
+            })
+            .catchError((_) {}),
+      );
+    }
     try {
       final page = await _repo!.thread(c.id);
       if (!mounted || _openId != c.id) return;
@@ -853,6 +907,15 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _stale = false;
       });
       _prefetchProfileMedia(_messages[c.id] ?? const <InboxMessage>[]);
+      unawaited(
+        _resolveOrgKey().then(
+          (orgKey) => InboxCache.saveThread(
+            orgKey,
+            c.id,
+            _messages[c.id] ?? const <InboxMessage>[],
+          ),
+        ),
+      );
       _update(page.conversation.copyWith(unread: 0));
       _armQueuedPoll();
     } on OfflineException {
@@ -2199,6 +2262,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                     },
                     child: ListView.builder(
                       controller: _listScroll,
+                      physics: InboxMotion.scrollPhysics,
                       // Pre-build ~10 rows ahead: fling stays ahead of
                       // the frame budget without holding the list.
                       scrollCacheExtent: const ScrollCacheExtent.pixels(720),
@@ -4282,6 +4346,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                       : ListView.builder(
                           controller: _threadScroll,
                           reverse: true,
+                          physics: InboxMotion.scrollPhysics,
                           scrollCacheExtent: const ScrollCacheExtent.pixels(
                             1000,
                           ),
@@ -4481,29 +4546,17 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               )
             : url == null
             ? placeholder(retry: true)
-            : Image.network(
-                url,
-                key: ValueKey<String>('$url#$_imageRetryNonce'),
+            : SizedBox(
                 width: 220,
                 height: 150,
-                fit: BoxFit.cover,
-                cacheWidth: 440,
-                gaplessPlayback: true,
-                loadingBuilder: (context, child, progress) => progress == null
-                    ? child
-                    : SizedBox(
-                        width: 220,
-                        height: 150,
-                        child: Center(
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: textColor,
-                          ),
-                        ),
-                      ),
-                errorBuilder: (context, error, stackTrace) => GestureDetector(
-                  onTap: () => setState(() => _imageRetryNonce++),
-                  child: placeholder(retry: true),
+                child: CachedMediaThumb(
+                  key: ValueKey<String>('$url#$_imageRetryNonce'),
+                  url: thumbnailUrl(url, width: 640),
+                  cacheWidth: 440,
+                  fallback: GestureDetector(
+                    onTap: () => setState(() => _imageRetryNonce++),
+                    child: placeholder(retry: true),
+                  ),
                 ),
               ),
       ),
@@ -4595,14 +4648,19 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         // Messenger like/sticker: small, natural shape, never a
         // huge photo collage tile (Boss 2027-01-01).
         for (final sticker in stickers)
-          Image.network(
-            resolveMediaUrl(sticker.url, _mediaOrigin) ?? sticker.url,
+          SizedBox(
             width: 120,
             height: 120,
-            fit: BoxFit.contain,
-            cacheWidth: 240,
-            errorBuilder: (context, error, stackTrace) =>
-                Icon(Icons.thumb_up_alt_outlined, color: textColor, size: 48),
+            child: CachedMediaThumb(
+              url: resolveMediaUrl(sticker.url, _mediaOrigin) ?? sticker.url,
+              fit: BoxFit.contain,
+              cacheWidth: 240,
+              fallback: Icon(
+                Icons.thumb_up_alt_outlined,
+                color: textColor,
+                size: 48,
+              ),
+            ),
           ),
         for (final voice in voices)
           Padding(
@@ -4810,16 +4868,16 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 if (product.imageUrl != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
-                      resolveMediaUrl(product.imageUrl, _mediaOrigin) ?? '',
+                    child: SizedBox(
                       width: 44,
                       height: 44,
-                      fit: BoxFit.cover,
-                      cacheWidth: 88,
-                      errorBuilder: (c, e, t) => const SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Icon(Icons.shopping_bag_outlined),
+                      child: CachedMediaThumb(
+                        url: thumbnailUrl(
+                          resolveMediaUrl(product.imageUrl, _mediaOrigin) ??
+                              '',
+                        ),
+                        cacheWidth: 88,
+                        fallback: const Icon(Icons.shopping_bag_outlined),
                       ),
                     ),
                   )
@@ -7053,6 +7111,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             CustomerIdentitySection(
               api: _api,
               conversationId: fresh.id,
+              orgKey: _orgKey,
               onOpenConversation: (conversationId) {
                 final target = _conversations.where(
                   (item) => item.id == conversationId,

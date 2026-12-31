@@ -44,6 +44,15 @@ abstract final class InboxMotion {
   static const Curve enter = Curves.easeOutCubic;
   static const Curve exit = Curves.easeInCubic;
 
+  /// Messenger/Telegram scroll feel on every platform: iOS
+  /// bounce + momentum even on Android (default clamping +
+  /// glow reads stiff), always scrollable so pull-to-refresh
+  /// and overscroll never dead-end on a short list.
+  static const ScrollPhysics scrollPhysics = BouncingScrollPhysics(
+    parent: AlwaysScrollableScrollPhysics(),
+    decelerationRate: ScrollDecelerationRate.fast,
+  );
+
   /// [duration] collapsed to zero under reduced motion.
   static Duration of(BuildContext context, Duration duration) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;

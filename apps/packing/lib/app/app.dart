@@ -199,6 +199,16 @@ class _StartupGateState extends State<_StartupGate> {
 class _AppScrollBehavior extends MaterialScrollBehavior {
   const _AppScrollBehavior();
 
+  // One scroll feel across EcoMate/EcoPOS/EcoChat/EcoPack:
+  // bounce + fast momentum (web/Messenger parity), never the
+  // stiff Android clamp+glow default.
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+        decelerationRate: ScrollDecelerationRate.fast,
+      );
+
   @override
   Set<PointerDeviceKind> get dragDevices => <PointerDeviceKind>{
     ...super.dragDevices,
