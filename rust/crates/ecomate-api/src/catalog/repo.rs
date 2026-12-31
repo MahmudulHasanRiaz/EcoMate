@@ -282,9 +282,9 @@ const WEBSITE_EFFECTIVE_PRICE: &str =
 #[cfg(test)]
 mod tests {
     use super::{
-        SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql, list_products_sql,
-        list_categories_public_sql, list_products_sql_website, product_by_id_sql,
-        product_by_slug_sql, sku_available_sql,
+        SimpleTable, delete_product_sql, delete_simple_sql, get_simple_sql,
+        list_categories_public_sql, list_products_sql, list_products_sql_website,
+        product_by_id_sql, product_by_slug_sql, sku_available_sql,
     };
 
     /// Node buildWhere: drafts hidden from every listing unless

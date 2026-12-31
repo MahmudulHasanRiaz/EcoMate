@@ -462,12 +462,12 @@ pub async fn category_rows(
     public_only: bool,
 ) -> Result<Vec<Value>, ApiError> {
     sqlx::query_scalar(category_rows_sql())
-    .bind(tenant_id)
-    .bind(menu_only)
-    .bind(public_only)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(db_err_pub)
+        .bind(tenant_id)
+        .bind(menu_only)
+        .bind(public_only)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err_pub)
 }
 
 /// Tag facets: tags on >=1 visible product + _count.products.
