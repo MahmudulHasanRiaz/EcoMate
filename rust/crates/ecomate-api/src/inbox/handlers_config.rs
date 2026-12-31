@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Json as JsonBody, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ecomate_core::error::HttpError;
@@ -608,6 +608,90 @@ fn resolve_range(
     Ok((fmt_date(from_d), fmt_date(to_d)))
 }
 
+/// GET /api/inbox/analytics-config — effective per-tenant
+/// business hours / idle / timezone / SLA config (defaults
+/// when never saved; `configured` says whether a row exists).
+pub async fn get_analytics_config(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+) -> Response {
+    let path = "/api/inbox/analytics-config";
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, path),
+    };
+    let tenant_id = tid.to_string();
+    let opts = TxOptions {
+        access_mode: AccessMode::ReadOnly,
+        ..TxOptions::default()
+    };
+    let result = with_tenant(&state.db, tid, opts, |conn| {
+        Box::pin(async move {
+            let config = repo_list::analytics_config(conn, &tenant_id)
+                .await
+                .map_err(ApiErr::from)?;
+            let configured: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM "SystemSetting"
+                    WHERE tenant_id = $1::uuid AND key = $2)"#,
+            )
+            .bind(&tenant_id)
+            .bind(ecomate_domain::inbox::ANALYTICS_CONFIG_KEY)
+            .fetch_one(conn)
+            .await
+            .map_err(|_| ApiErr(HttpError::internal()))?;
+            Ok::<_, ApiErr>(json!({"config": config, "configured": configured}))
+        })
+    })
+    .await;
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ApiErr(e)) => err_response(&e, path),
+    }
+}
+
+/// PUT /api/inbox/analytics-config — strict validation in the
+/// domain; stored tenant-scoped in SystemSetting.
+pub async fn put_analytics_config(
+    State(state): State<Arc<InboxState>>,
+    Extension(ctx): Extension<Arc<TenantContext>>,
+    JsonBody(input): JsonBody<serde_json::Value>,
+) -> Response {
+    let path = "/api/inbox/analytics-config";
+    let config = match ecomate_domain::inbox::normalize_analytics_config(&input) {
+        Ok(c) => c,
+        Err(errors) => return validation(errors, path),
+    };
+    let tid = match tenant_uuid(&ctx) {
+        Ok(t) => t,
+        Err(e) => return err_response(&e, path),
+    };
+    let tenant_id = tid.to_string();
+    let stored = config.to_string();
+    let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                r#"INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt")
+                   VALUES ($1::uuid, $2, $3, (now() AT TIME ZONE 'UTC'))
+                   ON CONFLICT (tenant_id, key)
+                   DO UPDATE SET value = $3,
+                                 "updatedAt" = (now() AT TIME ZONE 'UTC')"#,
+            )
+            .bind(&tenant_id)
+            .bind(ecomate_domain::inbox::ANALYTICS_CONFIG_KEY)
+            .bind(&stored)
+            .execute(conn)
+            .await
+            .map_err(|_| ApiErr(HttpError::internal()))?;
+            Ok::<_, ApiErr>(json!({"config": config.clone(), "configured": true}))
+        })
+    })
+    .await;
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ApiErr(e)) => err_response(&e, path),
+    }
+}
+
 /// GET /api/inbox/staff-performance?from=YYYY-MM-DD&to=YYYY-MM-DD
 /// Team strip + per-staff rows (sender/resolver attributed,
 /// medians, entitled channels only). Legacy per-row fields kept
@@ -639,7 +723,7 @@ pub async fn staff_performance(
     let (from_q, to_q) = (from.clone(), to.clone());
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
-            let (team, mut staff) =
+            let (team, mut staff, config) =
                 repo_list::staff_performance(conn, &tenant_id, &entitled, &from_q, &to_q).await?;
             let ids: Vec<String> = staff
                 .iter()
@@ -663,6 +747,7 @@ pub async fn staff_performance(
                 "range": {"from": from_q, "to": to_q},
                 "team": team,
                 "staff": staff,
+                "config": config,
             }))
         })
     })
