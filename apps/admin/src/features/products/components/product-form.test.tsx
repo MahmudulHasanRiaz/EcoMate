@@ -11,6 +11,8 @@ const mockUpdate = vi.hoisted(() => vi.fn())
 const mockUpdateVariant = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: {} })))
 const mockProductGet = vi.hoisted(() => vi.fn())
 const mockToastError = vi.hoisted(() => vi.fn())
+const mockCreate = vi.hoisted(() => vi.fn())
+const mockCreateDraft = vi.hoisted(() => vi.fn())
 
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: mockToastError, warning: vi.fn() },
@@ -70,9 +72,9 @@ vi.mock('@/features/brands/api', () => ({
 vi.mock('@/features/products/api', () => ({
   productsApi: {
     get: mockProductGet,
-    create: vi.fn(),
+    create: mockCreate,
     update: mockUpdate,
-    createDraft: vi.fn(() => Promise.resolve({ data: { id: 'draft-1' } })),
+    createDraft: mockCreateDraft,
     updateDraft: vi.fn(() => Promise.resolve({ data: { id: 'draft-1' } })),
     publishDraft: vi.fn(),
     delete: vi.fn(),
@@ -208,6 +210,8 @@ describe('ProductForm edit-mode initialization (staging regression)', () => {
     })
     mockProductGet.mockImplementation(() => Promise.resolve({ data: FULL_PRODUCT }))
     mockUpdate.mockImplementation(() => Promise.resolve({ data: { ...FULL_PRODUCT } }))
+    mockCreate.mockImplementation(() => Promise.resolve({ data: { id: 'draft-1' } }))
+    mockCreateDraft.mockImplementation(() => Promise.resolve({ data: { id: 'draft-1' } }))
     mockUpdateVariant.mockImplementation(() => Promise.resolve({ data: {} }))
   })
 
@@ -376,5 +380,32 @@ describe('ProductForm edit-mode initialization (staging regression)', () => {
     // The SEO tab stays selected and the inline error is rendered.
     await expect.element(ui.getByText('SEO title must be 60 characters or fewer')).toBeInTheDocument()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('Create after autosave sends its own draftId so the draft is promoted, not slug-conflicted (2026-12-31)', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const ui = render(
+      <QueryClientProvider client={client}>
+        <ProductForm open onOpenChange={() => {}} mode='add' />
+      </QueryClientProvider>,
+    )
+
+    await userEvent.fill(ui.getByPlaceholder('Product name'), 'Premium Panjabi Eid')
+    const price = document.getElementById('product-field-basePrice') as HTMLInputElement
+    await userEvent.fill(price, '1500')
+    // Autosave (1.5s debounce) creates the server draft holding the slug.
+    await vi.waitFor(() => expect(mockCreateDraft).toHaveBeenCalled(), { timeout: 5000 })
+    expect(mockCreateDraft.mock.calls[0][0]).toMatchObject({ slug: 'premium-panjabi-eid' })
+
+    await userEvent.click(ui.getByRole('button', { name: 'Create Product' }))
+    // No images -> review guard, exactly like the staging journey.
+    await userEvent.click(ui.getByRole('button', { name: 'Create Anyway' }))
+    await vi.waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
+    // Same draft identity: backend promotes draft-1 instead of inserting a
+    // second row that conflicts with the draft's own slug.
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({
+      slug: 'premium-panjabi-eid',
+      draftId: 'draft-1',
+    })
   })
 })
