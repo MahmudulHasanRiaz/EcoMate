@@ -30,6 +30,23 @@ class _FakeApi extends Fake implements InboxApi {
         'fastestReplySeconds': 60,
         'slowestReplySeconds': 3600,
         'replySamples': 20,
+        'p90FirstReplySeconds': 1800,
+        'firstReplySamples': 11,
+        'medianReplySeconds': 600,
+        'p90ReplySeconds': 2700,
+        'medianWaitingSeconds': 1200,
+        'p90WaitingSeconds': 3000,
+        'slaBreachPct': 12.5,
+        'resolutionSlaBreachPct': 0.0,
+      },
+      'config': <String, dynamic>{
+        'timezone': 'Asia/Dhaka',
+        'weeklyHours': <String, dynamic>{
+          'mon': <String>['09:00', '21:00'],
+        },
+        'idleTimeoutHours': 6,
+        'slaFirstReplyMinutes': 60,
+        'slaResolutionMinutes': 1440,
       },
       'staff': <dynamic>[
         <String, dynamic>{
@@ -45,6 +62,10 @@ class _FakeApi extends Fake implements InboxApi {
           'fastestReplySeconds': 60,
           'slowestReplySeconds': 3600,
           'replySamples': 15,
+          'p90FirstReplySeconds': 1500,
+          'medianReplySeconds': 540,
+          'p90ReplySeconds': 2400,
+          'slaBreachPct': 10.0,
         },
       ],
     };
@@ -150,6 +171,11 @@ void main() {
     expect(find.text('15m'), findsOneWidget);
     expect(find.text('1m'), findsOneWidget);
     expect(find.text('1h'), findsOneWidget);
+    expect(find.textContaining('P90 30m'), findsWidgets);
+    expect(find.textContaining('Median 10m'), findsWidgets);
+    expect(find.textContaining('SLA breach'), findsWidgets);
+    expect(find.textContaining('12.5%'), findsWidgets);
+    expect(find.textContaining('09:00'), findsWidgets);
     expect(api.lastFrom, isNotNull);
 
     await tester.tap(find.text('Ayesha'));
