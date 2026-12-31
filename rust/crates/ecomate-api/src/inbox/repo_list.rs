@@ -759,7 +759,8 @@ const STAFF_PERF_CTES: &str = r#"
            -- idle timeout starts a new session, so a 30-day
            -- reopen gets its own first-reply sample instead
            -- of anchoring to the thread origin.
-           sum(CASE WHEN prev_at IS NOT NULL
+           sum(CASE WHEN direction = 'INBOUND'
+                     AND prev_at IS NOT NULL
                      AND at - prev_at >
                          ((__CFG__::jsonb->>'idleTimeoutHours')::float8
                           * interval '1 hour')
@@ -777,6 +778,7 @@ const STAFF_PERF_CTES: &str = r#"
            session
       FROM episodes GROUP BY cid, island, session
      HAVING island > 0
+        AND min(at) FILTER (WHERE direction = 'INBOUND') IS NOT NULL
         AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NOT NULL
   ),
   reply_episodes AS (
