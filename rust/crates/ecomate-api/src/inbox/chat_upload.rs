@@ -6,10 +6,12 @@
 //! per-conversation/per-tenant rate limits. Storage ingest
 //! mirrors media wave-18 (sha256 dedup, tenant storage config
 //! via seam_impls, Media row, folder 'inbox').
-//! Voice needing transcode (non-universal container / declared or
-//! byte-probed non-AAC codec) is converted to AAC-LC M4A via an
+//! EVERY voice upload is normalized to AAC-LC M4A via an
 //! external ffmpeg process (FFMPEG_PATH or `ffmpeg` on PATH,
-//! wave 28). The distroless runtime image ships no ffmpeg: when
+//! wave 28) — even already-AAC EcoChat recordings, whose
+//! container (moov-at-end, edit list) Instagram rejects while
+//! Messenger accepts it. The distroless runtime image ships no
+//! ffmpeg: when
 //! the executable is absent the leg stays a named conditional 501
 //! with the exact reason, never a stored-as-is fake success.
 //! Image re-encode: Node stores validated original when sharp
@@ -19,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ecomate_core::error::HttpError;
-use ecomate_db::{TxOptions, with_tenant};
+use ecomate_db::{AccessMode, DbPool, TxOptions, with_tenant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -414,10 +416,18 @@ async fn transcode_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
             "1",
             "-ar",
             "44100",
+            "-map_metadata",
+            "-1",
             "-movflags",
             "+faststart",
             "-use_editlist",
             "0",
+            // M4A major brand, not generic isom: Instagram's
+            // fetcher reads format from brand + Content-Type +
+            // .m4a path and refused isom-branded voice as an
+            // unsupported format while Messenger accepted it.
+            "-brand",
+            "M4A ",
             "-f",
             "mp4",
         ])
@@ -457,12 +467,239 @@ async fn transcode_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
     }
     let bytes = std::fs::read(&out_path).unwrap_or_default();
     cleanup(&in_path, &out_path);
-    if bytes.is_empty() || !bytes.windows(4).any(|w| w == b"ftyp") {
+    if !verify_normalized_voice(&bytes) {
+        tracing::error!(
+            bytes = bytes.len(),
+            "ffmpeg voice output failed container verification"
+        );
         return Err(HttpError::bad_request(
             "That voice message could not be converted. Please record it again.",
         ));
     }
     Ok(bytes)
+}
+
+/// Normalized voice container contract Meta (esp. Instagram)
+/// accepts: ftyp first with M4A major brand, moov before mdat
+/// (faststart, so a range-probing fetcher sees the index), an
+/// mp4a sample entry, and no edit list (edts) — Android
+/// MediaRecorder AAC carries edts + moov-at-end and IG rejects
+/// it as unsupported format even though the codec is AAC.
+fn verify_normalized_voice(bytes: &[u8]) -> bool {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" || &bytes[8..12] != b"M4A " {
+        return false;
+    }
+    let pos = |needle: &[u8]| bytes.windows(needle.len()).position(|w| w == needle);
+    let (Some(moov), Some(mdat), Some(_mp4a)) = (pos(b"moov"), pos(b"mdat"), pos(b"mp4a")) else {
+        return false;
+    };
+    moov < mdat && pos(b"edts").is_none()
+}
+
+/// Normalize any voice bytes (upload or stored retry bytes) to
+/// the verified AAC-LC 44.1kHz mono faststart M4A above. Never
+/// a passthrough: container shape, not codec, was the IG root.
+pub(crate) async fn normalize_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
+    transcode_voice(file).await
+}
+
+/// Storage key inside an attachment URL (`/api/files?key=...`,
+/// percent-encoded) or a bare `tenants/...` name. Tenant-scoped
+/// by the caller before any storage read.
+fn attachment_storage_key(attachment: &Value) -> Option<String> {
+    if let Some(url) = attachment["url"].as_str()
+        && let Some(query) = url.split('?').nth(1)
+        && let Some(raw) = query.split('&').find_map(|pair| pair.strip_prefix("key="))
+    {
+        let mut out = Vec::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                )
+            {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let key = String::from_utf8_lossy(&out).into_owned();
+        if !key.is_empty() {
+            return Some(key);
+        }
+    }
+    attachment["name"]
+        .as_str()
+        .filter(|name| name.starts_with("tenants/"))
+        .map(str::to_string)
+}
+
+fn is_voice_attachment(attachment: &Value) -> bool {
+    attachment["kind"].as_str() == Some("voice")
+        || attachment["mimeType"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("audio/"))
+}
+
+/// FAILED voice retry must not resend the exact bytes Meta
+/// already refused. Before the retry transaction requeues the
+/// row, load the stored attachment, re-normalize it, store the
+/// result as a NEW media object and return the replacement
+/// attachment for the requeue to stamp into metadata. Returns
+/// None when there is no FAILED voice row to heal (normal send
+/// / text / already-sent). A normalization failure is an error:
+/// the row stays FAILED with a visible reason instead of
+/// silently re-refusing at Meta.
+pub(crate) async fn renormalize_failed_voice(
+    db: &Arc<DbPool>,
+    tenant_id: Uuid,
+    conversation_id: &str,
+    client_message_id: &str,
+) -> Result<Option<Value>, HttpError> {
+    let tenant = tenant_id.to_string();
+    let conv = conversation_id.to_string();
+    let cmid = client_message_id.to_string();
+    let existing = with_tenant(
+        db,
+        tenant_id,
+        TxOptions {
+            access_mode: AccessMode::ReadOnly,
+            ..TxOptions::default()
+        },
+        |conn| {
+            Box::pin(async move {
+                super::repo_list::message_by_client_id(conn, &tenant, &conv, &cmid).await
+            })
+        },
+    )
+    .await
+    .map_err(|ApiErr(e)| e)?;
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    if existing["direction"] != "OUTBOUND" || existing["status"] != "FAILED" {
+        return Ok(None);
+    }
+    let attachment = existing["metadata"]["attachment"].clone();
+    if !is_voice_attachment(&attachment) {
+        return Ok(None);
+    }
+    let Some(key) = attachment_storage_key(&attachment) else {
+        return Err(HttpError::bad_request(
+            "That voice message can no longer be found. Please record it again.",
+        ));
+    };
+    // Tenant isolation: only this tenant's voice objects.
+    if !key.starts_with(&format!("tenants/{tenant_id}/")) || !key.contains("/inbox/voice/") {
+        return Err(HttpError::bad_request(
+            "That voice message can no longer be found. Please record it again.",
+        ));
+    }
+    let storage = TenantMediaStorage::new(Arc::clone(db));
+    let stored = storage.get(tenant_id, &key).await.map_err(|_| {
+        HttpError::bad_request("That voice message can no longer be found. Please record it again.")
+    })?;
+    let normalized = normalize_voice(&UploadFile {
+        buffer: stored,
+        mimetype: attachment["mimeType"]
+            .as_str()
+            .unwrap_or("audio/mp4")
+            .to_string(),
+        filename: "voice.m4a".to_string(),
+        duration_seconds: attachment["durationSeconds"].as_f64(),
+    })
+    .await?;
+    let hash: String = Sha256::digest(&normalized)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let duration = attachment["durationSeconds"].clone();
+    // Dedup by normalized hash, same as upload ingest.
+    let hash_q = hash.clone();
+    let dedup: Option<(String, String, String, i64)> = with_tenant(
+        db,
+        tenant_id,
+        TxOptions {
+            access_mode: AccessMode::ReadOnly,
+            ..TxOptions::default()
+        },
+        |conn| {
+            Box::pin(async move {
+                sqlx::query_as(
+                    "SELECT id, url, filename, size FROM \"Media\" \
+                     WHERE tenant_id = $1::uuid AND hash = $2 LIMIT 1",
+                )
+                .bind(tenant_id)
+                .bind(&hash_q)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|e| ApiErr(super::repo::db_err(e)))
+            })
+        },
+    )
+    .await
+    .map_err(|ApiErr(e)| e)?;
+    if let Some((id, url, filename, size)) = dedup {
+        return Ok(Some(json!({
+            "kind": "voice", "url": url, "mimeType": "audio/mp4",
+            "sizeBytes": size, "durationSeconds": duration,
+            "name": filename, "mediaId": id, "status": "ok",
+        })));
+    }
+    let new_key = format!(
+        "tenants/{tenant_id}/inbox/voice/{}-voice.m4a",
+        Uuid::new_v4().simple()
+    );
+    let size = normalized.len() as i64;
+    storage
+        .put(tenant_id, &new_key, normalized, "audio/mp4")
+        .await
+        .map_err(|e| HttpError::bad_request(format!("Upload failed: {e}")))?;
+    let url = file_url(&new_key);
+    let id = Uuid::new_v4().to_string();
+    let uploaded_by = existing["senderUserId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let (id2, key2, url2) = (id.clone(), new_key.clone(), url.clone());
+    with_tenant(db, tenant_id, TxOptions::default(), |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO \"Media\" (tenant_id, id, filename, url, \"mimeType\", \
+                 size, hash, alt, \"uploadedBy\", folder, \"createdAt\", \"updatedAt\") \
+                 VALUES ($1::uuid, $2, $3, $4, 'audio/mp4', $5, $6, NULL, $7, 'inbox', \
+                 (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))",
+            )
+            .bind(tenant_id)
+            .bind(&id2)
+            .bind(&key2)
+            .bind(&url2)
+            .bind(size)
+            .bind(&hash)
+            .bind(&uploaded_by)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| ApiErr(super::repo::db_err(e)))?;
+            Ok::<_, ApiErr>(())
+        })
+    })
+    .await
+    .map_err(|ApiErr(e)| e)?;
+    tracing::info!(
+        conversation = %conversation_id,
+        "FAILED voice retry re-normalized stored bytes to faststart M4A"
+    );
+    Ok(Some(json!({
+        "kind": "voice", "url": url, "mimeType": "audio/mp4",
+        "sizeBytes": size, "durationSeconds": duration,
+        "name": new_key, "mediaId": id, "status": "ok",
+    })))
 }
 
 pub async fn store_chat_media(
@@ -475,12 +712,14 @@ pub async fn store_chat_media(
     let kind = validate_chat_media(&file)?;
     check_rate(&tenant_id.to_string(), conversation_id)?;
     if kind == "voice" {
-        // Already-universal AAC M4A (EcoChat recording) passes
-        // through untouched; only non-AAC / non-MP4 voice pays
-        // the ffmpeg conversion.
-        if voice_needs_transcode(&file) {
-            file.buffer = transcode_voice(&file).await?;
-        }
+        // ALWAYS normalize, AAC included: EcoChat AAC arrives
+        // moov-at-end with an edit list, which Instagram
+        // refuses as unsupported format (Messenger accepts).
+        // voice_needs_transcode now only classifies the input
+        // for the log; it no longer gates normalization.
+        let needs_transcode = voice_needs_transcode(&file);
+        tracing::debug!(needs_transcode, "normalizing voice upload to faststart M4A");
+        file.buffer = normalize_voice(&file).await?;
         file.mimetype = "audio/mp4".to_string();
         let stem = file
             .filename
@@ -673,6 +912,44 @@ mod tests {
             "audio/mp4",
             b"....ftyp....Opus".to_vec()
         )));
+    }
+
+    #[test]
+    fn normalized_voice_container_contract() {
+        // ftyp/M4A + moov(mp4a) before mdat, no edts: accept.
+        let good = b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00....moov....mp4a....mdat....";
+        assert!(verify_normalized_voice(good));
+        // Android MediaRecorder shape: moov after mdat + edts.
+        let recorder = b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00....mdat....moov.edts.mp4a";
+        assert!(!verify_normalized_voice(recorder));
+        // Generic isom brand (old ffmpeg -f mp4 output): reject.
+        let isom = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00....moov....mp4a....mdat....";
+        assert!(!verify_normalized_voice(isom));
+        // Edit list alone also rejects.
+        let edts = b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00....moov.edts.mp4a.mdat....";
+        assert!(!verify_normalized_voice(edts));
+        assert!(!verify_normalized_voice(b""));
+        assert!(!verify_normalized_voice(b"....ftypM4A "));
+    }
+
+    #[test]
+    fn retry_attachment_key_extraction() {
+        let att = json!({"kind": "voice",
+            "url": "/api/files?key=tenants%2Ft1%2Finbox%2Fvoice%2Fabc-voice.m4a"});
+        assert_eq!(
+            attachment_storage_key(&att).as_deref(),
+            Some("tenants/t1/inbox/voice/abc-voice.m4a")
+        );
+        let by_name = json!({"kind": "voice", "name": "tenants/t1/inbox/voice/x.m4a"});
+        assert_eq!(
+            attachment_storage_key(&by_name).as_deref(),
+            Some("tenants/t1/inbox/voice/x.m4a")
+        );
+        assert!(attachment_storage_key(&json!({"kind": "voice", "name": "x.m4a"})).is_none());
+        assert!(is_voice_attachment(&att));
+        assert!(!is_voice_attachment(
+            &json!({"kind": "image", "mimeType": "image/png"})
+        ));
     }
 
     #[test]

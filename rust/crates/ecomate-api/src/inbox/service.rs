@@ -16,6 +16,7 @@ use ecomate_domain::inbox::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::chat_upload;
 use super::handlers::{ApiErr, EnqueueFn, PublishFn, enrich_messages, realtime_message};
 use super::{repo, repo_list, repo_write};
 
@@ -194,6 +195,16 @@ impl InboxService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        // FAILED voice retry over socket: same re-normalize
+        // heal as HTTP, before the send transaction.
+        let replacement_attachment = match &client_message_id {
+            Some(cmid) => {
+                chat_upload::renormalize_failed_voice(&self.db, tid, &input.conversation_id, cmid)
+                    .await
+                    .map_err(|e| err_text(&e))?
+            }
+            None => None,
+        };
         let preview = rich_preview(
             &content.body,
             content.attachment.as_ref(),
@@ -251,6 +262,7 @@ impl InboxService {
                             &tenant_id,
                             &conv,
                             existing["id"].as_str().unwrap_or_default(),
+                            replacement_attachment.as_ref(),
                         )
                         .await?
                         .unwrap_or(existing)

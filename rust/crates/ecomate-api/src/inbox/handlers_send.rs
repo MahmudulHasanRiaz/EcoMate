@@ -14,6 +14,7 @@ use ecomate_domain::inbox::{
 };
 use serde_json::json;
 
+use super::chat_upload;
 use super::dto::{InboxActor, PostMessageDto};
 use super::handlers::{
     ApiErr, InboxState, enrich_messages, entitled_channel_values, err_response, realtime_message,
@@ -81,6 +82,18 @@ pub async fn post_message(
         dto.catalog_product_ids.as_ref().map(|v| v.len()),
         content.template.as_ref(),
     );
+    // FAILED voice retry: re-normalize the stored bytes Meta
+    // already refused BEFORE requeueing (outside the send tx;
+    // ffmpeg + storage must not hold the advisory lock).
+    let replacement_attachment = match &client_message_id {
+        Some(cmid) => {
+            match chat_upload::renormalize_failed_voice(&state.db, tid, &id, cmid).await {
+                Ok(v) => v,
+                Err(e) => return err_response(&e, path),
+            }
+        }
+        None => None,
+    };
     let catalog_ids = dto.catalog_product_ids.clone();
     let id_in = id.clone();
     let entitled = entitled_channel_values(&ctx);
@@ -147,6 +160,7 @@ pub async fn post_message(
                         &tenant_id,
                         id,
                         existing["id"].as_str().unwrap_or_default(),
+                        replacement_attachment.as_ref(),
                     )
                     .await?
                     .unwrap_or(existing)

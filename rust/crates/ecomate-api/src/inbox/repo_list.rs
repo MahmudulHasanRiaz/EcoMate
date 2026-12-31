@@ -356,6 +356,10 @@ pub async fn requeue_failed_message(
     tenant_id: &str,
     conversation_id: &str,
     message_id: &str,
+    // Replacement attachment (FAILED voice re-normalized
+    // before requeue): stamped atomically with the QUEUED
+    // reset so the worker can never resend the refused bytes.
+    replacement_attachment: Option<&Value>,
 ) -> RepoResult<Option<Value>> {
     sqlx::query(
         r#"UPDATE "InboxMessage"
@@ -363,7 +367,10 @@ pub async fn requeue_failed_message(
                metadata = (COALESCE(metadata, '{}'::jsonb)
                  - 'sendClaimToken' - 'sendClaimAt')
                  || jsonb_build_object(
-                      'queuedAt', extract(epoch FROM now())::bigint),
+                      'queuedAt', extract(epoch FROM now())::bigint)
+                 || CASE WHEN $4::jsonb IS NULL THEN '{}'::jsonb
+                         ELSE jsonb_build_object('attachment', $4::jsonb)
+                    END,
                "updatedAt" = now()
            WHERE tenant_id = $1::uuid AND "conversationId" = $2
              AND id = $3 AND direction = 'OUTBOUND'
@@ -372,6 +379,7 @@ pub async fn requeue_failed_message(
     .bind(tenant_id)
     .bind(conversation_id)
     .bind(message_id)
+    .bind(replacement_attachment)
     .execute(&mut *conn)
     .await
     .map_err(db_err)?;

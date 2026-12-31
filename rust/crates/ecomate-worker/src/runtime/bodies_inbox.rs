@@ -168,6 +168,15 @@ fn provider_media_url(
     let has_ext = name
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty());
+    if kind == Some("voice") && has_ext && !name.to_ascii_lowercase().ends_with(".m4a") {
+        // Voice bytes are always normalized AAC M4A now; a
+        // legacy .mp4/.aac cosmetic name makes Instagram read
+        // the attachment as video/unsupported. Segment is
+        // cosmetic only — the key query still names the object.
+        if let Some((stem, _)) = name.rsplit_once('.') {
+            name = format!("{stem}.m4a");
+        }
+    }
     if !has_ext {
         // Extensionless stored name: borrow the extension from
         // the attachment name when it carries one, else derive
@@ -190,6 +199,51 @@ fn provider_media_url(
         name = format!("{name}.{ext}");
     }
     format!("{}/api/files/{}?{}", &url[..pos], name, query)
+}
+
+/// Definitive voice-URL verdict from a range probe. Meta
+/// fetches the attachment URL itself; handing it a URL that
+/// serves octet-stream / 404 / zero bytes earns only an opaque
+/// format refusal, so verify Content-Type audio/mp4 plus a
+/// real length (Content-Range total on 206, Content-Length
+/// on a range-ignoring 200) before the Graph call.
+fn voice_probe_error(
+    status: u16,
+    content_type: Option<&str>,
+    content_range: Option<&str>,
+    content_length: Option<u64>,
+) -> Option<String> {
+    let ct = content_type
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if ct != "audio/mp4" {
+        return Some(format!(
+            "content-type {ct:?} is not audio/mp4 (HTTP {status})"
+        ));
+    }
+    match status {
+        206 => {
+            // bytes 0-0/<total>
+            let total = content_range
+                .and_then(|r| r.rsplit('/').next())
+                .and_then(|t| t.trim().parse::<u64>().ok());
+            match total {
+                Some(total) if total > 0 => None,
+                _ => Some(format!(
+                    "206 without a positive Content-Range total: {content_range:?}"
+                )),
+            }
+        }
+        200 => match content_length {
+            Some(len) if len > 0 => None,
+            _ => Some("200 without a positive Content-Length".to_string()),
+        },
+        _ => Some(format!("HTTP {status}")),
+    }
 }
 
 struct Loaded {
@@ -420,6 +474,52 @@ impl DbInboxSender {
         .await;
     }
 
+    /// Range-probe a voice URL (bytes=0-0) before handing it
+    /// to Meta. A definitive mismatch (wrong Content-Type,
+    /// 404, zero length) fails named here instead of as an
+    /// opaque IG format refusal. A transport error only logs:
+    /// worker->public-base hairpin can fail where Meta's fetch
+    /// would succeed, and breaking working Messenger voice on
+    /// our own probe would be worse than letting Graph judge.
+    async fn verify_voice_url(&self, url: &str) -> Result<(), ProcessError> {
+        let resp = self
+            .client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(error) => {
+                tracing::warn!(%error, "voice URL probe unreachable; letting Meta fetch judge");
+                return Ok(());
+            }
+        };
+        let status = resp.status().as_u16();
+        let header = |name: reqwest::header::HeaderName| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header(reqwest::header::CONTENT_TYPE);
+        let content_range = header(reqwest::header::CONTENT_RANGE);
+        let content_length =
+            header(reqwest::header::CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok());
+        if let Some(reason) = voice_probe_error(
+            status,
+            content_type.as_deref(),
+            content_range.as_deref(),
+            content_length,
+        ) {
+            return Err(ProcessError::Unrecoverable(format!(
+                "inbox_voice_url_invalid: {reason}"
+            )));
+        }
+        Ok(())
+    }
+
     async fn graph_post(
         &self,
         path: &str,
@@ -449,6 +549,20 @@ impl DbInboxSender {
         // tag-approval refusals are undiagnosable from prose alone.
         let code = v.pointer("/error/code").and_then(Value::as_i64);
         let subcode = v.pointer("/error/error_subcode").and_then(Value::as_i64);
+        // Structured log line (stored lastError prose alone made
+        // IG voice refusals undiagnosable): code/subcode +
+        // fbtrace_id are what Meta support asks for.
+        tracing::warn!(
+            status,
+            code = ?code,
+            subcode = ?subcode,
+            fbtrace_id = v
+                .pointer("/error/fbtrace_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            error = %msg,
+            "graph send refused"
+        );
         let msg = match (code, subcode) {
             (Some(c), Some(sc)) => format!("{msg} (code {c}/{sc})"),
             (Some(c), None) => format!("{msg} (code {c})"),
@@ -600,13 +714,18 @@ impl DbInboxSender {
                         }
                         _ => "file",
                     };
+                    let media_url = self.absolutize(
+                        att["url"].as_str().unwrap_or_default(),
+                        att["kind"].as_str(),
+                        att["mimeType"].as_str(),
+                        att["name"].as_str(),
+                    )?;
+                    if kind == "voice" {
+                        self.verify_voice_url(&media_url).await?;
+                    }
                     message["attachment"] = json!({
                         "type": att_type,
-                        "payload": {"url": self.absolutize(
-                                        att["url"].as_str().unwrap_or_default(),
-                                        att["kind"].as_str(),
-                                        att["mimeType"].as_str(),
-                                        att["name"].as_str())?,
+                        "payload": {"url": media_url,
                                     "is_reusable": true}
                     });
                 } else {
@@ -1031,6 +1150,43 @@ mod tests {
             provider_media_url("https://cdn.example.com/x.png", None, None, None),
             "https://cdn.example.com/x.png"
         );
+    }
+
+    #[test]
+    fn voice_url_forces_m4a_and_probe_verdict() {
+        // Legacy .mp4 voice name -> .m4a cosmetic segment.
+        assert_eq!(
+            provider_media_url(
+                "https://shop.example.com/api/files?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc.mp4",
+                Some("voice"),
+                Some("audio/mp4"),
+                None,
+            ),
+            "https://shop.example.com/api/files/abc.m4a?key=tenants%2Ft%2Finbox%2Fvoice%2Fabc.mp4"
+        );
+        // Range probe happy paths.
+        assert_eq!(
+            voice_probe_error(206, Some("audio/mp4"), Some("bytes 0-0/12345"), Some(1)),
+            None
+        );
+        assert_eq!(
+            voice_probe_error(200, Some("audio/mp4; charset=binary"), None, Some(12345)),
+            None
+        );
+        // Definitive mismatches Meta would refuse opaquely.
+        assert!(
+            voice_probe_error(
+                206,
+                Some("application/octet-stream"),
+                Some("bytes 0-0/9"),
+                Some(1)
+            )
+            .is_some()
+        );
+        assert!(voice_probe_error(404, Some("audio/mp4"), None, Some(9)).is_some());
+        assert!(voice_probe_error(206, Some("audio/mp4"), Some("bytes 0-0/0"), Some(1)).is_some());
+        assert!(voice_probe_error(200, Some("audio/mp4"), None, Some(0)).is_some());
+        assert!(voice_probe_error(200, None, None, Some(9)).is_some());
     }
 
     #[test]
