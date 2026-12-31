@@ -11,7 +11,7 @@ use super::model::VariantPrice;
 use super::rules::{
     build_category_tree, cartesian, clamp_page, clamp_per_page, duplicate_variant_sku,
     effective_price, generated_variant_sku, is_in_stock, is_valid_slug, normalise_sort,
-    publish_draft_error, slugify, strip_public_product, validate_create_product,
+    normalize_slug, publish_draft_error, slugify, strip_public_product, validate_create_product,
 };
 
 fn d(s: &str) -> Option<Decimal> {
@@ -32,6 +32,21 @@ fn slug_rules() {
     assert!(is_valid_slug("eid-panjabi_2"));
     assert!(!is_valid_slug("-bad"));
     assert!(!is_valid_slug("has space"));
+}
+
+#[test]
+fn normalize_slug_smart() {
+    // Boss 2026-12-31: capitals/spaces/parentheses saved raw broke
+    // the storefront view; explicit slugs normalize smartly.
+    assert_eq!(
+        normalize_slug("  Premium Panjabi (Eid 2026)!! ", "fallback"),
+        "premium-panjabi-eid-2026"
+    );
+    assert_eq!(normalize_slug("A__B  --  C", "fallback"), "a-b-c");
+    assert_eq!(normalize_slug("---already-good---", "fallback"), "already-good");
+    // Garbage-only explicit slug falls back to the name.
+    assert_eq!(normalize_slug("!!!", "Nice Shirt"), "nice-shirt");
+    assert_eq!(normalize_slug("", "Nice Shirt"), "nice-shirt");
 }
 
 #[test]

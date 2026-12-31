@@ -9,6 +9,12 @@ describe('slugifyLatin', () => {
   it('lowercases and hyphenates latin names', () => {
     expect(slugifyLatin('Mens WordPress Hoodie')).toBe('mens-wordpress-hoodie')
   })
+
+  it('smart-normalizes capitals, spaces, parentheses, repeats, edges', () => {
+    expect(slugifyLatin('  Premium Panjabi (Eid 2026)!! ')).toBe('premium-panjabi-eid-2026')
+    expect(slugifyLatin('A__B  --  C')).toBe('a-b-c')
+    expect(slugifyLatin('---already-good---')).toBe('already-good')
+  })
 })
 
 describe('slugHasChars', () => {
@@ -28,6 +34,12 @@ describe('slugHasChars', () => {
 describe('resolveProductSlug', () => {
   it('keeps a usable provided slug untouched', () => {
     expect(resolveProductSlug({ slug: 'my-product', name: 'টেস্ট পণ্য' })).toBe('my-product')
+  })
+
+  it('smart-normalizes a provided slug with spaces/capitals/parentheses', () => {
+    expect(resolveProductSlug({ slug: ' Premium Panjabi (Eid) ', name: 'x' })).toBe(
+      'premium-panjabi-eid',
+    )
   })
 
   it('falls back to the derived slug when the provided slug is "-"', () => {

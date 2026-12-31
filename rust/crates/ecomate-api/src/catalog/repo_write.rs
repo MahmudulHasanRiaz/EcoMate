@@ -613,7 +613,28 @@ pub async fn combo_with_items(
 
 #[cfg(test)]
 mod tests {
-    use super::{Col, PRODUCT_COLS, category_rows_sql, combo_item_insert_sql, slug_taken_sql};
+    use super::{
+        Col, PRODUCT_COLS, category_rows_sql, combo_item_insert_sql, slug_bind_value,
+        slug_taken_sql,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn slug_bind_value_normalizes_explicit_slug() {
+        let body = json!({"slug": " Premium Panjabi (Eid) ", "name": "x"});
+        assert_eq!(
+            slug_bind_value(&body, "slug").as_deref(),
+            Some("premium-panjabi-eid")
+        );
+        // Non-slug keys and non-strings pass through untouched.
+        assert_eq!(slug_bind_value(&body, "name"), None);
+        assert_eq!(slug_bind_value(&json!({"slug": null}), "slug"), None);
+        // Garbage-only slug normalizes to empty (caller rejects).
+        assert_eq!(
+            slug_bind_value(&json!({"slug": "!!!"}), "slug").as_deref(),
+            Some("")
+        );
+    }
 
     #[test]
     fn slug_taken_exclude_binds_text_not_uuid() {
