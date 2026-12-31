@@ -77,6 +77,32 @@ pub(crate) async fn internal_memberships(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ImpersonationIssueBody {
+    organization_id: Option<String>,
+}
+
+/// POST /internal/impersonation/issue (service token + forwarded
+/// operator session cookie): mint the one-time impersonation
+/// handoff. This handler was never wired, so console
+/// Impersonate always 404'd even though the issue logic existed.
+pub(crate) async fn internal_impersonation_issue(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ImpersonationIssueBody>,
+) -> AuthResult<Response> {
+    check_internal(&state, &headers)?;
+    let cookie = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let organization_id = body.organization_id.as_deref().unwrap_or_default();
+    let issued =
+        crate::impersonation_issue::impersonation_issue(&state, cookie, organization_id).await?;
+    Ok(Json(issued).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct MfaResetBody {
     user_id: Option<String>,
     email: Option<String>,

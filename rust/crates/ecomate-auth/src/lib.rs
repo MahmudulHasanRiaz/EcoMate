@@ -12,6 +12,7 @@ pub mod handoff;
 pub mod http;
 pub mod http_account;
 pub mod http_internal;
+pub mod impersonation_issue;
 pub mod http_oauth;
 pub mod mfa;
 pub mod model;
