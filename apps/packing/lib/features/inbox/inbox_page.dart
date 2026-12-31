@@ -4115,7 +4115,27 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 },
               )
             : null,
-        title: Row(
+        title: InkWell(
+          // Name/photo tap opens customer profile (Boss: no
+          // separate account icon, save header space).
+          borderRadius: BorderRadius.circular(24),
+          onTap: () {
+            if (MediaQuery.sizeOf(context).width >= 900) {
+              setState(() => _customerOpen = !_customerOpen);
+            } else {
+              showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                sheetAnimationStyle: InboxMotion.sheetStyle(context),
+                builder: (_) => SizedBox(
+                  height: MediaQuery.sizeOf(context).height * 0.75,
+                  child: _customerPanel(c),
+                ),
+              );
+            }
+          },
+          child: Row(
           children: <Widget>[
             _avatar(c, radius: 20),
             const SizedBox(width: 10),
@@ -4147,6 +4167,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               ),
             ),
           ],
+          ),
         ),
         actions: <Widget>[
           // Chat media gallery (Lane C): hidden until the chat
@@ -4174,26 +4195,6 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          IconButton(
-            tooltip: strings.inboxCustomer,
-            icon: const Icon(Icons.person_outline),
-            onPressed: () {
-              if (MediaQuery.sizeOf(context).width >= 900) {
-                setState(() => _customerOpen = !_customerOpen);
-              } else {
-                showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  showDragHandle: true,
-                  sheetAnimationStyle: InboxMotion.sheetStyle(context),
-                  builder: (_) => SizedBox(
-                    height: MediaQuery.sizeOf(context).height * 0.75,
-                    child: _customerPanel(c),
-                  ),
-                );
-              }
-            },
-          ),
           IconButton(
             tooltip: strings.inboxResolve,
             icon: const Icon(Icons.check_circle_outline),
