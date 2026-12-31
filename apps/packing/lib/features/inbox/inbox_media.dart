@@ -190,3 +190,45 @@ String formatAttachmentSize(int? bytes) {
   }
   return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
+
+/// Profile preview: newest [max] items (default 6 = 3 cols x
+/// 2 rows, Telegram/Messenger profile shape). One pass over the
+/// already-collected list; the panel must call collectChatMedia
+/// ONCE per build and reuse it (the old panel re-collected per
+/// tile and per tap).
+List<InboxMediaItem> profileMediaPreview(
+  List<InboxMediaItem> items, {
+  int max = 6,
+}) {
+  if (items.length <= max) return items.reversed.toList(growable: false);
+  return items.sublist(items.length - max).reversed.toList(growable: false);
+}
+
+/// Thumbnail URL for a grid tile. Our own storage
+/// (`/api/files?key=...`) supports `&w=320` server variants
+/// (allowlisted 160/320/640) so a tile downloads tens of KB,
+/// never the multi-MB camera original. External provider CDN
+/// URLs (Messenger/Instagram) are returned unchanged — they are
+/// signed and already CDN-sized; the disk cache + decode cap
+/// cover repeat opens. The full-screen viewer always uses the
+/// original URL, never this.
+String thumbnailUrl(String url, {int width = 320}) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.path.endsWith('/api/files')) return url;
+  if (!uri.queryParameters.containsKey('key')) return url;
+  final params = Map<String, String>.of(uri.queryParameters)
+    ..['w'] = '$width';
+  return uri.replace(queryParameters: params).toString();
+}
+
+/// Stable disk-cache identity for a thumbnail URL: signed-URL
+/// churn (`exp`/`sig`) must not orphan the cached file, while
+/// the storage `key` (and thumbnail `w`) stay part of identity.
+String thumbCacheKey(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return url;
+  final params = Map<String, String>.of(uri.queryParameters)
+    ..remove('exp')
+    ..remove('sig');
+  return uri.replace(queryParameters: params).toString();
+}

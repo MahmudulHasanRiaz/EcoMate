@@ -606,6 +606,19 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     });
   }
 
+  /// Warm the profile-grid thumbnails (newest 6, server `w=320`
+  /// variant, disk cache) as soon as a thread's messages land,
+  /// so opening the customer profile paints photos instantly
+  /// instead of downloading full-size images on tap.
+  void _prefetchProfileMedia(List<InboxMessage> messages) {
+    final preview = profileMediaPreview(collectChatMedia(messages));
+    InboxThumbCache.prefetch(<String>[
+      for (final item in preview)
+        if (!item.isVideo)
+          thumbnailUrl(resolveMediaUrl(item.url, _mediaOrigin) ?? ''),
+    ].where((url) => url.isNotEmpty));
+  }
+
   /// After the first server page: prefetch the threads staff are
   /// likeliest to open (unread/mine first, top 5) + precache
   /// their profile pics, so tap-to-thread paints instantly.
@@ -631,9 +644,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       unawaited(
         _repo!
             .thread(c.id)
-            .then((page) {
+              .then((page) {
               if (mounted && (_messages[c.id]?.isEmpty ?? true)) {
                 _messages[c.id] = page.messages;
+                _prefetchProfileMedia(page.messages);
               }
             })
             .catchError((_) {}),
@@ -824,6 +838,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         _threadLoading = false;
         _stale = false;
       });
+      _prefetchProfileMedia(_messages[c.id] ?? const <InboxMessage>[]);
       _update(page.conversation.copyWith(unread: 0));
       _armQueuedPoll();
     } on OfflineException {
@@ -6969,8 +6984,11 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             const SizedBox(height: 18),
             _stat(_channelLabel(fresh.channel), fresh.accountName),
           ],
-          // Media inside profile: latest 2 rows (3x2) + All media
-          // opens full gallery. No separate header media button.
+          // Media inside profile: latest 2 rows (3x2 small
+          // tiles, disk-cached thumbnails + skeleton) + All
+          // media opens full gallery. Collected ONCE per build
+          // (the old panel re-collected per tile/tap and loaded
+          // full-size photos with no decode cap).
           if (collectChatMedia(
             _messages[fresh.id] ?? const <InboxMessage>[],
           ).isNotEmpty) ...<Widget>[
@@ -7009,56 +7027,21 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               ],
             ),
             const SizedBox(height: 6),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate:
-                  const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 4,
-                    crossAxisSpacing: 4,
-                  ),
-              itemCount: collectChatMedia(
+            ProfileMediaGrid(
+              items: collectChatMedia(
                 _messages[fresh.id] ?? const <InboxMessage>[],
-              ).reversed.take(6).length,
-              itemBuilder: (context, index) {
-                final items = collectChatMedia(
-                  _messages[fresh.id] ?? const <InboxMessage>[],
-                ).reversed.take(6).toList();
-                final item = items[index];
-                final url = resolveMediaUrl(item.url, _mediaOrigin);
-                return InkWell(
-                  onTap: () => unawaited(
-                    openInboxMediaViewer(
-                      context,
-                      items: collectChatMedia(
-                        _messages[fresh.id] ?? const <InboxMessage>[],
-                      ),
-                      initialIndex: collectChatMedia(
-                        _messages[fresh.id] ?? const <InboxMessage>[],
-                      ).indexWhere(
-                        (e) =>
-                            e.messageId == item.messageId &&
-                            e.url == item.url,
-                      ),
-                      origin: _mediaOrigin,
-                    ),
+              ),
+              origin: _mediaOrigin,
+              onTap: (viewerIndex) => unawaited(
+                openInboxMediaViewer(
+                  context,
+                  items: collectChatMedia(
+                    _messages[fresh.id] ?? const <InboxMessage>[],
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: item.isVideo || url == null
-                        ? ColoredBox(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            child: Icon(
-                              item.isVideo
-                                  ? Icons.play_circle_outline
-                                  : Icons.image_outlined,
-                            ),
-                          )
-                        : Image.network(url, fit: BoxFit.cover),
-                  ),
-                );
-              },
+                  initialIndex: viewerIndex,
+                  origin: _mediaOrigin,
+                ),
+              ),
             ),
           ],
           const SizedBox(height: 18),

@@ -16,9 +16,14 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
@@ -500,24 +505,12 @@ class InboxMediaGallery extends StatelessWidget {
                                   ),
                                 )
                               else
-                                Image.network(
-                                  resolveMediaUrl(item.url, origin) ?? '',
-                                  fit: BoxFit.cover,
+                                CachedMediaThumb(
+                                  url: thumbnailUrl(
+                                    resolveMediaUrl(item.url, origin) ?? '',
+                                  ),
                                   // ~128 dp tile x2 dpr cap.
                                   cacheWidth: 256,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (context, error, stack) =>
-                                      Container(
-                                        color: theme
-                                            .colorScheme
-                                            .surfaceContainerHighest,
-                                        child: Icon(
-                                          Icons.broken_image_outlined,
-                                          color: theme
-                                              .colorScheme
-                                              .onSurfaceVariant,
-                                        ),
-                                      ),
                                 ),
                               if (item.isVideo)
                                 const Center(
@@ -762,6 +755,328 @@ class _InboxVideoPlayerState extends State<_InboxVideoPlayer> {
           ],
         ),
       ),
+    );
+  }
+}
+
+
+/// Disk cache for chat thumbnails (profile grid + gallery).
+///
+/// Flutter's Image.network cache is memory-only and the old
+/// profile tile did not even cap decode: every profile open
+/// re-downloaded up to 6 full-size camera photos and decoded
+/// them at 12MP. Now tiles load the server thumbnail variant
+/// (see thumbnailUrl), decode capped to tile size, and the
+/// bytes persist on disk (app cache dir, LRU-pruned) so repeat
+/// opens are instant and offline-safe. No new plugin: http,
+/// crypto and path_provider are already dependencies.
+class InboxThumbCache {
+  InboxThumbCache._();
+
+  static final Map<String, File> _memory = <String, File>{};
+  static final Map<String, Future<File?>> _inflight =
+      <String, Future<File?>>{};
+  static Directory? _dir;
+
+  /// Synchronous hit (already resolved this session) so a tile
+  /// paints its photo on first frame, no skeleton flash.
+  static File? peek(String url) => _memory[thumbCacheKey(url)];
+
+  static Future<File?> resolve(String url) {
+    if (url.isEmpty) return Future<File?>.value(null);
+    final key = thumbCacheKey(url);
+    final hit = _memory[key];
+    if (hit != null) return Future<File?>.value(hit);
+    return _inflight.putIfAbsent(
+      key,
+      () => _load(url, key).whenComplete(() => _inflight.remove(key)),
+    );
+  }
+
+  /// Warm the cache ahead of need (thread open -> profile grid
+  /// is already on disk when Boss taps the customer name).
+  static void prefetch(Iterable<String> urls) {
+    for (final url in urls) {
+      unawaited(resolve(url).catchError((_) => null));
+    }
+  }
+
+  static void evict(String url) {
+    final file = _memory.remove(thumbCacheKey(url));
+    if (file != null) unawaited(file.delete().catchError((_) => file));
+  }
+
+  static Future<Directory> _cacheDir() async {
+    final existing = _dir;
+    if (existing != null) return existing;
+    final base = await getApplicationCacheDirectory();
+    final dir = Directory('${base.path}/inbox_thumbs');
+    await dir.create(recursive: true);
+    return _dir = dir;
+  }
+
+  static bool _looksLikeImage(Uint8List b) =>
+      b.length > 12 &&
+      ((b[0] == 0xFF && b[1] == 0xD8) || // jpeg
+          (b[0] == 0x89 && b[1] == 0x50) || // png
+          (b[0] == 0x47 && b[1] == 0x49) || // gif
+          (b[0] == 0x52 && b[8] == 0x57)); // RIFF....WEBP
+
+  static Future<File?> _load(String url, String key) async {
+    try {
+      final dir = await _cacheDir();
+      final name = sha256.convert(utf8.encode(key)).toString();
+      final file = File('${dir.path}/$name.img');
+      if (await file.exists() && await file.length() > 0) {
+        return _memory[key] = file;
+      }
+      final response = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200 || !_looksLikeImage(response.bodyBytes)) {
+        return null;
+      }
+      final part = File('${file.path}.part');
+      await part.writeAsBytes(response.bodyBytes, flush: true);
+      await part.rename(file.path);
+      unawaited(_prune(dir));
+      return _memory[key] = file;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Keep at most ~240 thumbnails (tens of KB each): delete the
+  /// oldest beyond that. Best-effort, never blocks a tile.
+  static Future<void> _prune(Directory dir) async {
+    try {
+      final files = await dir
+          .list()
+          .where((e) => e is File && e.path.endsWith('.img'))
+          .cast<File>()
+          .toList();
+      if (files.length <= 240) return;
+      final stats = <(File, DateTime)>[
+        for (final f in files) (f, (await f.stat()).modified),
+      ]..sort((a, b) => a.$2.compareTo(b.$2));
+      for (final (file, _) in stats.take(files.length - 240)) {
+        await file.delete().catchError((_) => file);
+      }
+    } catch (_) {
+      // Pruning is housekeeping only.
+    }
+  }
+}
+
+/// Pulsing skeleton tile shown while a thumbnail downloads —
+/// the grid shape is visible instantly, never a blank void or
+/// a layout jump when the photo lands.
+class MediaThumbSkeleton extends StatefulWidget {
+  const MediaThumbSkeleton({super.key});
+
+  @override
+  State<MediaThumbSkeleton> createState() => _MediaThumbSkeletonState();
+}
+
+class _MediaThumbSkeletonState extends State<MediaThumbSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pulse.stop();
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, _) => ColoredBox(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(
+          alpha: 0.45 + 0.4 * _pulse.value,
+        ),
+        child: Icon(
+          Icons.image_outlined,
+          color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+        ),
+      ),
+    );
+  }
+}
+
+/// One grid thumbnail: disk-cached file when available (first
+/// frame, no network), skeleton while downloading, network
+/// fallback if the cache write failed, broken-image tile on
+/// real failure. Decode is always capped to [cacheWidth] px.
+class CachedMediaThumb extends StatefulWidget {
+  const CachedMediaThumb({super.key, required this.url, this.cacheWidth = 320});
+
+  final String url;
+  final int cacheWidth;
+
+  @override
+  State<CachedMediaThumb> createState() => _CachedMediaThumbState();
+}
+
+class _CachedMediaThumbState extends State<CachedMediaThumb> {
+  File? _file;
+  bool _cacheFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(CachedMediaThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _file = null;
+      _cacheFailed = false;
+      _resolve();
+    }
+  }
+
+  void _resolve() {
+    final hit = InboxThumbCache.peek(widget.url);
+    if (hit != null) {
+      _file = hit;
+      return;
+    }
+    unawaited(
+      InboxThumbCache.resolve(widget.url).then((file) {
+        if (!mounted) return;
+        setState(() {
+          _file = file;
+          _cacheFailed = file == null;
+        });
+      }),
+    );
+  }
+
+  Widget _broken(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Icon(
+        Icons.broken_image_outlined,
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.url.isEmpty) return _broken(context);
+    final file = _file;
+    if (file != null) {
+      return Image.file(
+        file,
+        fit: BoxFit.cover,
+        cacheWidth: widget.cacheWidth,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stack) {
+          InboxThumbCache.evict(widget.url);
+          return _broken(context);
+        },
+      );
+    }
+    if (_cacheFailed) {
+      return Image.network(
+        widget.url,
+        fit: BoxFit.cover,
+        cacheWidth: widget.cacheWidth,
+        gaplessPlayback: true,
+        loadingBuilder: (context, child, progress) =>
+            progress == null ? child : const MediaThumbSkeleton(),
+        errorBuilder: (context, error, stack) => _broken(context),
+      );
+    }
+    return const MediaThumbSkeleton();
+  }
+}
+
+/// Customer-profile media preview: newest 6 as a 3x2 grid of
+/// small square tiles (never one huge tile). [items] is the
+/// full oldest-first chat media list; [onTap] receives the
+/// item's index in that list for the swipe viewer.
+class ProfileMediaGrid extends StatelessWidget {
+  const ProfileMediaGrid({
+    super.key,
+    required this.items,
+    required this.origin,
+    required this.onTap,
+  });
+
+  final List<InboxMediaItem> items;
+  final String? origin;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final preview = profileMediaPreview(items);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tileWidth = (constraints.maxWidth - 8) / 3;
+        final cacheWidth = tileCacheWidth(
+          tileWidth,
+          MediaQuery.devicePixelRatioOf(context),
+        );
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
+            childAspectRatio: 1,
+          ),
+          itemCount: preview.length,
+          itemBuilder: (context, i) {
+            final item = preview[i];
+            final url = resolveMediaUrl(item.url, origin);
+            return RepaintBoundary(
+              child: PressScale(
+                onTap: () => onTap(items.length - 1 - i),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: item.isVideo || url == null
+                      ? ColoredBox(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          child: Icon(
+                            item.isVideo
+                                ? Icons.play_circle_outline
+                                : Icons.image_outlined,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        )
+                      : CachedMediaThumb(
+                          url: thumbnailUrl(url),
+                          cacheWidth: cacheWidth,
+                        ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

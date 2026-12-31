@@ -47,6 +47,56 @@ pub struct FilesQuery {
     pub key: Option<String>,
     pub exp: Option<String>,
     pub sig: Option<String>,
+    /// Thumbnail width (EcoChat profile/gallery grid): only the
+    /// allowlisted widths below generate a variant, so a client
+    /// can never mint unbounded distinct cache entries / CPU.
+    pub w: Option<String>,
+}
+
+/// Allowlisted thumbnail widths for `GET /api/files?w=`.
+/// 320 covers a 3-across phone tile (~120dp x 2.6dpr); 640 a
+/// 2-across / tablet tile; 160 list avatars.
+fn thumb_width(raw: Option<&str>) -> Option<u32> {
+    match raw?.trim() {
+        "160" => Some(160),
+        "320" => Some(320),
+        "640" => Some(640),
+        _ => None,
+    }
+}
+
+/// Decode + downscale to `width` (never upscale) + JPEG q80.
+/// Returns None on any decode/encode failure or when the source
+/// is already at/below the width — caller serves the original,
+/// so a thumbnail can never break delivery. CPU work: caller
+/// runs it in spawn_blocking. Source pixel cap mirrors the
+/// resize codec (25MP) so a crafted image cannot OOM the API.
+fn make_thumbnail(bytes: &[u8], width: u32) -> Option<Vec<u8>> {
+    use std::io::Cursor;
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (src_w, src_h) = reader.into_dimensions().ok()?;
+    if src_w <= width || u64::from(src_w) * u64::from(src_h) > 25_000_000 {
+        return None;
+    }
+    let img = image::load_from_memory(bytes).ok()?;
+    let thumb = img.thumbnail(width, width * 4);
+    let mut out = Cursor::new(Vec::new());
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
+    thumb.to_rgb8().write_with_encoder(encoder).ok()?;
+    Some(out.into_inner())
+}
+
+/// Strong ETag over the exact response bytes (quoted sha256 hex,
+/// same shape as the resize endpoint).
+fn etag_for(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let digest = Sha256::digest(bytes);
+    format!(
+        "\"{}\"",
+        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
 }
 fn is_uuid(s: &str) -> bool {
     Uuid::parse_str(s).is_ok()
@@ -166,6 +216,7 @@ fn mime_for_key(key: &str) -> &'static str {
 pub async fn files(
     State(s): State<MediaState>,
     ctx: Option<Extension<TenantContext>>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<FilesQuery>,
 ) -> Result<Response, ApiError> {
     let Some(key) = q.key.filter(|k| !k.is_empty()) else {
@@ -226,12 +277,65 @@ pub async fn files(
         "application/octet-stream" if key.contains("/inbox/voice/") => "audio/mp4",
         other => other,
     };
+    // Thumbnail variant (EcoChat profile/gallery): a 3-across
+    // tile must never download/decode the full camera photo
+    // (multi-MB, 12MP) — `?w=320` serves a ~tens-of-KB JPEG.
+    // Only raster images we can decode; anything else (video,
+    // voice, pdf, svg, decode failure, already-small) falls
+    // through to the original bytes unchanged.
+    let (bytes, content_type): (Vec<u8>, &str) = match thumb_width(q.w.as_deref()) {
+        Some(width)
+            if matches!(
+                content_type,
+                "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+            ) =>
+        {
+            let made = tokio::task::spawn_blocking(move || {
+                let thumb = make_thumbnail(&bytes, width);
+                (bytes, thumb)
+            })
+            .await
+            .ok();
+            match made {
+                Some((_, Some(thumb))) => (thumb, "image/jpeg"),
+                Some((original, None)) => (original, content_type),
+                // Blocking task itself failed: original is lost
+                // with it, so this is a 404-shaped miss, never a
+                // silently wrong body. (JoinError = panic in the
+                // codec, which the pixel cap makes unreachable
+                // for well-formed inputs.)
+                None => return Err(ApiError::not_found("File not found")),
+            }
+        }
+        _ => (bytes, content_type),
+    };
+    // Keys are unguessable and content at a key is never mutated
+    // in place (rename/replace mint a new key), so the response
+    // is immutable: a year of private (device/browser) cache +
+    // ETag revalidation instead of the old 15-minute expiry that
+    // re-downloaded every chat photo on each profile open.
+    // `private` keeps shared/CDN caches from storing tenant media.
+    let etag = etag_for(&bytes);
+    let if_none = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    if ecomate_domain::media::is_not_modified(if_none, &etag) {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag.as_str()),
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+            ],
+        )
+            .into_response());
+    }
     let content_length = bytes.len().to_string();
     Ok((
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, content_type),
             (header::CONTENT_LENGTH, content_length.as_str()),
+            (header::ETAG, etag.as_str()),
             (header::ACCEPT_RANGES, "bytes"),
             (header::CONTENT_SECURITY_POLICY, "sandbox"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -239,7 +343,10 @@ pub async fn files(
                 axum::http::HeaderName::from_static("cross-origin-resource-policy"),
                 "cross-origin",
             ),
-            (header::CACHE_CONTROL, "private, max-age=900"),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
         ],
         bytes,
     )
@@ -584,6 +691,54 @@ mod tests {
         assert!(missing_avif(&json!({"large": "x"})));
         assert!(!missing_avif(&json!({"large": "x", "large_avif": "y"})));
         assert!(!missing_avif(&json!({})));
+    }
+    #[test]
+    fn thumb_width_allowlist() {
+        assert_eq!(thumb_width(Some("320")), Some(320));
+        assert_eq!(thumb_width(Some(" 640 ")), Some(640));
+        assert_eq!(thumb_width(Some("321")), None);
+        assert_eq!(thumb_width(Some("8192")), None);
+        assert_eq!(thumb_width(None), None);
+    }
+    #[test]
+    fn thumbnail_shrinks_a_large_jpeg() {
+        // 1200x900 noisy JPEG (photo-like, not a flat fill that
+        // would compress to nothing either way).
+        let img = image::RgbImage::from_fn(1200, 900, |x, y| {
+            image::Rgb([
+                ((x * 31 + y * 17) % 251) as u8,
+                ((x * 13 + y * 29) % 241) as u8,
+                ((x * 7 + y * 41) % 239) as u8,
+            ])
+        });
+        let mut source = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut source, image::ImageFormat::Jpeg)
+            .expect("encode source");
+        let source = source.into_inner();
+        let thumb = make_thumbnail(&source, 320).expect("thumbnail");
+        assert!(
+            thumb.len() * 4 < source.len(),
+            "thumb {}B must be far below source {}B",
+            thumb.len(),
+            source.len()
+        );
+        let dims = image::ImageReader::new(std::io::Cursor::new(&thumb))
+            .with_guessed_format()
+            .expect("guess")
+            .into_dimensions()
+            .expect("dims");
+        assert_eq!(dims.0, 320);
+        // Never upscale / never fake: small source -> None.
+        assert!(make_thumbnail(&thumb, 640).is_none());
+        assert!(make_thumbnail(b"not an image", 320).is_none());
+    }
+    #[test]
+    fn etag_is_quoted_and_stable() {
+        let a = etag_for(b"abc");
+        assert_eq!(a, etag_for(b"abc"));
+        assert_ne!(a, etag_for(b"abd"));
+        assert!(a.starts_with('"') && a.ends_with('"') && a.len() == 66);
     }
     #[test]
     fn key_parse() {

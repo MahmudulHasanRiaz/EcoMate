@@ -219,4 +219,56 @@ void main() {
       expect(formatAttachmentSize(2 * 1024 * 1024), '2.0 MB');
     });
   });
+
+  group('profile media preview + thumbnails (Boss 2026-12-31)', () {
+    InboxMediaItem item(String url) => InboxMediaItem(
+      messageId: url,
+      attachment: img(url),
+      fromCustomer: true,
+    );
+
+    test('preview is newest 6 (3x2), newest first', () {
+      final items = <InboxMediaItem>[
+        for (var i = 0; i < 10; i++) item('u$i'),
+      ];
+      expect(profileMediaPreview(items).map((e) => e.url), <String>[
+        'u9',
+        'u8',
+        'u7',
+        'u6',
+        'u5',
+        'u4',
+      ]);
+      expect(profileMediaPreview(items.sublist(0, 2)).map((e) => e.url),
+          <String>['u1', 'u0']);
+      expect(profileMediaPreview(const <InboxMediaItem>[]), isEmpty);
+    });
+
+    test('thumbnailUrl adds w=320 only for our /api/files', () {
+      expect(
+        thumbnailUrl('https://t.example/api/files?key=tenants%2Fx%2Fa.jpg'),
+        'https://t.example/api/files?key=tenants%2Fx%2Fa.jpg&w=320',
+      );
+      // Existing w is replaced, signed params preserved.
+      expect(
+        thumbnailUrl('/api/files?key=k&w=640&exp=9&sig=abc'),
+        '/api/files?key=k&w=320&exp=9&sig=abc',
+      );
+      // External provider CDN: unchanged (signed, CDN-sized).
+      const fb = 'https://scontent.xx.fbcdn.net/v/photo.jpg?oh=zz&oe=11';
+      expect(thumbnailUrl(fb), fb);
+      expect(thumbnailUrl(''), '');
+    });
+
+    test('thumbCacheKey ignores exp/sig churn, keeps key + w', () {
+      expect(
+        thumbCacheKey('/api/files?key=k&w=320&exp=1&sig=a'),
+        thumbCacheKey('/api/files?key=k&w=320&exp=2&sig=b'),
+      );
+      expect(
+        thumbCacheKey('/api/files?key=k&w=320'),
+        isNot(thumbCacheKey('/api/files?key=k&w=640')),
+      );
+    });
+  });
 }
