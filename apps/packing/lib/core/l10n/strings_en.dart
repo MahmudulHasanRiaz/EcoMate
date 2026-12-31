@@ -752,6 +752,14 @@ class EnStrings extends AppStrings {
   @override
   String get inboxNewCustomer => 'New customer';
   @override
+  String get inboxCustomerName => 'Customer name';
+  @override
+  String get inboxCustomerPhoneRequired => 'Enter a valid mobile number';
+  @override
+  String get inboxCreateCustomer => 'Create customer';
+  @override
+  String get inboxCustomerCreatedDone => 'Customer created and linked';
+  @override
   String get inboxLinkSearchHint => 'Search name, phone or account';
   @override
   String get inboxLinkedDone => 'Linked';

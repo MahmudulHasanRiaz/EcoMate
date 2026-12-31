@@ -401,6 +401,10 @@ abstract class AppStrings {
   String get inboxLinkAnotherAccount;
   String get inboxUnlinkAccount;
   String get inboxNewCustomer;
+  String get inboxCustomerName;
+  String get inboxCustomerPhoneRequired;
+  String get inboxCreateCustomer;
+  String get inboxCustomerCreatedDone;
   String get inboxLinkSearchHint;
   String get inboxLinkedDone;
   String get inboxUnlinkedDone;

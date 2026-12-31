@@ -57,6 +57,14 @@ void main() {
     },
   );
 
+  test('new customer form requires a valid BD mobile', () {
+    expect(validBdMobile('01712345678'), isTrue);
+    expect(validBdMobile('+8801712345678'), isTrue);
+    expect(validBdMobile(''), isFalse);
+    expect(validBdMobile('123'), isFalse);
+    expect(validBdMobile('01212345678'), isFalse);
+  });
+
   test('phone-matched suggestion is not yet linked', () {
     final identity = parseCustomerIdentity(<String, dynamic>{
       'customerId': 'cust-9',

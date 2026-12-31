@@ -92,6 +92,12 @@ export function CustomerPanel({
   const [showAllOrders, setShowAllOrders] = useState(false)
   const bn = useAdminLanguage().language === 'bn'
   const [linkOpen, setLinkOpen] = useState(false)
+  // Boss 2027-01-01: New customer = real form (name defaulted
+  // from the account, editable + phone mandatory), creating a
+  // real customer-list record — never a silent dummy link.
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const [createPhone, setCreatePhone] = useState('')
   const [identityBusy, setIdentityBusy] = useState(false)
   const accounts = customer.accounts ?? []
   const runIdentity = async (action: () => Promise<void>, done: string) => {
@@ -395,12 +401,12 @@ export function CustomerPanel({
               <button
                 type='button'
                 disabled={identityBusy}
-                onClick={() =>
-                  runIdentity(
-                    () => linkInboxCustomer(conversationId, { create: true }),
-                    bn ? 'কাস্টমার তৈরি ও লিংক হয়েছে' : 'Customer created and linked',
-                  )
-                }
+                onClick={() => {
+                  const current = accounts.find((a) => a.isCurrent)
+                  setCreateName(current?.customerName || customer.name || '')
+                  setCreatePhone(current?.customerPhone || customer.phone || '')
+                  setCreateOpen(true)
+                }}
                 className='inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50'
               >
                 <UserPlus className='size-3.5' aria-hidden />
@@ -540,6 +546,70 @@ export function CustomerPanel({
         View order history
         <ExternalLink className='size-3' aria-hidden />
       </Link>
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className='sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle>{bn ? 'নতুন কাস্টমার' : 'New customer'}</DialogTitle>
+          </DialogHeader>
+          <form
+            className='flex flex-col gap-3'
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!conversationId) return
+              const digits = createPhone.replace(/[^0-9+]/g, '')
+              const local = digits.startsWith('+880')
+                ? `0${digits.slice(4)}`
+                : digits.startsWith('880')
+                  ? `0${digits.slice(3)}`
+                  : digits
+              if (!createName.trim() || !/^01[3-9]\d{8}$/.test(local)) {
+                toast.error(
+                  bn
+                    ? 'নাম ও সঠিক মোবাইল নম্বর দিন'
+                    : 'Enter the name and a valid mobile number',
+                )
+                return
+              }
+              setCreateOpen(false)
+              runIdentity(
+                () =>
+                  linkInboxCustomer(conversationId, {
+                    create: true,
+                    name: createName.trim(),
+                    phone: createPhone.trim(),
+                  }),
+                bn ? 'কাস্টমার তৈরি ও লিংক হয়েছে' : 'Customer created and linked',
+              )
+            }}
+          >
+            <label className='flex flex-col gap-1 text-xs font-medium'>
+              {bn ? 'কাস্টমারের নাম' : 'Customer name'}
+              <input
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                required
+                className='rounded-[4px] border bg-background px-2.5 py-2 text-sm font-normal'
+              />
+            </label>
+            <label className='flex flex-col gap-1 text-xs font-medium'>
+              {bn ? 'মোবাইল নম্বর' : 'Mobile number'}
+              <input
+                value={createPhone}
+                onChange={(e) => setCreatePhone(e.target.value)}
+                required
+                inputMode='tel'
+                placeholder='01XXXXXXXXX'
+                className='rounded-[4px] border bg-background px-2.5 py-2 text-sm font-normal'
+              />
+            </label>
+            <Button type='submit' disabled={identityBusy}>
+              <UserPlus className='size-4' aria-hidden />
+              {bn ? 'কাস্টমার তৈরি করুন' : 'Create customer'}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Multiple dispatches: choose which tracking link to send. */}
       <Dialog

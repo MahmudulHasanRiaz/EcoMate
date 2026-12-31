@@ -568,6 +568,17 @@ pub async fn get_customer(
     }
 }
 
+/// New-customer form contract: explicit name + valid BD phone.
+/// Returns (name, normalized phone).
+fn validate_new_customer(body: &Value) -> R<(String, String)> {
+    let name = s(body, "name").ok_or_else(|| bad("Customer name is required"))?;
+    let phone =
+        s(body, "phone").ok_or_else(|| bad("Customer phone number is required"))?;
+    let normalized =
+        normalize_phone(&phone).ok_or_else(|| bad("Not a valid BD mobile number"))?;
+    Ok((name, normalized))
+}
+
 /// POST /api/inbox/conversations/{id}/customer/link
 /// Body, exactly one mode:
 ///   {customerId}      link to an existing customer
@@ -646,13 +657,22 @@ pub async fn link_customer(
                         "This account is already linked to a customer. Unlink it first.",
                     )));
                 }
-                let name = s(&body, "name").or_else(|| s(&conv, "customerName"));
-                let phone = s(&body, "phone").or_else(|| s(&conv, "customerPhone"));
-                if let Some(raw) = s(&body, "phone")
-                    && normalize_phone(&raw).is_none()
+                // Boss 2027-01-01: new customer is a REAL customer-list
+                // record — name (form, defaulted from the account)
+                // and a valid phone are mandatory. No silent dummy
+                // profile, and an existing phone is never silently
+                // reused (that looked like linking an old profile).
+                let (name, normalized) = validate_new_customer(&body)?;
+                if profile_by_phone(conn, &tenant_id, Some(&normalized))
+                    .await?
+                    .is_some()
                 {
-                    return Err(bad("Not a valid BD mobile number"));
+                    return Err(ApiErr(HttpError::conflict(
+                        "A customer with this phone number already exists. Link this account to that customer instead.",
+                    )));
                 }
+                let name = Some(name);
+                let phone = Some(normalized.clone());
                 let pid =
                     create_profile(conn, &tenant_id, name.as_deref(), phone.as_deref())
                         .await?;
@@ -874,6 +894,25 @@ mod tests {
             link_decision(Some("cust-1"), Some("cust-2")),
             LinkDecision::Conflict
         );
+    }
+
+    #[test]
+    fn new_customer_requires_name_and_valid_phone() {
+        // Dummy create (no form fields) is refused.
+        assert!(validate_new_customer(&json!({"create": true})).is_err());
+        assert!(
+            validate_new_customer(&json!({"create": true, "name": "Rahim"})).is_err()
+        );
+        assert!(validate_new_customer(
+            &json!({"create": true, "name": "Rahim", "phone": "123"})
+        )
+        .is_err());
+        let (name, phone) = validate_new_customer(
+            &json!({"create": true, "name": " Rahim ", "phone": "01712345678"}),
+        )
+        .unwrap();
+        assert_eq!(name, "Rahim");
+        assert!(phone.ends_with("1712345678"));
     }
 
     #[test]

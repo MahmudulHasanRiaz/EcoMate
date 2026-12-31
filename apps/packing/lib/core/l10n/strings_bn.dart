@@ -771,6 +771,14 @@ class BnStrings extends AppStrings {
   @override
   String get inboxNewCustomer => 'নতুন কাস্টমার';
   @override
+  String get inboxCustomerName => 'কাস্টমারের নাম';
+  @override
+  String get inboxCustomerPhoneRequired => 'সঠিক মোবাইল নম্বর দিন';
+  @override
+  String get inboxCreateCustomer => 'কাস্টমার তৈরি করুন';
+  @override
+  String get inboxCustomerCreatedDone => 'কাস্টমার তৈরি ও লিংক হয়েছে';
+  @override
   String get inboxLinkSearchHint => 'নাম, ফোন বা অ্যাকাউন্ট খুঁজুন';
   @override
   String get inboxLinkedDone => 'লিংক হয়েছে';

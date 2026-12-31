@@ -146,6 +146,18 @@ CustomerIdentity parseCustomerIdentity(Map<String, dynamic> json) {
   );
 }
 
+/// BD mobile check for the new-customer form (01[3-9] + 8 digits,
+/// +880/880 prefixes accepted).
+bool validBdMobile(String raw) {
+  final digits = raw.replaceAll(RegExp(r'[^0-9+]'), '');
+  final local = digits.startsWith('+880')
+      ? '0${digits.substring(4)}'
+      : digits.startsWith('880')
+      ? '0${digits.substring(3)}'
+      : digits;
+  return RegExp(r'^01[3-9]\d{8}$').hasMatch(local);
+}
+
 String channelLabelOf(String channel) => switch (channel.toUpperCase()) {
   'MESSENGER' => 'Messenger',
   'INSTAGRAM' => 'Instagram',
@@ -229,6 +241,91 @@ class _CustomerIdentitySectionState extends State<CustomerIdentitySection> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Boss 2027-01-01: New customer opens a real form — name
+  /// defaulted from the account (editable) + phone mandatory —
+  /// so a real customer-list record is created and linked.
+  /// Unlink only ever shows for that real linked customer.
+  Future<void> _createCustomer(CustomerIdentity identity) async {
+    final strings = context.strings;
+    final current = identity.accounts.where((a) => a.isCurrent).firstOrNull;
+    final name = TextEditingController(
+      text: current?.customerName ?? identity.name,
+    );
+    final phone = TextEditingController(
+      text: current?.customerPhone ?? identity.phone,
+    );
+    final formKey = GlobalKey<FormState>();
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          4,
+          20,
+          20 + MediaQuery.viewInsetsOf(sheetContext).bottom,
+        ),
+        child: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                strings.inboxNewCustomer,
+                style: Theme.of(sheetContext).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  labelText: strings.inboxCustomerName,
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (v) =>
+                    (v ?? '').trim().isEmpty ? strings.inboxCustomerName : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: phone,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(
+                  labelText: strings.inboxPhone,
+                  hintText: '01XXXXXXXXX',
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (v) => validBdMobile(v ?? '')
+                    ? null
+                    : strings.inboxCustomerPhoneRequired,
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () {
+                  if (formKey.currentState?.validate() ?? false) {
+                    Navigator.of(sheetContext).pop(true);
+                  }
+                },
+                icon: const Icon(Icons.person_add_alt),
+                label: Text(strings.inboxCreateCustomer),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(
+      () => widget.api.linkCustomer(widget.conversationId, <String, dynamic>{
+        'create': true,
+        'name': name.text.trim(),
+        'phone': phone.text.trim(),
+      }),
+      strings.inboxCustomerCreatedDone,
+    );
   }
 
   void _search(String value) {
@@ -423,14 +520,7 @@ class _CustomerIdentitySectionState extends State<CustomerIdentitySection> {
             ),
             if (!identity.linked && identity.customerId == null)
               OutlinedButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => _run(
-                        () => widget.api.linkCustomer(widget.conversationId, {
-                          'create': true,
-                        }),
-                        strings.inboxLinkedDone,
-                      ),
+                onPressed: _busy ? null : () => _createCustomer(identity),
                 icon: const Icon(Icons.person_add_alt, size: 16),
                 label: Text(strings.inboxNewCustomer),
               ),
