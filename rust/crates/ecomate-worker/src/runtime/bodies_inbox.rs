@@ -246,6 +246,44 @@ fn voice_probe_error(
     }
 }
 
+/// One-line container summary for the IG voice log: brand +
+/// box order prove what bytes Meta was handed, without logging
+/// the capability URL/key or the token.
+fn voice_container_summary(bytes: &[u8]) -> String {
+    let brand = if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        String::from_utf8_lossy(&bytes[8..12]).trim().to_string()
+    } else {
+        "none".to_string()
+    };
+    let pos = |needle: &[u8]| bytes.windows(needle.len()).position(|w| w == needle);
+    format!(
+        "brand={brand} moov_before_mdat={} mp4a={} edts={}",
+        matches!((pos(b"moov"), pos(b"mdat")), (Some(a), Some(b)) if a < b),
+        pos(b"mp4a").is_some(),
+        pos(b"edts").is_some()
+    )
+}
+
+/// Attachment Upload API body (Meta: `message` JSON part +
+/// exactly one `filedata` file part). Hand-rolled: the
+/// workspace reqwest has no multipart feature, and this is
+/// the only multipart call in the worker.
+fn multipart_voice_upload(boundary: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(bytes.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\n\
+             {{\"attachment\":{{\"type\":\"audio\",\"payload\":{{\"is_reusable\":true}}}}}}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"filedata\"; \
+             filename=\"voice.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
 struct Loaded {
     message: Value,
     conversation: Value,
@@ -520,6 +558,134 @@ impl DbInboxSender {
         Ok(())
     }
 
+    /// Instagram voice via the Attachment Upload API binary
+    /// `filedata` part, then send by `attachment_id` (Meta
+    /// docs: audio aac/m4a/wav/mp4, 25MB; upload once with
+    /// is_reusable, send payload.attachment_id). The URL-send
+    /// path kept earning IG's opaque "attachment format is not
+    /// supported" even after the bytes were verified AAC-LC
+    /// faststart M4A, a .m4a path and audio/mp4 Content-Type:
+    /// Meta's fetcher (robots, query-string key, range probe,
+    /// host) was the remaining variable, and binary upload
+    /// removes it entirely. A refusal here is therefore proof
+    /// about the bytes/account, named by stage + Meta code.
+    /// Returns None only when our own fetch of the stored file
+    /// fails at transport level (worker hairpin), where Meta's
+    /// fetch might still succeed: caller falls back to the
+    /// URL payload instead of breaking a send that could work.
+    async fn upload_ig_voice(
+        &self,
+        account: &str,
+        token: &str,
+        media_url: &str,
+    ) -> Result<Option<String>, ProcessError> {
+        let resp = match self
+            .client
+            .get(media_url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "IG voice own-fetch unreachable; falling back to URL payload"
+                );
+                return Ok(None);
+            }
+        };
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(ProcessError::Unrecoverable(format!(
+                "inbox_voice_url_invalid: HTTP {status} fetching stored voice"
+            )));
+        }
+        let bytes = resp.bytes().await.map_err(|e| {
+            ProcessError::Retryable(format!("inbox_voice_fetch_failed: {e}"))
+        })?;
+        if bytes.is_empty() || bytes.len() > 25 * 1024 * 1024 {
+            return Err(ProcessError::Unrecoverable(format!(
+                "inbox_voice_url_invalid: stored voice is {} bytes",
+                bytes.len()
+            )));
+        }
+        tracing::info!(
+            bytes = bytes.len(),
+            container = %voice_container_summary(&bytes),
+            "IG voice binary upload"
+        );
+        let boundary = format!("ecomate-voice-{}", Uuid::new_v4().simple());
+        let resp = self
+            .client
+            .post(format!(
+                "https://graph.facebook.com/v21.0/{account}/message_attachments"
+            ))
+            .bearer_auth(token)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(multipart_voice_upload(&boundary, &bytes))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| {
+                ProcessError::Retryable(format!("inbox_ig_voice_upload_unavailable: {e}"))
+            })?;
+        let status = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if !(200..300).contains(&status) {
+            return Err(Self::graph_refusal(status, &v, "inbox_ig_voice_upload"));
+        }
+        let id = v["attachment_id"].as_str().unwrap_or_default();
+        if id.is_empty() {
+            return Err(ProcessError::Unrecoverable(
+                "inbox_ig_voice_upload_no_id: Meta accepted the upload but returned no attachment_id"
+                    .into(),
+            ));
+        }
+        tracing::info!("IG voice attachment uploaded; sending by attachment_id");
+        Ok(Some(id.to_string()))
+    }
+
+    /// Shared Graph refusal: Meta code/subcode/fbtrace in the
+    /// log and the stored reason, stage-named so an upload
+    /// refusal is never confused with a send refusal.
+    fn graph_refusal(status: u16, v: &Value, stage: &str) -> ProcessError {
+        let msg = v
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("provider refused send")
+            .to_string();
+        let code = v.pointer("/error/code").and_then(Value::as_i64);
+        let subcode = v.pointer("/error/error_subcode").and_then(Value::as_i64);
+        let fbtrace_id = v
+            .pointer("/error/fbtrace_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        tracing::warn!(
+            status,
+            stage,
+            code = ?code,
+            subcode = ?subcode,
+            fbtrace_id = %fbtrace_id,
+            error = %msg,
+            "graph call refused"
+        );
+        let msg = match (code, subcode) {
+            (Some(c), Some(sc)) => format!("{msg} (code {c}/{sc})"),
+            (Some(c), None) => format!("{msg} (code {c})"),
+            _ => msg,
+        };
+        if status == 429 || status >= 500 {
+            ProcessError::Retryable(format!("{stage}_transient: HTTP {status} {msg}"))
+        } else {
+            ProcessError::Unrecoverable(format!("{stage}_refused: HTTP {status} {msg}"))
+        }
+    }
+
     async fn graph_post(
         &self,
         path: &str,
@@ -540,45 +706,7 @@ impl DbInboxSender {
         if (200..300).contains(&status) {
             return Ok(v);
         }
-        let msg = v
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("provider refused send")
-            .to_string();
-        // Keep Meta code/subcode in the stored reason: window and
-        // tag-approval refusals are undiagnosable from prose alone.
-        let code = v.pointer("/error/code").and_then(Value::as_i64);
-        let subcode = v.pointer("/error/error_subcode").and_then(Value::as_i64);
-        // Structured log line (stored lastError prose alone made
-        // IG voice refusals undiagnosable): code/subcode +
-        // fbtrace_id are what Meta support asks for.
-        let fbtrace_id = v
-            .pointer("/error/fbtrace_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        tracing::warn!(
-            status,
-            code = ?code,
-            subcode = ?subcode,
-            fbtrace_id = %fbtrace_id,
-            error = %msg,
-            "graph send refused"
-        );
-        let msg = match (code, subcode) {
-            (Some(c), Some(sc)) => format!("{msg} (code {c}/{sc})"),
-            (Some(c), None) => format!("{msg} (code {c})"),
-            _ => msg,
-        };
-        if status == 429 || status >= 500 {
-            Err(ProcessError::Retryable(format!(
-                "inbox_provider_transient: HTTP {status} {msg}"
-            )))
-        } else {
-            Err(ProcessError::Unrecoverable(format!(
-                "inbox_provider_refused: HTTP {status} {msg}"
-            )))
-        }
+        Err(Self::graph_refusal(status, &v, "inbox_provider"))
     }
 
     /// Stuck-send sweep heal (Node D4, Boss round-6): QUEUED
@@ -722,13 +850,24 @@ impl DbInboxSender {
                         att["mimeType"].as_str(),
                         att["name"].as_str(),
                     )?;
-                    if kind == "voice" {
-                        self.verify_voice_url(&media_url).await?;
-                    }
+                    // IG voice: binary Attachment Upload +
+                    // attachment_id (upload_ig_voice); the
+                    // range probe only guards the URL payload
+                    // Messenger still uses.
+                    let payload = if channel == "INSTAGRAM" && kind == "voice" {
+                        match self.upload_ig_voice(&account, token, &media_url).await? {
+                            Some(id) => json!({"attachment_id": id}),
+                            None => json!({"url": media_url, "is_reusable": true}),
+                        }
+                    } else {
+                        if kind == "voice" {
+                            self.verify_voice_url(&media_url).await?;
+                        }
+                        json!({"url": media_url, "is_reusable": true})
+                    };
                     message["attachment"] = json!({
                         "type": att_type,
-                        "payload": {"url": media_url,
-                                    "is_reusable": true}
+                        "payload": payload
                     });
                 } else {
                     message["text"] = json!(body_text);
@@ -1192,6 +1331,38 @@ mod tests {
     }
 
     #[test]
+    fn ig_voice_multipart_and_container_summary() {
+        let bytes = b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00....moov....mp4a....mdat....";
+        let body = multipart_voice_upload("BOUNDARY", bytes);
+        let text = String::from_utf8_lossy(&body);
+        // Meta shape: message JSON part + exactly one filedata
+        // part whose content type matches type=audio.
+        assert!(text.contains(
+            "name=\"message\"\r\n\r\n{\"attachment\":{\"type\":\"audio\",\"payload\":{\"is_reusable\":true}}}"
+        ));
+        assert!(text.contains("name=\"filedata\"; filename=\"voice.m4a\""));
+        assert!(text.contains("Content-Type: audio/mp4"));
+        assert!(text.ends_with("\r\n--BOUNDARY--\r\n"));
+        // Voice bytes ride verbatim between the part headers
+        // and the closing boundary.
+        let start = body
+            .windows(bytes.len())
+            .position(|w| w == bytes)
+            .expect("voice bytes verbatim");
+        assert!(start > 0);
+        assert_eq!(
+            voice_container_summary(bytes),
+            "brand=M4A moov_before_mdat=true mp4a=true edts=false"
+        );
+        let recorder = b"\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00....mdat....moov.edts.mp4a";
+        assert_eq!(
+            voice_container_summary(recorder),
+            "brand=M4A moov_before_mdat=false mp4a=true edts=true"
+        );
+        assert!(voice_container_summary(b"").starts_with("brand=none"));
+    }
+
+    #[test]
     fn settle_event_is_thin_patch() {
         let sent = settle_event(
             "t1",
@@ -1214,3 +1385,4 @@ mod tests {
         assert_eq!(failed["lastError"], "refused");
     }
 }
+
