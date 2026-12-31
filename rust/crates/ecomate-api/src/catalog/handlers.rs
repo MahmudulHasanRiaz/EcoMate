@@ -269,15 +269,21 @@ pub async fn create_product(
                 body["slug"].as_str().unwrap_or_default(),
                 body["name"].as_str().unwrap_or_default(),
             );
-            let taken_by_other =
-                rw::slug_taken(conn, tenant_id, &slug, Some(&draft_id)).await?;
+            let taken_by_other = rw::slug_taken(conn, tenant_id, &slug, Some(&draft_id)).await?;
             let patch = promote_own_draft_body(
                 &body,
                 existing.as_ref().and_then(|r| r["status"].as_str()),
                 taken_by_other,
             )?;
-            rw::patch_row(conn, "\"Product\"", tenant_id, &draft_id, &patch, rw::PRODUCT_COLS)
-                .await?;
+            rw::patch_row(
+                conn,
+                "\"Product\"",
+                tenant_id,
+                &draft_id,
+                &patch,
+                rw::PRODUCT_COLS,
+            )
+            .await?;
             rw::sync_effective_price(conn, tenant_id, &draft_id)
                 .await?
                 .ok_or_else(|| ApiError::not_found("Product"))
