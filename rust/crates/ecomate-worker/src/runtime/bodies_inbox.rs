@@ -601,9 +601,10 @@ impl DbInboxSender {
                 "inbox_voice_url_invalid: HTTP {status} fetching stored voice"
             )));
         }
-        let bytes = resp.bytes().await.map_err(|e| {
-            ProcessError::Retryable(format!("inbox_voice_fetch_failed: {e}"))
-        })?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ProcessError::Retryable(format!("inbox_voice_fetch_failed: {e}")))?;
         if bytes.is_empty() || bytes.len() > 25 * 1024 * 1024 {
             return Err(ProcessError::Unrecoverable(format!(
                 "inbox_voice_url_invalid: stored voice is {} bytes",
@@ -1385,4 +1386,3 @@ mod tests {
         assert_eq!(failed["lastError"], "refused");
     }
 }
-
