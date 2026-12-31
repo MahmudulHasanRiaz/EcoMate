@@ -739,8 +739,6 @@ const PHRASES: Record<string, string> = {
   Newest: 'নতুন আগে',
   Oldest: 'পুরোনো আগে',
   'Most unread': 'সবচেয়ে বেশি না-পড়া',
-  'Fastest reply': 'সবচেয়ে দ্রুত রিপ্লাই',
-  'Slowest reply': 'সবচেয়ে ধীর রিপ্লাই',
   'Response time': 'রেসপন্সের সময়',
   'Avg response': 'গড় রেসপন্স',
   'Avg order': 'গড় অর্ডার',
