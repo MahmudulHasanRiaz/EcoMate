@@ -15,7 +15,12 @@ async function freshTracking() {
   window.fbq = vi.fn();
   window.ttq = { track: vi.fn() };
   vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as any);
-  return await import('../tracking');
+  const t = await import('../tracking');
+  // Production TrackingScripts resolves consent from /tracking/config
+  // (including its fetch-failure fallback) before tags load; events fired
+  // before that resolution queue in memory. Mirror the resolved state.
+  t.setConsent(false, true);
+  return t;
 }
 
 describe('tracking identity init — production-validation scenarios', () => {

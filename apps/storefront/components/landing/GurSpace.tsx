@@ -427,7 +427,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                             {q > 0 ? (
                               <div className="qty" role="group" aria-label={`${p.name} পরিমাণ`}>
                                 <button type="button" aria-label="কমান" onClick={() => setQty(p, q - 1)}>−</button>
-                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(KG[key] * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
+                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && typeof el.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(KG[key] * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
                                 <button type="button" aria-label="বাড়ান" disabled={q >= 10} onClick={() => setQty(p, q + 1)}>+</button>
                               </div>
                             ) : <span className="add" aria-hidden="true">যোগ করুন</span>}

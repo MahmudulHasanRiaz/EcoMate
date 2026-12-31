@@ -243,6 +243,7 @@ describe('tracking', () => {
     window.fbq = vi.fn();
     window.ttq = { track: vi.fn() };
     const fresh = await import('../tracking');
+    fresh.setConsent(false, true); // TrackingScripts resolves consent in production
     fresh.setPixelIds('META', '');
     fresh.initMetaPixel();
     const fbq = vi.mocked(window.fbq);
@@ -275,6 +276,42 @@ describe('tracking', () => {
   });
 
   // --- InitiateCheckout (Wave-2.5 deterministic eventId + spec §5/§8 data) ---
+
+  it('queues events fired before consent resolves, flushes on allow, drops on decline', async () => {
+    vi.resetModules();
+    window.fbq = vi.fn();
+    window.ttq = { track: vi.fn() };
+    const fresh = await import('../tracking');
+    fresh.setPixelIds('META', '');
+    fresh.initMetaPixel();
+    vi.mocked(window.fbq).mockClear();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true } as any);
+
+    // /tracking/config not resolved yet: no pixel, no mirror POST.
+    fresh.trackEvent('AddToCart', { value: 10 });
+    expect(window.fbq).not.toHaveBeenCalledWith('track', 'AddToCart', expect.anything(), expect.anything());
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Resolution allows tracking: queued event flushes exactly once.
+    fresh.setConsent(false, true);
+    expect(vi.mocked(window.fbq).mock.calls.filter((c: any[]) => c[1] === 'AddToCart')).toHaveLength(1);
+
+    // A declined resolution drops queued events, never sends them.
+    vi.resetModules();
+    window.fbq = vi.fn();
+    const declined = await import('../tracking');
+    declined.setPixelIds('META', '');
+    declined.initMetaPixel();
+    vi.mocked(window.fbq).mockClear();
+    fetchSpy.mockClear();
+    declined.trackEvent('AddToCart', { value: 20 });
+    declined.setConsent(true, false);
+    expect(window.fbq).not.toHaveBeenCalledWith('track', 'AddToCart', expect.anything(), expect.anything());
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // Leave the landing bridge bound to a consent-resolved module for
+    // the bridge tests below (fresh imports replace window.EcoMate.track).
+    declined.setConsent(false, true);
+  });
 
   describe('InitiateCheckout', () => {
     const baseItems = [

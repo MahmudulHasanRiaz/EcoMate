@@ -123,8 +123,16 @@ describe('landing page — dedicated primary product ViewContent wiring', () => 
     expect(viewContentCalls()).toHaveLength(0);
   });
 
-  it('page without assigned products → NO ViewContent even with section cards', async () => {
+  it('template page with only section-assigned products → ONE ViewContent for the section product (Gur parity)', async () => {
     mockLandingRoutes(landingData({ productIds: [] }));
+    await renderPage();
+    const calls = viewContentCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0][2]).toMatchObject({ content_ids: ['REC-9'], content_type: 'product' });
+  });
+
+  it('page without assigned or section products → NO ViewContent', async () => {
+    mockLandingRoutes(landingData({ productIds: [], sections: [] }));
     await renderPage();
     expect(viewContentCalls()).toHaveLength(0);
   });
