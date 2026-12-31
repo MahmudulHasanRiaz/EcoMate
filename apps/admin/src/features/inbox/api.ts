@@ -208,6 +208,10 @@ export interface StaffPerformanceTeam {
   waitingNow: number
   longestWaitingSeconds: number | null
   waitingUnassigned: number
+  avgReplySeconds: number | null
+  fastestReplySeconds: number | null
+  slowestReplySeconds: number | null
+  replySamples: number
 }
 
 export interface StaffPerformanceReport {
@@ -227,6 +231,10 @@ export interface StaffPerformanceConversation {
   resolveSeconds: number | null
   waitingSeconds: number | null
   openSeconds: number | null
+  avgReplySeconds: number | null
+  fastestReplySeconds: number | null
+  slowestReplySeconds: number | null
+  replySamples: number
   lastMessageAt: string | null
 }
 
@@ -412,6 +420,10 @@ export interface StaffPerformanceRow {
   pending: number
   avgFirstResponseMinutes: number | null
   avgResponseMinutes?: number
+  avgReplySeconds: number | null
+  fastestReplySeconds: number | null
+  slowestReplySeconds: number | null
+  replySamples: number
 }
 
 // ---------------------------------------------------------------------------
@@ -2269,6 +2281,10 @@ export const inboxApi = {
             waitingNow: num(team.waitingNow),
             longestWaitingSeconds: numOrNull(team.longestWaitingSeconds),
             waitingUnassigned: num(team.waitingUnassigned),
+            avgReplySeconds: numOrNull(team.avgReplySeconds),
+            fastestReplySeconds: numOrNull(team.fastestReplySeconds),
+            slowestReplySeconds: numOrNull(team.slowestReplySeconds),
+            replySamples: num(team.replySamples),
           },
           staff: unwrapList(res.data, ['staff']).map((row) => ({
             userId: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
@@ -2284,6 +2300,10 @@ export const inboxApi = {
             open: num(row.open),
             pending: num(row.pending),
             avgFirstResponseMinutes: numOrNull(row.avgFirstResponseMinutes),
+            avgReplySeconds: numOrNull(row.avgReplySeconds),
+            fastestReplySeconds: numOrNull(row.fastestReplySeconds),
+            slowestReplySeconds: numOrNull(row.slowestReplySeconds),
+            replySamples: num(row.replySamples),
           })),
         }
       }),
@@ -2318,6 +2338,10 @@ export const inboxApi = {
             resolveSeconds: asNumber(row.resolveSeconds) ?? null,
             waitingSeconds: asNumber(row.waitingSeconds) ?? null,
             openSeconds: asNumber(row.openSeconds) ?? null,
+            avgReplySeconds: asNumber(row.avgReplySeconds) ?? null,
+            fastestReplySeconds: asNumber(row.fastestReplySeconds) ?? null,
+            slowestReplySeconds: asNumber(row.slowestReplySeconds) ?? null,
+            replySamples: asNumber(row.replySamples) ?? 0,
             lastMessageAt: asString(row.lastMessageAt) ?? null,
           })),
           nextCursor: asString(asRecord(res.data).nextCursor) ?? null,

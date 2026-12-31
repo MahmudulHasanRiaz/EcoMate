@@ -26,6 +26,10 @@ class _FakeApi extends Fake implements InboxApi {
         'waitingNow': 2,
         'longestWaitingSeconds': 5400,
         'waitingUnassigned': 1,
+        'avgReplySeconds': 900,
+        'fastestReplySeconds': 60,
+        'slowestReplySeconds': 3600,
+        'replySamples': 20,
       },
       'staff': <dynamic>[
         <String, dynamic>{
@@ -37,6 +41,10 @@ class _FakeApi extends Fake implements InboxApi {
           'medianFirstReplySeconds': 600,
           'medianHandlingSeconds': 7200,
           'waitingNow': 1,
+          'avgReplySeconds': 840,
+          'fastestReplySeconds': 60,
+          'slowestReplySeconds': 3600,
+          'replySamples': 15,
         },
       ],
     };
@@ -136,6 +144,12 @@ void main() {
     expect(find.text('12m'), findsOneWidget);
     expect(find.text('2h 10m'), findsOneWidget);
     expect(find.text('Ayesha'), findsOneWidget);
+    expect(find.text('Average reply'), findsOneWidget);
+    expect(find.text('Fastest reply'), findsOneWidget);
+    expect(find.text('Slowest reply'), findsOneWidget);
+    expect(find.text('15m'), findsOneWidget);
+    expect(find.text('1m'), findsOneWidget);
+    expect(find.text('1h'), findsOneWidget);
     expect(api.lastFrom, isNotNull);
 
     await tester.tap(find.text('Ayesha'));

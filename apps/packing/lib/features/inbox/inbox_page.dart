@@ -1988,6 +1988,30 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         titleSpacing: 16,
         title: const AppBrandTitle('EcoChat'),
         actions: <Widget>[
+          // Staff performance: visible header entry for
+          // owner/admin (Boss could not find it buried in the
+          // profile sheet). Hidden, never locked, otherwise.
+          if (_real && GetIt.instance.isRegistered<AuthRepository>())
+            FutureBuilder<ActiveOrg?>(
+              future: GetIt.instance<AuthRepository>().activeOrg,
+              builder: (context, snapshot) {
+                if (!inboxCanViewStaffPerformance(
+                  widget.permissions,
+                  snapshot.data?.role,
+                )) {
+                  return const SizedBox.shrink();
+                }
+                return IconButton(
+                  tooltip: strings.staffPerfTitle,
+                  icon: const Icon(Icons.insights_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => StaffPerformancePage(api: _api),
+                    ),
+                  ),
+                );
+              },
+            ),
           IconButton(
             tooltip: strings.inboxFilters,
             icon: Badge(
@@ -2185,12 +2209,14 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   void _settingsSheet(AppStrings strings) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2373,6 +2399,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 },
               ),
             ],
+          ),
           ),
         ),
       ),

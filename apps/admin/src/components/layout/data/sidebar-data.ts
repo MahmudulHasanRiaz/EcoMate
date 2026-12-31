@@ -255,7 +255,7 @@ export const sidebarData: SidebarData = {
       items: [
         { title: 'Inbox', url: '/inbox', icon: MessagesSquare, feature: 'admin_unified_inbox', permissions: ['view_inbox'] },
         { title: 'Saved Replies', url: '/inbox/saved-replies', icon: Bookmark, feature: 'admin_unified_inbox', permissions: ['view_inbox'] },
-        { title: 'Analytics & Performance', url: '/inbox/performance', icon: TrendingUp, feature: 'admin_unified_inbox', permissions: ['view_inbox'] },
+        { title: 'Staff performance', url: '/inbox/performance', icon: TrendingUp, feature: 'admin_unified_inbox', permissions: ['view_inbox'] },
       ],
     },
     // ===== PACKING WORKSPACE =====

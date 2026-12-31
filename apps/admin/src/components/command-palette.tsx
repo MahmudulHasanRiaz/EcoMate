@@ -104,7 +104,9 @@ export function CommandPalette() {
           ? 'Inbox'
           : 'Operations'
   const synonyms = (url: string) =>
-    url === '/inbox'
+    url === '/inbox/performance'
+      ? ' staff performance report response time average fastest slowest reply analytics'
+      : url === '/inbox'
       ? ' unified messenger instagram whatsapp tiktok chat messages conversations'
       : url === '/mon/subscription'
         ? ' billing plan subscription invoice payment plan upgrade'

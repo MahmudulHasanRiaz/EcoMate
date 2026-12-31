@@ -67,6 +67,9 @@ type SortKey =
   | 'medianFirstReplySeconds'
   | 'medianHandlingSeconds'
   | 'waitingNow'
+  | 'avgReplySeconds'
+  | 'fastestReplySeconds'
+  | 'slowestReplySeconds'
 
 const COLUMNS: { key: SortKey | 'staff'; label: string }[] = [
   { key: 'staff', label: 'Staff' },
@@ -75,6 +78,9 @@ const COLUMNS: { key: SortKey | 'staff'; label: string }[] = [
   { key: 'resolved', label: 'Resolved' },
   { key: 'medianFirstReplySeconds', label: 'First reply' },
   { key: 'medianHandlingSeconds', label: 'Handling time' },
+  { key: 'avgReplySeconds', label: 'Average reply' },
+  { key: 'fastestReplySeconds', label: 'Fastest reply' },
+  { key: 'slowestReplySeconds', label: 'Slowest reply' },
   { key: 'waitingNow', label: 'Waiting now' },
 ]
 
@@ -165,6 +171,24 @@ function ConversationRows({
               </span>
             </span>
           )}
+          <span className='text-muted-foreground'>
+            Average reply{' '}
+            <span className='font-medium text-foreground'>
+              {duration(row.avgReplySeconds)}
+            </span>
+          </span>
+          <span className='text-muted-foreground'>
+            Fastest reply{' '}
+            <span className='font-medium text-foreground'>
+              {duration(row.fastestReplySeconds)}
+            </span>
+          </span>
+          <span className='text-muted-foreground'>
+            Slowest reply{' '}
+            <span className='font-medium text-foreground'>
+              {duration(row.slowestReplySeconds)}
+            </span>
+          </span>
           <span className='text-xs text-muted-foreground'>{row.status}</span>
         </div>
       ))}
@@ -203,7 +227,7 @@ function PerformanceBody() {
       if (av === null && bv === null) return 0
       if (av === null) return 1
       if (bv === null) return -1
-      return sortKey.startsWith('median') ? av - bv : bv - av
+      return sortKey.includes('Seconds') ? av - bv : bv - av
     })
     return rows
   }, [query.data, sortKey])
@@ -227,6 +251,24 @@ function PerformanceBody() {
     {
       label: 'Handling time',
       value: team ? duration(team.medianHandlingSeconds) : null,
+      sub: null,
+      danger: false,
+    },
+    {
+      label: 'Average reply',
+      value: team ? duration(team.avgReplySeconds) : null,
+      sub: null,
+      danger: false,
+    },
+    {
+      label: 'Fastest reply',
+      value: team ? duration(team.fastestReplySeconds) : null,
+      sub: null,
+      danger: false,
+    },
+    {
+      label: 'Slowest reply',
+      value: team ? duration(team.slowestReplySeconds) : null,
       sub: null,
       danger: false,
     },
@@ -384,6 +426,15 @@ function PerformanceBody() {
                           </td>
                           <td className='px-3 py-2.5'>
                             {duration(row.medianHandlingSeconds)}
+                          </td>
+                          <td className='px-3 py-2.5'>
+                            {duration(row.avgReplySeconds)}
+                          </td>
+                          <td className='px-3 py-2.5'>
+                            {duration(row.fastestReplySeconds)}
+                          </td>
+                          <td className='px-3 py-2.5'>
+                            {duration(row.slowestReplySeconds)}
                           </td>
                           <td className='px-3 py-2.5'>
                             {row.waitingNow.toLocaleString()}

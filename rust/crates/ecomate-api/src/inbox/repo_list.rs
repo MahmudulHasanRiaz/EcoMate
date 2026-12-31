@@ -600,6 +600,51 @@ const STAFF_PERF_CTES: &str = r#"
       FROM conv JOIN last_msg lm ON lm.cid = conv.id
      WHERE conv.status IN ('OPEN', 'PENDING')
        AND lm.direction = 'INBOUND'
+  ),
+  msgs AS (
+    SELECT m."conversationId" AS cid, m.direction::text AS direction,
+           m."createdAt" AS at, m.id AS mid,
+           COALESCE(snd.id, m."senderUserId") AS sender,
+           lag(m.direction::text) OVER w AS prev_dir
+      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = m.tenant_id
+           AND m."senderUserId" IS NOT NULL
+           AND (u.id = m."senderUserId"
+                OR u."betterAuthUserId" = m."senderUserId")
+         ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
+      ) snd ON true
+     WHERE m.tenant_id = $1::uuid
+       AND m.direction IN ('INBOUND', 'OUTBOUND')
+       AND (m.direction = 'INBOUND' OR m."senderUserId" IS NOT NULL)
+       AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+    WINDOW w AS (PARTITION BY m."conversationId"
+                 ORDER BY m."createdAt", m.id)
+  ),
+  episodes AS (
+    SELECT cid, direction, at, sender,
+           sum(CASE WHEN direction = 'INBOUND'
+                     AND prev_dir IS DISTINCT FROM 'INBOUND'
+                    THEN 1 ELSE 0 END)
+             OVER (PARTITION BY cid ORDER BY at, mid) AS island
+      FROM msgs
+  ),
+  reply_episodes AS (
+    SELECT cid,
+           (array_agg(sender ORDER BY at)
+              FILTER (WHERE direction = 'OUTBOUND'))[1] AS sender,
+           extract(epoch FROM (
+             min(at) FILTER (WHERE direction = 'OUTBOUND') -
+             min(at) FILTER (WHERE direction = 'INBOUND')))::float8
+             AS seconds
+      FROM episodes GROUP BY cid, island
+     HAVING island > 0
+        AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NOT NULL
+        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
+            >= (SELECT start_at FROM bounds)
+        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
+            < (SELECT end_at FROM bounds)
   )"#;
 
 /// Staff performance report for a Dhaka date range: team totals +
@@ -619,6 +664,10 @@ pub async fn staff_performance(
         Option<f64>,
         Option<f64>,
         i64,
+        Option<f64>,
+        i64,
+        Option<f64>,
+        Option<f64>,
         Option<f64>,
         i64,
     );
@@ -647,7 +696,11 @@ pub async fn staff_performance(
                 FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
              (SELECT count(*)::bigint FROM waiting),
              (SELECT max(age_seconds) FROM waiting),
-             (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL)"#
+             (SELECT count(*)::bigint FROM waiting WHERE assignee IS NULL),
+             (SELECT avg(seconds)::float8 FROM reply_episodes),
+             (SELECT min(seconds) FROM reply_episodes),
+             (SELECT max(seconds) FROM reply_episodes),
+             (SELECT count(*)::bigint FROM reply_episodes)"#
     );
     let team: TeamRow = sqlx::query_as(sqlx::AssertSqlSafe(team_sql.as_str()))
         .bind(tenant_id)
@@ -670,6 +723,10 @@ pub async fn staff_performance(
         i64,
         i64,
         i64,
+        i64,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
         i64,
     );
     let staff_sql = format!(
@@ -702,6 +759,15 @@ pub async fn staff_performance(
                FROM first_reply WHERE sender IS NOT NULL
               GROUP BY sender
            ),
+           episode_agg AS (
+             SELECT sender AS uid,
+                    avg(seconds)::float8 AS avg_seconds,
+                    min(seconds) AS fastest_seconds,
+                    max(seconds) AS slowest_seconds,
+                    count(*)::bigint AS samples
+               FROM reply_episodes WHERE sender IS NOT NULL
+              GROUP BY sender
+           ),
            resolved_agg AS (
              SELECT resolver AS uid, count(*)::bigint AS resolved,
                     percentile_cont(0.5) WITHIN GROUP
@@ -725,6 +791,7 @@ pub async fn staff_performance(
            ids AS (
              SELECT uid FROM activity
              UNION SELECT uid FROM reply_agg
+             UNION SELECT uid FROM episode_agg
              UNION SELECT uid FROM resolved_agg
              UNION SELECT uid FROM waiting_agg
              -- Legacy assigned/open/pending-only staff still
@@ -737,13 +804,16 @@ pub async fn staff_performance(
                   ra.median_seconds, r.median_handling, ra.avg_seconds,
                   COALESCE(ra.samples, 0), COALESCE(w.waiting_now, 0),
                   COALESCE(l.assigned, 0), COALESCE(l.open, 0),
-                  COALESCE(l.pending, 0)
+                  COALESCE(l.pending, 0),
+                  ea.avg_seconds, ea.fastest_seconds,
+                  ea.slowest_seconds, COALESCE(ea.samples, 0)
              FROM ids
              LEFT JOIN activity a ON a.uid = ids.uid
              LEFT JOIN reply_agg ra ON ra.uid = ids.uid
              LEFT JOIN resolved_agg r ON r.uid = ids.uid
              LEFT JOIN waiting_agg w ON w.uid = ids.uid
              LEFT JOIN legacy l ON l.uid = ids.uid
+             LEFT JOIN episode_agg ea ON ea.uid = ids.uid
             ORDER BY COALESCE(r.resolved, 0) DESC,
                      COALESCE(a.handled, 0) DESC, ids.uid ASC"#
     );
@@ -762,6 +832,8 @@ pub async fn staff_performance(
         "medianHandlingSeconds": team.4,
         "waitingNow": team.5, "longestWaitingSeconds": team.6,
         "waitingUnassigned": team.7,
+        "avgReplySeconds": team.8, "fastestReplySeconds": team.9,
+        "slowestReplySeconds": team.10, "replySamples": team.11,
     });
     let staff = rows
         .into_iter()
@@ -777,6 +849,8 @@ pub async fn staff_performance(
                 "avgFirstResponseMinutes": r.6.map(|s| (s / 6.0).round() / 10.0),
                 "firstResponseSampleSize": r.7,
                 "waitingNow": r.8,
+                "avgReplySeconds": r.12, "fastestReplySeconds": r.13,
+                "slowestReplySeconds": r.14, "replySamples": r.15,
             })
         })
         .collect();
@@ -832,6 +906,18 @@ pub async fn staff_conversations(
                THEN extract(epoch FROM ((now() AT TIME ZONE 'UTC') -
                       COALESCE(fo.at, conv.created_at)))::float8
              END,
+             'avgReplySeconds', (SELECT avg(seconds)::float8
+               FROM reply_episodes re
+              WHERE re.cid = conv.id AND re.sender = $5),
+             'fastestReplySeconds', (SELECT min(seconds)
+               FROM reply_episodes re
+              WHERE re.cid = conv.id AND re.sender = $5),
+             'slowestReplySeconds', (SELECT max(seconds)
+               FROM reply_episodes re
+              WHERE re.cid = conv.id AND re.sender = $5),
+             'replySamples', (SELECT count(*)::bigint
+               FROM reply_episodes re
+              WHERE re.cid = conv.id AND re.sender = $5),
              'lastMessageAt', to_char(conv.last_message_at
                                 AT TIME ZONE 'UTC', {TS}),
              'cursorAt', to_char(COALESCE(conv.last_message_at,

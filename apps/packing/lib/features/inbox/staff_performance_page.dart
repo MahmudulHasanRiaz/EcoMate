@@ -358,6 +358,36 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
         pair(cards[0], cards[1]),
         const SizedBox(height: 8),
         pair(cards[2], cards[3]),
+        const SizedBox(height: 8),
+        // Reply time (each customer burst -> first human reply):
+        // average / fastest / slowest, clean 3 numbers.
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(
+                child: card(
+                  strings.staffPerfAvgReply,
+                  staffPerfDuration(team['avgReplySeconds'] as num?),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: card(
+                  strings.staffPerfFastestReply,
+                  staffPerfDuration(team['fastestReplySeconds'] as num?),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: card(
+                  strings.staffPerfSlowestReply,
+                  staffPerfDuration(team['slowestReplySeconds'] as num?),
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -412,7 +442,12 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
                 '${d('medianFirstReplySeconds')} · '
                 '${strings.staffPerfHandlingTime} '
                 '${d('medianHandlingSeconds')} · '
-                '${strings.staffPerfWaitingNow} ${n('waitingNow')}',
+                '${strings.staffPerfWaitingNow} ${n('waitingNow')}\n'
+                '${strings.staffPerfAvgReply} ${d('avgReplySeconds')} · '
+                '${strings.staffPerfFastestReply} '
+                '${d('fastestReplySeconds')} · '
+                '${strings.staffPerfSlowestReply} '
+                '${d('slowestReplySeconds')}',
                 style: const TextStyle(fontSize: 12.5, height: 1.45),
               ),
               trailing: Icon(
@@ -510,16 +545,26 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            '${strings.staffPerfFirstReply} '
-            '${d(conv['firstReplySeconds'] as num?)} · '
-            '${resolved ? strings.staffPerfHandlingTime : strings.staffPerfWaitingNow} '
-            '${d(resolved ? conv['handlingSeconds'] as num? : (waiting ?? conv['openSeconds'] as num?))}',
-            style: TextStyle(
-              fontSize: 12.5,
-              color: danger
-                  ? theme.colorScheme.error
-                  : theme.colorScheme.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              '${strings.staffPerfFirstReply} '
+              '${d(conv['firstReplySeconds'] as num?)} · '
+              '${resolved ? strings.staffPerfHandlingTime : strings.staffPerfWaitingNow} '
+              '${d(resolved ? conv['handlingSeconds'] as num? : (waiting ?? conv['openSeconds'] as num?))}\n'
+              '${strings.staffPerfAvgReply} '
+              '${d(conv['avgReplySeconds'] as num?)} · '
+              '${strings.staffPerfFastestReply} '
+              '${d(conv['fastestReplySeconds'] as num?)} · '
+              '${strings.staffPerfSlowestReply} '
+              '${d(conv['slowestReplySeconds'] as num?)}',
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: danger
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],

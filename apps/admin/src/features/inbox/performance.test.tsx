@@ -38,6 +38,10 @@ const REPORT = {
     waitingNow: 2,
     longestWaitingSeconds: 5400,
     waitingUnassigned: 1,
+    avgReplySeconds: 900,
+    fastestReplySeconds: 60,
+    slowestReplySeconds: 3600,
+    replySamples: 20,
   },
   staff: [
     {
@@ -53,6 +57,10 @@ const REPORT = {
       open: 1,
       pending: 0,
       avgFirstResponseMinutes: 11.5,
+      avgReplySeconds: 840,
+      fastestReplySeconds: 60,
+      slowestReplySeconds: 3600,
+      replySamples: 15,
     },
   ],
 }

@@ -1067,4 +1067,12 @@ class BnStrings extends AppStrings {
   String get staffPerfNoActivity => 'এই সময়ে স্টাফদের কোনো কাজ নেই';
   @override
   String get staffPerfShowMore => 'আরো দেখুন';
+  @override
+  String get staffPerfAvgReply => 'গড় রিপ্লাই';
+  @override
+  String get staffPerfFastestReply => 'সবচেয়ে দ্রুত রিপ্লাই';
+  @override
+  String get staffPerfSlowestReply => 'সবচেয়ে ধীর রিপ্লাই';
+  @override
+  String get staffPerfReplyTime => 'রিপ্লাইয়ের সময়';
 }
