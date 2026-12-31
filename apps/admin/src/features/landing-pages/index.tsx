@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
 } from '@/components/ui/dialog'
@@ -613,7 +614,7 @@ export function LandingPages() {
     features: { label: 'Features Grid', icon: Sparkles, default: { type: 'features', title: 'Why Choose Us', items: [{ text: 'Feature 1', icon: '' }, { text: 'Feature 2', icon: '' }, { text: 'Feature 3', icon: '' }] } },
     'product-info': { label: 'Product Info', icon: FileText, default: { type: 'product-info', title: 'Product Details', items: [{ title: 'Feature', text: 'Description' }] } },
     'featured-grid': { label: 'Product Grid', icon: LayoutGrid, default: { type: 'featured-grid', title: 'Our Products', productIds: [] } },
-    'checkout-form': { label: 'Checkout Form', icon: ShoppingCart, default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '' } },
+    'checkout-form': { label: 'Checkout Form', icon: ShoppingCart, default: { type: 'checkout-form', title: 'Order Now', submitText: 'Place Order', productId: '', freeDelivery: false } },
     'trust-badges': { label: 'Trust Badges', icon: ShieldCheck, default: { type: 'trust-badges', title: 'Why Shop With Us', items: [{ icon: '', label: 'Free Delivery' }, { icon: '', label: 'Cash on Delivery' }, { icon: '', label: 'Easy Returns' }, { icon: '', label: 'Secure Payment' }] } },
     'cta-footer': { label: 'CTA Footer', icon: Megaphone, default: { type: 'cta-footer', title: 'Limited Time Offer', subtitle: 'Order now before stock runs out', ctaText: 'Order Now', badgeText: '', offerEndsAt: '', stockCount: 0 } },
     'image-gallery': { label: 'Image Gallery', icon: Images, default: { type: 'image-gallery', title: 'Gallery', images: [''] } },
@@ -796,6 +797,21 @@ export function LandingPages() {
         <div className='space-y-1' key='submitText'>
           <Label className='text-xs'>Submit Button Text</Label>
           <Input className='h-8 text-xs' value={sec.submitText || ''} onChange={e => updateSection(i, 'submitText', e.target.value)} placeholder='Place Order' />
+        </div>,
+      )
+    }
+
+    if (sec.type === 'checkout-form') {
+      // Landing-level free-delivery offer. Legacy Gur checkouts
+      // (no flag stored) already render/bill free, so the switch
+      // shows that truth; turning it off writes explicit false.
+      fields.push(
+        <div className='flex items-center justify-between gap-3 col-span-2' key='freeDelivery'>
+          <Label className='text-xs'>Free Delivery</Label>
+          <Switch
+            checked={sec.freeDelivery ?? sec.variant === 'gur'}
+            onCheckedChange={v => updateSection(i, 'freeDelivery', v)}
+          />
         </div>,
       )
     }

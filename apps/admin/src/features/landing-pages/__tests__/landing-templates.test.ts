@@ -57,6 +57,8 @@ describe('landing template gallery presets', () => {
     expect(sections[9].images[0]).toContain('card-combo.webp')
     expect(sections[12].image).toContain('mango-mark.webp')
     expect(sections[10].title).toBe('')
+    // Original offer: home delivery free (combo/family cards + bill).
+    expect(sections[10].freeDelivery).toBe(true)
   })
 
   it('Food Lover seeds 5 food-variant sections with reference identity/content/images', () => {
