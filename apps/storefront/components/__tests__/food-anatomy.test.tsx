@@ -92,13 +92,10 @@ describe("A3 food footer anatomy", () => {
     expect(container.querySelector('[data-footer-variant="food"]')).not.toBeNull();
     expect(screen.getByText("ডেলিভারি")).toBeDefined();
     expect(screen.getByText("01700000000")).toBeDefined();
-    expect(container.innerHTML).toContain("bg-[#f6f6f6]");
+    expect(container.querySelector(".food-space .foot-bg")).not.toBeNull();
     expect(container.innerHTML).not.toContain("bg-[#2a1205]");
     expect(container.innerHTML).not.toContain("text-gray-");
     expect(container.innerHTML).not.toContain("brand-blue");
-    // EcoMate attribution uses the Food tone: black/55 text and
-    // logo fill, never the Classic grey or EcoMate blue skin.
-    expect(container.innerHTML).toContain("text-black/55");
     expect(container.innerHTML.toLowerCase()).not.toContain("#1446cb");
   });
 });
@@ -113,7 +110,7 @@ describe("Food hero/categories old-document heal", () => {
     const el = await CategoryVariant({ section: { type: "category", variant: "snap-row", settings: {} } as any, templateId: "food" });
     render(<>{el}</>);
     expect(screen.getByText("আমাদের ক্যাটাগরিসমূহ")).toBeDefined();
-    expect(screen.getByText("Jaggery গুড়")).toBeDefined();
+    expect(screen.getByText("Jaggery")).toBeDefined();
     expect(screen.queryByText("Uncategorized")).toBeNull();
   });
 

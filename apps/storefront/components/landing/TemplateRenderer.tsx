@@ -17,6 +17,7 @@ import {
   type PublicGateway,
 } from '@/lib/landing-checkout';
 import { foldBanglaDigits } from '@/lib/phone-utils';
+import GurSpace from "./GurSpace";
 
 /**
  * Landing template-mode AddToCart (AddToCart catalog fix). The landing AI SDK
@@ -1077,6 +1078,77 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     );
   }
 
+
+  /* Space-exact Gur order form (paper step ২/৩): same engine
+   * submit/validation/delivery derivation, Space class names. */
+  if (section.spaceForm) {
+    const eta = gurDeliveryEstimate();
+    return (
+      <form className="form" id="orderForm" noValidate onSubmit={handleSubmit}
+        onChange={(e) => scheduleLeadCapture(e.currentTarget)}>
+        <h3 className="step"><i>২</i>কোথায় পাঠাব?</h3>
+        <div className="stamp-wrap">
+          <div className="frow">
+            <div className="field">
+              <label htmlFor="km-name">আপনার নাম<small>Full name</small></label>
+              <input id="km-name" name="name" type="text" autoComplete="name" placeholder="আপনার সম্পূর্ণ নাম লিখুন" required />
+            </div>
+            <div className="field">
+              <label htmlFor="km-phone">মোবাইল নম্বর<small>Phone number</small></label>
+              <input id="km-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" required
+                value={phoneRaw}
+                onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))} />
+              <p className="hint">এই নম্বরেই অর্ডার কনফার্ম করব।</p>
+              {phoneError ? <p className="field-error">{phoneError}</p> : null}
+            </div>
+          </div>
+          <div className="field full">
+            <label htmlFor="km-address">সম্পূর্ণ ঠিকানা<small>Delivery address</small></label>
+            <textarea id="km-address" name="address" autoComplete="street-address" placeholder="বাড়ি / হোল্ডিং, রাস্তা, এলাকা" required />
+          </div>
+          {checkoutCfg?.emailRequired ? (
+            <div className="field full"><label htmlFor="km-email">ইমেইল<small>Email</small></label>
+              <input id="km-email" name="email" type="email" required /></div>
+          ) : null}
+          {checkoutCfg?.districtRequired ? (
+            <div className="field full"><label htmlFor="km-district">জেলা<small>District</small></label>
+              <input id="km-district" name="district" type="text" required value={district} onChange={(e) => setDistrict(e.target.value)} /></div>
+          ) : null}
+          {checkoutCfg?.thanaRequired ? (
+            <div className="field full"><label htmlFor="km-thana">থানা<small>Thana</small></label>
+              <input id="km-thana" name="thana" type="text" required /></div>
+          ) : null}
+          <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
+        </div>
+        <h3 className="step"><i>৩</i>আপনার বিল</h3>
+        <div className="amounts" id="amounts">
+          {items.filter(i => i.quantity > 0).map(item => (
+            <div key={item.productId}><span>{item.productName}<small>{gurQtyLabel(item.quantity, GUR_CARDS[gurCardRank(item.productName)]?.unit)}</small></span><strong>৳{bn(item.price * item.quantity)}</strong></div>
+          ))}
+          <div><span>ডেলিভারি চার্জ<small className="eta">{eta}</small></span><strong>{deliveryCharge === 0 ? "ফ্রি" : `৳${bn(deliveryCharge)}`}</strong></div>
+          <div className="grand"><span>সর্বমোট<small>হাতে পেয়ে পরিশোধ করবেন</small></span><strong>{subtotal ? `৳${bn(total)}` : "—"}</strong></div>
+        </div>
+        {errorMsg ? <p className="field-error" role="alert">{errorMsg}</p> : null}
+        <div className="live" id="live" aria-live="polite" aria-atomic="true"></div>
+        <button type="submit" className="submit" id="submitBtn" disabled={step === "submitting" || !items.some(i => i.quantity > 0)}>
+          <span>{step === "submitting" ? "অর্ডার হচ্ছে…" : "অর্ডার নিশ্চিত করুন"}</span>
+          <span className="submit-end"><span id="submitTotal">{subtotal ? `৳${bn(total)}` : "—"}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9" /></svg></span>
+        </button>
+        <p className="pay-line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="2.6" /></svg><span><b>ক্যাশ অন ডেলিভারি</b> · পণ্য হাতে পেয়ে টাকা দেবেন</span></p>
+        <p className="submit-help">কনফার্ম করতে আমরা আপনাকে ফোন করব।</p>
+        <p className="terms">অর্ডার করে আপনি আমাদের <a href="https://www.gurlover.com.bd/terms-and-conditions" target="_blank" rel="noopener noreferrer">শর্তাবলি</a> ও <a href="https://www.gurlover.com.bd/refund-and-return-policy" target="_blank" rel="noopener noreferrer">রিটার্ন নীতিমালা</a> মেনে নিচ্ছেন।</p>
+        <details className="policy">
+          <summary>ডেলিভারি ও ফেরত নীতি<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></summary>
+          <ul>
+            <li>পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।</li>
+            <li>ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিনে ডেলিভারি।</li>
+            <li>পণ্যে সমস্যা হলে ডেলিভারির ২৪ ঘণ্টার মধ্যে জানান।</li>
+          </ul>
+        </details>
+      </form>
+    );
+  }
+
   const gur = section.variant === "gur";
   const inputCls = gur
     ? "w-full px-5 py-4 rounded-[3px] border border-[#462615]/15 bg-[#fffdf6] focus:border-[#ab3819] focus:ring-4 focus:ring-[#ab3819]/10 outline-none transition-all text-base font-medium placeholder:font-normal placeholder:text-[#462615]/45"
@@ -2012,6 +2084,30 @@ export default function LandingTemplateRenderer({
     if (journeyAt < 0) return list;
     return [...list.slice(0, journeyAt + 1), album, ...list.slice(journeyAt + 1)];
   })();
+
+  const isGurPage = (sections || []).some((s: any) => s?.variant === "gur" && !s?.hidden)
+    && orderedProducts.length > 0;
+  if (isGurPage) {
+    const checkoutSection = (sections || []).find((s: any) => s?.type === "checkout-form")
+      || { type: "checkout-form", variant: "gur", freeDelivery: true };
+    return (
+      <LandingOrderProvider initialItems={initialItems}>
+        <GurSpace
+          products={orderedProducts}
+          freeDelivery={freeDelivery}
+          checkoutNode={(
+            <CheckoutFormSection
+              section={{ ...checkoutSection, variant: "gur", spaceForm: true }}
+              index={0}
+              products={orderedProducts}
+              freeDelivery={freeDelivery}
+              landingSlug={landingSlug}
+            />
+          )}
+        />
+      </LandingOrderProvider>
+    );
+  }
 
   return (
     <LandingOrderProvider initialItems={initialItems}>

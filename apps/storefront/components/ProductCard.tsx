@@ -35,6 +35,7 @@ import { useAuth } from '@/context/AuthContext';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { getProduct } from '@/lib/api/products';
 import { resolveDerivativeUrl, resolveBlurUrl } from '@/lib/image-derivative';
+import "./design-templates/builder/food-space.css";
 
 interface ProductCardProps {
   /**
@@ -220,7 +221,7 @@ const isVar = product.type === 'variable' && (
   const aspect = getAspectStyle(config.catalogImageRatio);
 
   return (
-    <div data-card-variant={variant || "fashion-large"} className={`${food ? "bg-transparent" : "bg-white rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`}>
+    <div data-card-variant={variant || "fashion-large"} className={`${food ? "food-space card inview bg-transparent" : "bg-white rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`}>
       {!food && (product.saveAmount && product.originalPrice) && (
         <div className={`absolute top-2 right-2 bg-brand-success-dark rounded-sm ${variant === "badge-heavy" ? "text-[13px] md:text-[14px] px-3 py-1" : "text-[10px] md:text-[11px] px-2 py-0.5"} text-white z-10 font-extrabold shadow-sm`}>
           {`Save ${Math.round((product.saveAmount / product.originalPrice) * 100)}%`}
@@ -234,7 +235,7 @@ const isVar = product.type === 'variable' && (
         </div>
       )}
 
-      <Link href={linkUrl} className={`relative w-full ${aspect.className} ${food ? "bg-[#e5e5e5]" : "bg-gray-50"} flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
+      <Link href={linkUrl} className={`relative w-full ${aspect.className} ${food ? "ph bg-[#e5e5e5]" : "bg-gray-50"} flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
         style={'style' in aspect ? aspect.style : undefined}
         scroll={true}>
         {!effectiveImage ? (
@@ -279,7 +280,7 @@ const isVar = product.type === 'variable' && (
         )}
       </Link>
 
-      <div className={`${food ? "px-0 pt-3 pb-4 md:pb-5 grid gap-2" : "p-2 md:p-3 bg-white"} flex flex-col flex-1`}>
+      <div className={`${food ? "meta px-0 pt-3 pb-4 md:pb-5 grid gap-2" : "p-2 md:p-3 bg-white"} flex flex-col flex-1`}>
         <Link href={linkUrl} className={`${food ? "text-[14px] md:text-[16px] font-bold uppercase leading-[1.25] tracking-[0.06em] md:tracking-[0.08em] text-black whitespace-nowrap overflow-hidden text-ellipsis" : "text-[13px] md:text-[15px] line-clamp-2 mb-2 leading-snug min-h-[2.2rem] md:min-h-[2.5rem] font-medium text-gray-800 hover:text-brand-blue"} cursor-pointer transition-colors`}
           scroll={true}>
           {product.name}
@@ -287,7 +288,7 @@ const isVar = product.type === 'variable' && (
 
         {food && weightLabel ? <span className="text-[12px] font-semibold text-black/60">{weightLabel}</span> : null}
         <div className={`${food ? "" : "mt-auto space-y-3"}`}>
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className={food ? "price-row" : "flex items-center gap-1.5 flex-wrap"}>
             {product.priceRange ? (
               <span className={`${food ? "text-[18px] md:text-[24px] font-bold text-[#f26b4f]" : "text-[16px] md:text-[20px] font-black text-brand-blue-text"}`}>{config.currency.symbol}{product.priceRange.min.toLocaleString()} – {config.currency.symbol}{product.priceRange.max.toLocaleString()}</span>
             ) : (
@@ -321,7 +322,7 @@ const isVar = product.type === 'variable' && (
             </button>
           ) : (
             <button onClick={handleAddToCart}
-              className={`w-full ${food ? "mt-auto h-11 bg-[#fbbb14] border border-black/15 px-3 text-[10px] font-medium uppercase tracking-[0.2em] text-black hover:bg-black hover:text-white" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue font-bold text-[12px] md:text-[13px]"} flex items-center justify-center gap-2 transition-colors group/btn`}>
+              className={`w-full ${food ? "add-btn mt-auto h-11 bg-[#fbbb14] border border-black/15 px-3 text-[10px] font-medium uppercase tracking-[0.2em] text-black hover:bg-black hover:text-white" : "h-[34px] md:h-[40px] bg-white text-brand-blue-text border-2 border-brand-blue/20 rounded-lg hover:bg-brand-blue hover:text-white hover:border-brand-blue font-bold text-[12px] md:text-[13px]"} flex items-center justify-center gap-2 transition-colors group/btn`}>
               {!food && <ShoppingCart size={16} strokeWidth={2.5} className="group-hover/btn:scale-110 transition-transform" />}
               {food ? 'Add to Cart' : 'ADD TO CART'}
             </button>
