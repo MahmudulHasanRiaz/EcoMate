@@ -15,9 +15,8 @@ use crate::errors::{AuthError, AuthResult};
 use crate::http_account::*;
 use crate::http_internal::{
     internal_create_user, internal_impersonation_issue, internal_membership, internal_memberships,
-    internal_mfa_reset,
-    internal_mfa_tenant_policy, internal_provision_organization, internal_update_user,
-    internal_user_by_email, internal_users_activity,
+    internal_mfa_reset, internal_mfa_tenant_policy, internal_provision_organization,
+    internal_update_user, internal_user_by_email, internal_users_activity,
 };
 use crate::origin::{self, OriginHeaders};
 use crate::otp;
