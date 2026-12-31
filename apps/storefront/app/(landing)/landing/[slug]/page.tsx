@@ -159,6 +159,7 @@ export default async function LandingPage(props: {
             <LandingTemplateRenderer
               sections={(page.sections || []).filter((s: any) => s?.type === "checkout-form")}
               products={products}
+              landingSlug={page.slug}
               primaryColor={(page.trackingJson as any)?.primaryColor}
             />
           }
@@ -170,6 +171,7 @@ export default async function LandingPage(props: {
         <LandingTemplateRenderer
           sections={page.sections || []}
           products={products}
+          landingSlug={page.slug}
           primaryColor={(page.trackingJson as any)?.primaryColor}
         />
       )}

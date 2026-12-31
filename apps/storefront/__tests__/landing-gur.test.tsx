@@ -172,6 +172,79 @@ describe('Gur Lover landing renderer', () => {
     expect(srcs[1]).toContain('card-family');
   });
 
+  it('reverse-assigned imageless packs render canonical order, matched images, free delivery', () => {
+    // Staging truth 2026-12-31: six packs assigned newest-first
+    // (foil first), no product images, tenant delivery ৳60/free
+    // from ৳1,000. Original: combo first preselected ৳990, card
+    // image matches its pack, combo+family home delivery free,
+    // bill delivery ফ্রি total ৳৯৯০.
+    const names = [
+      'গুড়ের ২.৫ কেজি কম্বো', 'ফ্যামিলি কম্বো-০২ ইট পাটালি স্পেশাল',
+      'ইট পাটালি গুড়', 'ঝোলা গুড়', 'বীজ গুড়', 'ফয়েল পাটালি গুড়',
+    ];
+    const prices = [990, 1780, 400, 400, 500, 410];
+    const assigned = names.map((name, i) => ({
+      id: `r${i + 1}`, name, salePrice: prices[i], basePrice: prices[i],
+      images: [], variants: [], stock: 10,
+    }));
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'featured-grid'
+        ? { ...sec, productIds: [...assigned].reverse().map((x) => x.id), images: [] }
+        : sec,
+    );
+    const config = {
+      currency: { code: 'BDT', symbol: '৳' },
+      delivery: { charge: 60, freeDeliveryMin: 1000 },
+      deliveryConfigured: true,
+    } as unknown as StorefrontConfig;
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={config}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={[...assigned].reverse()} landingSlug="gur-lover" />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const grid = container.querySelector('[data-gur-product-grid]');
+    const cards = [...(grid?.querySelectorAll('li') || [])];
+    expect(cards.map((c) => c.querySelector('h3')?.textContent)).toEqual(names);
+    const srcs = cards.map((c) => c.querySelector('img')?.getAttribute('src') || '');
+    expect(srcs[0]).toContain('card-combo');
+    expect(srcs[1]).toContain('card-family');
+    expect(srcs[2]).toContain('card-brick');
+    expect(srcs[3]).toContain('card-jhola');
+    expect(srcs[4]).toContain('card-bij');
+    expect(srcs[5]).toContain('card-foil');
+    // Combo preselected, not foil.
+    expect(cards[0].textContent).toContain('১');
+    expect(container.querySelector('[data-gur-selector-total]')?.textContent).toContain('৯৯০');
+    // Free-delivery badge only on combo + family, like original.
+    expect(cards[0].textContent).toContain('হোম ডেলিভারি ফ্রি');
+    expect(cards[1].textContent).toContain('হোম ডেলিভারি ফ্রি');
+    expect(cards[2].textContent).not.toContain('হোম ডেলিভারি ফ্রি');
+    // Bill: delivery ফ্রি despite tenant ৳60, total stays ৳৯৯০.
+    expect(screen.getByText('ফ্রি')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
+  });
+
+  it('explicit freeDelivery false bills tenant charge again', () => {
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'checkout-form' ? { ...sec, freeDelivery: false } : sec,
+    );
+    const config = {
+      currency: { code: 'BDT', symbol: '৳' },
+      delivery: { charge: 60, freeDeliveryMin: 1000 },
+      deliveryConfigured: true,
+    } as unknown as StorefrontConfig;
+    render(
+      <StorefrontConfigProvider initialConfig={config}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={PRODUCTS} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳১,০৫০/ })).toBeTruthy();
+  });
+
   it('hero fan falls back to seeded packs when stored hero has no images', () => {
     const sections = SECTIONS.map((sec: any) =>
       sec.type === 'hero' ? { ...sec, images: [], items: [] } : sec,

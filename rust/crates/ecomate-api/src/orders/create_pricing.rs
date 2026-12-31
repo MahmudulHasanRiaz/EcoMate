@@ -24,6 +24,26 @@ use super::create::Prepared;
 use super::create_repo as repo;
 use super::create_write::{bad, dec_str};
 
+/// Landing free-delivery offer from stored sections: explicit
+/// checkout `freeDelivery` flag wins; a legacy Gur checkout
+/// (created before the flag, copy already promises free
+/// delivery) heals to true. Anything else is not free.
+pub(super) fn landing_free_delivery(sections: &Value) -> bool {
+    let Some(list) = sections.as_array() else {
+        return false;
+    };
+    let Some(checkout) = list
+        .iter()
+        .find(|s| s.get("type").and_then(Value::as_str) == Some("checkout-form"))
+    else {
+        return false;
+    };
+    match checkout.get("freeDelivery").and_then(Value::as_bool) {
+        Some(v) => v,
+        None => checkout.get("variant").and_then(Value::as_str) == Some("gur"),
+    }
+}
+
 pub(super) async fn resolve_shipping(
     conn: &mut PgConnection,
     tid: &str,
@@ -31,6 +51,53 @@ pub(super) async fn resolve_shipping(
     subtotal: Decimal,
 ) -> Result<(Decimal, bool), HttpError> {
     let dto = &prep.dto;
+    // Landing free-delivery offer: the client sends only the
+    // landing slug (sourceType/sourceSlug); the flag is read
+    // from this tenant's PUBLISHED landing row, so a forged
+    // slug/flag cannot zero shipping. Staff manual charge is
+    // an explicit rate decision and still wins below.
+    let staff_override = prep.is_staff && dto.shipping_charge.is_some();
+    if !staff_override
+        && dto.source_type.as_deref() == Some("landing")
+        && let Some(slug) = dto
+            .source_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    {
+        // website_id predicate only with a resolved website
+        // context (column/DDL is flag-gated; assigned page
+        // serves only its website, unassigned serves everywhere).
+        let (pred, order) = if prep.website.is_some() {
+            (
+                "AND (lp.website_id IS NULL OR lp.website_id = $3::uuid)",
+                "ORDER BY (lp.website_id IS NOT NULL) DESC",
+            )
+        } else {
+            ("", "")
+        };
+        let sql = format!(
+            r#"SELECT lp.sections::jsonb AS sections FROM "LandingPage" lp
+               WHERE lp.tenant_id = $1::uuid AND lp.slug = $2
+                 AND lp."isActive" AND NOT lp."isDraft"
+                 {pred} {order} LIMIT 1"#
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tid)
+            .bind(slug);
+        if let Some(site) = &prep.website {
+            query = query.bind(site.website_id);
+        }
+        let row = query.fetch_optional(&mut *conn).await.map_err(repo::internal)?;
+        if let Some(row) = row {
+            let sections: Value = row
+                .try_get("sections")
+                .map_err(repo::internal)?;
+            if landing_free_delivery(&sections) {
+                return Ok((Decimal::ZERO, false));
+            }
+        }
+    }
     // Leg 7: shipping derivation.
     let mut settings = repo::settings(
         conn,
@@ -192,4 +259,33 @@ pub(super) async fn resolve_shipping(
             (shipping - derived).abs() > Decimal::from_str("0.01").unwrap_or(Decimal::ZERO);
     }
     Ok((shipping, shipping_overridden))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing_free_delivery;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_flag_wins_any_variant() {
+        assert!(landing_free_delivery(&json!([
+            {"type": "checkout-form", "freeDelivery": true}
+        ])));
+        assert!(!landing_free_delivery(&json!([
+            {"type": "checkout-form", "variant": "gur", "freeDelivery": false}
+        ])));
+    }
+
+    #[test]
+    fn legacy_gur_checkout_heals_free_others_do_not() {
+        assert!(landing_free_delivery(&json!([
+            {"type": "featured-grid", "variant": "gur"},
+            {"type": "checkout-form", "variant": "gur"}
+        ])));
+        assert!(!landing_free_delivery(&json!([
+            {"type": "checkout-form", "variant": "food"}
+        ])));
+        assert!(!landing_free_delivery(&json!([])));
+        assert!(!landing_free_delivery(&json!(null)));
+    }
 }

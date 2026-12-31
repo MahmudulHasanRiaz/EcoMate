@@ -46,6 +46,11 @@ interface SectionProps {
   section: any;
   index: number;
   products?: any[];
+  /** Landing-level free-delivery offer (checkout section flag;
+   * legacy Gur sections without the flag heal to true, explicit
+   * false always wins). Parent computes once for picker+bill. */
+  freeDelivery?: boolean;
+  landingSlug?: string;
 }
 
 // Gur Lover design tokens (original khejurer-gur page): cream paper,
@@ -66,6 +71,53 @@ function orderedSectionProducts(section: any, products: any[] = []): any[] {
   const byId = new Map(products.map((p: any) => [p?.id, p]));
   const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
   return ordered.length ? ordered : products;
+}
+/** Gur picker canonical order + seeded card images, matched by
+ * product name — never by assigned index. Staging assigned the
+ * six packs newest-first (foil first), so index fallback put the
+ * combo image on the foil card and preselected foil ৳410 instead
+ * of the original combo ৳990. Family is checked before combo/
+ * brick because its name contains both words. Unknown merchant
+ * products keep assigned order after the known six. */
+const GUR_CARDS = [
+  { key: "combo", match: /২\.৫|2\.5|কম্বো|combo/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-combo.webp" },
+  { key: "family", match: /ফ্যামিলি|family/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-family.webp" },
+  { key: "brick", match: /ইট|brick/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp" },
+  { key: "jhola", match: /ঝোলা|jhola/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp" },
+  { key: "bij", match: /বীজ|bij|beej/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp" },
+  { key: "foil", match: /ফয়েল|foil/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-foil.webp" },
+];
+function gurCardRank(name: any): number {
+  const n = String(name || "");
+  // Family first: "ফ্যামিলি কম্বো-০২ ইট পাটালি" also matches combo+brick.
+  if (GUR_CARDS[1].match.test(n)) return 1;
+  const i = GUR_CARDS.findIndex((c) => c.match.test(n));
+  return i === -1 ? GUR_CARDS.length : i;
+}
+function gurOrderedProducts(products: any[] = []): any[] {
+  return products
+    .map((p, i) => ({ p, i, rank: gurCardRank(p?.name) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.p);
+}
+/** Merchant product image wins; then merchant section image at the
+ * canonical slot; then the seeded original card for that pack. */
+function gurCardImage(section: any, prod: any, prodIndex: number): string | undefined {
+  if (prod?.images?.[0]) return prod.images[0];
+  const rank = gurCardRank(prod?.name);
+  if (rank < GUR_CARDS.length) return section?.images?.[rank] || GUR_CARDS[rank].image;
+  return section?.images?.[prodIndex];
+}
+/** Free-delivery offer for a landing: explicit checkout flag wins;
+ * legacy Gur checkout/picker (created before the flag) heals to
+ * true because the template copy already promises free delivery. */
+function landingFreeDelivery(sections: any[] = []): boolean {
+  const checkout = sections.find((s: any) => s?.type === "checkout-form");
+  if (checkout) return checkout.freeDelivery ?? checkout.variant === "gur";
+  const picker = sections.find(
+    (s: any) => s?.type === "featured-grid" && s?.variant === "gur",
+  );
+  return picker ? picker.freeDelivery ?? true : false;
 }
 /** Original bill line: সম্ভাব্য ডেলিভারি <+1 day> – <+3 days>, Bangla dates. */
 function gurDeliveryEstimate(now = new Date()): string {
@@ -307,8 +359,10 @@ function FeaturesSection({ section }: SectionProps) {
   );
 }
 
-function DynamicProductSection({ section, products: assignedProducts = [] }: SectionProps) {
-  const products = orderedSectionProducts(section, assignedProducts);
+function DynamicProductSection({ section, products: assignedProducts = [], freeDelivery }: SectionProps) {
+  const assigned = orderedSectionProducts(section, assignedProducts);
+  const products = section.variant === "gur" ? gurOrderedProducts(assigned) : assigned;
+  const gurFree = freeDelivery ?? landingFreeDelivery([section]);
   const { items, updateItem, subtotal } = useOrder();
   const { config: pickerConfig } = useStorefrontConfig();
   const fireAddToCart = useLandingAddToCart();
@@ -349,7 +403,7 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
                 const chosen = variants.find((v: any) => v.id === line?.variantId) || firstVariant;
                 updateItem(prod.id, {
                   productName: prod.name,
-                  productImage: prod.images?.[0] || section.images?.[prodIndex],
+                  productImage: gurCardImage(section, prod, prodIndex),
                   variantId: chosen?.id,
                   variantLabel: chosen?.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
                   price: parseFloat(String(chosen?.price || prod.salePrice || prod.basePrice || prod.price || 0)),
@@ -361,8 +415,8 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
               return (
                 <li key={prod.id} className={`flex flex-col gap-3 rounded-[3px] p-3 transition-shadow md:p-4 ${GUR.card} ${qty > 0 ? "ring-2 ring-[#495322]" : ""}`}>
                   <span className="relative block aspect-[4/3] w-full overflow-hidden rounded-[3px] bg-[#f4eee3]">
-                    {(prod.images?.[0] || section.images?.[prodIndex]) ? (
-                      <Image src={prod.images?.[0] || section.images[prodIndex]} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
+                    {gurCardImage(section, prod, prodIndex) ? (
+                      <Image src={gurCardImage(section, prod, prodIndex)} alt={prod.name} fill className="object-cover" sizes="(max-width: 768px) 50vw, 33vw" />
                     ) : null}
                   </span>
                   <div className="min-w-0 flex-1">
@@ -374,7 +428,7 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
                     {(prod.description || prod.shortDescription) ? (
                       <p className="mt-1 text-sm font-medium opacity-80 line-clamp-2">{prod.description || prod.shortDescription}</p>
                     ) : null}
-                    {pickerConfig?.deliveryConfigured && Number(pickerConfig?.delivery?.charge ?? 1) === 0 ? (
+                    {(gurFree || (pickerConfig?.deliveryConfigured && Number(pickerConfig?.delivery?.charge ?? 1) === 0)) && gurCardRank(prod.name) <= 1 ? (
                       <p className="mt-1 text-sm font-bold">হোম ডেলিভারি <span className="text-[#495322]">ফ্রি</span></p>
                     ) : null}
                     {variants.length > 1 ? (
@@ -385,7 +439,7 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
                             <button key={v.id} type="button" aria-pressed={isSelected}
                               onClick={() => updateItem(prod.id, {
                                 productName: prod.name,
-                                productImage: prod.images?.[0] || section.images?.[prodIndex],
+                                productImage: gurCardImage(section, prod, prodIndex),
                                 variantId: v.id,
                                 variantLabel: v.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
                                 price: parseFloat(String(v.price || prod.salePrice || prod.basePrice || 0)),
@@ -506,7 +560,7 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
                           if (qty === 0) {
                             updateItem(p.id, {
                               productName: p.name,
-                              productImage: p.images?.[0],
+                              productImage: gurPicker ? gurCardImage(gurSection, p, pi) : p.images?.[0],
                               variantId: firstVariant?.id,
                               variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(' / '),
                               price: parseFloat(String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0)),
@@ -655,7 +709,8 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
   );
 }
 
-export function CheckoutFormSection({ section }: SectionProps) {
+export function CheckoutFormSection({ section, freeDelivery, landingSlug }: SectionProps) {
+  const landingFree = freeDelivery ?? landingFreeDelivery([section]);
   const [step, setStep] = useState<"form" | "submitting" | "success" | "error">("form");
   const [placed, setPlaced] = useState<any>(null);
   const [errorMsg, setErrorMsg] = useState("");
@@ -728,7 +783,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
     typeof config?.deliveryConfigured === "boolean"
       ? config.deliveryConfigured
       : resolved.configured;
-  const deliveryCharge = hasShippingConfig ? resolved.charge : legacyZone.charge;
+  const deliveryCharge = landingFree ? 0 : hasShippingConfig ? resolved.charge : legacyZone.charge;
   const total = subtotal + deliveryCharge;
 
   const validatePhone = (phone: string): boolean => {
@@ -809,7 +864,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
       setErrorMsg("Email is required");
       return;
     }
-    if (resolved.noDeliveryError) {
+    if (resolved.noDeliveryError && !landingFree) {
       setErrorMsg(resolved.noDeliveryError);
       return;
     }
@@ -860,7 +915,11 @@ export function CheckoutFormSection({ section }: SectionProps) {
       // No client shippingCharge: the server derives it from tenant
       // shipping config (selected option / district), exactly as
       // storefront checkout.
-      ...(activeOptionId ? { selectedShippingOptionId: activeOptionId } : {}),
+      ...(activeOptionId && !landingFree ? { selectedShippingOptionId: activeOptionId } : {}),
+      // Landing source: backend verifies this published landing's
+      // free-delivery flag server-side before zeroing shipping —
+      // the client never sends a charge of its own.
+      ...(landingSlug ? { sourceType: "landing", sourceSlug: landingSlug } : {}),
       paymentOptionType: selectedGateway.paymentOptionType,
       gatewayCode: selectedGateway.code,
       ...(selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" && partialAmount
@@ -969,7 +1028,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
         )}
         <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
           <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}{gur ? <span className="block text-xs font-semibold opacity-70">{gurDeliveryEstimate()}</span> : null}</span>
-          <span className={gur && deliveryCharge === 0 ? "font-extrabold text-[#495322]" : ""}>{gur && deliveryCharge === 0 ? "ফ্রি" : `৳${money(deliveryCharge)}`}</span>
+          <span className={deliveryCharge === 0 ? "font-extrabold text-[#495322]" : ""}>{deliveryCharge === 0 ? (gur ? "ফ্রি" : "Free") : `৳${money(deliveryCharge)}`}</span>
         </div>
         <div className={`flex justify-between font-extrabold border-t pt-2 ${gur ? "border-[#462615]/10 text-lg" : "text-sm text-gray-900 pt-1"}`}>
           <span>{gur ? "সর্বমোট" : "Total"}</span>
@@ -1683,10 +1742,12 @@ export default function LandingTemplateRenderer({
   sections,
   products,
   primaryColor,
+  landingSlug,
 }: {
   sections: any[];
   products?: any[];
   primaryColor?: string;
+  landingSlug?: string;
 }) {
   // Initialize order items from products. Original Gur page loads
   // with the first (combo) choice already in the bill.
@@ -1706,8 +1767,13 @@ export default function LandingTemplateRenderer({
           (s?.type === "checkout-form" || s?.type === "featured-grid"),
       ),
   );
-  const orderedProducts = gurSection
-    ? orderedSectionProducts(gurSection, products || [])
+  const freeDelivery = landingFreeDelivery(sections || []);
+  const orderedProducts = gurPicker
+    ? gurOrderedProducts(
+        gurSection
+          ? orderedSectionProducts(gurSection, products || [])
+          : (products || []),
+      )
     : (products || []);
   const initialItems: OrderLineItem[] = orderedProducts.map((p: any, pi: number) => {
     const firstVariant = p.variants?.find((v: any) => v.isActive);
@@ -1727,7 +1793,7 @@ export default function LandingTemplateRenderer({
     // A hidden section renders nothing — the admin toggle ("This section
     // is hidden and will not appear on the published page") must hold.
     if (section.hidden) return null;
-    const sectionProps = { section, index: i, products };
+    const sectionProps = { section, index: i, products, freeDelivery, landingSlug };
     switch (section.type) {
       case "hero": return <HeroSection key={i} {...sectionProps} />;
       case "features": return <FeaturesSection key={i} {...sectionProps} />;
