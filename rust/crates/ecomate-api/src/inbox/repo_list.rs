@@ -609,12 +609,10 @@ fn staff_perf_ctes(event_log: bool) -> String {
 }
 
 async fn event_log_exists(conn: &mut PgConnection) -> RepoResult<bool> {
-    sqlx::query_scalar(
-        "SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL",
-    )
-    .fetch_one(conn)
-    .await
-    .map_err(db_err)
+    sqlx::query_scalar("SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)
 }
 
 const STAFF_PERF_CTES: &str = r#"

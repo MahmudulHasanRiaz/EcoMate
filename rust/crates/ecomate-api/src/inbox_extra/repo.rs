@@ -445,9 +445,7 @@ pub async fn insert_inbound_message(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
-    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, "customer")
-        .await
-        ?;
+    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, "customer").await?;
     let prev_status: Option<String> = sqlx::query_scalar(
         r#"SELECT status::text FROM "InboxConversation"
             WHERE tenant_id = $1::uuid AND id = $2"#,
@@ -476,7 +474,11 @@ pub async fn insert_inbound_message(
         .map_err(db_err)?;
     if prev_status.as_deref() == Some("RESOLVED") {
         crate::inbox::bridge::record_conversation_event(
-            conn, tenant_id, conversation_id, "reopened", None,
+            conn,
+            tenant_id,
+            conversation_id,
+            "reopened",
+            None,
         )
         .await?;
     }
@@ -878,8 +880,7 @@ pub async fn ingest_message(
     } else {
         "unknown"
     };
-    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, actor_kind)
-        .await?;
+    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, actor_kind).await?;
     let prev_status: Option<String> = sqlx::query_scalar(
         r#"SELECT status::text FROM "InboxConversation"
             WHERE tenant_id = $1::uuid AND id = $2"#,
@@ -912,7 +913,11 @@ pub async fn ingest_message(
         .map_err(db_err)?;
     if direction == "INBOUND" && prev_status.as_deref() == Some("RESOLVED") {
         crate::inbox::bridge::record_conversation_event(
-            conn, tenant_id, conversation_id, "reopened", None,
+            conn,
+            tenant_id,
+            conversation_id,
+            "reopened",
+            None,
         )
         .await?;
     }

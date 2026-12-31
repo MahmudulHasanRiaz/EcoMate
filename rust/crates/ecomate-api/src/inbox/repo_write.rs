@@ -26,7 +26,6 @@ pub(crate) async fn resolved_by_column_exists(conn: &mut PgConnection) -> RepoRe
     .map_err(db_err)
 }
 
-
 /// True once the actor_kind migration has landed (schema-guarded
 /// writes, deploy-before-DDL safe).
 pub async fn actor_kind_column_exists(conn: &mut PgConnection) -> RepoResult<bool> {
@@ -81,12 +80,11 @@ pub async fn record_conversation_event(
     kind: &str,
     actor_user_id: Option<&str>,
 ) -> RepoResult<()> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL",
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(db_err)?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
     if !exists {
         return Ok(());
     }
@@ -187,16 +185,10 @@ pub async fn update_conversation(
         let prev = prev_status.as_deref().unwrap_or("");
         match status {
             Some("RESOLVED") if prev != "RESOLVED" => {
-                record_conversation_event(
-                    conn, tenant_id, id, "resolved", actor_user_id,
-                )
-                .await?;
+                record_conversation_event(conn, tenant_id, id, "resolved", actor_user_id).await?;
             }
             Some(s) if s != "RESOLVED" && prev == "RESOLVED" => {
-                record_conversation_event(
-                    conn, tenant_id, id, "reopened", actor_user_id,
-                )
-                .await?;
+                record_conversation_event(conn, tenant_id, id, "reopened", actor_user_id).await?;
             }
             _ => {}
         }
@@ -294,16 +286,12 @@ pub async fn bulk_update(
         for (cid, prev_status) in &prev {
             match (action, status) {
                 ("status", Some("RESOLVED")) if prev_status != "RESOLVED" => {
-                    record_conversation_event(
-                        conn, tenant_id, cid, "resolved", actor_user_id,
-                    )
-                    .await?;
+                    record_conversation_event(conn, tenant_id, cid, "resolved", actor_user_id)
+                        .await?;
                 }
                 ("status", Some(s)) if s != "RESOLVED" && prev_status == "RESOLVED" => {
-                    record_conversation_event(
-                        conn, tenant_id, cid, "reopened", actor_user_id,
-                    )
-                    .await?;
+                    record_conversation_event(conn, tenant_id, cid, "reopened", actor_user_id)
+                        .await?;
                 }
                 ("assign", _) => {
                     record_conversation_event(
@@ -431,7 +419,11 @@ pub async fn insert_message(
     let actor_kind = match direction {
         "INBOUND" => "customer",
         "INTERNAL_NOTE" => {
-            if sender_user_id.is_some() { "human_agent" } else { "system" }
+            if sender_user_id.is_some() {
+                "human_agent"
+            } else {
+                "system"
+            }
         }
         _ if sender_user_id.is_some() => "human_agent",
         _ if metadata

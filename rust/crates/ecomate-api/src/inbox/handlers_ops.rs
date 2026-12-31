@@ -373,9 +373,7 @@ pub async fn get_conversation(
             // Human-only anchors, same definition as staff
             // report: bot/echo/failed/deleted never close a
             // waiting segment; non-customer inbound never opens.
-            if m["status"].as_str() == Some("FAILED")
-                || !m["deletedAt"].is_null()
-            {
+            if m["status"].as_str() == Some("FAILED") || !m["deletedAt"].is_null() {
                 return None;
             }
             let dir = Direction::parse(m["direction"].as_str()?)?;
