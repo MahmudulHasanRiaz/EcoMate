@@ -54,7 +54,7 @@ describe("A3 food card anatomy", () => {
     expect(container.innerHTML).not.toContain("text-brand-blue");
   });
 
-  it("imageless food test-data product shows seeded pack image, not placeholder", () => {
+  it("imageless food product shows placeholder, no template hardcoded image", () => {
     const { container } = render(
       <StorefrontConfigProvider initialConfig={CONFIG}>
         <AuthProvider><CartProvider><WishlistProvider>
@@ -63,7 +63,7 @@ describe("A3 food card anatomy", () => {
       </StorefrontConfigProvider>,
     );
     const src = container.querySelector("img")?.getAttribute("src") || "";
-    expect(src).toContain("card-jhola");
+    expect(src).not.toContain("card-jhola"); expect(src).toContain("data:image/svg");
   });
 
   it("classic card unchanged: percent save + ADD TO CART", () => {

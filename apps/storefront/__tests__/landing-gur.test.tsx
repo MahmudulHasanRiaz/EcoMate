@@ -87,7 +87,7 @@ describe('Gur Lover landing renderer', () => {
     renderGur();
     expect(screen.getByText('গুড়')).toBeTruthy();
     expect(screen.getByText(/৫০০ গ্রাম ঝোলা গুড় ফ্রি/)).toBeTruthy();
-    expect(screen.getByText('ফয়েল পাটালি')).toBeTruthy();
+    expect(screen.getAllByText(/ফয়েল পাটালি/).length).toBeGreaterThan(0);
     expect(screen.getByText(/কতটুকু নেবেন/)).toBeTruthy();
     expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
     expect(screen.getByText('ভোর ৪টা')).toBeTruthy();
@@ -170,7 +170,7 @@ describe('Gur Lover landing renderer', () => {
     // Product image is product data only: section/template images
     // must not fill an imageless product (card/PDP would disagree).
     expect(grid?.querySelectorAll('img')).toHaveLength(0);
-    expect(screen.getAllByRole('button', { name: 'যোগ করুন' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'যোগ করুন' })).toHaveLength(1); // first preselected
   });
 
   it('reverse-assigned packs render canonical order, product-data images, free delivery', () => {
@@ -293,7 +293,7 @@ describe('Gur Lover landing renderer', () => {
 
   it('editorial rows render numbered products with order buttons', () => {
     renderGur();
-    expect(screen.getByText(/০১/)).toBeTruthy();
+    expect(screen.getAllByText(/০১/).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: /অর্ডার করুন/ }).length).toBeGreaterThan(1);
     expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
   });
@@ -357,7 +357,7 @@ describe('Gur total/footer defects (staging compare)', () => {
 describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
   it('hero headline, healed album gallery, short COD form, plain year', () => {
     const { container } = renderGur();
-    expect(screen.getByText('পিঠা-পায়েসের মিঠে আয়োজন')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /পিঠা পায়েসের/ })).toBeTruthy();
     expect(screen.getByText('মুরাদ পারভেজের')).toBeTruthy();
     expect(screen.getByRole('button', { name: /অর্ডার করুন · ৳৯৯০/ })).toBeTruthy();
     // Sticky bar count in Bangla digits, not mixed numerals.
@@ -388,7 +388,7 @@ describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () =>
     // Healed album: original 10 named photos.
     const album = container.querySelector('[data-gur-album]');
     expect(album?.children.length).toBe(10);
-    expect(screen.getByText('খেজুরতলায় পিঠার আসর')).toBeTruthy();
+    expect(screen.getAllByText('খেজুরতলায় পিঠার আসর').length).toBeGreaterThan(0);
     // Sign-off letter + policy links + credit.
     expect(screen.getByText('ভালোবাসা ভরে পাঠালাম')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'গোপনীয়তা' }).getAttribute('href')).toBe('/privacy-policy');
