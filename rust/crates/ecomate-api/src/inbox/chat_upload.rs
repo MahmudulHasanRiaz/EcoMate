@@ -414,6 +414,10 @@ async fn transcode_voice(file: &UploadFile) -> Result<Vec<u8>, HttpError> {
             "1",
             "-ar",
             "44100",
+            "-movflags",
+            "+faststart",
+            "-use_editlist",
+            "0",
             "-f",
             "mp4",
         ])
@@ -470,7 +474,7 @@ pub async fn store_chat_media(
 ) -> Result<Value, HttpError> {
     let kind = validate_chat_media(&file)?;
     check_rate(&tenant_id.to_string(), conversation_id)?;
-    if kind == "voice" && voice_needs_transcode(&file) {
+    if kind == "voice" {
         file.buffer = transcode_voice(&file).await?;
         file.mimetype = "audio/mp4".to_string();
         let stem = file

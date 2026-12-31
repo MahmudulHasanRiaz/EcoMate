@@ -969,6 +969,8 @@ class BnStrings extends AppStrings {
   @override
   String get inboxChatMedia => 'মিডিয়া';
   @override
+  String get inboxAllMedia => 'সব মিডিয়া';
+  @override
   String get inboxNoMedia => 'এখনো কোনো ছবি বা ভিডিও নেই';
   @override
   String get inboxLinkCopied => 'লিংক কপি হয়েছে';

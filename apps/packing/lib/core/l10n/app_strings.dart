@@ -483,6 +483,7 @@ abstract class AppStrings {
   String get inboxFile;
   String get inboxVideo;
   String get inboxChatMedia;
+  String get inboxAllMedia;
   String get inboxNoMedia;
   String get inboxLinkCopied;
   String get inboxViewOnly;

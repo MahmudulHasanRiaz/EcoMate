@@ -220,10 +220,21 @@ pub async fn files(
         .get(owner, &key)
         .await
         .map_err(|_| ApiError::not_found("File not found"))?;
+    let content_type = match mime_for_key(&key) {
+        // Legacy extensionless voice keys: Meta rejects
+        // octet-stream even when provider path ends .m4a.
+        "application/octet-stream" if key.contains("/inbox/voice/") => {
+            "audio/mp4"
+        }
+        other => other,
+    };
+    let content_length = bytes.len().to_string();
     Ok((
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, mime_for_key(&key)),
+            (header::CONTENT_TYPE, content_type),
+            (header::CONTENT_LENGTH, content_length.as_str()),
+            (header::ACCEPT_RANGES, "bytes"),
             (header::CONTENT_SECURITY_POLICY, "sandbox"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (

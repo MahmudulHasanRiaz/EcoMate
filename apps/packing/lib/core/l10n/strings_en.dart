@@ -950,6 +950,8 @@ class EnStrings extends AppStrings {
   @override
   String get inboxChatMedia => 'Media';
   @override
+  String get inboxAllMedia => 'All media';
+  @override
   String get inboxNoMedia => 'No photos or videos yet';
   @override
   String get inboxLinkCopied => 'Link copied';
