@@ -531,6 +531,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _linkTimer?.cancel();
+    _restoreTimer?.cancel();
     _connectivitySub?.cancel();
     for (final timer in _retryTimers.values) {
       timer.cancel();
@@ -1448,6 +1449,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// clientMessageId, so a send that actually landed before the
   /// process died settles instead of duplicating.
   int _restoreAttempts = 0;
+  Timer? _restoreTimer;
 
   Future<void> _restorePendingSends() async {
     final orgKey = await _resolveOrgKey();
@@ -1457,7 +1459,8 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       // times instead of silently never restoring persisted sends
       // until the next relaunch.
       if (_restoreAttempts++ < 5) {
-        Timer(const Duration(seconds: 2), () {
+        _restoreTimer?.cancel();
+        _restoreTimer = Timer(const Duration(seconds: 2), () {
           if (mounted) unawaited(_restorePendingSends());
         });
       }
