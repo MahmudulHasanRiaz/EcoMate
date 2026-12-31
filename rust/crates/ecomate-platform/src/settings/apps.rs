@@ -48,13 +48,27 @@ pub fn oauth_public(rows: &Rows, env: Env) -> Value {
 }
 
 pub fn oauth_providers_public(rows: &Rows, env: Env) -> Value {
+    // Effective configured set — mirrors the auth service merge
+    // (ecomate-auth oauth_settings) exactly, so every login surface
+    // (console, Flutter, tenant, storefront, POS) shows the same
+    // providers: stored enabled+creds, or env AUTH_*_ID/SECRET
+    // complete; stored enabled:false WITH creds is an explicit
+    // disable and wins over env. Anything else is unconfigured and
+    // never listed (absent = hidden, never a guessed button).
     let providers: Vec<&str> = OAUTH_PROVIDERS
         .iter()
         .filter(|p| {
             let cfg = provider_row(rows, "oauth", p);
-            as_bool(cfg.and_then(|m| m.get("enabled")), false)
-                && present(cfg.and_then(|m| m.get("clientId")))
-                && present(cfg.and_then(|m| m.get("clientSecret")))
+            let enabled = as_bool(cfg.and_then(|m| m.get("enabled")), false);
+            let has_id = present(cfg.and_then(|m| m.get("clientId")));
+            let has_secret = present(cfg.and_then(|m| m.get("clientSecret")));
+            if !enabled && (has_id || has_secret) {
+                return false;
+            }
+            let upper = p.to_uppercase();
+            let env_complete = !env_trim(env, &format!("AUTH_{upper}_ID")).is_empty()
+                && !env_trim(env, &format!("AUTH_{upper}_SECRET")).is_empty();
+            env_complete || (enabled && has_id && has_secret)
         })
         .copied()
         .collect();

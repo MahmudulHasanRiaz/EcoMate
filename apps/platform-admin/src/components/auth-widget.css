@@ -149,6 +149,7 @@
 }
 .auth-widget .auth-social-btn {
   display: inline-flex;
+  border-radius: 4px;
   align-items: center;
   justify-content: center;
   gap: 8px;

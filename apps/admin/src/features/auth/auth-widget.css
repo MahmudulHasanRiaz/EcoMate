@@ -109,7 +109,7 @@
 .auth-widget .auth-social {
   height: 34px;
   min-height: 34px;
-  border-radius: 3px;
+  border-radius: 4px;
   padding-inline: 12px;
 }
 .auth-widget .auth-social:hover {

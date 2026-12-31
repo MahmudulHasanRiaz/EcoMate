@@ -83,18 +83,26 @@ fn central_auth_host() -> String {
     }
 }
 
-/// Node parity: union env providers with platform
-/// `GET /public/oauth-providers` ids (already enabled+creds
-/// filtered platform-side). Pure; tested.
+/// Effective social providers for tenant/storefront/POS login.
+/// The platform `GET /public/oauth-providers` list is the
+/// configured set (stored + env, stored-disable respected — the
+/// same merge the auth service runs), so when it answers it is
+/// authoritative: re-adding env here would resurrect a provider
+/// the operator disabled in console settings. Env is only the
+/// fallback when the platform fetch failed. Pure; tested.
 fn merge_social_providers(env: &[&str], platform: Option<&Value>) -> Vec<&'static str> {
-    let listed: Vec<&str> = platform
-        .and_then(|r| r.get("providers"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+    let listed: Option<Vec<&str>> = platform.map(|r| {
+        r.get("providers")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    });
     ["google", "github", "facebook"]
         .into_iter()
-        .filter(|p| env.contains(p) || listed.contains(p))
+        .filter(|p| match &listed {
+            Some(listed) => listed.contains(p),
+            None => env.contains(p),
+        })
         .collect()
 }
 
