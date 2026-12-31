@@ -217,6 +217,8 @@ class BnStrings extends AppStrings {
   @override
   String get sessionExpired => 'সেশন শেষ হয়ে গেছে। আবার সাইন ইন করুন।';
   @override
+  String get invalidEmailOrPassword => 'ইমেইল বা পাসওয়ার্ড ভুল।';
+  @override
   String get noAccessError => 'আপনার অ্যাক্সেস নেই।';
   @override
   String get conflictError => 'কনফ্লিক্ট হয়েছে।';

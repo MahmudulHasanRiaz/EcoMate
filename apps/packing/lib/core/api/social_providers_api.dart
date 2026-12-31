@@ -59,16 +59,26 @@ class SocialProvidersResult {
   const SocialProvidersResult({
     required this.providers,
     required this.centralAuthHost,
+    this.loaded = true,
   });
 
   final List<SocialProviderId> providers;
   final String centralAuthHost;
+
+  /// False when the fetch itself failed (offline / timeout / non-200 /
+  /// malformed): [providers] is empty because nothing is KNOWN, not
+  /// because nothing is configured. Callers must retry a not-loaded
+  /// result instead of caching it — caching it hid the Google button
+  /// for the whole app session on phones whose first fetch was slow
+  /// (Boss report, build 11301).
+  final bool loaded;
 }
 
-/// Fetches the enabled social providers. Fail-closed: ANY failure
-/// (offline, non-200, malformed body) yields an empty provider list,
-/// so the login page simply shows no social row — never an error, never
-/// a stale list.
+/// Fetches the enabled social providers. Fail-closed for display: ANY
+/// failure (offline, non-200, malformed body) yields an empty provider
+/// list, so the login page simply shows no social row — never an
+/// error. The failure is marked [SocialProvidersResult.loaded] false
+/// so the caller retries instead of treating it as "none configured".
 class SocialProvidersApi {
   SocialProvidersApi({http.Client? client, String? consoleHost})
     : _client = client ?? http.Client(),
@@ -82,7 +92,7 @@ class SocialProvidersApi {
       final uri = Uri.parse(_consoleHost).resolve('api/public/oauth-providers');
       final response = await _client
           .get(uri, headers: {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode != 200) return _empty();
       final body = jsonDecode(response.body);
       if (body is! Map<String, dynamic>) return _empty();
@@ -98,6 +108,9 @@ class SocialProvidersApi {
     }
   }
 
-  SocialProvidersResult _empty() =>
-      const SocialProvidersResult(providers: [], centralAuthHost: '');
+  SocialProvidersResult _empty() => const SocialProvidersResult(
+    providers: [],
+    centralAuthHost: '',
+    loaded: false,
+  );
 }

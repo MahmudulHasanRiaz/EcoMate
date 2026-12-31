@@ -156,6 +156,7 @@ abstract class AppStrings {
 
   // ---- API / generic errors ------------------------------------------
   String get sessionExpired;
+  String get invalidEmailOrPassword;
   String get noAccessError;
   String get conflictError;
   String get invalidInput;

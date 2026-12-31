@@ -144,8 +144,13 @@ class AuthRepository {
       final user = await fetchSession();
       await _emitPostSignInState();
       return user;
-    } on UnauthorizedException {
-      await _clearSession();
+    } on UnauthorizedException catch (e) {
+      // Wrong password is a credential judgement, not a dead session:
+      // keep any stored session/state untouched and surface the
+      // server's "Invalid email or password." as-is.
+      if (e.code != 'INVALID_EMAIL_OR_PASSWORD') {
+        await _clearSession();
+      }
       rethrow;
     }
   }

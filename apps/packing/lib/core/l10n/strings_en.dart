@@ -212,6 +212,8 @@ class EnStrings extends AppStrings {
   @override
   String get sessionExpired => 'Session expired. Please sign in again.';
   @override
+  String get invalidEmailOrPassword => 'Invalid email or password.';
+  @override
   String get noAccessError => 'You do not have access.';
   @override
   String get conflictError => 'Conflict.';

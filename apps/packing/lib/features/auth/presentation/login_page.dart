@@ -297,6 +297,10 @@ class _LoginPageState extends State<LoginPage> {
       _step = _LoginStep.email;
       _error = null;
     });
+    // Returning to the email step re-checks the social providers: if
+    // the first load failed on a slow connection, the Google button
+    // gets another chance to appear instead of staying hidden.
+    if (_socialProviders.isEmpty) _loadSocialProviders();
   }
 
   @override

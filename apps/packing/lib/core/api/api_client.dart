@@ -74,8 +74,13 @@ class ApiClient {
   final Duration timeout;
 
   /// Auth/access chain timeout: no single sign-in or gate call may
-  /// hang longer than this, body included.
-  static const Duration authTimeout = Duration(seconds: 15);
+  /// hang longer than this, body included. 30s, not 15s: on a weak
+  /// mobile connection the first TLS handshake + password verify
+  /// regularly passed 15s and the user saw "Request timed out" for
+  /// correct credentials (Boss screenshot, build 11301) while the
+  /// web login — no client timeout, network retries — succeeded.
+  /// AuthApi additionally retries one connectivity failure.
+  static const Duration authTimeout = Duration(seconds: 30);
 
   /// Full request: status mapping + decoded body + headers.
   Future<Map<String, String>> _authHeaders(Uri uri, String? origin) async {
@@ -281,13 +286,28 @@ class ApiClient {
     final message =
         _messageFromBody(body) ??
         LocaleController.instance.strings.requestFailed(status);
+    final code = _codeFromBody(body);
     Logger.debug('ApiClient', '$uri → $status: $message');
     switch (status) {
       case 401:
+        // A wrong-password 401 is a credential judgement, not a dead
+        // session: keep the server's code + wording so the login page
+        // says "Invalid email or password." instead of the misleading
+        // "Session expired." Only a bare 401 (dead/absent session)
+        // gets the session-expired text.
+        if (code == 'INVALID_EMAIL_OR_PASSWORD') {
+          throw UnauthorizedException(
+            'Invalid email or password.',
+            uri.host,
+            uri.path,
+            code,
+          );
+        }
         throw UnauthorizedException(
           'Session expired. Please sign in again.',
           uri.host,
           uri.path,
+          code,
         );
       case 403:
         throw ForbiddenException(message, uri.host, uri.path);
@@ -299,8 +319,16 @@ class ApiClient {
       case 422:
         throw ValidationException(message, status, uri.host, uri.path);
       default:
-        throw ServerException(message, status, uri.host, uri.path);
+        throw ServerException(message, status, uri.host, uri.path, code);
     }
+  }
+
+  static String? _codeFromBody(Object? body) {
+    if (body is Map<String, dynamic>) {
+      final code = body['code'];
+      if (code is String && code.isNotEmpty) return code;
+    }
+    return null;
   }
 
   static String? _messageFromBody(Object? body) {

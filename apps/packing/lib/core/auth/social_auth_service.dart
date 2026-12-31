@@ -19,7 +19,10 @@ class SocialSignInCancelled implements Exception {
 abstract class SocialWebAuthLauncher {
   /// Opens [url] and resolves with the callback URL the browser was
   /// redirected to (e.g. `ecomate://auth/social?code=...`).
-  Future<Uri> authenticate({required Uri url, required String callbackUrlScheme});
+  Future<Uri> authenticate({
+    required Uri url,
+    required String callbackUrlScheme,
+  });
 }
 
 /// Production launcher: `flutter_web_auth_2` (Custom Tabs on Android,
@@ -27,7 +30,10 @@ abstract class SocialWebAuthLauncher {
 /// registered in AndroidManifest + the iOS/macOS Info.plists.
 class FlutterWebAuthLauncher implements SocialWebAuthLauncher {
   @override
-  Future<Uri> authenticate({required Uri url, required String callbackUrlScheme}) async {
+  Future<Uri> authenticate({
+    required Uri url,
+    required String callbackUrlScheme,
+  }) async {
     final result = await FlutterWebAuth2.authenticate(
       url: url.toString(),
       callbackUrlScheme: callbackUrlScheme,
@@ -63,21 +69,37 @@ class SocialAuthService {
     required this.providersApi,
     required this.authRepository,
     SocialWebAuthLauncher? launcher,
+    this._retryDelay = const Duration(seconds: 2),
   }) : _launcher = launcher ?? FlutterWebAuthLauncher();
 
   final SocialProvidersApi providersApi;
   final AuthRepository authRepository;
   final SocialWebAuthLauncher _launcher;
+  final Duration _retryDelay;
 
   /// The custom scheme the central host redirects back to.
   static const callbackScheme = 'ecomate';
 
   SocialProvidersResult? _cached;
 
-  /// Enabled providers (cached after the first load — the login page
-  /// loads once; a failed load yields an empty list, never an error).
+  /// Enabled providers. A successful load is cached for the app
+  /// session; a FAILED load is retried (3 attempts) and never cached,
+  /// so a slow first connection cannot hide the Google button until
+  /// the app is restarted — the next call (e.g. returning to the
+  /// email step) tries again. Still never throws: persistent failure
+  /// yields an empty, not-loaded result.
   Future<SocialProvidersResult> loadProviders() async {
-    return _cached ??= await providersApi.fetchProviders();
+    final cached = _cached;
+    if (cached != null) return cached;
+    var result = await providersApi.fetchProviders();
+    for (var attempt = 1; attempt < 3 && !result.loaded; attempt++) {
+      if (_retryDelay > Duration.zero) {
+        await Future<void>.delayed(_retryDelay);
+      }
+      result = await providersApi.fetchProviders();
+    }
+    if (result.loaded) _cached = result;
+    return result;
   }
 
   /// The central start URL for [provider]. The return-to is the https
@@ -90,9 +112,14 @@ class SocialAuthService {
         ? centralAuthHost
         : AppConfig.authHost;
     final appReturn = Uri.parse(host).resolve('auth/social/app-return');
-    return Uri.parse(host).resolve('auth/social/start').replace(
-      queryParameters: {'provider': provider.name, 'rt': appReturn.toString()},
-    );
+    return Uri.parse(host)
+        .resolve('auth/social/start')
+        .replace(
+          queryParameters: {
+            'provider': provider.name,
+            'rt': appReturn.toString(),
+          },
+        );
   }
 
   /// Runs one provider's sign-in in the system browser, exchanges the

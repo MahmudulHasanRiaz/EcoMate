@@ -11,6 +11,7 @@ class ApiException implements Exception {
     this.host,
     this.endpoint,
     this.isTimeout = false,
+    this.code,
   });
 
   final String message;
@@ -25,6 +26,11 @@ class ApiException implements Exception {
   /// True when the whole-request timeout elapsed (vs a socket error).
   final bool isTimeout;
 
+  /// Server error code (`code` in the BA error body), when sent —
+  /// e.g. `INVALID_EMAIL_OR_PASSWORD` on a wrong-password 401.
+  /// Lets callers tell a credential judgement from a dead session.
+  final String? code;
+
   /// User-facing text in the active UI language. Client-generated
   /// default messages localize; server-provided text passes through
   /// verbatim (the server owns its wording).
@@ -32,6 +38,7 @@ class ApiException implements Exception {
     final strings = LocaleController.instance.strings;
     return switch (message) {
       'Session expired. Please sign in again.' => strings.sessionExpired,
+      'Invalid email or password.' => strings.invalidEmailOrPassword,
       'You do not have access.' => strings.noAccessError,
       'Conflict.' => strings.conflictError,
       'Invalid input.' => strings.invalidInput,
@@ -43,8 +50,7 @@ class ApiException implements Exception {
       'Invalid response from server.' => strings.invalidServerResponse,
       'No active organization selected. Pick an organization first.' =>
         strings.noActiveOrganization,
-      'Social sign-in failed. Please try again.' =>
-        strings.socialSignInFailed,
+      'Social sign-in failed. Please try again.' => strings.socialSignInFailed,
       'That social account uses a different email than your EcoMate account. Sign in with the social account for your EcoMate email, or use your password.' =>
         strings.socialAccountNotLinked,
       'Two-factor authentication is required for this account.' =>
@@ -72,7 +78,8 @@ class UnauthorizedException extends ApiException {
     super.message = 'Session expired. Please sign in again.',
     String? host,
     String? endpoint,
-  ]) : super(statusCode: 401, host: host, endpoint: endpoint);
+    String? code,
+  ]) : super(statusCode: 401, host: host, endpoint: endpoint, code: code);
 }
 
 /// 403 — authenticated but not allowed (e.g. wrong role).
@@ -119,7 +126,13 @@ class ServerException extends ApiException {
     int? statusCode,
     String? host,
     String? endpoint,
-  ]) : super(statusCode: statusCode, host: host, endpoint: endpoint);
+    String? code,
+  ]) : super(
+         statusCode: statusCode,
+         host: host,
+         endpoint: endpoint,
+         code: code,
+       );
 }
 
 /// No connectivity (socket errors, incl. whole-request timeouts when
