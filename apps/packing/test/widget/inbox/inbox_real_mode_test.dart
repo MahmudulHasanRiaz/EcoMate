@@ -8,6 +8,7 @@ import 'package:ecomate_packing/features/inbox/inbox_models.dart';
 import 'package:ecomate_packing/features/inbox/inbox_page.dart';
 import 'package:ecomate_packing/features/inbox/inbox_realtime.dart';
 import 'package:ecomate_packing/features/inbox/inbox_repository.dart';
+import 'package:ecomate_packing/features/inbox/order_draft.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -402,6 +403,7 @@ void main() {
             realtime: _FakeRealtime(),
             myUserId: 'user-me',
             myName: 'Me',
+            orderDraftStore: MemoryOrderDraftStore(),
           ),
         ),
       ),
@@ -427,11 +429,17 @@ void main() {
     await tester.pumpAndSettle();
     // Submit button is the dialog action (last Create order).
     await tester.tap(find.text('Create order').last);
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: the created toast auto-dismisses after
+    // 2 s, so settling first can wait it out before asserting.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(api.createdOrder, isNotNull);
     expect(api.createdOrder!['channel'], 'MESSAGING');
     expect(api.createdOrder!['sourceSlug'], 'facebook');
     expect(api.createdOrder!['guestPhone'], '01712345678');
     expect(find.text('Order ORD-1 created.'), findsOneWidget);
+    // Drain the toast timer/animation before teardown.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
   });
 }

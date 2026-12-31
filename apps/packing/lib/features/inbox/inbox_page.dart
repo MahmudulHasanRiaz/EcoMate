@@ -80,6 +80,7 @@ class InboxPage extends StatefulWidget {
     this.myUserId,
     this.myName,
     this.permissions,
+    this.orderDraftStore,
   });
 
   /// Injected in tests; forces seed mode.
@@ -105,6 +106,10 @@ class InboxPage extends StatefulWidget {
   /// create/edit the thread is view-only: no composer. Null =
   /// seed/test mode (composer enabled).
   final Set<String>? permissions;
+
+  /// Injected in tests so the create-order draft never touches
+  /// the platform keystore; production uses secure storage.
+  final OrderDraftStore? orderDraftStore;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -6923,8 +6928,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     final strings = context.strings;
     final created = await showDialog<String>(
       context: context,
-      builder: (dialogContext) =>
-          _CreateOrderDialog(conversation: c, repository: _repo!, api: _api),
+      builder: (dialogContext) => _CreateOrderDialog(
+        conversation: c,
+        repository: _repo!,
+        api: _api,
+        draftStore: widget.orderDraftStore,
+      ),
     );
     if (!mounted || created == null) return;
     _snack(
@@ -7601,18 +7610,23 @@ class _CreateOrderDialog extends StatefulWidget {
     required this.conversation,
     required this.repository,
     required this.api,
+    this.draftStore,
   });
 
   final InboxConversation conversation;
   final InboxRepository repository;
   final InboxApi api;
 
+  /// Test seam; production uses secure storage.
+  final OrderDraftStore? draftStore;
+
   @override
   State<_CreateOrderDialog> createState() => _CreateOrderDialogState();
 }
 
 class _CreateOrderDialogState extends State<_CreateOrderDialog> {
-  late final OrderDraftStore _store = SecureOrderDraftStore();
+  late final OrderDraftStore _store =
+      widget.draftStore ?? SecureOrderDraftStore();
 
   late final InboxOrderDraft _prefill = _buildPrefill();
   late InboxOrderDraft _draft = _prefill;
