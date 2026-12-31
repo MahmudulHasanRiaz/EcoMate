@@ -16,7 +16,7 @@
 //! 32-byte hex token at rest, target = the organization's owner
 //! member, admin = the forwarded operator session (its token
 //! stored symmetric-encrypted for stop-impersonating), expiry =
-//! `IMPERSONATION_TTL_SECONDS` (clamped 60–3600 in config).
+//! `IMPERSONATION_TTL_SECONDS` (clamped 60–900 in config).
 //! Consume's atomic `usedAt IS NULL AND expiresAt > now` claim
 //! is the single-use/expiry enforcement; [`claimable`] mirrors
 //! that predicate for tests.
@@ -28,6 +28,15 @@
 //! service token alone, or any tenant session, mints nothing.
 //! An impersonation session can never mint another handoff
 //! (no chaining).
+//!
+//! Admin-owned tenants (owner holds a BA admin role, e.g. the
+//! platform admin's own Demo tenant) are SUPERADMIN-only:
+//! SUPPORT and BA-operator-only sessions stay refused with
+//! `YOU_CANNOT_IMPERSONATE_ADMINS`. A SUPERADMIN issue is the
+//! same one-time handoff (TTL capped at 15 minutes in config),
+//! and platform records the `tenants.impersonate` audit event
+//! while this service logs `auth.impersonation.issued` with
+//! `target_admin` so the escalation is always traceable.
 
 use std::collections::BTreeMap;
 
@@ -57,13 +66,23 @@ pub fn operator_can_impersonate(platform_role: Option<&str>, role: Option<&str>)
     has_permission(role, &permissions)
 }
 
-/// Whether a target holding BA admin roles may be impersonated
-/// (mirrors admin_session::impersonate_user: never admins).
+/// Whether the target holds a BA admin role (`operator`).
 pub fn target_is_admin(role: Option<&str>) -> bool {
     role.filter(|r| !r.is_empty())
         .unwrap_or(crate::admin::DEFAULT_ROLE)
         .split(',')
         .any(|r| crate::admin::ADMIN_ROLES.contains(&r.trim()))
+}
+
+/// Pure target gate: ordinary owners may be impersonated by any
+/// authorized operator; an admin-role owner only by a
+/// SUPERADMIN platform operator. SUPPORT and BA-operator-only
+/// sessions fail closed, as does any non-exact role spelling.
+pub fn can_impersonate_target(
+    operator_platform_role: Option<&str>,
+    target_role: Option<&str>,
+) -> bool {
+    !target_is_admin(target_role) || operator_platform_role == Some("SUPERADMIN")
 }
 
 /// Handoff expiry instant for an issue at `now`.
@@ -205,7 +224,15 @@ pub async fn impersonation_issue(
         tracing::warn!(org = %organization_id, reason = "owner_banned", "auth.impersonation.issue_denied");
         return Err(target_unavailable());
     }
-    if target_is_admin(target.role.as_deref()) {
+    let target_admin = target_is_admin(target.role.as_deref());
+    if !can_impersonate_target(admin.platform_role.as_deref(), target.role.as_deref()) {
+        tracing::warn!(
+            admin = %admin.id,
+            org = %organization_id,
+            target = %target.id,
+            operator_platform_role = ?admin.platform_role,
+            "auth.impersonation.issue_denied_admin_target"
+        );
         return Err(AuthError::forbidden(
             "YOU_CANNOT_IMPERSONATE_ADMINS",
             "You cannot impersonate admins",
@@ -234,6 +261,8 @@ pub async fn impersonation_issue(
         org = %organization_id,
         admin = %admin.id,
         target = %target.id,
+        target_admin,
+        operator_platform_role = ?admin.platform_role,
         expires_in_seconds = state.config.impersonation_ttl_secs,
         "auth.impersonation.issued"
     );
@@ -276,6 +305,32 @@ mod tests {
         assert!(!target_is_admin(Some("user")));
         assert!(!target_is_admin(None));
         assert!(!target_is_admin(Some("")));
+    }
+
+    #[test]
+    fn admin_owner_superadmin_only() {
+        // SUPERADMIN may impersonate an admin-owned tenant
+        // (Demo owner is the platform admin).
+        assert!(can_impersonate_target(Some("SUPERADMIN"), Some("operator")));
+        assert!(can_impersonate_target(
+            Some("SUPERADMIN"),
+            Some("user,operator")
+        ));
+        // SUPPORT stays blocked for admin owners.
+        assert!(!can_impersonate_target(Some("SUPPORT"), Some("operator")));
+        // BA-operator-only (no platform role) stays blocked.
+        assert!(!can_impersonate_target(None, Some("operator")));
+        // Non-exact spellings fail closed.
+        assert!(!can_impersonate_target(
+            Some("superadmin"),
+            Some("operator")
+        ));
+        assert!(!can_impersonate_target(Some("READONLY"), Some("operator")));
+        // Ordinary owners: every authorized operator passes
+        // this gate (operator_can_impersonate runs first).
+        assert!(can_impersonate_target(Some("SUPERADMIN"), Some("user")));
+        assert!(can_impersonate_target(Some("SUPPORT"), Some("user")));
+        assert!(can_impersonate_target(None, None));
     }
 
     #[test]
