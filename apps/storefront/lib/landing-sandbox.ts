@@ -149,10 +149,11 @@ const BD_PHONE = /^(?:\+?880|0)?1[3-9]\d{8}$/;
  * build the exact POST /api/orders body. Deliberately dropped, whatever
  * the iframe sends: price, shippingCharge, discount, customerId,
  * gatewayCode, salesChannel/attribution, coupon stacking fields.
- * Payment is COD-only through this bridge: an online gateway needs a
- * top-level redirect the sandbox must never perform; the platform
- * checkout form (rendered by the parent) remains the online path.
- * Item prices are re-derived by the backend from productId/variantId.
+ * Payment: COD / FULL / PARTIAL all run the same engine — the parent
+ * verifies the gateway against tenant config and opens the shared
+ * PaymentPopup in the parent page (sandbox never redirects itself).
+ * Item prices are added by the parent from its registry (Rust DTO
+ * requires price) and re-derived by the backend.
  */
 export interface LandingCheckoutConfig {
   shippingMode?: string;
@@ -161,6 +162,7 @@ export interface LandingCheckoutConfig {
   thanaRequired?: boolean;
   emailRequired?: boolean;
   codEnabled?: boolean;
+  paymentOptions?: Record<string, boolean>;
 }
 
 export function validateCheckoutPayload(
@@ -181,14 +183,29 @@ export function validateCheckoutPayload(
   if (config.districtRequired && !district) return { ok: false, error: "District is required" };
   if (config.thanaRequired && !thana) return { ok: false, error: "Thana is required" };
   if (config.emailRequired && !email) return { ok: false, error: "Email is required" };
-  if (config.codEnabled === false) {
-    return { ok: false, error: "Cash on Delivery is not available for this store; use the platform checkout form" };
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: "Valid email required" };
   }
-
-  const payment = str(d.payment ?? d.paymentOptionType, 40).toLowerCase();
-  if (payment && !["cod", "cash", "cash_on_delivery", "cash on delivery"].includes(payment)) {
-    return { ok: false, error: "Only Cash on Delivery is available from custom code; use the platform checkout form for online payment" };
+  const paymentRaw = str(d.payment ?? d.paymentOptionType, 40).toLowerCase();
+  const paymentOptionType =
+    ["full", "full_payment", "online"].includes(paymentRaw) ? "FULL_PAYMENT"
+    : ["partial", "partial_payment", "advance"].includes(paymentRaw) ? "PARTIAL_PAYMENT"
+    : "CASH_ON_DELIVERY";
+  if (paymentRaw && !["cod","cash","cash_on_delivery","cash on delivery","full","full_payment","online","partial","partial_payment","advance"].includes(paymentRaw)) {
+    return { ok: false, error: "Unknown payment method" };
   }
+  if (config.paymentOptions && config.paymentOptions[paymentOptionType] === false) {
+    return { ok: false, error: "This payment method is not available for this store" };
+  }
+  if (paymentOptionType === "CASH_ON_DELIVERY" && config.codEnabled === false) {
+    return { ok: false, error: "Cash on Delivery is not available for this store" };
+  }
+  const gatewayCode = str(d.gatewayCode, 64).trim() || undefined;
+  const partialAmount = Number(d.partialAmount);
+  if (paymentOptionType === "PARTIAL_PAYMENT" && (!Number.isFinite(partialAmount) || partialAmount <= 0)) {
+    return { ok: false, error: "Enter the advance payment amount" };
+  }
+  const notes = str(d.notes ?? d.customerNotes, 500).trim();
 
   const rawItems = Array.isArray(d.items) ? d.items : [];
   if (rawItems.length === 0 || rawItems.length > 20) {
@@ -226,10 +243,9 @@ export function validateCheckoutPayload(
   let selectedShippingOptionId: string | undefined;
   if (config.shippingMode === "options" && (config.shippingOptions?.length ?? 0) > 0) {
     const wanted = str(d.shippingOptionId ?? d.selectedShippingOptionId, 64);
-    const option =
-      config.shippingOptions!.find((o) => o.id === wanted) ??
-      config.shippingOptions![0];
-    selectedShippingOptionId = option.id;
+    const option = config.shippingOptions!.find((o) => o.id === wanted);
+    if (wanted && !option) return { ok: false, error: "Unknown delivery option" };
+    selectedShippingOptionId = (option ?? config.shippingOptions![0]).id;
   }
 
   return {
@@ -248,8 +264,12 @@ export function validateCheckoutPayload(
         ...(thana ? { thana } : {}),
       },
       ...(selectedShippingOptionId ? { selectedShippingOptionId } : {}),
-      paymentOptionType: "CASH_ON_DELIVERY",
-      gatewayCode: "cash",
+      paymentOptionType,
+      ...(paymentOptionType === "CASH_ON_DELIVERY"
+        ? { gatewayCode: "cash" }
+        : gatewayCode ? { gatewayCode } : {}),
+      ...(paymentOptionType === "PARTIAL_PAYMENT" ? { partialAmount } : {}),
+      ...(notes ? { customerNotes: notes } : {}),
       ...(couponCode ? { couponCode } : {}),
     },
   };
@@ -344,6 +364,7 @@ function request(type,data){return new Promise(function(resolve,reject){
   setTimeout(function(){if(pending[id]){delete pending[id];reject(new Error('EcoMate bridge timeout'));}},20000);
 });}
 addEventListener('message',function(e){
+  if(e.source!==parent)return;
   var m=e.data;if(!m||m.ns!==${stringifyForScript(LANDING_MSG)})return;
   if(m.type==='set-mount-height'){
     var mount=document.getElementById(${stringifyForScript(CHECKOUT_MOUNT_ID)});
@@ -355,11 +376,11 @@ addEventListener('message',function(e){
   if(m.error)p.reject(new Error(String(m.error)));else p.resolve(m.data);
 });
 window.EcoMate={
-  version:'2.0',
+  version:'2.1',
   config:{currency:${stringifyForScript(currency)}},
   products:${stringifyForScript(products)},
   loadProducts:function(){return request('products.load').then(function(r){window.EcoMate.products=r;return r;});},
-  checkout:{submit:function(d){return request('checkout.submit',d||{});},captureLead:function(d){return request('checkout.lead',d||{});}},
+  checkout:{submit:function(d){return request('checkout.submit',d||{});},captureLead:function(d){return request('checkout.lead',d||{});},setItems:function(items){return request('checkout.setItems',{items:items||[]});},validateCoupon:function(code){return request('checkout.validateCoupon',{code:String(code||'')});},config:function(){return request('checkout.config',{});}},
   track:function(event,data){send('track',{event:String(event||''),data:data||{}});},
   scrollToCheckout:function(){send('scroll-checkout');}
 };

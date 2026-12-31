@@ -172,7 +172,7 @@ export const CUSTOM_PREVIEW_CSP =
 const ECOMATE_PREVIEW_STUB =
   '<script>window.EcoMate={version:"preview",config:{currency:"BDT"},products:[],' +
   'loadProducts:function(){return Promise.resolve([])},' +
-  'checkout:{submit:function(){return Promise.reject(new Error("Checkout is disabled in preview"))}},' +
+  'checkout:{submit:function(){return Promise.reject(new Error("Checkout is disabled in preview"))},captureLead:function(){return Promise.resolve({accepted:false})},setItems:function(){return Promise.resolve({accepted:true})},validateCoupon:function(){return Promise.resolve({valid:false,message:"Preview"})},config:function(){return Promise.resolve({currency:"BDT",checkout:{},shippingOptions:[]})}},' +
   'track:function(){},scrollToCheckout:function(){}};</script>'
 
 const escapeHtmlText = (v: string) =>

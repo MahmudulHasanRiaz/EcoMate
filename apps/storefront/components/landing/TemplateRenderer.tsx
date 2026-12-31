@@ -20,6 +20,7 @@ import {
   type PublicGateway,
 } from '@/lib/landing-checkout';
 import { foldBanglaDigits } from '@/lib/phone-utils';
+import { useAutoDiscounts } from '@/hooks/useAutoDiscounts';
 import nextDynamic from "next/dynamic";
 // Online-payment popup shared with website checkout; lazy so COD
 // landings (the Gur default) ship none of it.
@@ -809,6 +810,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     { code: "cash", name: "Cash on Delivery", paymentOptionType: "CASH_ON_DELIVERY" },
   ]);
   const [paymentCode, setPaymentCode] = useState("cash");
+  // Coupon + auto-discount: same engine math as website checkout.
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
+  const [couponError, setCouponError] = useState("");
+  const [couponLoading, setCouponLoading] = useState(false);
   const leadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isValidPhone = phoneRaw.length === 11 && phoneRaw.startsWith("01");
   const { items, subtotal, reset: resetOrder } = useOrder();
@@ -876,7 +882,33 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       ? config.deliveryConfigured
       : resolved.configured;
   const deliveryCharge = landingFree ? 0 : hasShippingConfig ? resolved.charge : legacyZone.charge;
-  const total = subtotal + deliveryCharge;
+  const couponCodeApplied = appliedCoupon?.valid ? appliedCoupon.coupon.code : undefined;
+  const { autoDiscount, byDiscount, evaluatedCouponCode } = useAutoDiscounts(
+    items.filter(i => i.quantity > 0).map(i => ({ id: i.productId, variantId: i.variantId, quantity: i.quantity, price: i.price } as any)),
+    couponCodeApplied,
+  );
+  const discountsSettled = evaluatedCouponCode === (couponCodeApplied ?? null);
+  const effAutoDiscount = discountsSettled ? autoDiscount : 0;
+  const couponBase = Math.max(0, subtotal - effAutoDiscount);
+  const couponDiscount = discountsSettled && appliedCoupon?.valid && appliedCoupon.coupon
+    ? (appliedCoupon.coupon.type === 'percentage'
+      ? (couponBase * Number(appliedCoupon.coupon.value)) / 100
+      : Math.min(Number(appliedCoupon.coupon.value), couponBase))
+    : 0;
+  const total = Math.max(0, subtotal + deliveryCharge - effAutoDiscount - couponDiscount);
+  const applyCoupon = async () => {
+    const code = couponInput.trim();
+    if (!code) return;
+    setCouponLoading(true); setCouponError("");
+    try {
+      const { validateCoupon } = await import('@/lib/api/orders');
+      const result = await validateCoupon(code);
+      if (result?.valid) setAppliedCoupon(result);
+      else { setAppliedCoupon(null); setCouponError(result?.message || 'Invalid coupon'); }
+    } catch { setAppliedCoupon(null); setCouponError('Failed to validate coupon'); }
+    finally { setCouponLoading(false); }
+  };
+  const removeCoupon = () => { setAppliedCoupon(null); setCouponInput(""); setCouponError(""); };
 
   const validatePhone = (phone: string): boolean => {
     const cleaned = foldBanglaDigits(phone).replace(/[\s-]/g, '');
@@ -930,7 +962,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     const address = val("address");
     const email = val("email");
     const thana = val("thana");
-    const couponCode = val("couponCode") || undefined;
+    const couponCode = appliedCoupon?.valid ? appliedCoupon.coupon.code : undefined;
+    const notes = val("notes") || undefined;
     const partialAmount = Number(val("partialAmount")) || undefined;
 
     const gurErr = section.variant === "gur";
@@ -979,9 +1012,9 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     }
     if (
       selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" &&
-      (!partialAmount || partialAmount <= 0)
+      (!partialAmount || partialAmount <= 0 || partialAmount >= total)
     ) {
-      setErrorMsg("Enter the advance payment amount");
+      setErrorMsg("Enter an advance amount greater than 0 and less than the total");
       return;
     }
     if (!validatePhone(phone)) return;
@@ -1057,7 +1090,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       ...(selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" && partialAmount
         ? { partialAmount }
         : {}),
-      couponCode,
+      ...(couponCode ? { couponCode } : {}),
+      ...(notes ? { customerNotes: notes } : {}),
       // One key per landing checkout attempt; retry/refresh
       // reuses it, the backend returns the first order.
       idempotencyKey: checkoutIdempotencyKey(
@@ -1283,6 +1317,53 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           ) : null}
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
         </div>
+        <div className="field full">
+          <label htmlFor="km-coupon">কুপন কোড<small>Coupon (optional)</small></label>
+          {appliedCoupon?.valid ? (
+            <p className="hint"><b>{appliedCoupon.coupon.code}</b> · -৳{bn(couponDiscount)}{" "}
+              <button type="button" onClick={removeCoupon}>বাদ দিন</button></p>
+          ) : (
+            <div style={{ display: "flex", gap: 8 }}>
+              <input id="km-coupon" name="couponCode" type="text" value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value)} placeholder="কোড লিখুন" />
+              <button type="button" onClick={applyCoupon} disabled={couponLoading || !couponInput.trim()}>
+                {couponLoading ? "…" : "প্রয়োগ"}
+              </button>
+            </div>
+          )}
+          {couponError ? <p className="field-error">{couponError}</p> : null}
+        </div>
+        {paymentChoices.length > 1 ? (
+          <div className="field full">
+            <label>পেমেন্ট মাধ্যম<small>Payment method</small></label>
+            {paymentChoices.map((g) => (
+              <label key={g.code} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input type="radio" name="payment" value={g.code}
+                  checked={selectedGateway?.code === g.code} onChange={() => setPaymentCode(g.code)} />
+                <span>{g.name}</span>
+              </label>
+            ))}
+            {selectedGateway?.paymentOptionType === "PARTIAL_PAYMENT" ? (
+              <input type="number" name="partialAmount" min={1} placeholder="অগ্রিম পরিমাণ (৳)" />
+            ) : null}
+          </div>
+        ) : null}
+        {shippingOptions.length > 0 && !landingFree ? (
+          <div className="field full">
+            <label>ডেলিভারি অপশন<small>Delivery option</small></label>
+            {shippingOptions.map((o) => (
+              <label key={o.id} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input type="radio" name="shippingOption" value={o.id}
+                  checked={activeOptionId === o.id} onChange={() => setSelectedOptionId(o.id)} />
+                <span>{o.name} · +৳{bn(Number(o.amount))}</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
+        <div className="field full">
+          <label htmlFor="km-notes">অর্ডার নোট<small>Order notes (optional)</small></label>
+          <textarea id="km-notes" name="notes" rows={2} maxLength={500} placeholder="বিশেষ নির্দেশনা থাকলে লিখুন" />
+        </div>
         <h3 className="step"><i>৩</i>আপনার বিল</h3>
         <div className="amounts" id="amounts">
           {items.filter(i => i.quantity > 0).map(item => {
@@ -1298,6 +1379,10 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
             return !hasCombo && totalKg >= 4
               ? <div><span>৫০০ গ্রাম ঝোলা গুড় — ফ্রি</span><strong>ফ্রি</strong></div> : null;
           })()}
+          {effAutoDiscount > 0 && byDiscount.map((d: any) => (
+            <div key={d.discountId}><span>{d.discountTitle}</span><strong>-৳{bn(d.amount)}</strong></div>
+          ))}
+          {couponDiscount > 0 ? <div><span>কুপন ({appliedCoupon.coupon.code})</span><strong>-৳{bn(couponDiscount)}</strong></div> : null}
           <div><span>ডেলিভারি চার্জ<small className="eta">সম্ভাব্য ডেলিভারি <b>{eta.replace("সম্ভাব্য ডেলিভারি ", "")}</b></small></span><strong>{deliveryCharge === 0 ? "ফ্রি" : `৳${bn(deliveryCharge)}`}</strong></div>
           <div className="grand"><span>সর্বমোট<small>হাতে পেয়ে পরিশোধ করবেন</small></span><strong>{subtotal ? `৳${bn(total)}` : "—"}</strong></div>
         </div>
@@ -1350,6 +1435,16 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           <span>Subtotal</span>
           <span>৳{money(subtotal)}</span>
         </div>
+        )}
+        {effAutoDiscount > 0 && byDiscount.map((d: any) => (
+          <div key={d.discountId} className="flex justify-between text-sm font-semibold text-green-700">
+            <span>{d.discountTitle}</span><span>-৳{money(d.amount)}</span>
+          </div>
+        ))}
+        {couponDiscount > 0 && (
+          <div className="flex justify-between text-sm font-semibold text-green-700">
+            <span>{gur ? "কুপন" : "Coupon"} ({appliedCoupon.coupon.code})</span><span>-৳{money(couponDiscount)}</span>
+          </div>
         )}
         <div className={`flex justify-between text-sm ${gur ? "" : "text-gray-500"}`}>
           <span>{gur ? "ডেলিভারি চার্জ" : "Delivery"}{gur ? <span className="block text-xs font-semibold opacity-70">{gurDeliveryEstimate()}</span> : null}</span>
@@ -1505,13 +1600,28 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           </div>
           )}
 
-          {!gur && (
           <div className="space-y-1.5">
-            <p className="text-xs text-gray-500 font-medium">Coupon Code (Optional)</p>
-            <input type="text" name="couponCode" placeholder={gur ? "কোড লিখুন" : "Enter code"}
-              className="w-full px-4 py-3.5 rounded-xl border border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all text-sm bg-white" />
+            <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}</p>
+            {appliedCoupon?.valid ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm">
+                <span className="font-semibold text-green-700">{appliedCoupon.coupon.code} · -৳{money(couponDiscount)}</span>
+                <button type="button" onClick={removeCoupon} className="font-semibold text-red-600">{gur ? "বাদ দিন" : "Remove"}</button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <input type="text" name="couponCode" value={couponInput} onChange={(e) => setCouponInput(e.target.value)}
+                  placeholder={gur ? "কোড লিখুন" : "Enter code"} className={inputCls} />
+                <button type="button" onClick={applyCoupon} disabled={couponLoading || !couponInput.trim()}
+                  className="shrink-0 rounded-xl bg-gray-900 px-4 font-bold text-white disabled:opacity-50">
+                  {couponLoading ? "…" : gur ? "প্রয়োগ" : "Apply"}
+                </button>
+              </div>
+            )}
+            {couponError ? <p className="text-sm font-semibold text-red-600">{couponError}</p> : null}
           </div>
-          )}
+          <textarea name="notes" rows={2} maxLength={500}
+            placeholder={gur ? "অর্ডার নোট (ঐচ্ছিক)" : "Order notes (optional)"}
+            className={`${inputCls} resize-none`} />
 
           {gur && summaryBlock}
           <button

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LandingOrderProvider, type OrderLineItem } from "./LandingOrderContext";
+import { LandingOrderProvider, useOrder, type OrderLineItem } from "./LandingOrderContext";
+import nextDynamic from "next/dynamic";
+const PaymentPopup = nextDynamic(() => import("@/app/(main)/checkout/PaymentPopup").then(m => m.PaymentPopup), { ssr: false });
 import { CheckoutFormSection } from "./TemplateRenderer";
 import {
   LANDING_MSG,
@@ -66,6 +68,7 @@ export default function LandingCustomRenderer({
   productIds,
   currency = "BDT",
   title,
+  landingSlug,
 }: {
   html: string;
   css?: string | null;
@@ -76,6 +79,7 @@ export default function LandingCustomRenderer({
   productIds?: string[];
   currency?: string;
   title?: string;
+  landingSlug?: string;
 }) {
   const { config } = useStorefrontConfig();
   const configRef = useRef(config);
@@ -85,6 +89,8 @@ export default function LandingCustomRenderer({
   const [height, setHeight] = useState<number | null>(null);
   const [mount, setMount] = useState<MountRect | null>(null);
   const [checkoutHeight, setCheckoutHeight] = useState(0);
+  const [payPopup, setPayPopup] = useState<{ orderId: string; total: number; viewToken?: string; guestPhone?: string; guestName?: string } | null>(null);
+  const setItemsRef = useRef<((items: any[]) => void) | null>(null);
 
   const allowedIds = useMemo(
     () =>
@@ -167,6 +173,7 @@ export default function LandingCustomRenderer({
         thanaRequired: cfg?.checkout?.thanaRequired,
         emailRequired: cfg?.checkout?.emailRequired,
         codEnabled: cfg?.checkout?.paymentOptions?.CASH_ON_DELIVERY !== false,
+        paymentOptions: cfg?.checkout?.paymentOptions,
       });
       if (!validated.ok) throw new Error(validated.error);
       checkoutInFlight = true;
@@ -196,6 +203,30 @@ export default function LandingCustomRenderer({
         email: (validated.payload as any).guestEmail,
         city: (validated.payload as any).district,
       };
+      // Rust DTO requires item price: parent adds registry price
+      // (backend re-derives; sandbox price never trusted).
+      (validated.payload as any).items = ((validated.payload as any).items || []).map((it: any, idx: number) => ({
+        ...it, price: trackLines[idx]?.price ?? 0,
+      }));
+      if (landingSlug) {
+        (validated.payload as any).sourceType = "landing";
+        (validated.payload as any).sourceSlug = landingSlug;
+      }
+      // Online/partial: verify gateway enabled for this tenant.
+      const payType = (validated.payload as any).paymentOptionType;
+      if (payType && payType !== "CASH_ON_DELIVERY") {
+        const gwRes = await fetch("/api/gateways", { credentials: "same-origin" }).catch(() => null);
+        const gwBody = gwRes?.ok ? await gwRes.json().catch(() => null) : null;
+        const list = Array.isArray(gwBody) ? gwBody : gwBody?.data;
+        const wanted = (validated.payload as any).gatewayCode;
+        const gw = Array.isArray(list) ? list.find((g: any) => g.enabled !== false && g.code !== "cash" && g.paymentOptionType === payType && (!wanted || g.code === wanted)) : null;
+        if (!gw) throw new Error("Online payment is not available for this store");
+        (validated.payload as any).gatewayCode = gw.code;
+        const estTotal = trackLines.reduce((s, l) => s + l.price * l.quantity, 0);
+        if (payType === "PARTIAL_PAYMENT" && Number((validated.payload as any).partialAmount) >= estTotal && estTotal > 0) {
+          throw new Error("Advance amount must be less than the total");
+        }
+      }
       fireLandingInitiateCheckout(trackLines, currency, trackUser);
       try {
         // Parent first-party signals — the sandbox never supplies
@@ -227,7 +258,18 @@ export default function LandingCustomRenderer({
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body?.message || `Order failed (${res.status})`);
         clearCheckoutIdempotencyKey("landing-custom");
+        (window as any).EcoMate?.track?.("Lead", trackUser);
         fireLandingPurchase(body, trackLines, currency, trackUser);
+        if ((validated.payload as any).paymentOptionType !== "CASH_ON_DELIVERY") {
+          setPayPopup({
+            orderId: body.id,
+            total: (validated.payload as any).paymentOptionType === "PARTIAL_PAYMENT"
+              ? Number((validated.payload as any).partialAmount)
+              : Number(body.total) || 0,
+            viewToken: body.viewToken,
+            guestPhone: trackUser.phone, guestName: trackUser.name,
+          });
+        }
         // Slim receipt only — the full order row never enters the sandbox.
         return { id: body?.id, orderNumber: body?.orderNumber, total: body?.total };
       } finally {
@@ -279,15 +321,19 @@ export default function LandingCustomRenderer({
           trackCount += 1;
           const payload =
             data.data && typeof data.data === "object" ? data.data : {};
+          // Forward the documented shape; parent tracking bridge
+          // re-derives catalog id/value from the registry and
+          // ignores sandbox-supplied prices/values.
+          const pid = typeof payload.productId === "string" ? payload.productId.slice(0, 64) : undefined;
+          if ((name === "ViewContent" || name === "AddToCart") && (!pid || !allowedIds.has(pid))) break;
           (window as any).EcoMate?.track?.(name, {
-            contentId:
-              typeof payload.contentId === "string"
-                ? payload.contentId.slice(0, 64)
-                : undefined,
-            value:
-              typeof payload.value === "number" && Number.isFinite(payload.value)
-                ? payload.value
-                : undefined,
+            ...(pid ? { productId: pid } : {}),
+            ...(typeof payload.variantId === "string" ? { variantId: payload.variantId.slice(0, 64) } : {}),
+            ...(Number.isInteger(payload.quantity) ? { quantity: Math.min(99, Math.max(1, payload.quantity)) } : {}),
+            ...(Array.isArray(payload.items) ? { items: payload.items.slice(0, 20).filter((i: any) => allowedIds.has(i?.productId)).map((i: any) => ({ productId: i.productId, variantId: i.variantId, quantity: i.quantity })) } : {}),
+            ...(typeof payload.phone === "string" ? { phone: payload.phone.slice(0, 20) } : {}),
+            ...(typeof payload.name === "string" ? { name: payload.name.slice(0, 100) } : {}),
+            ...(typeof payload.email === "string" ? { email: payload.email.slice(0, 200) } : {}),
           });
           break;
         }
@@ -326,6 +372,34 @@ export default function LandingCustomRenderer({
             source: "custom_landing",
           });
           reply(msg.id, { accepted: true });
+          break;
+        }
+        case "checkout.setItems": {
+          const items = Array.isArray(data.items) ? data.items.slice(0, 20) : [];
+          const bad = items.some((i: any) => !allowedIds.has(i?.productId));
+          if (bad) { reply(msg.id, undefined, "Product is not assigned to this landing page"); break; }
+          setItemsRef.current?.(items);
+          reply(msg.id, { accepted: true });
+          break;
+        }
+        case "checkout.validateCoupon": {
+          const code = typeof data.code === "string" ? data.code.trim().slice(0, 64) : "";
+          if (!code) { reply(msg.id, { valid: false, message: "Enter a coupon code" }); break; }
+          fetch(`/api/coupons/validate?code=${encodeURIComponent(code)}`, { credentials: "same-origin" })
+            .then(async (r) => reply(msg.id, await r.json().catch(() => ({ valid: false }))))
+            .catch(() => reply(msg.id, undefined, "Failed to validate coupon"));
+          break;
+        }
+        case "checkout.config": {
+          const cfg = configRef.current;
+          reply(msg.id, {
+            currency,
+            checkout: cfg?.checkout || {},
+            shippingMode: cfg?.shippingMode,
+            shippingOptions: cfg?.shippingOptions || [],
+            delivery: cfg?.delivery || {},
+            districtCharges: cfg?.districtCharges || {},
+          });
           break;
         }
         case "checkout.submit":
@@ -383,6 +457,13 @@ export default function LandingCustomRenderer({
 
   return (
     <LandingOrderProvider initialItems={initialItems}>
+      <CustomCartSync products={products} register={(fn) => { setItemsRef.current = fn; }} />
+      {payPopup ? (
+        <PaymentPopup orderId={payPopup.orderId} total={payPopup.total} viewToken={payPopup.viewToken}
+          guestPhone={payPopup.guestPhone} guestName={payPopup.guestName}
+          onClose={() => setPayPopup(null)} onSuccess={() => setPayPopup(null)}
+          onGatewayRedirect={() => setPayPopup(null)} />
+      ) : null}
       <div style={{ position: "relative" }}>
         <iframe
           ref={iframeRef}
@@ -418,9 +499,34 @@ export default function LandingCustomRenderer({
           <CheckoutFormSection
             section={{ title: "Complete Your Order", type: "checkout-form" }}
             index={0}
+            landingSlug={landingSlug}
           />
         </div>
       </div>
     </LandingOrderProvider>
   );
+}
+
+/** Bridge setItems -> platform mount form cart (same order context). */
+function CustomCartSync({ products, register }: { products: any[]; register: (fn: (items: any[]) => void) => void }) {
+  const { updateItem } = useOrder();
+  useEffect(() => {
+    register((items: any[]) => {
+      const wanted = new Map(items.map((i: any) => [i.productId, i]));
+      for (const p of products || []) {
+        const w = wanted.get(p.id);
+        const variant = w?.variantId ? p.variants?.find((v: any) => v.id === w.variantId) : p.variants?.find((v: any) => v.isActive);
+        updateItem(p.id, {
+          productName: p.name,
+          productImage: p.images?.[0],
+          variantId: variant?.id,
+          variantLabel: variant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
+          quantity: w ? Math.min(99, Math.max(0, Math.floor(w.quantity) || 0)) : 0,
+          price: parseFloat(String(variant?.price || p.salePrice || p.basePrice || p.price || 0)),
+          maxStock: variant?.stock ?? p.stock ?? 999,
+        });
+      }
+    });
+  }, [products, register, updateItem]);
+  return null;
 }

@@ -75,33 +75,46 @@ export const AI_INSTRUCTION_SECTIONS: AiInstructionSection[] = [
       'is not needed; the script runs last.',
   },
   {
-    title: 'Checkout — platform mount point',
+    title: 'Checkout — ONE engine everywhere (mount recommended)',
     content:
-      'To sell the assigned products with the platform checkout (name, phone, address, ' +
-      'delivery zone, Cash on Delivery), include this element ONCE where the order form ' +
+      'Every EcoMate surface runs the SAME checkout engine: website templates, landing ' +
+      'templates and custom code. Never build a static/home-made order form that posts ' +
+      'anywhere else. Recommended: include the platform mount ONCE where the order form ' +
       'should appear:\n\n<div id="ecomate-checkout-mount"></div>\n\n' +
-      'The platform renders the real checkout there and submits orders itself. In the ' +
-      'admin preview it shows as a dashed placeholder. Form submission itself is blocked ' +
-      'in the sandbox, so handle any other form (lead capture, newsletter) with JavaScript ' +
-      'and preventDefault — it cannot POST anywhere (no network egress); orders for ' +
-      'assigned products go through the mount point or EcoMate.checkout.submit, not a ' +
-      'home-made order form.',
+      'The platform renders the full checkout there: name/phone/email/district/thana/' +
+      'address/notes (per store config), coupon apply + auto-discounts, delivery options/' +
+      'district charge/free-delivery, Cash on Delivery + full online + partial/advance ' +
+      'payment with the shared payment popup, incomplete-lead capture and tracking. ' +
+      'Sync your picker into it with EcoMate.checkout.setItems([{productId, variantId, ' +
+      'quantity}]) whenever selection changes (required on multi-product pages). ' +
+      'Do NOT also render your own order form beside the mount. In admin preview the ' +
+      'mount is a dashed placeholder.',
   },
   {
     title: 'Products & the EcoMate bridge — assigned in the Products tab',
     content:
-      'Products are assigned in the admin Products tab. Inside the page, window.EcoMate ' +
-      'exposes them: EcoMate.products is an array of {id, name, slug, price, salePrice, ' +
-      'basePrice, stock, images, variants:[{id, label, price, stock, isActive}]} with real ' +
-      'prices/stock — render from it instead of hardcoding prices, which go stale. ' +
-      'EcoMate.loadProducts() returns a Promise of the same refreshed list. ' +
-      'EcoMate.checkout.submit({name, phone, address, deliveryZone: "inside_dhaka" | ' +
-      '"outside_dhaka", items:[{productId, variantId, quantity}]}) places a Cash on Delivery ' +
-      'order for assigned products only (prices/shipping are computed by the platform; ' +
-      'online payment needs the platform checkout form). EcoMate.track(event, data) fires ' +
-      'ViewContent/AddToCart/Lead/InitiateCheckout. EcoMate.scrollToCheckout() scrolls to ' +
-      'the checkout mount. In the admin preview EcoMate exists as an inert stub ' +
-      '(products: [], checkout disabled), so guard for empty products.',
+      'Products are assigned in the admin Products tab. window.EcoMate.products is an ' +
+      'array of {id, name, slug, price, salePrice, basePrice, stock, images, ' +
+      'variants:[{id, label, price, stock, isActive}]} — render from it, never hardcode ' +
+      'prices. EcoMate.loadProducts() refreshes it. Full bridge: ' +
+      'EcoMate.checkout.setItems(items) syncs the mount cart; ' +
+      'EcoMate.checkout.config() returns {currency, checkout, shippingMode, ' +
+      'shippingOptions, delivery, districtCharges} so your UI can show true charges ' +
+      'and required fields; EcoMate.checkout.validateCoupon(code) validates a coupon ' +
+      'before submit; EcoMate.checkout.captureLead({name, phone, email, address, ' +
+      'district, thana, items}) captures an incomplete lead as the visitor types; ' +
+      'EcoMate.checkout.submit({name, phone, email, address, district, thana, notes, ' +
+      'deliveryZone, shippingOptionId, couponCode, paymentOptionType: ' +
+      '"CASH_ON_DELIVERY" | "FULL_PAYMENT" | "PARTIAL_PAYMENT", gatewayCode, ' +
+      'partialAmount, items:[{productId, variantId, quantity}]}) places the order ' +
+      'through the same engine (assigned products only; prices, shipping, discounts ' +
+      'and gateway entitlement are computed/verified by the platform; online/partial ' +
+      'opens the shared payment popup in the parent page) and resolves ' +
+      '{id, orderNumber, total}. EcoMate.track(event, data): ViewContent/AddToCart ' +
+      'take {productId, variantId, quantity}; InitiateCheckout takes {items:[...]}; ' +
+      'Lead takes {phone, name, email}. Values are re-derived by the platform — never ' +
+      'send prices/values. EcoMate.scrollToCheckout() scrolls to the mount. In admin ' +
+      'preview EcoMate is an inert stub (products: []), so guard for empty products.',
   },
   {
     title: 'Images, links & embeds',
@@ -116,9 +129,12 @@ export const AI_INSTRUCTION_SECTIONS: AiInstructionSection[] = [
   {
     title: 'Tracking — automatic, do not duplicate',
     content:
-      'Platform tracking (PageView, ViewContent) fires automatically for the page. Do not ' +
-      'add your own copy of the platform pixels. If you add extra analytics of your own, ' +
-      'keep it inside your code and be aware it runs in the sandboxed iframe.',
+      'Platform tracking (PageView, primary ViewContent, AddToCart, InitiateCheckout, ' +
+      'Lead, Purchase — browser pixel + server mirror, per-website/per-landing groups) ' +
+      'fires automatically through the checkout engine. Do not add your own pixels or ' +
+      'analytics snippets: external scripts and network egress are blocked by the ' +
+      'sandbox CSP, so they cannot work. Use EcoMate.track only for genuine extra ' +
+      'ViewContent/AddToCart/Lead/InitiateCheckout moments.',
   },
 ]
 

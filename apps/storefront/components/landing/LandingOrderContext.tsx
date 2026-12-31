@@ -38,10 +38,19 @@ const DEFAULT_DELIVERY: DeliveryZone = { label: "Inside Dhaka", charge: 60 };
 const OrderContext = createContext<OrderContextValue | null>(null);
 
 export function LandingOrderProvider({ children, initialItems = [] }: { children: ReactNode; initialItems?: OrderLineItem[] }) {
-  const [items, setItems] = useState<OrderLineItem[]>(initialItems);
+  const [items, setItems] = useState<OrderLineItem[]>(() => initialItems.map(i => ({ ...i, quantity: Math.min(Math.max(0,i.quantity||0), Math.max(0, i.maxStock ?? 999)) })));
   const [deliveryZone, setDeliveryZone] = useState<DeliveryZone>(DEFAULT_DELIVERY);
 
   const updateItem = useCallback((productId: string, updates: Partial<OrderLineItem>) => {
+    // Stock cap at the single choke point (website cart parity):
+    // quantity never exceeds known stock; stock 0 = unselectable.
+    const cap = (item: Partial<OrderLineItem>) => {
+      if (item.quantity === undefined) return item;
+      const max = item.maxStock;
+      const q = Math.max(0, Math.floor(item.quantity) || 0);
+      return { ...item, quantity: typeof max === 'number' && Number.isFinite(max) ? Math.min(q, Math.max(0, max)) : q };
+    };
+    updates = cap(updates);
     setItems(prev => {
       // Upsert, never a silent no-op: a picker-assigned product
       // that is not in the page-level initial items (section
@@ -59,7 +68,7 @@ export function LandingOrderProvider({ children, initialItems = [] }: { children
         }];
       }
       return prev.map(item =>
-        item.productId === productId ? { ...item, ...updates } : item
+        item.productId === productId ? { ...item, ...cap({ ...item, ...updates }) } : item
       );
     });
   }, []);
