@@ -56,6 +56,10 @@ describe('landing template gallery presets', () => {
     expect(sections[10].images).toHaveLength(6)
     expect(sections[10].images[0]).toContain('card-combo.webp')
     expect(sections[13].image).toContain('mango-mark.webp')
+    expect(sections[0].ctaText).toBe('এখনই অর্ডার করুন')
+    expect(sections[4].images).toHaveLength(10)
+    expect(sections[4].items).toHaveLength(10)
+    expect(sections[5].images).toHaveLength(4)
     expect(sections[11].title).toBe('')
     // Original offer: home delivery free (combo/family cards + bill).
     expect(sections[11].freeDelivery).toBe(true)
