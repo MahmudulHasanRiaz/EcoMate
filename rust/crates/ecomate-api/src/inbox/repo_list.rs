@@ -1119,7 +1119,10 @@ pub async fn staff_conversations(
                                  'YYYY-MM-DD HH24:MI:SS.MS')
            )
              FROM conv
-             LEFT JOIN first_reply_all fr ON fr.cid = conv.id
+             LEFT JOIN (SELECT DISTINCT ON (cid) cid, seconds, sender
+                          FROM first_reply_all
+                         ORDER BY cid, reply_at ASC) fr
+               ON fr.cid = conv.id
              LEFT JOIN first_in fi ON fi.cid = conv.id
              LEFT JOIN waiting w ON w.cid = conv.id
              LEFT JOIN latest_resolved lr ON lr.cid = conv.id
