@@ -188,9 +188,14 @@ async fn set_job(
     state
         .write(op, "tenants.provisioning.job", |conn| {
             Box::pin(async move {
+                // $2 binds as text; status is the ProvisioningStatus
+                // enum — uncast COALESCE(text, enum) fails type
+                // resolution (42804) on every job update, leaving
+                // the job stuck RUNNING with no recorded outcome.
                 sqlx::query(
                     r#"UPDATE "ProvisioningJob" SET
-                         status = COALESCE($2, status), step = $3, error = $4,
+                         status = COALESCE($2::"ProvisioningStatus", status),
+                         step = $3, error = $4,
                          "updatedAt" = $5::timestamp
                        WHERE id::text = $1::text"#,
                 )
