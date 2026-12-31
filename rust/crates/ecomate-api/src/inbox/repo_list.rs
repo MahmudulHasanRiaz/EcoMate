@@ -227,7 +227,7 @@ pub async fn entity_for_list(
     )
     .bind(tenant_id)
     .bind(entity_id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(conn)
     .await
     .map_err(db_err)
 }
@@ -660,7 +660,7 @@ pub async fn analytics_config(conn: &mut PgConnection, tenant_id: &str) -> RepoR
     )
     .bind(tenant_id)
     .bind(ecomate_domain::inbox::ANALYTICS_CONFIG_KEY)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
     let mut cfg = ecomate_domain::inbox::analytics_config_or_default(stored.as_deref());
