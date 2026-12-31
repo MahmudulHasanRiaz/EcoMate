@@ -90,7 +90,7 @@ const GUR_CARDS = [
   { key: "family", match: /ফ্যামিলি|family/i, unit: "৪ কেজি", detail: "বীজ গুড় ১ কেজি, ঝোলা গুড় ১ কেজি ও ইট পাটালি ২ কেজি।", note: "সাথে ৫০০ গ্রাম ঝোলা গুড় ফ্রি" },
   { key: "brick", match: /ইট|brick/i, unit: "কেজি", detail: "", note: "১টি বারের ওজন প্রায় ২ কেজি, তাই মিনিমাম অর্ডার ২ কেজি করার অনুরোধ রইল।" },
   { key: "jhola", match: /ঝোলা|jhola/i, unit: "কেজি", detail: "", note: "" },
-  { key: "bij", match: /বীজ|bij|beej/i, unit: "কেজি", detail: "", note: "" },
+  { key: "bij", match: /বীজ|চকলেট|bij|beej|chocolate/i, unit: "কেজি", detail: "", note: "" },
   { key: "foil", match: /ফয়েল|foil/i, unit: "কেজি", detail: "", note: "" },
 ];
 const GUR_MEDIA_OUTLETS = ["কালের কণ্ঠ", "ডিবিসি নিউজ", "দৈনিক ইত্তেফাক", "জিটিভি", "যুগান্তর", "সময় টিভি", "আরটিভি"];
@@ -791,6 +791,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
   const [errorMsg, setErrorMsg] = useState("");
   const [phoneRaw, setPhoneRaw] = useState("");
   const [phoneError, setPhoneError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [copyLabel, setCopyLabel] = useState("কপি করুন");
   const [district, setDistrict] = useState("");
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [gateways, setGateways] = useState<PublicGateway[]>([
@@ -919,6 +921,21 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     window.EcoMate?.track?.("Lead", { section: "checkout" });
 
     const gurErr = section.variant === "gur";
+    if (gurErr) {
+      const errs: Record<string, string> = {};
+      if (!items.some(i => i.quantity > 0)) errs.items = "অন্তত একটি গুড় বেছে নিন।";
+      if (name.length < 2 || name.length > 120) errs.name = "আপনার পুরো নাম কমপক্ষে ২ অক্ষরে লিখুন।";
+      if (!/^(?:0|\+880)(1[3-9]\d{8})$/.test(phone.replace(/[\s-]/g, ""))) errs.phone = "ইংরেজি সংখ্যায় ১১ সংখ্যার মোবাইল নম্বর লিখুন, যেমন 01712345678।";
+      const words = address.split(/[\s,،]+/).filter(Boolean).length;
+      if (address.length < 5 || words < 2) errs.address = "পুরো ঠিকানা লিখুন — অন্তত এলাকা ও জেলা (যেমন: মিরপুর, ঢাকা)।";
+      setFieldErrors(errs);
+      if (Object.keys(errs).length) {
+        setErrorMsg(errs.items || errs.name || errs.phone || errs.address || "অর্ডারের তথ্য আবার দেখুন।");
+        const first = errs.items ? "rows" : errs.name ? "km-name" : errs.phone ? "km-phone" : "km-address";
+        document.getElementById(first)?.focus();
+        return;
+      }
+    }
     if (!name || !phone) {
       setErrorMsg(gurErr ? "নাম ও মোবাইল নম্বর দিন" : "Name and phone are required");
       return;
@@ -1030,7 +1047,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       const order = await res.json();
       clearCheckoutIdempotencyKey('landing-template');
       window.EcoMate?.track?.("InitiateCheckout", { orderId: order.id });
-      setPlaced({ order, lines: items.filter(i => i.quantity > 0), total });
+      setPlaced({ order, lines: items.filter(i => i.quantity > 0), total, deliveryCharge, customer: { name, phone, address } });
+      if (section.spaceForm) window.dispatchEvent(new Event("gur-thankyou"));
       resetOrder();
       setStep("success");
     } catch (err: any) {
@@ -1038,6 +1056,54 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       setStep("form");
     }
   };
+
+  if (step === "success" && section.spaceForm) {
+    const orderNo = String(placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "");
+    const kgOf = (n: string) => [2.5, 4, 1, 1, 1, 1][gurCardRank(n)] ?? 1;
+    const lines = placed?.lines || [];
+    const hasCombo = lines.some((i: any) => gurCardRank(i.productName) <= 1);
+    const totalKg = lines.reduce((sum: number, i: any) => sum + kgOf(i.productName) * i.quantity, 0);
+    const giftEarned = !hasCombo && totalKg >= 4;
+    const eta = gurDeliveryEstimate().replace("সম্ভাব্য ডেলিভারি ", "");
+    const copyOrderNo = async () => {
+      try { await navigator.clipboard.writeText(orderNo); setCopyLabel("কপি হয়েছে ✓"); }
+      catch {
+        const el = document.getElementById("orderNoText");
+        if (el) { const r = document.createRange(); r.selectNodeContents(el); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(r); }
+        setCopyLabel("নম্বরটি সিলেক্ট করা হয়েছে");
+      }
+    };
+    return (
+      <div id="doneBody">
+        <div className="done">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="m8 12.5 2.7 2.7L16 9.5" /></svg>
+          <h3>আপনার অর্ডারটি গ্রহণ করা হয়েছে</h3>
+          <p>ধন্যবাদ, {placed?.customer?.name}। কনফার্ম করতে আমরা আপনাকে ফোন করব।<br />সম্ভাব্য ডেলিভারি <b>{eta}</b> · ক্যাশ অন ডেলিভারি — পণ্য হাতে পেয়ে টাকা দেবেন।</p>
+          {orderNo ? (
+            <div className="order-no"><small>আপনার অর্ডার নম্বর</small>
+              <div className="order-no-row"><b id="orderNoText">{orderNo}</b>
+                <button type="button" id="copyOrderNo" onClick={copyOrderNo}>{copyLabel}</button></div>
+              <p>নম্বরটি নোট করে রাখুন — কোনো প্রয়োজনে কল করার সময় এই নম্বরটি বললেই হবে।</p></div>
+          ) : null}
+          <div className="sum">
+            {lines.map((item: any) => (
+              <div key={item.productId}><span>{item.productName} · {bn(Math.round(kgOf(item.productName) * item.quantity * 10) / 10)} কেজি</span><span>৳{bn(item.price * item.quantity)}</span></div>
+            ))}
+            {giftEarned ? <div><span>৫০০ গ্রাম ঝোলা গুড়</span><span>ফ্রি</span></div> : null}
+            <div><span>ডেলিভারি চার্জ</span><span>{placed?.deliveryCharge ? `৳${bn(placed.deliveryCharge)}` : "ফ্রি"}</span></div>
+            <div><span>সর্বমোট</span><span>৳{bn(Number(placed?.total || 0))}</span></div>
+          </div>
+          {placed?.customer ? (
+            <div className="cust"><h4>ডেলিভারির তথ্য</h4>
+              <div><span>নাম</span><b>{placed.customer.name}</b></div>
+              <div><span>মোবাইল</span><b className="num">{bn(placed.customer.phone)}</b></div>
+              <div><span>ঠিকানা</span><b>{placed.customer.address}</b></div></div>
+          ) : null}
+          <p>কোনো প্রশ্ন থাকলে <a href="tel:+8801301636461"><b>কল করুন: ০১৩০১-৬৩৬৪৬১</b></a> অথবা <a href="https://wa.me/8801301636461" target="_blank" rel="noopener noreferrer"><b>হোয়াটসঅ্যাপ</b></a> করুন।</p>
+        </div>
+      </div>
+    );
+  }
 
   if (step === "success") {
     const gur = section.variant === "gur";
@@ -1086,25 +1152,28 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     return (
       <form className="form" id="orderForm" noValidate onSubmit={handleSubmit}
         onChange={(e) => scheduleLeadCapture(e.currentTarget)}>
+        {fieldErrors.items ? <p className="field-error" id="itemsError" role="alert">{fieldErrors.items}</p> : null}
         <h3 className="step"><i>২</i>কোথায় পাঠাব?</h3>
         <div className="stamp-wrap">
           <div className="frow">
             <div className="field">
               <label htmlFor="km-name">আপনার নাম<small>Full name</small></label>
-              <input id="km-name" name="name" type="text" autoComplete="name" placeholder="আপনার সম্পূর্ণ নাম লিখুন" required />
+              <input id="km-name" name="name" type="text" autoComplete="name" placeholder="আপনার সম্পূর্ণ নাম লিখুন" required aria-invalid={fieldErrors.name ? "true" : "false"} />
+              {fieldErrors.name ? <p className="field-error" id="nameError">{fieldErrors.name}</p> : null}
             </div>
             <div className="field">
               <label htmlFor="km-phone">মোবাইল নম্বর<small>Phone number</small></label>
-              <input id="km-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" required
+              <input id="km-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" required aria-invalid={fieldErrors.phone ? "true" : "false"}
                 value={phoneRaw}
                 onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))} />
               <p className="hint">এই নম্বরেই অর্ডার কনফার্ম করব।</p>
-              {phoneError ? <p className="field-error">{phoneError}</p> : null}
+              {fieldErrors.phone ? <p className="field-error" id="phoneError">{fieldErrors.phone}</p> : phoneError ? <p className="field-error">{phoneError}</p> : null}
             </div>
           </div>
           <div className="field full">
             <label htmlFor="km-address">সম্পূর্ণ ঠিকানা<small>Delivery address</small></label>
-            <textarea id="km-address" name="address" autoComplete="street-address" placeholder="বাড়ি / হোল্ডিং, রাস্তা, এলাকা" required />
+            <textarea id="km-address" name="address" autoComplete="street-address" placeholder="বাড়ি / হোল্ডিং, রাস্তা, এলাকা" required aria-invalid={fieldErrors.address ? "true" : "false"} />
+            {fieldErrors.address ? <p className="field-error" id="addressError">{fieldErrors.address}</p> : null}
           </div>
           {checkoutCfg?.emailRequired ? (
             <div className="field full"><label htmlFor="km-email">ইমেইল<small>Email</small></label>
@@ -1122,14 +1191,24 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
         </div>
         <h3 className="step"><i>৩</i>আপনার বিল</h3>
         <div className="amounts" id="amounts">
-          {items.filter(i => i.quantity > 0).map(item => (
-            <div key={item.productId}><span>{item.productName}<small>{gurQtyLabel(item.quantity, GUR_CARDS[gurCardRank(item.productName)]?.unit)}</small></span><strong>৳{bn(item.price * item.quantity)}</strong></div>
-          ))}
-          <div><span>ডেলিভারি চার্জ<small className="eta">{eta}</small></span><strong>{deliveryCharge === 0 ? "ফ্রি" : `৳${bn(deliveryCharge)}`}</strong></div>
+          {items.filter(i => i.quantity > 0).map(item => {
+            const kgEach = [2.5, 4, 1, 1, 1, 1][gurCardRank(item.productName)] ?? 1;
+            return (
+            <div key={item.productId}><span>{item.productName}<small>{bn(Math.round(kgEach * item.quantity * 10) / 10)} কেজি</small></span><strong>৳{bn(item.price * item.quantity)}</strong></div>
+            );
+          })}
+          {(() => {
+            const lines = items.filter(i => i.quantity > 0);
+            const hasCombo = lines.some(i => gurCardRank(i.productName) <= 1);
+            const totalKg = lines.reduce((sum, i) => sum + ([2.5, 4, 1, 1, 1, 1][gurCardRank(i.productName)] ?? 1) * i.quantity, 0);
+            return !hasCombo && totalKg >= 4
+              ? <div><span>৫০০ গ্রাম ঝোলা গুড় — ফ্রি</span><strong>ফ্রি</strong></div> : null;
+          })()}
+          <div><span>ডেলিভারি চার্জ<small className="eta">সম্ভাব্য ডেলিভারি <b>{eta.replace("সম্ভাব্য ডেলিভারি ", "")}</b></small></span><strong>{deliveryCharge === 0 ? "ফ্রি" : `৳${bn(deliveryCharge)}`}</strong></div>
           <div className="grand"><span>সর্বমোট<small>হাতে পেয়ে পরিশোধ করবেন</small></span><strong>{subtotal ? `৳${bn(total)}` : "—"}</strong></div>
         </div>
-        {errorMsg ? <p className="field-error" role="alert">{errorMsg}</p> : null}
-        <div className="live" id="live" aria-live="polite" aria-atomic="true"></div>
+        {errorMsg && !Object.keys(fieldErrors).length ? <p className="field-error" role="alert">{errorMsg}</p> : null}
+        <div className="live" id="live" aria-live="polite" aria-atomic="true">{errorMsg}</div>
         <button type="submit" className="submit" id="submitBtn" disabled={step === "submitting" || !items.some(i => i.quantity > 0)}>
           <span>{step === "submitting" ? "অর্ডার হচ্ছে…" : "অর্ডার নিশ্চিত করুন"}</span>
           <span className="submit-end"><span id="submitTotal">{subtotal ? `৳${bn(total)}` : "—"}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9" /></svg></span>
@@ -1140,9 +1219,9 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
         <details className="policy">
           <summary>ডেলিভারি ও ফেরত নীতি<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></summary>
           <ul>
-            <li>পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।</li>
-            <li>ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিনে ডেলিভারি।</li>
-            <li>পণ্যে সমস্যা হলে ডেলিভারির ২৪ ঘণ্টার মধ্যে জানান।</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিনে ডেলিভারি।</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>পণ্যে সমস্যা হলে ডেলিভারির ২৪ ঘণ্টার মধ্যে জানান।</li>
           </ul>
         </details>
       </form>

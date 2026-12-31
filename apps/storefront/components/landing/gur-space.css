@@ -13,3 +13,11 @@
 }@media(max-width:439px){.gur-space .memo-main{padding-inline:10px}.gur-space .paper{padding-inline:12px}.gur-space .rows{--ctl:122px}.gur-space .copy b{font-size:16px}.gur-space .rprice{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:4px}.gur-space .rprice s{margin-left:0}
 }@media(max-width:374px){.gur-space .memo-main{padding-inline:8px}.gur-space .paper{padding-inline:10px}
 }
+
+/* CF lane: mobile hero carousel + thank-you (Space behaviour
+   the verbatim CSS assumed Embla/body.thankyou for). */
+@media(max-width:740px){.gur-space .prints-wrap{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch}.gur-space .prints-wrap::-webkit-scrollbar{display:none}.gur-space .print{scroll-snap-align:center}}
+.gur-space.thankyou .uthon,.gur-space.thankyou .nb,.gur-space.thankyou .bar{display:none!important}
+.gur-space.thankyou .memo-main{padding-top:52px}
+.gur-space.thankyou footer{margin-top:64px}
+@media(max-width:599px){.gur-space.thankyou .memo-main{padding-top:38px}}

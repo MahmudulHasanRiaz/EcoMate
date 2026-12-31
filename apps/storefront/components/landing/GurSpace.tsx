@@ -43,13 +43,13 @@ const SWEET: Record<string, string> = {
   bhapa: '<ellipse cx="60" cy="88" rx="46" ry="10" fill="#fff" stroke="#462615" stroke-width="3"/><path d="M28 82c2-22 14-34 32-34s30 12 32 34Z" fill="#f7c253" stroke="#462615" stroke-width="3"/><ellipse cx="60" cy="52" rx="18" ry="7" fill="#b85c1e" stroke="#462615" stroke-width="3"/><path d="M44 34c-4-6 4-8 0-14M62 32c-4-6 4-8 0-14M78 34c-4-6 4-8 0-14" fill="none" stroke="#462615" stroke-width="3" stroke-linecap="round"/>',
   patishapta: '<ellipse cx="60" cy="90" rx="48" ry="10" fill="#fff" stroke="#462615" stroke-width="3"/><rect x="22" y="58" width="66" height="24" rx="12" fill="#f3d9a4" stroke="#462615" stroke-width="3"/><rect x="34" y="36" width="66" height="24" rx="12" fill="#f7e3b8" stroke="#462615" stroke-width="3"/><path d="M44 42l8 10 8-10 8 10 8-10" fill="none" stroke="#b85c1e" stroke-width="3" stroke-linecap="round"/>',
   chitoi: '<ellipse cx="60" cy="90" rx="48" ry="10" fill="#c96f3b" stroke="#462615" stroke-width="3"/><ellipse cx="60" cy="72" rx="40" ry="18" fill="#fff6e6" stroke="#462615" stroke-width="3"/><circle cx="60" cy="68" r="9" fill="#8a4b16"/>',
-  moa: '<ellipse cx="60" cy="92" rx="46" ry="9" fill="#fff" stroke="#462615" stroke-width="3"/><circle cx="38" cy="72" r="19" fill="#f2b62a" stroke="#462615" stroke-width="3"/><circle cx="82" cy="72" r="19" fill="#f2b62a" stroke="#462615" stroke-width="3"/><circle cx="60" cy="48" r="20" fill="#f7c253" stroke="#462615" stroke-width="3"/>',
+  moa: '<ellipse cx="60" cy="92" rx="46" ry="9" fill="#fff" stroke="#462615" stroke-width="3"/><circle cx="38" cy="72" r="19" fill="#f2b62a" stroke="#462615" stroke-width="3"/><circle cx="82" cy="72" r="19" fill="#f2b62a" stroke="#462615" stroke-width="3"/><circle cx="60" cy="48" r="20" fill="#f7c253" stroke="#462615" stroke-width="3"/><circle cx="52" cy="42" r="2.4" fill="#fff"/><circle cx="68" cy="54" r="2.4" fill="#fff"/><circle cx="34" cy="66" r="2.4" fill="#fff"/><circle cx="86" cy="66" r="2.4" fill="#fff"/>',
   rosogolla: '<path d="M16 56h88c0 24-18 40-44 40S16 80 16 56Z" fill="#fff" stroke="#462615" stroke-width="3"/><circle cx="38" cy="50" r="14" fill="#a85a24" stroke="#462615" stroke-width="3"/><circle cx="62" cy="42" r="15" fill="#b8682c" stroke="#462615" stroke-width="3"/><circle cx="84" cy="52" r="13" fill="#a85a24" stroke="#462615" stroke-width="3"/>',
-  sandesh: '<ellipse cx="60" cy="90" rx="46" ry="10" fill="#fff" stroke="#462615" stroke-width="3"/><path d="M30 82 L60 40 L90 82 Z" fill="#f7e3b8" stroke="#462615" stroke-width="3"/><circle cx="60" cy="58" r="7" fill="#b85c1e"/>',
-  payesh: '<path d="M16 56h88c0 24-18 40-44 40S16 80 16 56Z" fill="#fff" stroke="#462615" stroke-width="3"/><ellipse cx="60" cy="54" rx="40" ry="10" fill="#f7e3b8" stroke="#462615" stroke-width="3"/><circle cx="60" cy="50" r="8" fill="#b85c1e"/>',
+  sandesh: '<ellipse cx="60" cy="92" rx="46" ry="9" fill="#fff" stroke="#462615" stroke-width="3"/><path d="M26 88c0-26 14-44 34-44s34 18 34 44Z" fill="#e8a13c" stroke="#462615" stroke-width="3"/><circle cx="60" cy="40" r="6" fill="#c7361c"/>',
+  payesh: '<path d="M16 58h88c0 24-18 40-44 40S16 82 16 58Z" fill="#fff" stroke="#462615" stroke-width="3"/><ellipse cx="60" cy="58" rx="44" ry="9" fill="#f3d9a4" stroke="#462615" stroke-width="3"/><path d="M40 40c-4-6 4-8 0-14M60 38c-4-6 4-8 0-14M80 40c-4-6 4-8 0-14" fill="none" stroke="#462615" stroke-width="3" stroke-linecap="round"/>',
 };
 function Sweet({ name }: { name: string }) {
-  return <svg viewBox="0 0 120 110" aria-hidden="true" dangerouslySetInnerHTML={{ __html: SWEET[name] || SWEET.bhapa }} />;
+  return <svg viewBox="0 0 120 112" aria-hidden="true" dangerouslySetInnerHTML={{ __html: SWEET[name] || SWEET.bhapa }} />;
 }
 const Plane = () => (
   <svg viewBox="-13 -12 26 24" aria-hidden="true"><path d="M12 0 L-11 -10 L-4 1 Z" fill="#fff6e4" /><path d="M12 0 L-4 1 L-8 10 Z" fill="#f6dfa8" /></svg>
@@ -88,7 +88,7 @@ export function gurKey(name: any): string {
   if (/২\.৫|2\.5|কম্বো|combo/i.test(n)) return "combo";
   if (/ইট|brick/i.test(n)) return "it";
   if (/ঝোলা|jhola/i.test(n)) return "jhola";
-  if (/বীজ|bij|beej/i.test(n)) return "bij";
+  if (/বীজ|চকলেট|bij|beej|chocolate/i.test(n)) return "bij";
   if (/ফয়েল|foil/i.test(n)) return "foil";
   return "other";
 }
@@ -112,6 +112,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   const [lb, setLb] = useState<{ set: { src: string; alt: string }[]; i: number } | null>(null);
   const [galIdx, setGalIdx] = useState(0);
   const [barShow, setBarShow] = useState(false);
+  const [thankyou, setThankyou] = useState(false);
   const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
   const setQty = (p: any, next: number) => {
     const min = MINQ[gurKey(p.name)] || 1;
@@ -119,8 +120,21 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
     let v = next <= 0 ? 0 : next < min ? (next < cur ? 0 : min) : Math.min(10, next);
     const fv = p.variants?.find((x: any) => x.isActive);
     updateItem(p.id, { quantity: v, productName: p.name, productImage: imgOf(p) || undefined, price: priceOf(p), variantId: fv?.id });
+    if (cur === 0 && v > 0) {
+      const idx = products.findIndex((x) => x.id === p.id);
+      const rail = document.getElementById("galRail");
+      if (rail && idx >= 0) {
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        rail.scrollTo({ left: idx * rail.clientWidth, behavior: reduced ? "auto" : "smooth" });
+        setGalIdx(idx);
+      }
+    }
   };
-  const scrollOrder = () => document.getElementById("orderK")?.scrollIntoView({ behavior: "smooth" });
+  const scrollOrder = () => {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById("orderK")?.scrollIntoView({ behavior: reduced ? "auto" : "smooth" });
+    document.getElementById("km-heading")?.focus({ preventScroll: true });
+  };
 
   const selected = products.filter((p) => qtyOf(p.id) > 0);
   const units = selected.reduce((s, p) => s + qtyOf(p.id), 0);
@@ -156,11 +170,55 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
     return () => { io.disconnect(); ioShop.disconnect(); barObs.disconnect(); };
   }, [products.length]);
 
-  const shop = SHOP_META.map((m) => ({ meta: m, p: products.find((x) => gurKey(x.name) === m.key) })).filter((x) => x.p);
+  // Mobile hero carousel (Space: Embla <=740px, startIndex 2):
+  // native scroll-snap track centred on print 2 on mount, so
+  // neighbours peek like the Space screenshots. Desktop fan
+  // untouched (media query in gur-space.css).
+  useEffect(() => {
+    const wrap = rootRef.current?.querySelector<HTMLElement>("#printsWrap");
+    const mid = wrap?.querySelector<HTMLElement>(".p2");
+    if (!wrap || !mid || window.innerWidth > 740) return;
+    wrap.scrollLeft = mid.offsetLeft - (wrap.clientWidth - mid.clientWidth) / 2;
+  }, []);
+
+  useEffect(() => {
+    const onDone = () => {
+      setThankyou(true);
+      document.title = "ধন্যবাদ | গুড় লাভার";
+      window.scrollTo(0, 0);
+      requestAnimationFrame(() => document.getElementById("km-heading")?.focus({ preventScroll: true }));
+    };
+    window.addEventListener("gur-thankyou", onDone);
+    return () => window.removeEventListener("gur-thankyou", onDone);
+  }, []);
+
+  useEffect(() => {
+    if (!lb) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") setLb({ set: lb.set, i: (lb.i - 1 + lb.set.length) % lb.set.length });
+      if (e.key === "ArrowRight") setLb({ set: lb.set, i: (lb.i + 1) % lb.set.length });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lb]);
+
+  const shop = SHOP_META.map((m) => {
+    const cands = products.filter((x) => gurKey(x.name) === m.key);
+    // Space showcase is the 1kg pack; a 500g sibling must not
+    // hijack the row price/label.
+    const p = cands.find((x) => !/৫০০|500/.test(String(x.name || ""))) || cands[0];
+    return { meta: m, p };
+  }).filter((x) => x.p);
   const shopRows = shop.length ? shop : products.slice(0, 5).map((p, i) => ({ meta: SHOP_META[i % SHOP_META.length], p }));
 
   return (
-    <div className="gur-space" ref={rootRef}>
+    <div className={`gur-space${thankyou ? " thankyou" : ""}`} ref={rootRef}>
+      {/* Space typefaces: Galada (brand/script) + Noto Serif
+          Bengali (--serif). Body stays Anek Bangla (Boss rule).
+          Loaded only on this landing, never sitewide. */}
+      <link rel="preconnect" href="https://fonts.googleapis.com" />
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Galada&family=Noto+Serif+Bengali:wght@400;500;600;700;800;900&display=swap" />
       <main>
         <div className="uthon">
           <section className="yard" id="hero" aria-labelledby="uthon-heading">
@@ -308,10 +366,11 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
               <article className="paper" id="paper">
                 <div className="paper-head">
                   <img src={`${A}/logo.webp`} alt="" width={240} height={171} />
-                  <div><h2 id="km-heading" tabIndex={-1}>অর্ডার করুন</h2><p>গুড় লাভার · রাজশাহী</p></div>
+                  <div><h2 id="km-heading" tabIndex={-1}>{thankyou ? "ধন্যবাদ!" : "অর্ডার করুন"}</h2><p>গুড় লাভার · রাজশাহী</p></div>
                   <span className="serial" aria-hidden="true">খাতা নং<br /><b>০১</b></span>
                 </div>
                 <div id="orderBody">
+                  {!thankyou && (<>
                   <div className="gal">
                     <div className="gal-rail" id="galRail" role="region" aria-label="খেজুরের গুড়ের ছবি" tabIndex={0}
                       onScroll={(e) => { const el = e.currentTarget; setGalIdx(Math.round(el.scrollLeft / Math.max(el.clientWidth, 1))); }}>
@@ -322,7 +381,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                     <div className="gal-capsule" id="galCapsule">
                       {products.map((p, i) => (
                         <button key={p.id} type="button" aria-label={`${p.name} ছবি দেখুন`} aria-current={i === galIdx ? "true" : "false"}
-                          onClick={() => { setGalIdx(i); const rail = document.getElementById("galRail"); rail?.scrollTo({ left: i * rail.clientWidth, behavior: "smooth" }); }}>
+                          onClick={() => { setGalIdx(i); const rail = document.getElementById("galRail"); rail?.scrollTo({ left: i * rail.clientWidth, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }}>
                           {imgOf(p) ? <img src={imgOf(p)} alt="" width={44} height={44} loading="lazy" /> : null}
                         </button>
                       ))}
@@ -331,13 +390,14 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                   <h3 className="step" id="km-packs-label"><i>১</i>গুড় বেছে নিন</h3>
                   <p className="step-sub">একাধিক নিতে পারেন</p>
                   <div className="rows" id="rows" role="group" aria-labelledby="km-packs-label" tabIndex={-1}>
-                    {products.map((p) => {
+                    {products.map((p, pi) => {
                       const key = gurKey(p.name); const q = qtyOf(p.id);
+                      const dup = products.findIndex((x) => gurKey(x.name) === key) !== pi;
                       const pts = Array.from({ length: 20 }, (_, t) => { const n = Math.PI * t / 10 - Math.PI / 2, a = t % 2 ? 11.2 : 14; return (16 + a * Math.cos(n)).toFixed(2) + "," + (16 + a * Math.sin(n)).toFixed(2); }).join(" ");
                       return (
-                        <div key={p.id} className="row" id={`row-${key}`} data-checked={q > 0 ? "true" : "false"} {...(["combo", "family"].includes(key) ? { "data-ships-free": "" } : {})}>
+                        <div key={p.id} className="row" id={dup ? `row-${key}-${pi}` : `row-${key}`} data-checked={q > 0 ? "true" : "false"} {...(["combo", "family"].includes(key) ? { "data-ships-free": "" } : {})}>
                           <label className="pick">
-                            <input className="sr-only" type="checkbox" checked={q > 0} onChange={(e) => setQty(p, e.target.checked ? (MINQ[key] || 1) : 0)} />
+                            <input className="sr-only" id={dup ? `chk-${key}-${pi}` : `chk-${key}`} type="checkbox" checked={q > 0} onChange={(e) => setQty(p, e.target.checked ? (MINQ[key] || 1) : 0)} />
                             <span className="thumb-wrap">{imgOf(p) ? <img className="thumb" src={imgOf(p)} alt="" width={56} height={56} loading="lazy" /> : null}
                               <svg className="check" viewBox="0 0 32 32" aria-hidden="true"><polygon className="ring" points={pts} /><polygon className="edge" points={pts} /><polygon className="fill" points={pts} /><path className="tick" d="M10.5 16.5l3.6 3.6 7.6-8.2" /></svg></span>
                             <span className="copy"><b>{p.name}</b><span className="rprice">{taka(priceOf(p))}<small> / {LABEL[key]}</small>{compareOf(p) ? <s>{taka(compareOf(p))}</s> : null}</span></span>
@@ -346,7 +406,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                             {q > 0 ? (
                               <div className="qty" role="group" aria-label={`${p.name} পরিমাণ`}>
                                 <button type="button" aria-label="কমান" onClick={() => setQty(p, q - 1)}>−</button>
-                                <output aria-live="polite"><span className="kg-roll"><span>{bn(Math.round(KG[key] * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
+                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(KG[key] * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
                                 <button type="button" aria-label="বাড়ান" disabled={q >= 10} onClick={() => setQty(p, q + 1)}>+</button>
                               </div>
                             ) : <span className="add" aria-hidden="true">যোগ করুন</span>}
@@ -366,8 +426,9 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                       </p>
                     )}
                   </div>
+                  </>)}
                   {checkoutNode}
-                  <div className="signoff"><span>বিশ্বাসের সঙ্গে,</span><b>গুড় লাভার</b><img src={`${A}/logo.webp`} alt="" /></div>
+                  {!thankyou && <div className="signoff"><span>বিশ্বাসের সঙ্গে,</span><b>গুড় লাভার</b><img src={`${A}/logo.webp`} alt="" /></div>}
                 </div>
               </article>
             </div>
@@ -380,10 +441,10 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
         <div className="ft-in">
           <span className="ftd pop" style={{ "--d": "100ms", left: "4%", top: "8%", width: 44, height: 44 } as React.CSSProperties}><span className="spin" style={{ "--t": "18s", display: "block", width: "100%", height: "100%" } as React.CSSProperties}><Shape name="burst" color="#f47b5c" /></span></span>
           <span className="ftd pop" style={{ "--d": "200ms", right: "16%", top: "4%", width: 24, height: 24 } as React.CSSProperties}><span className="twk" style={{ display: "block", width: "100%", height: "100%" }}><Shape name="sparkle" color="#f6a623" /></span></span>
-          <span className="ftd pop" style={{ "--d": "300ms", right: "5%", top: "6%", width: 30, height: 30 } as React.CSSProperties}><span className="spin r" style={{ "--t": "24s", display: "block", width: "100%", height: "100%" } as React.CSSProperties}><Shape name="flower" color="#3f8f6b" /></span></span>
+          <span className="ftd pop" style={{ "--d": "300ms", right: "5%", top: "6%", width: 30, height: 30 } as React.CSSProperties}><span className="spin r" style={{ "--t": "22s", display: "block", width: "100%", height: "100%" } as React.CSSProperties}><Shape name="flower" color="#e3c4ec" /></span></span>
           <div className="ft-badge">
             <span className="ft-badge-bg spin" style={{ "--t": "60s" } as React.CSSProperties}><Shape name="scallop" color="#fffaf2" /></span>
-            <div className="brand-logo ft-logo"><img src={`${A}/logo.webp`} alt="" width={240} height={171} /><span className="brand-word" aria-hidden="true"><span>গুড়</span><span>লাভার</span></span></div>
+            <div className="brand-logo ft-logo" role="img" aria-label="গুড় লাভার"><img src={`${A}/logo.webp`} alt="" width={240} height={171} loading="lazy" /><span className="brand-word" aria-hidden="true"><span>গুড়</span><span>লাভার</span></span></div>
           </div>
           <p className="ft-tag">প্রকৃতির স্বাদ, যত্নের সঙ্গে পৌঁছে দিই আপনার ঘরে।</p>
           <div className="sg">
@@ -411,7 +472,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
         </div>
       </footer>
 
-      <div className={`bar${barShow && units ? " show" : ""}`} id="stickyBar" style={{ display: units ? "flex" : "none" }}>
+      <div className={`bar${barShow && units && !thankyou ? " show" : ""}`} id="stickyBar">
         <p id="barText">{bn(selected.length)}টি গুড় · ডেলিভারিসহ<b>{taka(total)}</b></p>
         <button type="button" onClick={scrollOrder}>অর্ডার করুন</button>
       </div>

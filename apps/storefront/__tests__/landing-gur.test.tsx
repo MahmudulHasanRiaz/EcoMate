@@ -162,4 +162,34 @@ describe('Gur Lover landing — Space exact port', () => {
     fireEvent.click(plus[0]);
     expect(container.querySelector('#submitTotal')?.textContent).toContain('১,৯৮০');
   });
+
+  it('Space fonts, sweet viewBox, chk ids; per-field errors on empty submit', () => {
+    const { container } = renderGur();
+    expect(container.querySelector('link[href*="Galada"]')).toBeTruthy();
+    expect(container.querySelector('link[href*="Noto+Serif+Bengali"]')).toBeTruthy();
+    expect(container.querySelector('.pairing svg')?.getAttribute('viewBox')).toBe('0 0 120 112');
+    expect(container.querySelector('#chk-combo')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন/ }));
+    expect(container.querySelector('#nameError')?.textContent).toContain('কমপক্ষে ২ অক্ষরে');
+    expect(container.querySelector('#km-name')?.getAttribute('aria-invalid')).toBe('true');
+    expect(container.querySelector('#phoneError')).toBeTruthy();
+    expect(container.querySelector('#addressError')).toBeTruthy();
+  });
+
+  it('shop showcase picks 1kg bij over 500g sibling', () => {
+    const assigned = [
+      { id: 'b500', name: 'খেজুরের বীজ গুড় ৫০০ গ্রাম', salePrice: 250, basePrice: 250, images: [`${IMG}/bij500.webp`], variants: [], stock: 10 },
+      { id: 'b1k', name: 'খেজুরের বীজ গুড়', salePrice: 500, basePrice: 620, images: [`${IMG}/bij1k.webp`], variants: [], stock: 10 },
+    ];
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}><AuthProvider>
+        <LandingTemplateRenderer sections={SECTIONS} products={assigned} />
+      </AuthProvider></StorefrontConfigProvider>,
+    );
+    const shopImg = container.querySelector('#products article .product-print img');
+    expect(shopImg?.getAttribute('src')).toContain('bij1k');
+    // duplicate keys get unique row ids
+    const ids = [...container.querySelectorAll('#rows .row')].map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
 });
