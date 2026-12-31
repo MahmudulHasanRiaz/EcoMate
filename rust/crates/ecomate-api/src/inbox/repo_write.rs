@@ -26,6 +26,85 @@ pub(crate) async fn resolved_by_column_exists(conn: &mut PgConnection) -> RepoRe
     .map_err(db_err)
 }
 
+/// True once the actor_kind migration has landed (schema-guarded
+/// writes, deploy-before-DDL safe).
+pub async fn actor_kind_column_exists(conn: &mut PgConnection) -> RepoResult<bool> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM pg_attribute
+              WHERE attrelid = '"InboxMessage"'::regclass
+                AND attname = 'actor_kind' AND NOT attisdropped
+           )"#,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Stamp actor_kind on a just-inserted message (same tx).
+/// Kinds: customer | human_agent | bot | ai |
+/// system_auto_reply | system | unknown (legacy/no evidence —
+/// never invent human/bot where evidence is absent).
+pub async fn stamp_actor_kind(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    message_id: &str,
+    actor_kind: &str,
+) -> RepoResult<()> {
+    if !actor_kind_column_exists(&mut *conn).await? {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"UPDATE "InboxMessage" SET actor_kind = $3
+            WHERE tenant_id = $1::uuid AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(message_id)
+    .bind(actor_kind)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Append-only conversation event (resolved/reopened/assigned/
+/// handover). History is never updated or deleted; reopening
+/// adds a row instead of erasing the prior resolution.
+/// `at` is naive TIMESTAMP(3) wall-UTC, exact type-match with
+/// existing inbox columns (no TIMESTAMPTZ cast drift).
+/// Schema-guarded: no-op before the DDL lands.
+pub async fn record_conversation_event(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    conversation_id: &str,
+    kind: &str,
+    actor_user_id: Option<&str>,
+) -> RepoResult<()> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    if !exists {
+        return Ok(());
+    }
+    let sql = format!(
+        r#"INSERT INTO "InboxConversationEvent"
+             (tenant_id, id, conversation_id, kind, actor_user_id, at)
+           VALUES ($1::uuid, $2, $3, $4, $5, {NOW})"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant_id)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(conversation_id)
+        .bind(kind)
+        .bind(actor_user_id)
+        .execute(conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
 /// Update conversation legs; returns updated row count.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_conversation(
@@ -52,6 +131,15 @@ pub async fn update_conversation(
         None => None,
     };
     let assigned = assigned_owned.as_ref().map(|a| a.as_deref());
+    let prev_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT status::text FROM "InboxConversation"
+            WHERE tenant_id = $1::uuid AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     // Resolver attribution (staff performance): stamp the actor on
     // RESOLVED, clear on reopen — only once the column exists.
     let stamp_resolver = status.is_some() && resolved_by_column_exists(&mut *conn).await?;
@@ -67,8 +155,10 @@ pub async fn update_conversation(
              "assignedToUserId" = CASE WHEN $3::bool THEN $4 ELSE "assignedToUserId" END,
              status = COALESCE($5, status),
              {resolved_by}
-             "resolvedAt" = CASE WHEN $5 = 'RESOLVED' THEN {NOW}
-                                 WHEN $5 IS NOT NULL THEN NULL
+             "resolvedAt" = CASE WHEN $5 = 'RESOLVED'
+                                   AND status::text <> 'RESOLVED' THEN {NOW}
+                                 WHEN $5 IS NOT NULL
+                                   AND $5 <> 'RESOLVED' THEN NULL
                                  ELSE "resolvedAt" END,
              "unreadCount" = CASE WHEN $6 THEN 0 ELSE "unreadCount" END,
              "staffReadThroughAt" = CASE WHEN $6 THEN {NOW}
@@ -90,7 +180,29 @@ pub async fn update_conversation(
     } else {
         query
     };
-    let res = query.execute(conn).await.map_err(db_err)?;
+    let res = query.execute(&mut *conn).await.map_err(db_err)?;
+    if res.rows_affected() > 0 {
+        let prev = prev_status.as_deref().unwrap_or("");
+        match status {
+            Some("RESOLVED") if prev != "RESOLVED" => {
+                record_conversation_event(conn, tenant_id, id, "resolved", actor_user_id).await?;
+            }
+            Some(s) if s != "RESOLVED" && prev == "RESOLVED" => {
+                record_conversation_event(conn, tenant_id, id, "reopened", actor_user_id).await?;
+            }
+            _ => {}
+        }
+        if assigned.is_some() {
+            record_conversation_event(
+                conn,
+                tenant_id,
+                id,
+                "assigned",
+                assigned.flatten().or(actor_user_id),
+            )
+            .await?;
+        }
+    }
     Ok(res.rows_affected())
 }
 
@@ -131,8 +243,10 @@ pub async fn bulk_update(
                                        ELSE "assignedToUserId" END,
              status = CASE WHEN $3 = 'status' THEN $5 ELSE status END,
              {resolved_by}
-             "resolvedAt" = CASE WHEN $3 = 'status' AND $5 = 'RESOLVED' THEN {NOW}
-                                 WHEN $3 = 'status' THEN NULL
+             "resolvedAt" = CASE WHEN $3 = 'status' AND $5 = 'RESOLVED'
+                                   AND status::text <> 'RESOLVED' THEN {NOW}
+                                 WHEN $3 = 'status' AND $5 <> 'RESOLVED'
+                                   THEN NULL
                                  ELSE "resolvedAt" END,
              "unreadCount" = CASE WHEN $3 = 'markRead' THEN 0
                                   ELSE "unreadCount" END,
@@ -152,7 +266,47 @@ pub async fn bulk_update(
     } else {
         query
     };
-    let res = query.execute(conn).await.map_err(db_err)?;
+    // Capture pre-transition states so events record real
+    // transitions only (re-resolve of RESOLVED is a no-op).
+    let prev: Vec<(String, String)> = if action == "status" || action == "assign" {
+        sqlx::query_as(
+            r#"SELECT id, status::text FROM "InboxConversation"
+                WHERE tenant_id = $1::uuid AND id = ANY($2::text[])"#,
+        )
+        .bind(tenant_id)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?
+    } else {
+        Vec::new()
+    };
+    let res = query.execute(&mut *conn).await.map_err(db_err)?;
+    if res.rows_affected() > 0 {
+        for (cid, prev_status) in &prev {
+            match (action, status) {
+                ("status", Some("RESOLVED")) if prev_status != "RESOLVED" => {
+                    record_conversation_event(conn, tenant_id, cid, "resolved", actor_user_id)
+                        .await?;
+                }
+                ("status", Some(s)) if s != "RESOLVED" && prev_status == "RESOLVED" => {
+                    record_conversation_event(conn, tenant_id, cid, "reopened", actor_user_id)
+                        .await?;
+                }
+                ("assign", _) => {
+                    record_conversation_event(
+                        conn,
+                        tenant_id,
+                        cid,
+                        "assigned",
+                        assigned.flatten().or(actor_user_id),
+                    )
+                    .await?;
+                }
+                _ => {}
+            }
+        }
+    }
     Ok(res.rows_affected())
 }
 
@@ -259,13 +413,36 @@ pub async fn insert_message(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    // Actor taxonomy stamp: staff sender = human_agent,
+    // inbound = customer, sender-less outbound = unknown
+    // (auto-reply metadata is the only system evidence).
+    let actor_kind = match direction {
+        "INBOUND" => "customer",
+        "INTERNAL_NOTE" => {
+            if sender_user_id.is_some() {
+                "human_agent"
+            } else {
+                "system"
+            }
+        }
+        _ if sender_user_id.is_some() => "human_agent",
+        _ if metadata
+            .and_then(|m| m.get("autoReplyRuleId"))
+            .is_some_and(|v| !v.is_null()) =>
+        {
+            "system_auto_reply"
+        }
+        _ => "unknown",
+    };
+    stamp_actor_kind(conn, tenant_id, &id, actor_kind).await?;
     // Conversation leg: preview + lastMessageAt always; first
-    // response stamped once on first outbound (claim-outbox shape).
+    // response stamped once on first HUMAN outbound only.
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "lastMessagePreview" = $3, "lastMessageAt" = {NOW},
              "firstResponseAt" = CASE
-               WHEN $4 = 'OUTBOUND' AND "firstResponseAt" IS NULL THEN {NOW}
+               WHEN $4 = 'OUTBOUND' AND $5::bool
+                    AND "firstResponseAt" IS NULL THEN {NOW}
                ELSE "firstResponseAt" END,
              "unreadCount" = CASE WHEN $4 = 'INBOUND'
                THEN "unreadCount" + 1 ELSE "unreadCount" END,
@@ -277,6 +454,7 @@ pub async fn insert_message(
         .bind(conversation_id)
         .bind(preview)
         .bind(direction)
+        .bind(actor_kind == "human_agent")
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;

@@ -16,7 +16,7 @@ mod tests;
 
 pub use errors::InboxRuleError;
 pub use model::{
-    AUTO_REPLY_COOLDOWN_MS, Channel, ConnectionStatus, ConversationStatus, Direction,
+    AUTO_REPLY_COOLDOWN_MS, ActorKind, Channel, ConnectionStatus, ConversationStatus, Direction,
     MessageStatus, ResponseTimeStats, THREAD_MESSAGE_LIMIT, VIEWER_LOCK_TTL_MS,
 };
 pub use rules::{

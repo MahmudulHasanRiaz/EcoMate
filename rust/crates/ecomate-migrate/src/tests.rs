@@ -158,6 +158,7 @@ fn embedded_checksums_match_node_and_files() {
             "56b6bb7bca49facf81cef9a550e84eb0b207852a03754a735ba94849b37a1e75", // 20261230010000_order_idempotency_unique
             "14ad9b985dc633f46a69aeac4ce9eeafe7069caca669d8854a6887f9b3651f17", // 20261230190000_inbox_resolved_by_user
             "85b08f58e9c6b0881010f9a3e2e7814c102c3274160d7335de6808b1596c5910", // 20261231130000_product_image_seed_heal
+            "81b16312e379d9ef6dcf0f2c156e0e516977a4571457c2f8c6c8cb4c048c8f78", // 20261231220000_inbox_actor_kind_events
         ]
     );
     let platform = embedded_migrations("platform-api").unwrap();

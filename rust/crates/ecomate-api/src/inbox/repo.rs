@@ -129,6 +129,7 @@ pub(super) fn message_json() -> String {
           'tenantId', m.tenant_id, 'id', m.id,
           'conversationId', m."conversationId", 'direction', m.direction,
           'body', m.body, 'senderUserId', m."senderUserId",
+          'actorKind', to_jsonb(m)->>'actor_kind',
           'replyToMessageId', m."replyToMessageId",
           'quotedBody', m."quotedBody", 'quotedDirection', m."quotedDirection",
           'quotedSenderLabel', m."quotedSenderLabel",
@@ -200,7 +201,24 @@ pub async fn overview(
     .map_err(db_err)?;
     let counts: (Option<i64>, i64, i64, i64, i64) = sqlx::query_as(
         r#"SELECT sum("unreadCount")::bigint,
-             count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "unreadCount" > 0)::bigint,
+             count(*) FILTER (WHERE status::text IN ('OPEN','PENDING')
+               AND EXISTS (SELECT 1 FROM "InboxMessage" m
+                            WHERE m.tenant_id = $1::uuid
+                              AND m."conversationId" = "InboxConversation".id
+                              AND m.direction = 'INBOUND'
+                              AND COALESCE(to_jsonb(m)->>'actor_kind','customer') = 'customer'
+                              AND m.status::text <> 'FAILED'
+                              AND m."deletedAt" IS NULL
+                              AND NOT EXISTS (SELECT 1 FROM "InboxMessage" o
+                                               WHERE o.tenant_id = $1::uuid
+                                                 AND o."conversationId" = m."conversationId"
+                                                 AND o.direction = 'OUTBOUND'
+                                                 AND (to_jsonb(o)->>'actor_kind' = 'human_agent'
+                                                      OR (to_jsonb(o)->>'actor_kind' IS NULL
+                                                          AND o."senderUserId" IS NOT NULL))
+                                                 AND o.status::text <> 'FAILED'
+                                                 AND o."deletedAt" IS NULL
+                                                 AND (o."createdAt", o.id) > (m."createdAt", m.id))))::bigint,
              count(*) FILTER (WHERE status::text IN ('OPEN','PENDING') AND "assignedToUserId" IS NULL)::bigint,
              count(*) FILTER (WHERE "unreadCount" > 0)::bigint,
              count(*) FILTER (WHERE $2::text IS NOT NULL

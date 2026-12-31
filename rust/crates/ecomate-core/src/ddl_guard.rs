@@ -120,6 +120,7 @@ pub const KNOWN_TABLES: &[&str] = &[
     "InboxAutoReplyRule",
     "InboxChannelConnection",
     "InboxConversation",
+    "InboxConversationEvent",
     "InboxConversationTag",
     "InboxMessage",
     "InboxMessageReaction",

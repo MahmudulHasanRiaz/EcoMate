@@ -508,6 +508,113 @@ pub async fn list_auto_reply_rules(
 /// rows fall back to the current assignee). Entitled-channel
 /// filter matches overview, so unentitled channels never inflate
 /// the report. Every leg is tenant-scoped.
+/// Human-only message predicate (P0 audit): a staff reply is an
+/// OUTBOUND row with a sender whose actor_kind is human_agent
+/// (NULL = pre-migration legacy row, sender presence is the
+/// evidence). Bot/ai/system_auto_reply/unknown echoes never
+/// anchor FRT/waiting/handling. Customer inbound likewise
+/// excludes self/bot rows stamped non-customer. actor_kind is
+/// read via to_jsonb so code deploys safely before the DDL.
+#[allow(dead_code)]
+const HUMAN_OUT: &str = "(m.direction = 'OUTBOUND' \
+    AND m.\"senderUserId\" IS NOT NULL \
+    AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent') = 'human_agent')";
+#[allow(dead_code)]
+const CUSTOMER_IN: &str = "(m.direction = 'INBOUND' \
+    AND COALESCE(to_jsonb(m)->>'actor_kind', 'customer') = 'customer')";
+
+/// Resolved-history source when the append-only event log
+/// exists: every `resolved` event counts in its own range,
+/// reopen/re-resolve never erases earlier resolutions.
+/// Handling anchors at the first human outbound of that
+/// resolution session (after the previous resolved event).
+/// Timestamps are naive TIMESTAMP(3) wall-UTC throughout —
+/// exact type-match with existing columns, no TIMESTAMPTZ
+/// cast drift (audit timestamp note).
+const RESOLVED_EVENTS_CTE: &str = r#"
+  resolved_events AS (
+    SELECT ev.conversation_id AS cid, ev.at AS resolved_at,
+           COALESCE(res.id, ev.actor_user_id) AS resolver,
+           lag(ev.at) OVER (PARTITION BY ev.conversation_id
+                            ORDER BY ev.at, ev.id) AS prev_resolved_at
+      FROM "InboxConversationEvent" ev
+      JOIN conv ON conv.id = ev.conversation_id
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = ev.tenant_id
+           AND ev.actor_user_id IS NOT NULL
+           AND (u.id = ev.actor_user_id
+                OR u."betterAuthUserId" = ev.actor_user_id)
+         ORDER BY (u.id = ev.actor_user_id) DESC LIMIT 1
+      ) res ON true
+     WHERE ev.tenant_id = $1::uuid AND ev.kind = 'resolved'
+  ),
+  resolved_in_range AS (
+    SELECT re.cid, re.resolver, re.resolved_at,
+           CASE WHEN fh.at IS NOT NULL
+                THEN extract(epoch FROM (re.resolved_at - fh.at))::float8
+           END AS handling_seconds,
+           fi.at AS session_first_inbound_at
+      FROM resolved_events re
+      CROSS JOIN bounds
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = re.cid AND m.direction = 'OUTBOUND'
+           AND m.at <= re.resolved_at
+           AND (re.prev_resolved_at IS NULL OR m.at > re.prev_resolved_at)
+      ) fh ON true
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = re.cid AND m.direction = 'INBOUND'
+           AND m.at <= re.resolved_at
+           AND (re.prev_resolved_at IS NULL OR m.at > re.prev_resolved_at)
+      ) fi ON true
+     WHERE re.resolved_at >= bounds.start_at
+       AND re.resolved_at < bounds.end_at
+  )"#;
+
+/// Pre-event-log fallback (deploy-before-DDL): current-state
+/// resolution only, same human-only handling anchor.
+const RESOLVED_FALLBACK_CTE: &str = r#"
+  resolved_in_range AS (
+    SELECT conv.id AS cid, conv.resolver,
+           conv.resolved_at AS resolved_at,
+           CASE WHEN fh.at IS NOT NULL AND fh.at <= conv.resolved_at
+                THEN extract(epoch FROM (conv.resolved_at - fh.at))::float8
+           END AS handling_seconds,
+           fi.at AS session_first_inbound_at
+      FROM conv
+      CROSS JOIN bounds
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = conv.id AND m.direction = 'OUTBOUND'
+      ) fh ON true
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = conv.id AND m.direction = 'INBOUND'
+      ) fi ON true
+     WHERE conv.resolved_at >= bounds.start_at
+       AND conv.resolved_at < bounds.end_at
+  )"#;
+
+fn staff_perf_ctes(event_log: bool) -> String {
+    format!(
+        "{STAFF_PERF_CTES},{}",
+        if event_log {
+            RESOLVED_EVENTS_CTE
+        } else {
+            RESOLVED_FALLBACK_CTE
+        }
+    )
+}
+
+async fn event_log_exists(conn: &mut PgConnection) -> RepoResult<bool> {
+    sqlx::query_scalar("SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)
+}
+
 const STAFF_PERF_CTES: &str = r#"
   bounds AS (
     SELECT ($3::date::timestamp - interval '6 hours') AS start_at,
@@ -515,14 +622,10 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   conv AS (
     SELECT c.id, c.channel::text AS channel, c.status::text AS status,
-           -- Legacy central-id assignees normalise to profile id
-           -- so one person is one report row.
            COALESCE(asg.id, c."assignedToUserId") AS assignee,
            c."customerName" AS customer_name,
            c."createdAt" AS created_at, c."resolvedAt" AS resolved_at,
            c."lastMessageAt" AS last_message_at,
-           -- Resolver likewise: resolvedByUserId may carry the
-           -- legacy central id; normalise to the profile id.
            COALESCE(res.id, to_jsonb(c)->>'resolvedByUserId',
                     asg.id, c."assignedToUserId") AS resolver
       FROM "InboxConversation" c
@@ -544,71 +647,6 @@ const STAFF_PERF_CTES: &str = r#"
       ) res ON true
      WHERE c.tenant_id = $1::uuid AND c.channel::text = ANY($2::text[])
   ),
-  first_out AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid,
-           -- Sender may carry the legacy central id; one person
-           -- must be one report row (profile id).
-           COALESCE(snd.id, m."senderUserId") AS sender,
-           m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-      LEFT JOIN LATERAL (
-        SELECT u.id FROM "User" u
-         WHERE u.tenant_id = m.tenant_id
-           AND m."senderUserId" IS NOT NULL
-           AND (u.id = m."senderUserId"
-                OR u."betterAuthUserId" = m."senderUserId")
-         ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
-      ) snd ON true
-     WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
-     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
-  ),
-  first_in AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid, m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-     WHERE m.tenant_id = $1::uuid AND m.direction = 'INBOUND'
-     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
-  ),
-  last_msg AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid, m.direction AS direction,
-           m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-     WHERE m.tenant_id = $1::uuid
-       AND m.direction IN ('INBOUND', 'OUTBOUND')
-     ORDER BY m."conversationId", m."createdAt" DESC, m.id DESC
-  ),
-  first_reply AS (
-    SELECT fo.cid, fo.sender,
-           extract(epoch FROM (fo.at -
-             COALESCE(fi.at, conv.created_at)))::float8 AS seconds
-      FROM first_out fo
-      JOIN conv ON conv.id = fo.cid
-      LEFT JOIN first_in fi ON fi.cid = fo.cid
-      CROSS JOIN bounds
-     WHERE fo.at >= bounds.start_at AND fo.at < bounds.end_at
-       AND COALESCE(fi.at, conv.created_at) <= fo.at
-  ),
-  resolved_in_range AS (
-    SELECT conv.id AS cid, conv.resolver,
-           CASE WHEN fo.at IS NOT NULL AND fo.at <= conv.resolved_at
-                THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
-           END AS handling_seconds
-      FROM conv
-      LEFT JOIN first_out fo ON fo.cid = conv.id
-      CROSS JOIN bounds
-     WHERE conv.resolved_at >= bounds.start_at
-       AND conv.resolved_at < bounds.end_at
-  ),
-  waiting AS (
-    SELECT conv.id AS cid, conv.assignee,
-           extract(epoch FROM ((now() AT TIME ZONE 'UTC') - lm.at))::float8
-             AS age_seconds
-      FROM conv JOIN last_msg lm ON lm.cid = conv.id
-     WHERE conv.status IN ('OPEN', 'PENDING')
-       AND lm.direction = 'INBOUND'
-  ),
   msgs AS (
     SELECT m."conversationId" AS cid, m.direction::text AS direction,
            m."createdAt" AS at, m.id AS mid,
@@ -624,24 +662,30 @@ const STAFF_PERF_CTES: &str = r#"
          ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
       ) snd ON true
      WHERE m.tenant_id = $1::uuid
-       AND m.direction IN ('INBOUND', 'OUTBOUND')
-       AND (m.direction = 'INBOUND' OR m."senderUserId" IS NOT NULL)
        AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+       AND ((m.direction = 'INBOUND'
+             AND COALESCE(to_jsonb(m)->>'actor_kind', 'customer') = 'customer')
+            OR (m.direction = 'OUTBOUND'
+                AND (to_jsonb(m)->>'actor_kind' = 'human_agent'
+                     OR (to_jsonb(m)->>'actor_kind' IS NULL
+                         AND m."senderUserId" IS NOT NULL))))
     WINDOW w AS (PARTITION BY m."conversationId"
                  ORDER BY m."createdAt", m.id)
   ),
   episodes AS (
-    SELECT cid, direction, at, sender,
+    SELECT cid, direction, at, sender, mid,
            sum(CASE WHEN direction = 'INBOUND'
                      AND prev_dir IS DISTINCT FROM 'INBOUND'
                     THEN 1 ELSE 0 END)
              OVER (PARTITION BY cid ORDER BY at, mid) AS island
       FROM msgs
   ),
-  reply_episodes AS (
+  reply_episodes_all AS (
     SELECT cid,
-           (array_agg(sender ORDER BY at)
+           (array_agg(sender ORDER BY at, mid)
               FILTER (WHERE direction = 'OUTBOUND'))[1] AS sender,
+           min(at) FILTER (WHERE direction = 'OUTBOUND') AS reply_at,
+           min(at) FILTER (WHERE direction = 'INBOUND') AS inbound_at,
            extract(epoch FROM (
              min(at) FILTER (WHERE direction = 'OUTBOUND') -
              min(at) FILTER (WHERE direction = 'INBOUND')))::float8
@@ -649,10 +693,45 @@ const STAFF_PERF_CTES: &str = r#"
       FROM episodes GROUP BY cid, island
      HAVING island > 0
         AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NOT NULL
-        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
-            >= (SELECT start_at FROM bounds)
-        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
-            < (SELECT end_at FROM bounds)
+  ),
+  reply_episodes AS (
+    SELECT * FROM reply_episodes_all, bounds
+     WHERE reply_at >= bounds.start_at AND reply_at < bounds.end_at
+  ),
+  first_reply_all AS (
+    SELECT cid, sender, seconds, reply_at FROM (
+      SELECT *, row_number() OVER (PARTITION BY cid
+                                   ORDER BY reply_at) AS rn
+        FROM reply_episodes_all
+    ) ranked WHERE rn = 1
+  ),
+  first_reply AS (
+    SELECT fr.cid, fr.sender, fr.seconds
+      FROM first_reply_all fr, bounds
+     WHERE fr.reply_at >= bounds.start_at
+       AND fr.reply_at < bounds.end_at
+  ),
+  first_in AS (
+    SELECT cid, min(at) AS at FROM msgs
+     WHERE direction = 'INBOUND' GROUP BY cid
+  ),
+  waiting AS (
+    SELECT conv.id AS cid, conv.assignee,
+           GREATEST(extract(epoch FROM
+             ((now() AT TIME ZONE 'UTC') - w.first_inbound_at))::float8,
+             0) AS age_seconds
+      FROM conv
+      JOIN (
+        SELECT cid, min(at) FILTER (WHERE direction = 'INBOUND')
+                 AS first_inbound_at
+          FROM episodes
+         WHERE (cid, island) IN (
+                 SELECT cid, max(island) FROM episodes GROUP BY cid)
+         GROUP BY cid
+        HAVING min(at) FILTER (WHERE direction = 'INBOUND') IS NOT NULL
+           AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NULL
+      ) w ON w.cid = conv.id
+     WHERE conv.status IN ('OPEN', 'PENDING')
   )"#;
 
 /// Staff performance report for a Dhaka date range: team totals +
@@ -679,14 +758,18 @@ pub async fn staff_performance(
         Option<f64>,
         i64,
     );
+    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let team_sql = format!(
-        r#"WITH {STAFF_PERF_CTES}
+        r#"WITH {ctes}
            SELECT
              (SELECT count(DISTINCT m."conversationId")::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                  AND m."senderUserId" IS NOT NULL
+                 AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                 AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                     = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
              (SELECT count(*)::bigint
@@ -694,11 +777,14 @@ pub async fn staff_performance(
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                  AND m."senderUserId" IS NOT NULL
+                 AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                 AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                     = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
              (SELECT count(*)::bigint FROM resolved_in_range),
              (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
-                FROM first_reply WHERE sender IS NOT NULL),
+                FROM first_reply),
              (SELECT percentile_cont(0.5) WITHIN GROUP
                        (ORDER BY handling_seconds)
                 FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
@@ -738,7 +824,7 @@ pub async fn staff_performance(
         i64,
     );
     let staff_sql = format!(
-        r#"WITH {STAFF_PERF_CTES},
+        r#"WITH {ctes},
            activity AS (
              SELECT COALESCE(snd.id, m."senderUserId") AS uid,
                     count(DISTINCT m."conversationId")::bigint AS handled,
@@ -754,6 +840,9 @@ pub async fn staff_performance(
                CROSS JOIN bounds
               WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                 AND m."senderUserId" IS NOT NULL
+                AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                    = 'human_agent'
                 AND m."createdAt" >= bounds.start_at
                 AND m."createdAt" < bounds.end_at
               GROUP BY COALESCE(snd.id, m."senderUserId")
@@ -866,9 +955,10 @@ pub async fn staff_performance(
 }
 
 /// Per-conversation drilldown for one staff member in range:
-/// handled (sent an outbound in range) ∪ resolved by them in
-/// range ∪ currently waiting on them. Keyset cursor on
-/// (sort_at, id) desc; fetches limit+1 rows.
+/// handled (human outbound in range) ∪ resolved by them in
+/// range (event log) ∪ currently waiting on them (first
+/// unreplied inbound definition, same as report). Keyset
+/// cursor on (sort_at, id) desc; fetches limit+1 rows.
 #[allow(clippy::too_many_arguments)]
 pub async fn staff_conversations(
     conn: &mut PgConnection,
@@ -881,38 +971,33 @@ pub async fn staff_conversations(
     cursor_id: Option<&str>,
     limit: i64,
 ) -> RepoResult<Vec<Value>> {
+    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let sql = format!(
-        r#"WITH {STAFF_PERF_CTES}
+        r#"WITH {ctes},
+           latest_resolved AS (
+             SELECT DISTINCT ON (cid) cid, handling_seconds,
+                    resolved_at, session_first_inbound_at
+               FROM resolved_in_range
+              ORDER BY cid, resolved_at DESC
+           )
            SELECT jsonb_build_object(
              'id', conv.id, 'customerName', conv.customer_name,
              'channel', conv.channel, 'status', conv.status,
-             'firstReplySeconds', CASE
-               WHEN fo.at IS NOT NULL
-                 AND COALESCE(fi.at, conv.created_at) <= fo.at
-               THEN extract(epoch FROM
-                      (fo.at - COALESCE(fi.at, conv.created_at)))::float8
-             END,
-             'firstReplyMine', COALESCE(fo.sender = $5, false),
-             'handlingSeconds', CASE
-               WHEN conv.resolved_at IS NOT NULL AND fo.at IS NOT NULL
-                 AND fo.at <= conv.resolved_at
-               THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
-             END,
+             'firstReplySeconds', fr.seconds,
+             'firstReplyMine', COALESCE(fr.sender = $5, false),
+             'handlingSeconds', lr.handling_seconds,
              'resolveSeconds', CASE
-               WHEN conv.resolved_at IS NOT NULL
-               THEN extract(epoch FROM (conv.resolved_at -
-                      COALESCE(fi.at, conv.created_at)))::float8
+               WHEN lr.resolved_at IS NOT NULL
+               THEN GREATEST(extract(epoch FROM (lr.resolved_at -
+                      COALESCE(lr.session_first_inbound_at,
+                               conv.created_at)))::float8, 0)
              END,
-             'waitingSeconds', CASE
-               WHEN conv.status IN ('OPEN', 'PENDING')
-                 AND lm.direction = 'INBOUND'
-               THEN extract(epoch FROM
-                      ((now() AT TIME ZONE 'UTC') - lm.at))::float8
-             END,
+             'waitingSeconds', w.age_seconds,
              'openSeconds', CASE
                WHEN conv.status IN ('OPEN', 'PENDING')
-               THEN extract(epoch FROM ((now() AT TIME ZONE 'UTC') -
-                      COALESCE(fo.at, conv.created_at)))::float8
+               THEN GREATEST(extract(epoch FROM
+                      ((now() AT TIME ZONE 'UTC') -
+                       COALESCE(fi.at, conv.created_at)))::float8, 0)
              END,
              'avgReplySeconds', (SELECT avg(seconds)::float8
                FROM reply_episodes re
@@ -933,18 +1018,20 @@ pub async fn staff_conversations(
                                  'YYYY-MM-DD HH24:MI:SS.MS')
            )
              FROM conv
-             LEFT JOIN first_out fo ON fo.cid = conv.id
+             LEFT JOIN first_reply_all fr ON fr.cid = conv.id
              LEFT JOIN first_in fi ON fi.cid = conv.id
-             LEFT JOIN last_msg lm ON lm.cid = conv.id
+             LEFT JOIN waiting w ON w.cid = conv.id
+             LEFT JOIN latest_resolved lr ON lr.cid = conv.id
              CROSS JOIN bounds
             WHERE (
                     EXISTS (SELECT 1 FROM "InboxMessage" m
                              WHERE m.tenant_id = $1::uuid
                                AND m."conversationId" = conv.id
                                AND m.direction = 'OUTBOUND'
-                               -- $5 is the canonical profile id;
-                               -- historical rows may carry the
-                               -- central id of the same person.
+                               AND m.status::text <> 'FAILED'
+                               AND m."deletedAt" IS NULL
+                               AND COALESCE(to_jsonb(m)->>'actor_kind',
+                                            'human_agent') = 'human_agent'
                                AND (m."senderUserId" = $5
                                     OR m."senderUserId" = (
                                       SELECT u."betterAuthUserId"
@@ -953,12 +1040,10 @@ pub async fn staff_conversations(
                                          AND u.id = $5 LIMIT 1))
                                AND m."createdAt" >= bounds.start_at
                                AND m."createdAt" < bounds.end_at)
-                    OR (conv.resolver = $5
-                        AND conv.resolved_at >= bounds.start_at
-                        AND conv.resolved_at < bounds.end_at)
-                    OR (conv.assignee = $5
-                        AND conv.status IN ('OPEN', 'PENDING')
-                        AND lm.direction = 'INBOUND')
+                    OR EXISTS (SELECT 1 FROM resolved_in_range rr
+                                WHERE rr.cid = conv.id
+                                  AND rr.resolver = $5)
+                    OR (conv.assignee = $5 AND w.cid IS NOT NULL)
                   )
               AND ($6::timestamp IS NULL
                    OR (COALESCE(conv.last_message_at, conv.created_at),
@@ -1044,13 +1129,13 @@ pub async fn messages_after(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod staff_perf_pg_tests {
-    /// Real-Postgres proof (rust-ci service): sender attribution
-    /// survives reassignment, resolver attribution, median,
-    /// tenant isolation, unentitled channel excluded, waiting.
-    /// Seed: A first-replies conv1 in 10m, reassigned to B, B
-    /// resolves after 2h handling. A also first-replies conv2 in
-    /// 20m (A median 15m). Other-tenant + WHATSAPP (unentitled)
-    /// rows must be invisible. Conv3 waiting on B.
+    /// Real-Postgres proof (rust-ci service): human-only FRT/ART
+    /// anchors (bot/echo/proactive/failed never poison), waiting
+    /// from first unreplied inbound (burst + bot-clear traces),
+    /// append-only resolved-event history (reopen/re-resolve),
+    /// sender/resolver attribution, tenant + channel isolation.
+    /// Timestamps are naive TIMESTAMP wall-UTC (storage
+    /// convention); bounds are Dhaka days converted in SQL.
     #[tokio::test]
     #[ignore = "needs throwaway Postgres (rust-ci service)"]
     async fn pg_staff_performance_attribution() {
@@ -1067,8 +1152,18 @@ mod staff_perf_pg_tests {
             r#"CREATE TEMP TABLE "InboxMessage" (
                  tenant_id uuid, id text, "conversationId" text,
                  direction text, "senderUserId" text,
-                 "createdAt" timestamp)"#,
-            // conv1: assigned B now, resolved by B, A replied first.
+                 "createdAt" timestamp, status text,
+                 "deletedAt" timestamp, actor_kind text)"#,
+            r#"CREATE TEMP TABLE "User" (
+                 tenant_id uuid, id text, "betterAuthUserId" text)"#,
+            r#"CREATE TEMP TABLE "InboxConversationEvent" (
+                 tenant_id uuid, id text, conversation_id text,
+                 kind text, actor_user_id text, at timestamp)"#,
+            // c1 resolved by B (A first reply, reassigned to B);
+            // c2 open A; c3 waiting B; c4 unentitled; c5 other tenant;
+            // c6 bot-first; c7 proactive-first; c8 failed-first;
+            // c9 echo(unknown)-first; c10 waiting burst + bot;
+            // c11 resolved -> reopened -> resolved again.
             r#"INSERT INTO "InboxConversation" VALUES
                ('11111111-1111-1111-1111-111111111111','c1','MESSENGER','RESOLVED','user-b','Cust1',
                 '2026-12-28 04:00:00','2026-12-28 06:10:00','2026-12-28 06:10:00','user-b'),
@@ -1079,18 +1174,56 @@ mod staff_perf_pg_tests {
                ('11111111-1111-1111-1111-111111111111','c4','WHATSAPP','RESOLVED','user-a','Cust4',
                 '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a'),
                ('22222222-2222-2222-2222-222222222222','c5','MESSENGER','RESOLVED','user-a','Cust5',
-                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a')"#,
-            r#"INSERT INTO "InboxMessage" VALUES
-               ('11111111-1111-1111-1111-111111111111','m1','c1','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m2','c1','OUTBOUND','user-a','2026-12-28 04:10:00'),
-               ('11111111-1111-1111-1111-111111111111','m3','c1','OUTBOUND','user-b','2026-12-28 06:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m4','c2','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m5','c2','OUTBOUND','user-a','2026-12-28 04:20:00'),
-               ('11111111-1111-1111-1111-111111111111','m6','c3','INBOUND',NULL,now() AT TIME ZONE 'UTC'),
-               ('11111111-1111-1111-1111-111111111111','m7','c4','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','m8','c4','OUTBOUND','user-a','2026-12-28 04:01:00'),
-               ('22222222-2222-2222-2222-222222222222','m9','c5','INBOUND',NULL,'2026-12-28 04:00:00'),
-               ('22222222-2222-2222-2222-222222222222','m10','c5','OUTBOUND','user-a','2026-12-28 04:01:00')"#,
+                '2026-12-28 04:00:00','2026-12-28 05:00:00','2026-12-28 05:00:00','user-a'),
+               ('11111111-1111-1111-1111-111111111111','c6','MESSENGER','OPEN','user-a','Cust6',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 04:30:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c7','MESSENGER','OPEN','user-a','Cust7',
+                '2026-12-28 03:00:00',NULL,'2026-12-28 04:10:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c8','MESSENGER','OPEN','user-a','Cust8',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 04:40:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c9','MESSENGER','OPEN','user-b','Cust9',
+                '2026-12-28 04:00:00',NULL,'2026-12-28 05:00:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c10','MESSENGER','OPEN','user-b','Cust10',
+                '2026-12-28 04:00:00',NULL,now() AT TIME ZONE 'UTC',NULL),
+               ('11111111-1111-1111-1111-111111111111','c11','MESSENGER','RESOLVED','user-b','Cust11',
+                '2026-12-28 04:00:00','2026-12-29 06:00:00','2026-12-29 06:00:00','user-b')"#,
+            r#"INSERT INTO "InboxMessage"
+                 (tenant_id,id,"conversationId",direction,"senderUserId",
+                  "createdAt",status,"deletedAt",actor_kind) VALUES
+               ('11111111-1111-1111-1111-111111111111','m1','c1','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m2','c1','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m3','c1','OUTBOUND','user-b','2026-12-28 06:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m4','c2','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m5','c2','OUTBOUND','user-a','2026-12-28 04:20:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m6','c3','INBOUND',NULL,now() AT TIME ZONE 'UTC','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m7','c4','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m8','c4','OUTBOUND','user-a','2026-12-28 04:01:00','SENT',NULL,'human_agent'),
+               ('22222222-2222-2222-2222-222222222222','m9','c5','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('22222222-2222-2222-2222-222222222222','m10','c5','OUTBOUND','user-a','2026-12-28 04:01:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m11','c6','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m12','c6','OUTBOUND',NULL,'2026-12-28 04:01:00','SENT',NULL,'system_auto_reply'),
+               ('11111111-1111-1111-1111-111111111111','m13','c6','OUTBOUND','user-a','2026-12-28 04:30:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m14','c7','OUTBOUND','user-a','2026-12-28 03:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m15','c7','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m16','c7','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m17','c8','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m18','c8','OUTBOUND','user-a','2026-12-28 04:05:00','FAILED',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m19','c8','OUTBOUND','user-a','2026-12-28 04:40:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m20','c9','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m21','c9','OUTBOUND',NULL,'2026-12-28 04:10:00','SENT',NULL,'unknown'),
+               ('11111111-1111-1111-1111-111111111111','m22','c9','OUTBOUND','user-b','2026-12-28 05:00:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m23','c10','INBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '3600 seconds','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m24','c10','INBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '60 seconds','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m25','c10','OUTBOUND',NULL,(now() AT TIME ZONE 'UTC') - interval '30 seconds','SENT',NULL,'bot'),
+               ('11111111-1111-1111-1111-111111111111','m26','c11','INBOUND',NULL,'2026-12-28 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m27','c11','OUTBOUND','user-a','2026-12-28 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m28','c11','INBOUND',NULL,'2026-12-29 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m29','c11','OUTBOUND','user-b','2026-12-29 04:20:00','SENT',NULL,'human_agent')"#,
+            r#"INSERT INTO "InboxConversationEvent" VALUES
+               ('11111111-1111-1111-1111-111111111111','e1','c1','resolved','user-b','2026-12-28 06:10:00'),
+               ('11111111-1111-1111-1111-111111111111','e2','c11','resolved','user-a','2026-12-28 05:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e3','c11','reopened',NULL,'2026-12-29 04:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e4','c11','resolved','user-b','2026-12-29 06:00:00')"#,
         ] {
             sqlx::query(stmt).execute(&mut conn).await.expect("setup");
         }
@@ -1104,30 +1237,37 @@ mod staff_perf_pg_tests {
         )
         .await
         .expect("staff_performance must not 500 on real Postgres");
-        // Team: c1+c2 handled, 3 replies, 1 resolved (c4 unentitled,
-        // c5 other tenant invisible), median first reply 15m,
-        // handling 2h, one waiting on B.
-        assert_eq!(team["handled"], 2);
-        assert_eq!(team["replies"], 3);
-        assert_eq!(team["resolved"], 1);
-        assert_eq!(team["medianFirstReplySeconds"], 900.0);
-        assert_eq!(team["medianHandlingSeconds"], 7200.0);
-        assert_eq!(team["waitingNow"], 1);
+        // Human-only anchors: bot/echo/proactive/failed traces all
+        // keep their human FRT sample (median 20m, see seed math);
+        // resolved events count 3 (c11 twice, history preserved);
+        // waiting = c3 + c10 (bot does not clear, burst anchors
+        // at first inbound ~3600s).
+        assert_eq!(team["handled"], 7);
+        assert_eq!(team["replies"], 10);
+        assert_eq!(team["resolved"], 3);
+        assert_eq!(team["medianFirstReplySeconds"], 1200.0);
+        assert_eq!(team["medianHandlingSeconds"], 6000.0);
+        assert_eq!(team["waitingNow"], 2);
+        assert!(team["longestWaitingSeconds"].as_f64().unwrap() > 3500.0);
         assert_eq!(team["waitingUnassigned"], 0);
+        assert_eq!(team["avgReplySeconds"], 1500.0);
+        assert_eq!(team["fastestReplySeconds"], 600.0);
+        assert_eq!(team["slowestReplySeconds"], 3600.0);
+        assert_eq!(team["replySamples"], 8);
         let a = staff.iter().find(|r| r["userId"] == "user-a").unwrap();
         let b = staff.iter().find(|r| r["userId"] == "user-b").unwrap();
-        // A keeps first-reply credit after reassignment to B.
-        assert_eq!(a["handled"], 2);
-        assert_eq!(a["replies"], 2);
-        assert_eq!(a["resolved"], 0);
+        assert_eq!(a["handled"], 6);
+        assert_eq!(a["replies"], 7);
+        assert_eq!(a["resolved"], 1);
         assert_eq!(a["medianFirstReplySeconds"], 900.0);
-        // B gets the resolve + handling, waiting c3.
-        assert_eq!(b["resolved"], 1);
-        assert_eq!(b["medianHandlingSeconds"], 7200.0);
-        assert_eq!(b["waitingNow"], 1);
-        assert!(b["medianFirstReplySeconds"].is_null());
+        assert_eq!(b["handled"], 3);
+        assert_eq!(b["resolved"], 2);
+        assert_eq!(b["medianFirstReplySeconds"], 3600.0);
+        assert_eq!(b["waitingNow"], 2);
 
-        // Drilldown for A: c1 (handled) + c2, not c4/c5.
+        // Drilldown for A: handled/resolved conversations only,
+        // newest first; c11 first-reply is the original human
+        // reply, handling is the latest resolution session.
         let rows = super::staff_conversations(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
@@ -1142,12 +1282,14 @@ mod staff_perf_pg_tests {
         .await
         .expect("drilldown");
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-        assert_eq!(ids, ["c1", "c2"]);
+        assert_eq!(ids, ["c11", "c1", "c8", "c6", "c2", "c7"]);
         assert_eq!(rows[0]["firstReplySeconds"], 600.0);
         assert_eq!(rows[0]["firstReplyMine"], true);
-        assert_eq!(rows[0]["handlingSeconds"], 7200.0);
+        assert_eq!(rows[0]["handlingSeconds"], 6000.0);
 
-        // Range excludes everything before Dhaka 2026-12-29.
+        // Range from Dhaka 2026-12-29: only c11's second session
+        // reply + resolution fall inside; the Dec-28 resolution
+        // event stays in its own range (history not erased).
         let (team2, _) = super::staff_performance(
             &mut conn,
             "11111111-1111-1111-1111-111111111111",
@@ -1157,7 +1299,7 @@ mod staff_perf_pg_tests {
         )
         .await
         .expect("range");
-        assert_eq!(team2["handled"], 0);
-        assert_eq!(team2["resolved"], 0);
+        assert_eq!(team2["handled"], 1);
+        assert_eq!(team2["resolved"], 1);
     }
 }

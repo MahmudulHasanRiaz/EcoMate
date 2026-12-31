@@ -161,8 +161,19 @@ fn env_number(env: &HashMap<String, String>, name: &str, fallback: u64, min: u64
 impl PoolConfig {
     /// Parse from an env map (testable; `from_env` wraps process env).
     pub fn from_env_map(kind: DbKind, env: &HashMap<String, String>) -> DbResult<Self> {
-        let url = kind
-            .url_env_names()
+        let production = env
+            .get("DEPLOYMENT_ENV")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("production"));
+        // P0 audit: production tenant pool must never fall back
+        // to the owner DATABASE_URL (superuser/owner bypasses or
+        // can disable RLS). Staging keeps the fallback so local
+        // stacks without the app role still boot.
+        let names: &[&str] = if kind == DbKind::Tenant && production {
+            &["TENANT_DATABASE_URL"]
+        } else {
+            kind.url_env_names()
+        };
+        let url = names
             .iter()
             .find_map(|name| env.get(*name).filter(|v| !v.trim().is_empty()).cloned())
             .ok_or(DbError::NotConfigured(kind))?;
@@ -279,7 +290,47 @@ impl DbPool {
 
     /// Open `prewarm` connections (non-fatal: logs and continues, Node
     /// parity). Moves cold-connect cost off first user requests.
+    /// Startup role assertion (P0 audit): tenant pool role must
+    /// be NOSUPERUSER + NOBYPASSRLS. Production fails closed;
+    /// staging logs loudly and continues.
+    #[allow(clippy::panic)] // fail-closed boot gate, by design
+    pub async fn assert_tenant_role_safe(&self) {
+        if self.config.kind != DbKind::Tenant {
+            return;
+        }
+        let row: Result<Option<(bool, bool)>, sqlx::Error> = sqlx::query_as(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles               WHERE rolname = current_user",
+        )
+        .fetch_optional(&self.pool)
+        .await;
+        let production = std::env::var("DEPLOYMENT_ENV")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("production"));
+        match row {
+            Ok(Some((false, false))) => {
+                tracing::info!("tenant db role assertion ok (NOSUPERUSER NOBYPASSRLS)");
+            }
+            Ok(other) => {
+                if production {
+                    panic!(
+                        "tenant db role is superuser/BYPASSRLS ({other:?});                          refusing to boot in production — set                          TENANT_DATABASE_URL to the ecomate_app role"
+                    );
+                }
+                tracing::warn!(
+                    role = ?other,
+                    "tenant db role can bypass RLS (staging only)"
+                );
+            }
+            Err(e) => {
+                if production {
+                    panic!("tenant db role assertion query failed: {e}");
+                }
+                tracing::warn!(error = %e, "tenant db role assertion skipped");
+            }
+        }
+    }
+
     pub async fn prewarm(&self) {
+        self.assert_tenant_role_safe().await;
         let mut held = Vec::new();
         for _ in 0..self.config.prewarm.min(self.config.max_connections) {
             match self.pool.acquire().await {
@@ -739,6 +790,28 @@ mod tests {
             &env(&[("AUTH_DB_URL", "postgres://u:p@h/ecomate_auth")]),
         )?;
         assert_eq!(a.max_connections, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn production_tenant_pool_rejects_owner_fallback() -> DbResult<()> {
+        let r = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[
+                ("DEPLOYMENT_ENV", "production"),
+                ("DATABASE_URL", "postgres://owner:p@h/ecomate"),
+            ]),
+        );
+        assert!(matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))));
+        let ok = PoolConfig::from_env_map(
+            DbKind::Tenant,
+            &env(&[
+                ("DEPLOYMENT_ENV", "production"),
+                ("DATABASE_URL", "postgres://owner:p@h/ecomate"),
+                ("TENANT_DATABASE_URL", "postgres://ecomate_app:p@h/ecomate"),
+            ]),
+        )?;
+        assert!(ok.url.contains("ecomate_app"));
         Ok(())
     }
 
