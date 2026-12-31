@@ -1152,4 +1152,13 @@ class BnStrings extends AppStrings {
   String get staffPerfSlowestReply => 'সবচেয়ে ধীর রিপ্লাই';
   @override
   String get staffPerfReplyTime => 'রিপ্লাইয়ের সময়';
+
+  @override
+  String get staffPerfMedian => 'মিডিয়ান';
+
+  @override
+  String get staffPerfSlaBreach => 'SLA ব্রিচ';
+
+  @override
+  String get staffPerfBusinessHours => 'ব্যবসার সময়';
 }

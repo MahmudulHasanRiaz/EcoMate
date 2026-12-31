@@ -549,6 +549,9 @@ abstract class AppStrings {
   String get staffPerfFastestReply;
   String get staffPerfSlowestReply;
   String get staffPerfReplyTime;
+  String get staffPerfMedian;
+  String get staffPerfSlaBreach;
+  String get staffPerfBusinessHours;
 
   // ---- Help -----------------------------------------------------------------
   String get helpPrintingTitle;

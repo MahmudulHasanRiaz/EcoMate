@@ -246,7 +246,8 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
               )
             else ...<Widget>[
               // 2. Team strip 2x2 — 4 numbers only
-              if (team is Map<String, dynamic>) _teamStrip(strings, team),
+              if (team is Map<String, dynamic>)
+                _teamStrip(strings, team, _report?['config']),
               const SizedBox(height: 16),
               // 3. Staff rows
               if (staff is! List || staff.isEmpty)
@@ -269,7 +270,11 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
     );
   }
 
-  Widget _teamStrip(AppStrings strings, Map<String, dynamic> team) {
+  Widget _teamStrip(
+    AppStrings strings,
+    Map<String, dynamic> team,
+    Object? config,
+  ) {
     final longest = team['longestWaitingSeconds'] as num?;
     final waiting = (team['waitingNow'] as num?)?.toInt() ?? 0;
     final unassigned = (team['waitingUnassigned'] as num?)?.toInt() ?? 0;
@@ -324,6 +329,10 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
       card(
         strings.staffPerfFirstReply,
         staffPerfDuration(team['medianFirstReplySeconds'] as num?),
+        sub:
+            '${strings.staffPerfMedian} · P90 '
+            '${staffPerfDuration(team['p90FirstReplySeconds'] as num?)}'
+            ' · n=${(team['firstReplySamples'] as num?)?.toInt() ?? 0}',
       ),
       card(
         strings.staffPerfHandlingTime,
@@ -333,7 +342,11 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
         strings.staffPerfWaitingNow,
         '$waiting',
         sub: waiting > 0
-            ? '${strings.staffPerfLongestWaiting} '
+            ? '${strings.staffPerfMedian} '
+                  '${staffPerfDuration(team['medianWaitingSeconds'] as num?)}'
+                  ' · P90 '
+                  '${staffPerfDuration(team['p90WaitingSeconds'] as num?)}\n'
+                  '${strings.staffPerfLongestWaiting} '
                   '${staffPerfDuration(longest)}'
                   '${unassigned > 0 ? ' · $unassigned ${strings.inboxUnassignedLabel}' : ''}'
             : null,
@@ -369,6 +382,12 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
                 child: card(
                   strings.staffPerfAvgReply,
                   staffPerfDuration(team['avgReplySeconds'] as num?),
+                  sub:
+                      '${strings.staffPerfMedian} '
+                      '${staffPerfDuration(team['medianReplySeconds'] as num?)}'
+                      ' · P90 '
+                      '${staffPerfDuration(team['p90ReplySeconds'] as num?)}'
+                      ' · n=${(team['replySamples'] as num?)?.toInt() ?? 0}',
                 ),
               ),
               const SizedBox(width: 8),
@@ -387,6 +406,52 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 8),
+        // SLA + business-hours summary — one slim strip, web parity.
+        Builder(
+          builder: (context) {
+            final theme = Theme.of(context);
+            final sla = team['slaBreachPct'] as num?;
+            final cfg = config is Map ? config : null;
+            final hours = cfg?['weeklyHours'];
+            String? window;
+            if (hours is Map) {
+              for (final v in hours.values) {
+                if (v is List && v.length >= 2) {
+                  window = '${v[0]}–${v[1]}';
+                  break;
+                }
+              }
+            }
+            final tz = cfg?['timezone'] as String?;
+            return Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+              ),
+              child: Text(
+                strings.digits(
+                  '${strings.staffPerfSlaBreach} '
+                  '${sla == null ? '—' : '${sla.toStringAsFixed(1)}%'}'
+                  '${window == null ? '' : ' · ${strings.staffPerfBusinessHours} $window${tz == null ? '' : ' · $tz'}'}',
+                ),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: (sla ?? 0) > 0
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            );
+          },
         ),
       ],
     );
@@ -447,7 +512,11 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
                 '${strings.staffPerfFastestReply} '
                 '${d('fastestReplySeconds')} · '
                 '${strings.staffPerfSlowestReply} '
-                '${d('slowestReplySeconds')}',
+                '${d('slowestReplySeconds')}\n'
+                'P90 ${d('p90FirstReplySeconds')} · '
+                '${strings.staffPerfMedian} ${d('medianReplySeconds')} · '
+                '${strings.staffPerfSlaBreach} '
+                '${row['slaBreachPct'] == null ? '—' : strings.digits('${(row['slaBreachPct'] as num).toStringAsFixed(1)}%')}',
                 style: const TextStyle(fontSize: 12.5, height: 1.45),
               ),
               trailing: Icon(
