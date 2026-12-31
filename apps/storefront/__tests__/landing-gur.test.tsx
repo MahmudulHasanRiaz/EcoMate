@@ -91,7 +91,7 @@ describe('Gur Lover landing — Space exact port', () => {
     expect(order).toEqual(['yard', 'shop', 'album', 'nb', 'order-sec']);
     expect(container.querySelector('.prints')?.children.length).toBe(6);
     expect(container.querySelector('.wall')?.children.length).toBe(5);
-    expect(screen.getByRole('heading', { name: /পিঠা পায়েসের/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /পিঠা পায়েশের/ })).toBeTruthy();
     expect(screen.getByText('মুরাদ পারভেজের')).toBeTruthy();
     expect(screen.getByText(/কতটুকু নেবেন/)).toBeTruthy();
     expect(screen.getByText('খেজুরতলায় পিঠার আসর')).toBeTruthy();

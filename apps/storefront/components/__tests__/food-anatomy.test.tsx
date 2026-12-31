@@ -103,14 +103,14 @@ describe("A3 food footer anatomy", () => {
 describe("Food hero/categories old-document heal", () => {
   it("empty hero settings render template heading, not nothing", () => {
     render(<HeroVariant section={{ type: "hero", variant: "timeline", settings: {} } as any} config={{}} templateId="food" />);
-    expect(screen.getByText("খাঁটি খাবার, সরাসরি আপনার ঘরে")).toBeDefined();
+    expect(screen.getAllByText("খাঁটি খাবার, সরাসরি আপনার ঘরে")).toHaveLength(2);
   });
 
   it("category row heading defaults and Uncategorized is hidden", async () => {
     const el = await CategoryVariant({ section: { type: "category", variant: "snap-row", settings: {} } as any, templateId: "food" });
     render(<>{el}</>);
     expect(screen.getByText("আমাদের ক্যাটাগরিসমূহ")).toBeDefined();
-    expect(screen.getByText("Jaggery")).toBeDefined();
+    expect(screen.getByText("Jaggery গুড়")).toBeDefined();
     expect(screen.queryByText("Uncategorized")).toBeNull();
   });
 
