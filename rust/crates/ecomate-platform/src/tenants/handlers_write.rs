@@ -420,16 +420,14 @@ pub async fn correct_owner_email(
         .and_then(|u| u.get("id"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    if old_email != new_email {
-        if let Some(existing) = lookup(new_email.clone()).await.map_err(conflict)? {
-            let existing_id = existing.get("id").and_then(Value::as_str);
-            if existing_id != old_user_id.as_deref() {
-                return Err(conflict(
-                    "That email already belongs to a different account; refusing to merge accounts"
-                        .to_string(),
-                ));
-            }
-        }
+    if old_email != new_email
+        && let Some(existing) = lookup(new_email.clone()).await.map_err(conflict)?
+        && existing.get("id").and_then(Value::as_str) != old_user_id.as_deref()
+    {
+        return Err(conflict(
+            "That email already belongs to a different account; refusing to merge accounts"
+                .to_string(),
+        ));
     }
     if let Some(user_id) = &old_user_id {
         let mut patch = json!({"email": new_email, "emailVerified": true});
