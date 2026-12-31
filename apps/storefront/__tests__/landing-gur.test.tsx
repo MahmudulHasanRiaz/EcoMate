@@ -271,6 +271,20 @@ describe('Gur Lover landing renderer', () => {
     );
     expect(srcs.some((src) => src.includes('pack-foil'))).toBe(true);
     expect(srcs.some((src) => src.includes('pack-bij'))).toBe(true);
+    // Composite stage: basket layer renders AFTER (over) the packs
+    // so pack bottoms are occluded by the woven front — packs held
+    // inside the basket, never polaroids floating above it.
+    const stage = container.querySelector('[data-gur-hero-stage]');
+    const basket = container.querySelector('[data-gur-hero-basket]');
+    expect(stage).toBeTruthy();
+    expect(basket?.className).toContain('z-10');
+    const packImg = [...container.querySelectorAll('img')].find((img) =>
+      (img.getAttribute('src') || '').includes('pack-foil'),
+    );
+    expect(
+      packImg!.compareDocumentPosition(basket!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.getAllByText('ফয়েল পাটালি').length).toBeGreaterThan(0);
     expect(screen.getAllByText('বীজ গুড়').length).toBeGreaterThan(0);
   });
