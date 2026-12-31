@@ -322,7 +322,7 @@ describe('PromptReferenceModal', () => {
     await userEvent.click(getByRole('button', { name: 'Prompt Reference' }))
     await expect.element(getByText('Three fields — HTML, CSS, JavaScript, full freedom')).toBeInTheDocument()
     await expect.element(getByText('JavaScript — runs in a sandboxed iframe')).toBeInTheDocument()
-    await expect.element(getByText('Checkout — platform mount point')).toBeInTheDocument()
+    await expect.element(getByText('Checkout — ONE engine everywhere (mount recommended)')).toBeInTheDocument()
     await expect.element(getByRole('button', { name: 'Copy AI instructions' })).toBeInTheDocument()
   })
 })
