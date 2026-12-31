@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { demoContentFor } from "../design-templates/demo-content";
+import { demoContentFor, foodSeedImageForProduct } from "../design-templates/demo-content";
 
 describe("A5 demo content seed", () => {
   it("food/gur get Bangla labelled seed with weight + prices", () => {
@@ -30,6 +30,20 @@ describe("A5 demo content seed", () => {
   it("unknown/classic templates get the generic seed, never food copy", () => {
     expect(demoContentFor("classic").badge).toBe("Demo");
     expect(demoContentFor(undefined).badge).toBe("Demo");
+  });
+
+  it("food test-data products map to seeded pack images; unknown stays placeholder", () => {
+    expect(foodSeedImageForProduct("গুড়ের ২.৫ কেজি কম্বো")).toContain("card-combo");
+    expect(foodSeedImageForProduct("ফ্যামিলি কম্বো-০২ ইট পাটালি স্পেশাল")).toContain("card-family");
+    expect(foodSeedImageForProduct("ইট পাটালি গুড়")).toContain("card-brick");
+    expect(foodSeedImageForProduct("ঝোলা গুড়")).toContain("card-jhola");
+    expect(foodSeedImageForProduct("বীজ গুড়")).toContain("card-bij");
+    expect(foodSeedImageForProduct("ফয়েল পাটালি গুড়")).toContain("card-foil");
+    expect(foodSeedImageForProduct("Stock Proof Always In")).toBeUndefined();
+    expect(foodSeedImageForProduct("হানি নাট | Honey Nut")).toBeUndefined();
+    // Category circles: verified originals except Semai/Nuts.
+    const cats = demoContentFor("food").categories;
+    expect(cats.filter((c) => c.image).length).toBe(6);
   });
 
   it("generic seed carries no image URLs; food seed is reference-only", () => {

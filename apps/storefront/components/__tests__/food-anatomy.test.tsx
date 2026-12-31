@@ -54,6 +54,18 @@ describe("A3 food card anatomy", () => {
     expect(container.innerHTML).not.toContain("text-brand-blue");
   });
 
+  it("imageless food test-data product shows seeded pack image, not placeholder", () => {
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider><CartProvider><WishlistProvider>
+          <ProductCard product={{ ...foodProduct, name: "ঝোলা গুড়", image: undefined, images: [] }} variant="food" />
+        </WishlistProvider></CartProvider></AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const src = container.querySelector("img")?.getAttribute("src") || "";
+    expect(src).toContain("card-jhola");
+  });
+
   it("classic card unchanged: percent save + ADD TO CART", () => {
     render(
       <StorefrontConfigProvider initialConfig={CONFIG}>

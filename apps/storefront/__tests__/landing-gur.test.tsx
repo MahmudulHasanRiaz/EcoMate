@@ -246,4 +246,37 @@ describe('Gur total/footer defects (staging compare)', () => {
     expect(screen.queryByText(/হলেই ফ্রি ডেলিভারি/)).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
+
+  it('selector + updates selector total and bill; variant price survives stepper', () => {
+    const assigned = [
+      { id: 's1', name: 'গুড়ের ২.৫ কেজি কম্বো', salePrice: 990, basePrice: 1200, images: [], variants: [], stock: 10 },
+      {
+        id: 's2', name: 'ঝোলা গুড় প্যাক', salePrice: 400, basePrice: 520, images: [], stock: 10,
+        variants: [
+          { id: 'v1', price: 400, stock: 10, isActive: true, attributeValues: [{ attributeValue: { value: '১ কেজি' } }] },
+          { id: 'v2', price: 750, stock: 10, isActive: true, attributeValues: [{ attributeValue: { value: '২ কেজি' } }] },
+        ],
+      },
+    ];
+    const sections = SECTIONS.map((sec: any) =>
+      sec.type === 'featured-grid' ? { ...sec, productIds: ['s1', 's2'] } : sec);
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={sections} products={assigned} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    const total = () => container.querySelector('[data-gur-selector-total]')?.textContent || '';
+    // Combo preselected: selector total starts at ৳৯৯০.
+    expect(total()).toContain('৯৯০');
+    // Choose the ২ কেজি variant (৳৭৫০), then stepper + once:
+    // qty 2 x 750 + 990 = ৳২,৪৯০ (not first-variant 400).
+    fireEvent.click(screen.getByRole('button', { name: '২ কেজি' }));
+    expect(total()).toContain('১,৭৪০');
+    const plus = screen.getAllByRole('button', { name: 'বাড়ান' });
+    fireEvent.click(plus[1]);
+    expect(total()).toContain('২,৪৯০');
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳২,৪৯০/ })).toBeTruthy();
+  });
 });

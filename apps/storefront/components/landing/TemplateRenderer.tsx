@@ -309,7 +309,7 @@ function FeaturesSection({ section }: SectionProps) {
 
 function DynamicProductSection({ section, products: assignedProducts = [] }: SectionProps) {
   const products = orderedSectionProducts(section, assignedProducts);
-  const { items, updateItem } = useOrder();
+  const { items, updateItem, subtotal } = useOrder();
   const { config: pickerConfig } = useStorefrontConfig();
   const fireAddToCart = useLandingAddToCart();
 
@@ -340,14 +340,20 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
               const price = parseFloat(String(firstVariant?.price || prod.salePrice || prod.basePrice || prod.price || 0));
               const compare = parseFloat(String(prod.basePrice || 0));
               const qty = qtyOf(prod.id);
+              const line = items.find((i) => i.productId === prod.id);
               const setQty = (next: number) => {
+                // Preserve the customer's selected variant: the
+                // stepper must not reset price/label/stock to the
+                // first variant, or the selector total jumps to a
+                // price the customer did not choose.
+                const chosen = variants.find((v: any) => v.id === line?.variantId) || firstVariant;
                 updateItem(prod.id, {
                   productName: prod.name,
-                  productImage: prod.images?.[0],
-                  variantId: firstVariant?.id,
-                  variantLabel: firstVariant?.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
-                  price,
-                  maxStock: firstVariant?.stock ?? prod.stock ?? 999,
+                  productImage: prod.images?.[0] || section.images?.[prodIndex],
+                  variantId: chosen?.id,
+                  variantLabel: chosen?.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
+                  price: parseFloat(String(chosen?.price || prod.salePrice || prod.basePrice || prod.price || 0)),
+                  maxStock: chosen?.stock ?? prod.stock ?? 999,
                   quantity: Math.max(0, Math.min(next, 99)),
                 });
                 if (next > qty) fireAddToCart(prod);
@@ -378,11 +384,16 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
                           return (
                             <button key={v.id} type="button" aria-pressed={isSelected}
                               onClick={() => updateItem(prod.id, {
+                                productName: prod.name,
+                                productImage: prod.images?.[0] || section.images?.[prodIndex],
                                 variantId: v.id,
                                 variantLabel: v.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / "),
                                 price: parseFloat(String(v.price || prod.salePrice || prod.basePrice || 0)),
                                 maxStock: v.stock ?? 999,
-                                quantity: isSelected ? 0 : 1,
+                                // Choosing a variant keeps the chosen
+                                // quantity (at least 1) so the total
+                                // reflects variant price x quantity.
+                                quantity: Math.max(qty, 1),
                               })}
                               className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold ${isSelected ? "bg-[#495322] text-[#fffdf6]" : "bg-[#f4eee3]"}`}>
                               {v.attributeValues?.map((av: any) => av.attributeValue?.value).join(" / ")}
@@ -401,6 +412,12 @@ function DynamicProductSection({ section, products: assignedProducts = [] }: Sec
               );
             })}
           </ul>
+          {subtotal > 0 ? (
+            <p data-gur-selector-total="" className="mt-6 flex items-center justify-between rounded-[3px] bg-[#fcf6e6] px-5 py-4 text-lg font-extrabold">
+              <span>নির্বাচিত মোট</span>
+              <span>৳{bn(subtotal)}</span>
+            </p>
+          ) : null}
         </div>
       </section>
     );

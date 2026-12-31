@@ -35,6 +35,7 @@ import { useAuth } from '@/context/AuthContext';
 import { resolveCatalogId } from '@/lib/catalog-id';
 import { getProduct } from '@/lib/api/products';
 import { resolveDerivativeUrl, resolveBlurUrl } from '@/lib/image-derivative';
+import { foodSeedImageForProduct } from '@/lib/design-templates/demo-content';
 
 interface ProductCardProps {
   /**
@@ -71,9 +72,15 @@ export default function ProductCard({ product, index = 99, priority, variant }: 
   const [imageFailed, setImageFailed] = React.useState(false);
   const retriesRef = React.useRef(0);
 
-  const derivativeUrl = resolveDerivativeUrl(product.mediaMeta, product.image, 'small');
+  // Food test-data products created before pack-photo upload
+  // fall back to their seeded reference pack image (Food card
+  // only); a merchant-uploaded image always wins, and Classic
+  // cards keep the generic placeholder exactly as before.
+  const effectiveImage = product.image
+    || (variant === "food" ? foodSeedImageForProduct(product.name) : undefined);
+  const derivativeUrl = resolveDerivativeUrl(product.mediaMeta, effectiveImage ?? '', 'small');
   // P3/P6: per-image blur stored by the backend, generic constant as fallback.
-  const blurUrl = resolveBlurUrl(product.mediaMeta, product.image) || PRODUCT_BLUR_DATA_URL;
+  const blurUrl = resolveBlurUrl(product.mediaMeta, effectiveImage ?? '') || PRODUCT_BLUR_DATA_URL;
 
   React.useEffect(() => {
     retriesRef.current = 0;
@@ -177,14 +184,14 @@ const isVar = product.type === 'variable' && (
       y = rect.top + rect.height / 2;
     }
     window.dispatchEvent(new CustomEvent('fly-to-cart', {
-      detail: { x, y, image: product.image || PLACEHOLDER_IMAGE }
+      detail: { x, y, image: effectiveImage || PLACEHOLDER_IMAGE }
     }));
     addToCart({
       id: product.id,
       name: product.name,
       price: product.price,
       originalPrice: product.originalPrice,
-      image: product.image,
+      image: effectiveImage,
       quantity: 1,
       slug: product.slug,
       category: product.category,
@@ -233,7 +240,7 @@ const isVar = product.type === 'variable' && (
       <Link href={linkUrl} className={`relative w-full ${aspect.className} ${food ? "bg-[#e5e5e5]" : "bg-gray-50"} flex items-center justify-center p-0 cursor-pointer overflow-hidden select-none`}
         style={'style' in aspect ? aspect.style : undefined}
         scroll={true}>
-        {!product.image ? (
+        {!effectiveImage ? (
           <Image
             src={PLACEHOLDER_IMAGE}
             alt={product.name}
