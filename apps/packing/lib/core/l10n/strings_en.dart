@@ -1008,7 +1008,6 @@ class EnStrings extends AppStrings {
   @override
   String get inboxProductsFailed => 'Could not load products. Try again.';
   @override
-  String get inboxCustomerName => 'Customer name';
   @override
   String get inboxPhone => 'Phone';
   @override

@@ -1027,7 +1027,6 @@ class BnStrings extends AppStrings {
   @override
   String get inboxProductsFailed => 'প্রোডাক্ট লোড হয়নি। আবার চেষ্টা করুন।';
   @override
-  String get inboxCustomerName => 'কাস্টমারের নাম';
   @override
   String get inboxPhone => 'ফোন';
   @override

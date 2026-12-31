@@ -572,10 +572,8 @@ pub async fn get_customer(
 /// Returns (name, normalized phone).
 fn validate_new_customer(body: &Value) -> R<(String, String)> {
     let name = s(body, "name").ok_or_else(|| bad("Customer name is required"))?;
-    let phone =
-        s(body, "phone").ok_or_else(|| bad("Customer phone number is required"))?;
-    let normalized =
-        normalize_phone(&phone).ok_or_else(|| bad("Not a valid BD mobile number"))?;
+    let phone = s(body, "phone").ok_or_else(|| bad("Customer phone number is required"))?;
+    let normalized = normalize_phone(&phone).ok_or_else(|| bad("Not a valid BD mobile number"))?;
     Ok((name, normalized))
 }
 
@@ -900,13 +898,11 @@ mod tests {
     fn new_customer_requires_name_and_valid_phone() {
         // Dummy create (no form fields) is refused.
         assert!(validate_new_customer(&json!({"create": true})).is_err());
+        assert!(validate_new_customer(&json!({"create": true, "name": "Rahim"})).is_err());
         assert!(
-            validate_new_customer(&json!({"create": true, "name": "Rahim"})).is_err()
+            validate_new_customer(&json!({"create": true, "name": "Rahim", "phone": "123"}))
+                .is_err()
         );
-        assert!(validate_new_customer(
-            &json!({"create": true, "name": "Rahim", "phone": "123"})
-        )
-        .is_err());
         let (name, phone) = validate_new_customer(
             &json!({"create": true, "name": " Rahim ", "phone": "01712345678"}),
         )

@@ -512,7 +512,6 @@ abstract class AppStrings {
   String get inboxSearchProducts;
   String get inboxNoProducts;
   String get inboxProductsFailed;
-  String get inboxCustomerName;
   String get inboxPhone;
   String get inboxAddress;
   String get inboxShippingCharge;
