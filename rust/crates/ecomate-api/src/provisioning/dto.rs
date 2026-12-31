@@ -270,13 +270,21 @@ pub fn validate_provision(body: &Value) -> Result<ProvisionInput, ApiError> {
     max_len("ownerEmail", &owner_email, 254)?;
     let owner_phone = opt_string(body, "ownerPhone", 30)?;
     let owner_name = opt_string(body, "ownerName", 80)?;
-    // bcrypt hash from platform signup: format-checked, then dropped.
+    // Signup password hash: format-checked, then dropped. Legacy
+    // Node bcrypt ($2[aby]$) and current BA scrypt (saltHex:keyHex,
+    // 32:128 hex) both accepted — identity is central either way.
     let password_hash = req_string(body, "passwordHash")?;
     let bcrypt_ok = password_hash.len() > 4
         && password_hash.starts_with("$2")
         && matches!(password_hash.as_bytes()[2], b'a' | b'b' | b'y')
         && password_hash.as_bytes()[3] == b'$';
-    if !bcrypt_ok {
+    let scrypt_ok = password_hash.split_once(':').is_some_and(|(salt, key)| {
+        salt.len() == 32
+            && key.len() == 128
+            && salt.bytes().all(|b| b.is_ascii_hexdigit())
+            && key.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    if !bcrypt_ok && !scrypt_ok {
         return Err(ApiError::bad(
             "passwordHash must match /^\\$2[aby]\\$/ regular expression",
         ));
@@ -362,6 +370,11 @@ mod tests {
         negative["deliveryChargeInsideDhaka"] = serde_json::json!(-1);
         negative["deliveryChargeOutsideDhaka"] = serde_json::json!(120);
         assert!(validate_provision(&negative).is_err());
+        // Current BA scrypt hash (saltHex:keyHex) accepted too.
+        let mut scrypt = good.clone();
+        scrypt["passwordHash"] =
+            serde_json::json!(format!("{}:{}", "a".repeat(32), "b".repeat(128)));
+        assert!(validate_provision(&scrypt).is_ok());
         let mut bad_hash = good.clone();
         bad_hash["passwordHash"] = serde_json::json!("plaintext");
         assert!(validate_provision(&bad_hash).is_err());

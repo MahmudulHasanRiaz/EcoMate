@@ -55,8 +55,9 @@ pub fn int_field(body: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
-/// CreateTenantDto, validated. ownerPassword is validated for shape
-/// only here; the provisioning seam decision is the handler's.
+/// CreateTenantDto, validated. ownerPassword (when present) is
+/// carried only to the synchronous provisioning run; it is never
+/// stored, logged, or returned.
 #[derive(Debug)]
 pub struct CreateTenant {
     pub slug: String,
@@ -65,7 +66,7 @@ pub struct CreateTenant {
     pub owner_phone: Option<String>,
     pub plan_version_id: Option<Uuid>,
     pub trial_days: Option<i64>,
-    pub has_owner_password: bool,
+    pub owner_password: Option<String>,
 }
 
 /// Slug regex ^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$ (3-30 chars).
@@ -127,8 +128,8 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
     {
         return Err("trialDays must not be less than 1 and not greater than 365".to_string());
     }
-    let has_owner_password = match body.get("ownerPassword") {
-        None | Some(Value::Null) => false,
+    let owner_password = match body.get("ownerPassword") {
+        None | Some(Value::Null) => None,
         Some(v) => {
             let pw = v.as_str().ok_or("ownerPassword must be a string")?;
             if !(8..=72).contains(&pw.chars().count()) {
@@ -137,7 +138,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
                         .to_string(),
                 );
             }
-            true
+            Some(pw.to_string())
         }
     };
     Ok(CreateTenant {
@@ -147,7 +148,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
         owner_phone,
         plan_version_id,
         trial_days,
-        has_owner_password,
+        owner_password,
     })
 }
 
@@ -539,6 +540,12 @@ mod tests {
             )
             .is_err()
         );
+        let with_pw = validate_create(
+            &json!({"slug":"shop","name":"Shop","ownerEmail":"a@b.com","ownerPassword":"long-enough"}),
+        )
+        .unwrap();
+        assert_eq!(with_pw.owner_password.as_deref(), Some("long-enough"));
+        assert!(ok.owner_password.is_none());
     }
 
     #[test]
