@@ -67,7 +67,8 @@ pub struct AuthConfig {
     pub tenant_primary_domain: String,
     /// `SOCIAL_HANDOFF_TTL_SECONDS` (300, clamp 60–900).
     pub social_handoff_ttl_secs: i64,
-    /// `IMPERSONATION_TTL_SECONDS` (900, clamp 60–3600).
+    /// `IMPERSONATION_TTL_SECONDS` (900, clamp 60–900: audited
+    /// impersonation is 15 minutes max, env cannot extend it).
     pub impersonation_ttl_secs: i64,
     /// `AUTH_SOCIAL_TOTP_STRICT` — pre-redirect TOTP rejection.
     pub social_totp_strict: bool,
@@ -340,7 +341,7 @@ impl AuthConfig {
                 .trim()
                 .to_lowercase(),
             social_handoff_ttl_secs: clamped(env, "SOCIAL_HANDOFF_TTL_SECONDS", 300, 60, 900),
-            impersonation_ttl_secs: clamped(env, "IMPERSONATION_TTL_SECONDS", 900, 60, 3600),
+            impersonation_ttl_secs: clamped(env, "IMPERSONATION_TTL_SECONDS", 900, 60, 900),
             social_totp_strict: get(env, "AUTH_SOCIAL_TOTP_STRICT") == Some("true"),
             trusted_proxies: split_list(env, "AUTH_TRUSTED_PROXIES", &[]),
             change_email_enabled: false,
@@ -412,6 +413,28 @@ mod tests {
             AuthConfig::from_env_map(&env_with(None))
                 .unwrap()
                 .superadmin_mfa_required
+        );
+    }
+
+    #[test]
+    fn impersonation_ttl_capped_at_15_minutes() {
+        assert_eq!(
+            AuthConfig::from_env_map(&env_with(None))
+                .unwrap()
+                .impersonation_ttl_secs,
+            900
+        );
+        assert_eq!(
+            AuthConfig::from_env_map(&env_with(Some(("IMPERSONATION_TTL_SECONDS", "3600"))))
+                .unwrap()
+                .impersonation_ttl_secs,
+            900
+        );
+        assert_eq!(
+            AuthConfig::from_env_map(&env_with(Some(("IMPERSONATION_TTL_SECONDS", "300"))))
+                .unwrap()
+                .impersonation_ttl_secs,
+            300
         );
     }
 
