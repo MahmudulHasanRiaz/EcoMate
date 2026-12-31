@@ -99,4 +99,35 @@ INSERT INTO "Product" (id, tenant_id, name, slug, type, "basePrice",
  ('00000000-0000-4000-8000-00000000d328', :'tenant_id'::uuid, 'কালোজিরা ফুলের মধু | Black Seed Flower Honey', 'black-seed-flower-honey', 'simple', 950, 700, 700, 'FOOD-328', 100, '00000000-0000-4000-8000-00000000d105', '["/templates/food/demo/black-seed-flower-honey.webp"]'::jsonb, false, true, 'active', now(), now())
 ON CONFLICT (id) DO NOTHING;
 
+-- Delivery (demo checkout must not block on "shipping not set"):
+-- explicit demo rates, same confirmed shape as onboarding
+-- (inside Dhaka 60 / outside Dhaka 120, free above 2600 for
+-- the Food announce bar). Create-only: merchant edits in Admin
+-- win on re-run (settings ON CONFLICT DO NOTHING, zones guarded
+-- by label). Never a silent tenant default — this is demo data.
+INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt") VALUES
+ (:'tenant_id'::uuid, 'shipping_mode', 'auto_district', now()),
+ (:'tenant_id'::uuid, 'delivery_charge', '60', now()),
+ (:'tenant_id'::uuid, 'free_delivery_min', '2600', now())
+ON CONFLICT (tenant_id, key) DO NOTHING;
+
+INSERT INTO "ShippingZoneGroup"
+  (tenant_id, id, label, type, amount, districts, "isActive", "createdAt", "updatedAt")
+SELECT :'tenant_id'::uuid, '00000000-0000-4000-8000-00000000d401',
+  'Inside Dhaka', 'custom_amount', 60, '["Dhaka"]'::jsonb, true, now(), now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM "ShippingZoneGroup"
+  WHERE tenant_id = :'tenant_id'::uuid AND label = 'Inside Dhaka'
+);
+
+INSERT INTO "ShippingZoneGroup"
+  (tenant_id, id, label, type, amount, districts, "isActive", "createdAt", "updatedAt")
+SELECT :'tenant_id'::uuid, '00000000-0000-4000-8000-00000000d402',
+  'Outside Dhaka', 'custom_amount', 120,
+  '["Faridpur", "Gazipur", "Gopalganj", "Kishoreganj", "Madaripur", "Manikganj", "Munshiganj", "Narayanganj", "Narsingdi", "Rajbari", "Shariatpur", "Tangail", "Brahmanbaria", "Chandpur", "Chittagong", "Comilla", "Cox's Bazar", "Feni", "Khagrachari", "Lakshmipur", "Noakhali", "Rangamati", "Bandarban", "Bogura", "Chapainawabganj", "Joypurhat", "Naogaon", "Natore", "Pabna", "Rajshahi", "Sirajganj", "Bagerhat", "Chuadanga", "Jashore", "Jhenaidah", "Khulna", "Kushtia", "Magura", "Meherpur", "Narail", "Satkhira", "Barguna", "Barisal", "Bhola", "Jhalokati", "Patuakhali", "Pirojpur", "Habiganj", "Moulvibazar", "Sunamganj", "Sylhet", "Dinajpur", "Gaibandha", "Kurigram", "Lalmonirhat", "Nilphamari", "Panchagarh", "Rangpur", "Thakurgaon", "Jamalpur", "Mymensingh", "Netrokona", "Sherpur"]'::jsonb, true, now(), now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM "ShippingZoneGroup"
+  WHERE tenant_id = :'tenant_id'::uuid AND label = 'Outside Dhaka'
+);
+
 COMMIT;

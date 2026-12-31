@@ -1493,6 +1493,18 @@ export default function CheckoutPage() {
                 </p>
               )}
 
+              {!deliveryConfigured && (
+                <div
+                  id="checkout-shippingOption"
+                  tabIndex={-1}
+                  role="alert"
+                  className="flex items-center gap-2 text-red-600 bg-red-50 border border-red-200 rounded-md px-3.5 py-2.5 text-xs font-medium outline-none"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>Delivery charge is not set for this store yet. Please contact the store.</span>
+                </div>
+              )}
+
               {noDeliveryError && (
                 <div className="flex items-center gap-2 text-red-600 bg-red-50 border border-red-200 rounded-md px-3.5 py-2.5 text-xs font-medium">
                   <AlertTriangle className="h-4 w-4 shrink-0" />

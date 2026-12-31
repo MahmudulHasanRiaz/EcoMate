@@ -20,7 +20,11 @@ template-hardcoded fallback).
    (tenant DB, `-v tenant_id=<uuid>`): Jaggery category, six Gur
    products GUR-001..006 with pack photos in `Product.images`,
    stock 100, published Gur landing `gur-lover` assigned those
-   products. Idempotent (ON CONFLICT / slug guard); re-run safe.
+   products, plus explicit demo delivery rates (auto_district,
+   Inside Dhaka ৳60 / Outside Dhaka ৳120 zone groups,
+   free-delivery minimum ৳2600) so demo checkout never blocks
+   on "Delivery charge is not set". Idempotent (ON CONFLICT /
+   slug / label guard, create-only); re-run safe, Admin edits win.
    Alternative without DB access: create the same six products in
    Admin with the pack photos uploaded, then create the landing
    from the Gur Lover preset and assign them — same result.
