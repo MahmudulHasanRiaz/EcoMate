@@ -400,7 +400,15 @@ pub fn response_time_stats(
         }
     }
     if latencies.is_empty() {
-        return None;
+        // Pending-only conversation still reports its wait
+        // (first unreplied inbound); count 0, no latency yet.
+        return waiting_since.map(|since| ResponseTimeStats {
+            count: 0,
+            average_ms: 0,
+            fastest_ms: 0,
+            slowest_ms: 0,
+            pending_ms: Some((now_ms - since).max(0)),
+        });
     }
     let mut sorted_lat = latencies.clone();
     sorted_lat.sort_unstable();

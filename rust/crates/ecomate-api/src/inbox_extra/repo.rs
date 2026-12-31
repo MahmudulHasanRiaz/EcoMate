@@ -24,6 +24,7 @@ fn message_json() -> String {
           'tenantId', m.tenant_id, 'id', m.id,
           'conversationId', m."conversationId", 'direction', m.direction,
           'body', m.body, 'senderUserId', m."senderUserId",
+          'actorKind', to_jsonb(m)->>'actor_kind',
           'replyToMessageId', m."replyToMessageId",
           'quotedBody', m."quotedBody", 'quotedDirection', m."quotedDirection",
           'quotedSenderLabel', m."quotedSenderLabel",
@@ -444,6 +445,18 @@ pub async fn insert_inbound_message(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, "customer")
+        .await
+        ?;
+    let prev_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT status::text FROM "InboxConversation"
+            WHERE tenant_id = $1::uuid AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "lastMessagePreview" = $3, "lastMessageAt" = {NOW},
@@ -461,6 +474,12 @@ pub async fn insert_inbound_message(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    if prev_status.as_deref() == Some("RESOLVED") {
+        crate::inbox::bridge::record_conversation_event(
+            conn, tenant_id, conversation_id, "reopened", None,
+        )
+        .await?;
+    }
     message_by_id(conn, tenant_id, conversation_id, &id)
         .await?
         .ok_or_else(HttpError::internal)
@@ -843,6 +862,33 @@ pub async fn ingest_message(
     if done.rows_affected() == 0 {
         return Ok(false);
     }
+    // Actor taxonomy at ingest: customer inbound; Page-app echo
+    // is a human reply (unattributed — no staff id); auto-reply
+    // metadata is system evidence; anything else outbound is
+    // unknown and never anchors human metrics.
+    let actor_kind = if direction == "INBOUND" {
+        "customer"
+    } else if metadata
+        .get("autoReplyRuleId")
+        .is_some_and(|v| !v.is_null())
+    {
+        "system_auto_reply"
+    } else if metadata.get("echo").and_then(Value::as_bool) == Some(true) {
+        "human_agent"
+    } else {
+        "unknown"
+    };
+    crate::inbox::bridge::stamp_actor_kind(conn, tenant_id, &id, actor_kind)
+        .await?;
+    let prev_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT status::text FROM "InboxConversation"
+            WHERE tenant_id = $1::uuid AND id = $2"#,
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
     let sql = format!(
         r#"UPDATE "InboxConversation" SET
              "lastMessagePreview" = $3, "lastMessageAt" = {NOW},
@@ -861,9 +907,15 @@ pub async fn ingest_message(
         .bind(conversation_id)
         .bind(preview)
         .bind(direction)
-        .execute(conn)
+        .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    if direction == "INBOUND" && prev_status.as_deref() == Some("RESOLVED") {
+        crate::inbox::bridge::record_conversation_event(
+            conn, tenant_id, conversation_id, "reopened", None,
+        )
+        .await?;
+    }
     Ok(true)
 }
 

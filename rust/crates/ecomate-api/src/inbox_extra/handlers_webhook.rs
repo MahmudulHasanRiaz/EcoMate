@@ -913,6 +913,7 @@ async fn handle_whatsapp_message(
     ing: &Ingest,
     msg: &Value,
     profile_name: &str,
+    display_phone_number: &str,
 ) -> IngestResult<()> {
     let from = s(&msg["from"]);
     let kind = {
@@ -1061,6 +1062,16 @@ async fn handle_whatsapp_message(
     } else {
         Some(format!("+{from}"))
     };
+    // Self-message (coexistence echo): sender is our own
+    // business number — a human reply, never a customer
+    // message (no unread/reopen/waiting clock).
+    let digits = |v: &str| v.chars().filter(|c| c.is_ascii_digit()).collect::<String>();
+    let is_self = !from.is_empty()
+        && !display_phone_number.is_empty()
+        && digits(&from) == digits(display_phone_number);
+    if is_self {
+        metadata["echo"] = json!(true);
+    }
     ing.conversation_and_message(
         state,
         &from,
@@ -1072,7 +1083,7 @@ async fn handle_whatsapp_message(
         phone.as_deref(),
         // WhatsApp API gives no customer photo: generated avatar.
         None,
-        "INBOUND",
+        if is_self { "OUTBOUND" } else { "INBOUND" },
         &s(&msg["id"]),
         &body,
         &metadata,
@@ -1112,7 +1123,14 @@ pub async fn whatsapp_events(
             for msg in arr(&value["messages"]) {
                 note_ingest(
                     &mut outcome,
-                    handle_whatsapp_message(&state, &ing, &msg, &profile_name).await,
+                    handle_whatsapp_message(
+                        &state,
+                        &ing,
+                        &msg,
+                        &profile_name,
+                        &s(&value["metadata"]["display_phone_number"]),
+                    )
+                    .await,
                 );
             }
             for status in arr(&value["statuses"]) {
@@ -1323,6 +1341,16 @@ pub async fn tiktok_events(
         .or_else(|| str_field(&sender["username"]))
         .or_else(|| str_field(&sender["name"]));
     let profile_picture = tiktok_profile_picture(&data, &sender);
+    // Self-message: sender is the business account itself —
+    // human reply, never customer inbound.
+    let sender_id = str_field(&data["sender_id"])
+        .or_else(|| str_field(&data["from_user_id"]))
+        .or_else(|| str_field(&sender["id"]))
+        .unwrap_or_default();
+    let is_self = !sender_id.is_empty() && sender_id == business_id;
+    if is_self {
+        metadata["echo"] = json!(true);
+    }
     let body = if body.is_empty() {
         "[message]".to_string()
     } else {
@@ -1335,7 +1363,7 @@ pub async fn tiktok_events(
             name.as_deref(),
             None,
             profile_picture.as_deref(),
-            "INBOUND",
+            if is_self { "OUTBOUND" } else { "INBOUND" },
             &s(&data["message_id"]),
             &body,
             &metadata,

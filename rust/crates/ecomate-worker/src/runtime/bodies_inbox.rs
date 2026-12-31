@@ -1073,6 +1073,71 @@ impl InboxSender for DbInboxSender {
                 // instead of regressing to a single tick.
                 let settled_status: Option<String> = tenant_tx(&self.db, tenant, |conn| {
                     Box::pin(async move {
+                        // Echo-race merge (P0 audit): if the
+                        // provider echo webhook landed before
+                        // this settle, ingest inserted a second
+                        // OUTBOUND row (sender NULL, echo=true)
+                        // carrying the external id. The staff
+                        // row wins attribution; delete the echo
+                        // duplicate in the same tx so settle
+                        // cannot unique-violate or double-bubble.
+                        if !ext.is_empty() {
+                            // Reactions may have attached to the
+                            // echo row (resolved by external id);
+                            // repoint to the staff row, dropping
+                            // unique-key collisions.
+                            sqlx::query(
+                                r#"DELETE FROM "InboxMessageReaction" r
+                                    USING "InboxMessage" e
+                                    WHERE r.tenant_id = $1::uuid
+                                      AND r."messageId" = e.id
+                                      AND e.tenant_id = $1::uuid
+                                      AND e."externalMessageId" = $3
+                                      AND e.id <> $2
+                                      AND EXISTS (
+                                        SELECT 1 FROM "InboxMessageReaction" x
+                                         WHERE x.tenant_id = $1::uuid
+                                           AND x."messageId" = $2
+                                           AND x."actorKey" = r."actorKey")"#,
+                            )
+                            .bind(tenant)
+                            .bind(&mid)
+                            .bind(&ext)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(db_retry)?;
+                            sqlx::query(
+                                r#"UPDATE "InboxMessageReaction" r
+                                   SET "messageId" = $2
+                                  FROM "InboxMessage" e
+                                 WHERE r.tenant_id = $1::uuid
+                                   AND r."messageId" = e.id
+                                   AND e.tenant_id = $1::uuid
+                                   AND e."externalMessageId" = $3
+                                   AND e.id <> $2"#,
+                            )
+                            .bind(tenant)
+                            .bind(&mid)
+                            .bind(&ext)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(db_retry)?;
+                            sqlx::query(
+                                r#"DELETE FROM "InboxMessage"
+                                    WHERE tenant_id = $1::uuid
+                                      AND "externalMessageId" = $3
+                                      AND id <> $2
+                                      AND direction = 'OUTBOUND'
+                                      AND "senderUserId" IS NULL
+                                      AND metadata->>'echo' = 'true'"#,
+                            )
+                            .bind(tenant)
+                            .bind(&mid)
+                            .bind(&ext)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(db_retry)?;
+                        }
                         let row: Option<(String,)> = sqlx::query_as(
                             r#"UPDATE "InboxMessage"
                                SET status = CASE
@@ -1091,7 +1156,7 @@ impl InboxSender for DbInboxSender {
                                           AND a.metadata->>'status' = 'DELIVERED')
                                      THEN 'DELIVERED'
                                      ELSE 'SENT' END,
-                                   "externalMessageId" = $3,
+                                   "externalMessageId" = NULLIF($3, ''),
                                    attempts = attempts + 1, "lastError" = NULL,
                                    metadata = COALESCE(metadata, '{}'::jsonb)
                                      - 'sendClaimToken' - 'sendClaimAt',

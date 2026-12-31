@@ -370,7 +370,28 @@ pub async fn get_conversation(
     let stats_input: Vec<(Direction, i64)> = messages
         .iter()
         .filter_map(|m| {
+            // Human-only anchors, same definition as staff
+            // report: bot/echo/failed/deleted never close a
+            // waiting segment; non-customer inbound never opens.
+            if m["status"].as_str() == Some("FAILED")
+                || !m["deletedAt"].is_null()
+            {
+                return None;
+            }
             let dir = Direction::parse(m["direction"].as_str()?)?;
+            let actor = m["actorKind"].as_str();
+            match dir {
+                Direction::Inbound if actor.is_some_and(|a| a != "customer") => {
+                    return None;
+                }
+                Direction::Outbound
+                    if actor.is_some_and(|a| a != "human_agent")
+                        || (actor.is_none() && m["senderUserId"].is_null()) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
             let at = m["createdAt"].as_str()?;
             let parsed =
                 time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)

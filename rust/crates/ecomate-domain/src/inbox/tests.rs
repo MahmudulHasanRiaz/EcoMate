@@ -366,7 +366,9 @@ fn response_time_segments() {
     assert_eq!(s.fastest_ms, 30_000);
     assert_eq!(s.slowest_ms, 60_000);
     assert_eq!(s.pending_ms, Some(60_000));
-    assert!(response_time_stats(&[(Inbound, 0)], 1000).is_none());
+    let pending = response_time_stats(&[(Inbound, 0)], 1000).unwrap();
+    assert_eq!(pending.count, 0);
+    assert_eq!(pending.pending_ms, Some(1000));
 }
 
 #[test]

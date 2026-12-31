@@ -508,6 +508,115 @@ pub async fn list_auto_reply_rules(
 /// rows fall back to the current assignee). Entitled-channel
 /// filter matches overview, so unentitled channels never inflate
 /// the report. Every leg is tenant-scoped.
+/// Human-only message predicate (P0 audit): a staff reply is an
+/// OUTBOUND row with a sender whose actor_kind is human_agent
+/// (NULL = pre-migration legacy row, sender presence is the
+/// evidence). Bot/ai/system_auto_reply/unknown echoes never
+/// anchor FRT/waiting/handling. Customer inbound likewise
+/// excludes self/bot rows stamped non-customer. actor_kind is
+/// read via to_jsonb so code deploys safely before the DDL.
+#[allow(dead_code)]
+const HUMAN_OUT: &str = "(m.direction = 'OUTBOUND' \
+    AND m.\"senderUserId\" IS NOT NULL \
+    AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent') = 'human_agent')";
+#[allow(dead_code)]
+const CUSTOMER_IN: &str = "(m.direction = 'INBOUND' \
+    AND COALESCE(to_jsonb(m)->>'actor_kind', 'customer') = 'customer')";
+
+/// Resolved-history source when the append-only event log
+/// exists: every `resolved` event counts in its own range,
+/// reopen/re-resolve never erases earlier resolutions.
+/// Handling anchors at the first human outbound of that
+/// resolution session (after the previous resolved event).
+/// Timestamps are naive TIMESTAMP(3) wall-UTC throughout —
+/// exact type-match with existing columns, no TIMESTAMPTZ
+/// cast drift (audit timestamp note).
+const RESOLVED_EVENTS_CTE: &str = r#"
+  resolved_events AS (
+    SELECT ev.conversation_id AS cid, ev.at AS resolved_at,
+           COALESCE(res.id, ev.actor_user_id) AS resolver,
+           lag(ev.at) OVER (PARTITION BY ev.conversation_id
+                            ORDER BY ev.at, ev.id) AS prev_resolved_at
+      FROM "InboxConversationEvent" ev
+      JOIN conv ON conv.id = ev.conversation_id
+      LEFT JOIN LATERAL (
+        SELECT u.id FROM "User" u
+         WHERE u.tenant_id = ev.tenant_id
+           AND ev.actor_user_id IS NOT NULL
+           AND (u.id = ev.actor_user_id
+                OR u."betterAuthUserId" = ev.actor_user_id)
+         ORDER BY (u.id = ev.actor_user_id) DESC LIMIT 1
+      ) res ON true
+     WHERE ev.tenant_id = $1::uuid AND ev.kind = 'resolved'
+  ),
+  resolved_in_range AS (
+    SELECT re.cid, re.resolver, re.resolved_at,
+           CASE WHEN fh.at IS NOT NULL
+                THEN extract(epoch FROM (re.resolved_at - fh.at))::float8
+           END AS handling_seconds,
+           fi.at AS session_first_inbound_at
+      FROM resolved_events re
+      CROSS JOIN bounds
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = re.cid AND m.direction = 'OUTBOUND'
+           AND m.at <= re.resolved_at
+           AND (re.prev_resolved_at IS NULL OR m.at > re.prev_resolved_at)
+      ) fh ON true
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = re.cid AND m.direction = 'INBOUND'
+           AND m.at <= re.resolved_at
+           AND (re.prev_resolved_at IS NULL OR m.at > re.prev_resolved_at)
+      ) fi ON true
+     WHERE re.resolved_at >= bounds.start_at
+       AND re.resolved_at < bounds.end_at
+  )"#;
+
+/// Pre-event-log fallback (deploy-before-DDL): current-state
+/// resolution only, same human-only handling anchor.
+const RESOLVED_FALLBACK_CTE: &str = r#"
+  resolved_in_range AS (
+    SELECT conv.id AS cid, conv.resolver,
+           conv.resolved_at AS resolved_at,
+           CASE WHEN fh.at IS NOT NULL AND fh.at <= conv.resolved_at
+                THEN extract(epoch FROM (conv.resolved_at - fh.at))::float8
+           END AS handling_seconds,
+           fi.at AS session_first_inbound_at
+      FROM conv
+      CROSS JOIN bounds
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = conv.id AND m.direction = 'OUTBOUND'
+      ) fh ON true
+      LEFT JOIN LATERAL (
+        SELECT min(m.at) AS at FROM msgs m
+         WHERE m.cid = conv.id AND m.direction = 'INBOUND'
+      ) fi ON true
+     WHERE conv.resolved_at >= bounds.start_at
+       AND conv.resolved_at < bounds.end_at
+  )"#;
+
+fn staff_perf_ctes(event_log: bool) -> String {
+    format!(
+        "{STAFF_PERF_CTES},{}",
+        if event_log {
+            RESOLVED_EVENTS_CTE
+        } else {
+            RESOLVED_FALLBACK_CTE
+        }
+    )
+}
+
+async fn event_log_exists(conn: &mut PgConnection) -> RepoResult<bool> {
+    sqlx::query_scalar(
+        "SELECT to_regclass('\"InboxConversationEvent\"') IS NOT NULL",
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
+}
+
 const STAFF_PERF_CTES: &str = r#"
   bounds AS (
     SELECT ($3::date::timestamp - interval '6 hours') AS start_at,
@@ -515,14 +624,10 @@ const STAFF_PERF_CTES: &str = r#"
   ),
   conv AS (
     SELECT c.id, c.channel::text AS channel, c.status::text AS status,
-           -- Legacy central-id assignees normalise to profile id
-           -- so one person is one report row.
            COALESCE(asg.id, c."assignedToUserId") AS assignee,
            c."customerName" AS customer_name,
            c."createdAt" AS created_at, c."resolvedAt" AS resolved_at,
            c."lastMessageAt" AS last_message_at,
-           -- Resolver likewise: resolvedByUserId may carry the
-           -- legacy central id; normalise to the profile id.
            COALESCE(res.id, to_jsonb(c)->>'resolvedByUserId',
                     asg.id, c."assignedToUserId") AS resolver
       FROM "InboxConversation" c
@@ -544,71 +649,6 @@ const STAFF_PERF_CTES: &str = r#"
       ) res ON true
      WHERE c.tenant_id = $1::uuid AND c.channel::text = ANY($2::text[])
   ),
-  first_out AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid,
-           -- Sender may carry the legacy central id; one person
-           -- must be one report row (profile id).
-           COALESCE(snd.id, m."senderUserId") AS sender,
-           m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-      LEFT JOIN LATERAL (
-        SELECT u.id FROM "User" u
-         WHERE u.tenant_id = m.tenant_id
-           AND m."senderUserId" IS NOT NULL
-           AND (u.id = m."senderUserId"
-                OR u."betterAuthUserId" = m."senderUserId")
-         ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
-      ) snd ON true
-     WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
-     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
-  ),
-  first_in AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid, m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-     WHERE m.tenant_id = $1::uuid AND m.direction = 'INBOUND'
-     ORDER BY m."conversationId", m."createdAt" ASC, m.id ASC
-  ),
-  last_msg AS (
-    SELECT DISTINCT ON (m."conversationId")
-           m."conversationId" AS cid, m.direction AS direction,
-           m."createdAt" AS at
-      FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
-     WHERE m.tenant_id = $1::uuid
-       AND m.direction IN ('INBOUND', 'OUTBOUND')
-     ORDER BY m."conversationId", m."createdAt" DESC, m.id DESC
-  ),
-  first_reply AS (
-    SELECT fo.cid, fo.sender,
-           extract(epoch FROM (fo.at -
-             COALESCE(fi.at, conv.created_at)))::float8 AS seconds
-      FROM first_out fo
-      JOIN conv ON conv.id = fo.cid
-      LEFT JOIN first_in fi ON fi.cid = fo.cid
-      CROSS JOIN bounds
-     WHERE fo.at >= bounds.start_at AND fo.at < bounds.end_at
-       AND COALESCE(fi.at, conv.created_at) <= fo.at
-  ),
-  resolved_in_range AS (
-    SELECT conv.id AS cid, conv.resolver,
-           CASE WHEN fo.at IS NOT NULL AND fo.at <= conv.resolved_at
-                THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
-           END AS handling_seconds
-      FROM conv
-      LEFT JOIN first_out fo ON fo.cid = conv.id
-      CROSS JOIN bounds
-     WHERE conv.resolved_at >= bounds.start_at
-       AND conv.resolved_at < bounds.end_at
-  ),
-  waiting AS (
-    SELECT conv.id AS cid, conv.assignee,
-           extract(epoch FROM ((now() AT TIME ZONE 'UTC') - lm.at))::float8
-             AS age_seconds
-      FROM conv JOIN last_msg lm ON lm.cid = conv.id
-     WHERE conv.status IN ('OPEN', 'PENDING')
-       AND lm.direction = 'INBOUND'
-  ),
   msgs AS (
     SELECT m."conversationId" AS cid, m.direction::text AS direction,
            m."createdAt" AS at, m.id AS mid,
@@ -624,24 +664,30 @@ const STAFF_PERF_CTES: &str = r#"
          ORDER BY (u.id = m."senderUserId") DESC LIMIT 1
       ) snd ON true
      WHERE m.tenant_id = $1::uuid
-       AND m.direction IN ('INBOUND', 'OUTBOUND')
-       AND (m.direction = 'INBOUND' OR m."senderUserId" IS NOT NULL)
        AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+       AND ((m.direction = 'INBOUND'
+             AND COALESCE(to_jsonb(m)->>'actor_kind', 'customer') = 'customer')
+            OR (m.direction = 'OUTBOUND'
+                AND (to_jsonb(m)->>'actor_kind' = 'human_agent'
+                     OR (to_jsonb(m)->>'actor_kind' IS NULL
+                         AND m."senderUserId" IS NOT NULL))))
     WINDOW w AS (PARTITION BY m."conversationId"
                  ORDER BY m."createdAt", m.id)
   ),
   episodes AS (
-    SELECT cid, direction, at, sender,
+    SELECT cid, direction, at, sender, mid,
            sum(CASE WHEN direction = 'INBOUND'
                      AND prev_dir IS DISTINCT FROM 'INBOUND'
                     THEN 1 ELSE 0 END)
              OVER (PARTITION BY cid ORDER BY at, mid) AS island
       FROM msgs
   ),
-  reply_episodes AS (
+  reply_episodes_all AS (
     SELECT cid,
-           (array_agg(sender ORDER BY at)
+           (array_agg(sender ORDER BY at, mid)
               FILTER (WHERE direction = 'OUTBOUND'))[1] AS sender,
+           min(at) FILTER (WHERE direction = 'OUTBOUND') AS reply_at,
+           min(at) FILTER (WHERE direction = 'INBOUND') AS inbound_at,
            extract(epoch FROM (
              min(at) FILTER (WHERE direction = 'OUTBOUND') -
              min(at) FILTER (WHERE direction = 'INBOUND')))::float8
@@ -649,10 +695,45 @@ const STAFF_PERF_CTES: &str = r#"
       FROM episodes GROUP BY cid, island
      HAVING island > 0
         AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NOT NULL
-        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
-            >= (SELECT start_at FROM bounds)
-        AND min(at) FILTER (WHERE direction = 'OUTBOUND')
-            < (SELECT end_at FROM bounds)
+  ),
+  reply_episodes AS (
+    SELECT * FROM reply_episodes_all, bounds
+     WHERE reply_at >= bounds.start_at AND reply_at < bounds.end_at
+  ),
+  first_reply_all AS (
+    SELECT cid, sender, seconds, reply_at FROM (
+      SELECT *, row_number() OVER (PARTITION BY cid
+                                   ORDER BY reply_at) AS rn
+        FROM reply_episodes_all
+    ) ranked WHERE rn = 1
+  ),
+  first_reply AS (
+    SELECT fr.cid, fr.sender, fr.seconds
+      FROM first_reply_all fr, bounds
+     WHERE fr.reply_at >= bounds.start_at
+       AND fr.reply_at < bounds.end_at
+  ),
+  first_in AS (
+    SELECT cid, min(at) AS at FROM msgs
+     WHERE direction = 'INBOUND' GROUP BY cid
+  ),
+  waiting AS (
+    SELECT conv.id AS cid, conv.assignee,
+           GREATEST(extract(epoch FROM
+             ((now() AT TIME ZONE 'UTC') - w.first_inbound_at))::float8,
+             0) AS age_seconds
+      FROM conv
+      JOIN (
+        SELECT cid, min(at) FILTER (WHERE direction = 'INBOUND')
+                 AS first_inbound_at
+          FROM episodes
+         WHERE (cid, island) IN (
+                 SELECT cid, max(island) FROM episodes GROUP BY cid)
+         GROUP BY cid
+        HAVING min(at) FILTER (WHERE direction = 'INBOUND') IS NOT NULL
+           AND min(at) FILTER (WHERE direction = 'OUTBOUND') IS NULL
+      ) w ON w.cid = conv.id
+     WHERE conv.status IN ('OPEN', 'PENDING')
   )"#;
 
 /// Staff performance report for a Dhaka date range: team totals +
@@ -679,14 +760,18 @@ pub async fn staff_performance(
         Option<f64>,
         i64,
     );
+    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let team_sql = format!(
-        r#"WITH {STAFF_PERF_CTES}
+        r#"WITH {ctes}
            SELECT
              (SELECT count(DISTINCT m."conversationId")::bigint
                 FROM "InboxMessage" m JOIN conv ON conv.id = m."conversationId"
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                  AND m."senderUserId" IS NOT NULL
+                 AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                 AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                     = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
              (SELECT count(*)::bigint
@@ -694,11 +779,14 @@ pub async fn staff_performance(
                 CROSS JOIN bounds
                WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                  AND m."senderUserId" IS NOT NULL
+                 AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                 AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                     = 'human_agent'
                  AND m."createdAt" >= bounds.start_at
                  AND m."createdAt" < bounds.end_at),
              (SELECT count(*)::bigint FROM resolved_in_range),
              (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds)
-                FROM first_reply WHERE sender IS NOT NULL),
+                FROM first_reply),
              (SELECT percentile_cont(0.5) WITHIN GROUP
                        (ORDER BY handling_seconds)
                 FROM resolved_in_range WHERE handling_seconds IS NOT NULL),
@@ -738,7 +826,7 @@ pub async fn staff_performance(
         i64,
     );
     let staff_sql = format!(
-        r#"WITH {STAFF_PERF_CTES},
+        r#"WITH {ctes},
            activity AS (
              SELECT COALESCE(snd.id, m."senderUserId") AS uid,
                     count(DISTINCT m."conversationId")::bigint AS handled,
@@ -754,6 +842,9 @@ pub async fn staff_performance(
                CROSS JOIN bounds
               WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
                 AND m."senderUserId" IS NOT NULL
+                AND m.status::text <> 'FAILED' AND m."deletedAt" IS NULL
+                AND COALESCE(to_jsonb(m)->>'actor_kind', 'human_agent')
+                    = 'human_agent'
                 AND m."createdAt" >= bounds.start_at
                 AND m."createdAt" < bounds.end_at
               GROUP BY COALESCE(snd.id, m."senderUserId")
@@ -866,9 +957,10 @@ pub async fn staff_performance(
 }
 
 /// Per-conversation drilldown for one staff member in range:
-/// handled (sent an outbound in range) ∪ resolved by them in
-/// range ∪ currently waiting on them. Keyset cursor on
-/// (sort_at, id) desc; fetches limit+1 rows.
+/// handled (human outbound in range) ∪ resolved by them in
+/// range (event log) ∪ currently waiting on them (first
+/// unreplied inbound definition, same as report). Keyset
+/// cursor on (sort_at, id) desc; fetches limit+1 rows.
 #[allow(clippy::too_many_arguments)]
 pub async fn staff_conversations(
     conn: &mut PgConnection,
@@ -881,38 +973,33 @@ pub async fn staff_conversations(
     cursor_id: Option<&str>,
     limit: i64,
 ) -> RepoResult<Vec<Value>> {
+    let ctes = staff_perf_ctes(event_log_exists(&mut *conn).await?);
     let sql = format!(
-        r#"WITH {STAFF_PERF_CTES}
+        r#"WITH {ctes},
+           latest_resolved AS (
+             SELECT DISTINCT ON (cid) cid, handling_seconds,
+                    resolved_at, session_first_inbound_at
+               FROM resolved_in_range
+              ORDER BY cid, resolved_at DESC
+           )
            SELECT jsonb_build_object(
              'id', conv.id, 'customerName', conv.customer_name,
              'channel', conv.channel, 'status', conv.status,
-             'firstReplySeconds', CASE
-               WHEN fo.at IS NOT NULL
-                 AND COALESCE(fi.at, conv.created_at) <= fo.at
-               THEN extract(epoch FROM
-                      (fo.at - COALESCE(fi.at, conv.created_at)))::float8
-             END,
-             'firstReplyMine', COALESCE(fo.sender = $5, false),
-             'handlingSeconds', CASE
-               WHEN conv.resolved_at IS NOT NULL AND fo.at IS NOT NULL
-                 AND fo.at <= conv.resolved_at
-               THEN extract(epoch FROM (conv.resolved_at - fo.at))::float8
-             END,
+             'firstReplySeconds', fr.seconds,
+             'firstReplyMine', COALESCE(fr.sender = $5, false),
+             'handlingSeconds', lr.handling_seconds,
              'resolveSeconds', CASE
-               WHEN conv.resolved_at IS NOT NULL
-               THEN extract(epoch FROM (conv.resolved_at -
-                      COALESCE(fi.at, conv.created_at)))::float8
+               WHEN lr.resolved_at IS NOT NULL
+               THEN GREATEST(extract(epoch FROM (lr.resolved_at -
+                      COALESCE(lr.session_first_inbound_at,
+                               conv.created_at)))::float8, 0)
              END,
-             'waitingSeconds', CASE
-               WHEN conv.status IN ('OPEN', 'PENDING')
-                 AND lm.direction = 'INBOUND'
-               THEN extract(epoch FROM
-                      ((now() AT TIME ZONE 'UTC') - lm.at))::float8
-             END,
+             'waitingSeconds', w.age_seconds,
              'openSeconds', CASE
                WHEN conv.status IN ('OPEN', 'PENDING')
-               THEN extract(epoch FROM ((now() AT TIME ZONE 'UTC') -
-                      COALESCE(fo.at, conv.created_at)))::float8
+               THEN GREATEST(extract(epoch FROM
+                      ((now() AT TIME ZONE 'UTC') -
+                       COALESCE(fi.at, conv.created_at)))::float8, 0)
              END,
              'avgReplySeconds', (SELECT avg(seconds)::float8
                FROM reply_episodes re
@@ -933,18 +1020,20 @@ pub async fn staff_conversations(
                                  'YYYY-MM-DD HH24:MI:SS.MS')
            )
              FROM conv
-             LEFT JOIN first_out fo ON fo.cid = conv.id
+             LEFT JOIN first_reply_all fr ON fr.cid = conv.id
              LEFT JOIN first_in fi ON fi.cid = conv.id
-             LEFT JOIN last_msg lm ON lm.cid = conv.id
+             LEFT JOIN waiting w ON w.cid = conv.id
+             LEFT JOIN latest_resolved lr ON lr.cid = conv.id
              CROSS JOIN bounds
             WHERE (
                     EXISTS (SELECT 1 FROM "InboxMessage" m
                              WHERE m.tenant_id = $1::uuid
                                AND m."conversationId" = conv.id
                                AND m.direction = 'OUTBOUND'
-                               -- $5 is the canonical profile id;
-                               -- historical rows may carry the
-                               -- central id of the same person.
+                               AND m.status::text <> 'FAILED'
+                               AND m."deletedAt" IS NULL
+                               AND COALESCE(to_jsonb(m)->>'actor_kind',
+                                            'human_agent') = 'human_agent'
                                AND (m."senderUserId" = $5
                                     OR m."senderUserId" = (
                                       SELECT u."betterAuthUserId"
@@ -953,12 +1042,10 @@ pub async fn staff_conversations(
                                          AND u.id = $5 LIMIT 1))
                                AND m."createdAt" >= bounds.start_at
                                AND m."createdAt" < bounds.end_at)
-                    OR (conv.resolver = $5
-                        AND conv.resolved_at >= bounds.start_at
-                        AND conv.resolved_at < bounds.end_at)
-                    OR (conv.assignee = $5
-                        AND conv.status IN ('OPEN', 'PENDING')
-                        AND lm.direction = 'INBOUND')
+                    OR EXISTS (SELECT 1 FROM resolved_in_range rr
+                                WHERE rr.cid = conv.id
+                                  AND rr.resolver = $5)
+                    OR (conv.assignee = $5 AND w.cid IS NOT NULL)
                   )
               AND ($6::timestamp IS NULL
                    OR (COALESCE(conv.last_message_at, conv.created_at),

@@ -163,6 +163,74 @@ impl Direction {
     }
 }
 
+/// Who produced a message (P0 audit taxonomy). Human FRT/ART
+/// count `HumanAgent` only; bot/ai/auto-reply are measured
+/// separately and never clear the human waiting queue.
+/// Historical rows backfill human/customer (Boss decision);
+/// `Unknown` is only for new rows without actor evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorKind {
+    Customer,
+    HumanAgent,
+    Bot,
+    Ai,
+    SystemAutoReply,
+    System,
+    Unknown,
+}
+
+impl ActorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActorKind::Customer => "customer",
+            ActorKind::HumanAgent => "human_agent",
+            ActorKind::Bot => "bot",
+            ActorKind::Ai => "ai",
+            ActorKind::SystemAutoReply => "system_auto_reply",
+            ActorKind::System => "system",
+            ActorKind::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<ActorKind> {
+        match value {
+            "customer" => Some(ActorKind::Customer),
+            "human_agent" => Some(ActorKind::HumanAgent),
+            "bot" => Some(ActorKind::Bot),
+            "ai" => Some(ActorKind::Ai),
+            "system_auto_reply" => Some(ActorKind::SystemAutoReply),
+            "system" => Some(ActorKind::System),
+            "unknown" => Some(ActorKind::Unknown),
+            _ => None,
+        }
+    }
+
+    /// Derive from insert-site evidence. Echo (own Page/account
+    /// reply from outside EcoMate) is a human reply,
+    /// unattributed; auto-reply metadata is system evidence;
+    /// sender-less outbound without evidence stays Unknown.
+    pub fn derive(
+        direction: Direction,
+        has_sender: bool,
+        echo: bool,
+        auto_reply: bool,
+    ) -> ActorKind {
+        match direction {
+            Direction::Inbound => ActorKind::Customer,
+            Direction::InternalNote => {
+                if has_sender {
+                    ActorKind::HumanAgent
+                } else {
+                    ActorKind::System
+                }
+            }
+            Direction::Outbound if auto_reply => ActorKind::SystemAutoReply,
+            Direction::Outbound if has_sender || echo => ActorKind::HumanAgent,
+            Direction::Outbound => ActorKind::Unknown,
+        }
+    }
+}
+
 /// Message delivery status (send state machine, see rules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageStatus {

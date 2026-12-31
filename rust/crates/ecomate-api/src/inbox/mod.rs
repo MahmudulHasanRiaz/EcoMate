@@ -47,6 +47,7 @@ pub mod bridge {
     pub use super::handlers_send::post_message;
     pub use super::handlers_write::update_conversation;
     pub use super::repo_list::lock_client_message;
+    pub use super::repo_write::{record_conversation_event, stamp_actor_kind};
 }
 pub(crate) use customer_identity::auto_link_by_phone;
 pub(crate) use customer_profile::{
