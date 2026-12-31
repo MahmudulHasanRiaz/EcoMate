@@ -88,7 +88,7 @@ describe('Gur Lover landing renderer', () => {
     expect(screen.getByText('খেজুরের গুড়')).toBeTruthy();
     expect(screen.getByText(/৫০০ গ্রাম ঝোলা গুড় ফ্রি/)).toBeTruthy();
     expect(screen.getByText('ফয়েল পাটালি')).toBeTruthy();
-    expect(screen.getByText('এক বাক্সে পাঁচ স্বাদ')).toBeTruthy();
+    expect(screen.getAllByText('এক বাক্সে পাঁচ স্বাদ').length).toBe(2);
     expect(screen.getByText('গরম চিতই পিঠা ডুবিয়ে খেতে')).toBeTruthy();
     expect(screen.getByText('ভোর ৪টা')).toBeTruthy();
     expect(screen.getByText('উঠোনে রস জ্বাল')).toBeTruthy();
@@ -108,8 +108,8 @@ describe('Gur Lover landing renderer', () => {
     // One order block: heading above step ১, estimate + terms in bill.
     expect(screen.getByRole('heading', { name: 'অর্ডার করুন' })).toBeTruthy();
     expect(screen.getByText(/সম্ভাব্য ডেলিভারি/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'শর্তাবলি' }).getAttribute('href')).toBe('/terms-conditions');
-    expect(screen.getByRole('link', { name: 'রিটার্ন নীতিমালা' }).getAttribute('href')).toBe('/refund-policy');
+    expect(screen.getAllByRole('link', { name: 'শর্তাবলি' }).every((a) => a.getAttribute('href') === '/terms-conditions')).toBe(true);
+    expect(screen.getAllByRole('link', { name: 'রিটার্ন নীতিমালা' }).every((a) => a.getAttribute('href') === '/refund-policy')).toBe(true);
     expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন · ৳৯৯০/ })).toBeTruthy();
     // Sign-off call / WhatsApp from the seeded phone.
     expect(screen.getByRole('link', { name: /কল করুন/ }).getAttribute('href')).toBe('tel:+8801301636461');
@@ -404,7 +404,7 @@ describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () =>
     // Sign-off letter + policy links + credit.
     expect(screen.getByText('ভালোবাসা ভরে পাঠালাম')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'গোপনীয়তা' }).getAttribute('href')).toBe('/privacy-policy');
-    expect(screen.getByRole('link', { name: 'রিটার্ন নীতিমালা' }).getAttribute('href')).toBe('/refund-policy');
+    expect(screen.getAllByRole('link', { name: 'রিটার্ন নীতিমালা' }).every((a) => a.getAttribute('href') === '/refund-policy')).toBe(true);
     expect(screen.getByText(/Arc Labs Corporation/)).toBeTruthy();
     // Bilingual form labels, minus button never blank.
     expect(screen.getByText(/Full name/)).toBeTruthy();
