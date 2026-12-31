@@ -218,12 +218,25 @@ export interface StaffPerformanceTeam {
   p90ReplySeconds: number | null
   medianWaitingSeconds: number | null
   p90WaitingSeconds: number | null
+  slaBreachPct: number | null
+  resolutionSlaBreachPct: number | null
+  waitingSlaBreach: number
+}
+
+export interface InboxAnalyticsConfig {
+  timezone: string
+  weeklyHours: Record<string, [string, string] | null>
+  holidays: string[]
+  idleTimeoutHours: number
+  slaFirstReplyMinutes: number
+  slaResolutionMinutes: number
 }
 
 export interface StaffPerformanceReport {
   range: { from: string; to: string }
   team: StaffPerformanceTeam
   staff: StaffPerformanceRow[]
+  config?: InboxAnalyticsConfig
 }
 
 export interface StaffPerformanceConversation {
@@ -498,6 +511,7 @@ export interface StaffPerformanceRow {
   p90ReplySeconds: number | null
   medianWaitingSeconds: number | null
   p90WaitingSeconds: number | null
+  slaBreachPct: number | null
 }
 
 // ---------------------------------------------------------------------------
@@ -2502,7 +2516,11 @@ export const inboxApi = {
             p90ReplySeconds: numOrNull(team.p90ReplySeconds),
             medianWaitingSeconds: numOrNull(team.medianWaitingSeconds),
             p90WaitingSeconds: numOrNull(team.p90WaitingSeconds),
+            slaBreachPct: numOrNull(team.slaBreachPct),
+            resolutionSlaBreachPct: numOrNull(team.resolutionSlaBreachPct),
+            waitingSlaBreach: num(team.waitingSlaBreach),
           },
+          config: raw.config as InboxAnalyticsConfig | undefined,
           staff: unwrapList(res.data, ['staff']).map((row) => ({
             userId: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
             id: String(pick(row, ['userId', 'id', 'staffId']) ?? ''),
@@ -2526,6 +2544,7 @@ export const inboxApi = {
             p90ReplySeconds: numOrNull(row.p90ReplySeconds),
             medianWaitingSeconds: numOrNull(row.medianWaitingSeconds),
             p90WaitingSeconds: numOrNull(row.p90WaitingSeconds),
+            slaBreachPct: numOrNull(row.slaBreachPct),
           })),
         }
       }),
@@ -2568,6 +2587,22 @@ export const inboxApi = {
           })),
           nextCursor: asString(asRecord(res.data).nextCursor) ?? null,
         }),
+      ),
+
+  analyticsConfig: () =>
+    apiClient
+      .get('/inbox/analytics-config')
+      .then(
+        (res): { config: InboxAnalyticsConfig; configured: boolean } =>
+          res.data,
+      ),
+
+  saveAnalyticsConfig: (config: InboxAnalyticsConfig) =>
+    apiClient
+      .put('/inbox/analytics-config', config)
+      .then(
+        (res): { config: InboxAnalyticsConfig; configured: boolean } =>
+          res.data,
       ),
 
   staffCandidates: () =>
