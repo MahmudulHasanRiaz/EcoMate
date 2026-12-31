@@ -158,7 +158,7 @@ pub async fn create_tenant(
         slug,
         job_status = job
             .get("status")
-            .and_then(Value::as_str)
+            .and_then(|v| v.as_str())
             .unwrap_or_default(),
         "tenant provisioning run finished"
     );
