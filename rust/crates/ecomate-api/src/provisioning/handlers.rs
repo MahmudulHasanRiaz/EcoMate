@@ -256,9 +256,15 @@ pub async fn provision(
         .map_err(|_| ApiError::bad("tenantId must be a UUID"))?;
     // Central-auth lookup before the tx; failure swallowed to
     // null exactly as Node. passwordHash never leaves the DTO.
+    tracing::info!(slug = %input.slug, "tenant bootstrap started");
     let central_user_id = central::central_user_id_by_email(&input.owner_email)
         .await
         .unwrap_or(None);
+    tracing::info!(
+        slug = %input.slug,
+        central_user_found = central_user_id.is_some(),
+        "tenant bootstrap central lookup done"
+    );
     let seeded = with_tenant(&s.db, tenant_id, rw(), |conn| {
         let input = input.clone();
         let central_user_id = central_user_id.clone();
@@ -298,6 +304,7 @@ pub async fn provision(
             }
         }
     }
+    tracing::info!(slug = %input.slug, pages_created, "tenant bootstrap done");
     let mut out = json!({
         "tenantId": input.tenant_id,
         "slug": input.slug,
