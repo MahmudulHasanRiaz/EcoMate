@@ -9,6 +9,7 @@ import {
   type StaffPerformanceConversation,
   type StaffPerformanceRow,
 } from './api'
+import { AnalyticsConfigCard } from './analytics-config-card'
 import {
   ChannelIdentityBadge,
   InboxErrorState,
@@ -70,6 +71,7 @@ type SortKey =
   | 'avgReplySeconds'
   | 'fastestReplySeconds'
   | 'slowestReplySeconds'
+  | 'slaBreachPct'
 
 const COLUMNS: { key: SortKey | 'staff'; label: string }[] = [
   { key: 'staff', label: 'Staff' },
@@ -81,6 +83,7 @@ const COLUMNS: { key: SortKey | 'staff'; label: string }[] = [
   { key: 'avgReplySeconds', label: 'Average reply' },
   { key: 'fastestReplySeconds', label: 'Fastest reply' },
   { key: 'slowestReplySeconds', label: 'Slowest reply' },
+  { key: 'slaBreachPct', label: 'SLA breach' },
   { key: 'waitingNow', label: 'Waiting now' },
 ]
 
@@ -273,6 +276,15 @@ function PerformanceBody() {
       danger: false,
     },
     {
+      label: 'SLA breach',
+      value:
+        team?.slaBreachPct === null || team?.slaBreachPct === undefined
+          ? null
+          : `${team.slaBreachPct.toFixed(1)}%`,
+      sub: null,
+      danger: (team?.slaBreachPct ?? 0) > 0,
+    },
+    {
       label: 'Waiting now',
       value: team ? team.waitingNow.toLocaleString() : null,
       sub:
@@ -320,6 +332,8 @@ function PerformanceBody() {
           </button>
         ))}
       </div>
+
+      <AnalyticsConfigCard />
 
       {query.isError ? (
         <InboxErrorState error={query.error} onRetry={() => query.refetch()} />
@@ -435,6 +449,11 @@ function PerformanceBody() {
                           </td>
                           <td className='px-3 py-2.5'>
                             {duration(row.slowestReplySeconds)}
+                          </td>
+                          <td className='px-3 py-2.5'>
+                            {row.slaBreachPct === null
+                              ? '—'
+                              : `${row.slaBreachPct.toFixed(1)}%`}
                           </td>
                           <td className='px-3 py-2.5'>
                             {row.waitingNow.toLocaleString()}

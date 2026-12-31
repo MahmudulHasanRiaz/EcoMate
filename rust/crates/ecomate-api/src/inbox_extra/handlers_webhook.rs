@@ -491,6 +491,7 @@ impl Ingest {
         external_id: &str,
         body: &str,
         metadata: &Value,
+        provider_at: Option<&str>,
     ) -> IngestResult<String> {
         let (tid, conn, ch, thread) = (
             self.tid.clone(),
@@ -509,6 +510,7 @@ impl Ingest {
             body.to_string(),
         );
         let meta = metadata.clone();
+        let provider_at = provider_at.map(str::to_string);
         let preview = text.chars().take(200).collect::<String>();
         let conversation_id = self
             .tx(state, |c| {
@@ -525,7 +527,18 @@ impl Ingest {
                     )
                     .await
                     .map_err(ApiErr::from)?;
-                    repo::ingest_message(c, &tid, &cid, &dir, &ext, &text, "SENT", &meta, &preview)
+                    repo::ingest_message(
+                        c,
+                        &tid,
+                        &cid,
+                        &dir,
+                        &ext,
+                        &text,
+                        "SENT",
+                        &meta,
+                        &preview,
+                        provider_at.as_deref(),
+                    )
                         .await
                         .map_err(ApiErr::from)?;
                     Ok::<String, ApiErr>(cid)
@@ -714,6 +727,7 @@ async fn handle_meta_event(
                 &s(&message["mid"]),
                 &body,
                 &metadata,
+                iso_from_ms(timestamp).as_deref(),
             )
             .await
         {
@@ -745,7 +759,16 @@ async fn handle_meta_event(
         }});
         match ing
             .conversation_and_message(
-                state, &sender_id, None, None, None, "INBOUND", &mid, &body, &metadata,
+                state,
+                &sender_id,
+                None,
+                None,
+                None,
+                "INBOUND",
+                &mid,
+                &body,
+                &metadata,
+                iso_from_ms(timestamp).as_deref(),
             )
             .await
         {
@@ -1087,6 +1110,7 @@ async fn handle_whatsapp_message(
         &s(&msg["id"]),
         &body,
         &metadata,
+        iso_from_ms(num(&msg["timestamp"]) * 1000.0).as_deref(),
     )
     .await
     .map(|_| ())
@@ -1367,6 +1391,19 @@ pub async fn tiktok_events(
             &s(&data["message_id"]),
             &body,
             &metadata,
+            {
+                let raw = [
+                    num(&data["timestamp"]),
+                    num(&data["create_time"]),
+                    num(&data["created_at"]),
+                ]
+                .into_iter()
+                .find(|v| *v > 0.0)
+                .unwrap_or(0.0);
+                let ms = if raw > 1e12 { raw } else { raw * 1000.0 };
+                iso_from_ms(ms)
+            }
+            .as_deref(),
         )
         .await
         .map(|_| ());
@@ -1621,6 +1658,7 @@ mod tests {
                 "mid-1",
                 "hello",
                 &json!({}),
+                None,
             )
             .await
             .map(|_| ());
@@ -1726,6 +1764,7 @@ mod tests {
                     &ext,
                     body,
                     &json!({}),
+                    None,
                 )
                 .await
             }

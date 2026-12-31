@@ -107,6 +107,11 @@ pub fn router(state: Arc<InboxState>) -> Router {
             get(handlers_config::staff_performance),
         )
         .route(
+            "/api/inbox/analytics-config",
+            get(handlers_config::get_analytics_config)
+                .put(handlers_config::put_analytics_config),
+        )
+        .route(
             "/api/inbox/staff-performance/conversations",
             get(handlers_config::staff_performance_conversations),
         )
