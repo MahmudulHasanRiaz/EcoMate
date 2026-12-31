@@ -502,3 +502,47 @@ pub async fn get_combo(
 ) -> HandlerResult {
     get_simple(&state, &ctx, SimpleTable::Combo, &id).await
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod create_draft_promotion_tests {
+    use super::promote_own_draft_body;
+    use serde_json::json;
+
+    #[test]
+    fn own_draft_promotes_instead_of_slug_conflict() {
+        // Autosave draft holds the slug; slug_taken_by_other excludes the
+        // draft itself, so Create publishes that same row.
+        let body = json!({"name": "Premium Panjabi Eid", "slug": "premium-panjabi-eid",
+                          "basePrice": 1500, "draftId": "draft-1"});
+        let patch = promote_own_draft_body(&body, Some("draft"), false).unwrap();
+        assert_eq!(patch["status"], "active");
+        assert_eq!(patch["isActive"], true);
+        assert_eq!(patch["slug"], "premium-panjabi-eid");
+        assert!(patch.get("draftId").is_none());
+    }
+
+    #[test]
+    fn other_product_holding_slug_still_conflicts() {
+        let body = json!({"name": "Premium Panjabi Eid", "slug": "premium-panjabi-eid",
+                          "basePrice": 1500, "draftId": "draft-1"});
+        let err = promote_own_draft_body(&body, Some("draft"), true).unwrap_err();
+        assert_eq!(err.0.message, "Slug already exists");
+    }
+
+    #[test]
+    fn non_draft_or_missing_draft_id_never_promotes() {
+        let body = json!({"name": "X", "slug": "x", "basePrice": 1, "draftId": "p1"});
+        assert!(promote_own_draft_body(&body, Some("active"), false).is_err());
+        assert!(promote_own_draft_body(&body, None, false).is_err());
+    }
+
+    #[test]
+    fn explicit_inactive_toggle_survives_promotion() {
+        let body = json!({"name": "X", "slug": "x", "basePrice": 1,
+                          "draftId": "draft-1", "isActive": false});
+        let patch = promote_own_draft_body(&body, Some("draft"), false).unwrap();
+        assert_eq!(patch["status"], "active");
+        assert_eq!(patch["isActive"], false);
+    }
+}
