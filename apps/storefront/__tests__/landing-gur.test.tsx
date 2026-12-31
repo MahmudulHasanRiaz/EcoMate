@@ -204,7 +204,7 @@ describe('Gur Lover landing — Space exact port', () => {
     expect(container.querySelectorAll('#galCapsule button')).toHaveLength(6);
     expect(container.textContent).not.toContain('Date Palm');
     expect(container.textContent).not.toContain('| Jhola');
-    const row500 = [...container.querySelectorAll('#rows .row')].find((r) => r.textContent?.includes('৫০০ গ্রাম'));
+    const row500 = [...container.querySelectorAll('#rows .row')].find((r) => r.querySelector('.copy b')?.textContent?.includes('৫০০ গ্রাম'));
     expect(row500?.querySelector('.rprice')?.textContent).toContain('/ ৫০০ গ্রাম');
   });
 });
