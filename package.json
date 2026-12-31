@@ -34,7 +34,7 @@
     "react-dom": "19.3.1",
     "@fastify/static": {
       ".": "^10.1.2",
-      "glob": "14.0.6"
+      "glob": "15.0.20"
     },
     "postcss": "8.5.25",
     "vite": "^8.3.3",
@@ -43,12 +43,12 @@
     "valibot": ">=1.4.2",
     "sharp": ">=0.35.4",
     "find-my-way": ">=9.7.0",
-    "brace-expansion": ">=5.0.8",
+    "brace-expansion": ">=5.1.6",
     "js-yaml": "5.4.2",
     "dompurify": "3.5.1",
     "effect": "^3.22.1",
     "deepmerge-ts": "^8.0.0",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.31",
     "fastify": "5.12.8",
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
@@ -62,16 +62,16 @@
     "@xmldom/xmldom": "0.9.12",
     "mysql2": "3.27.0",
     "eslint": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.31"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.31"
     },
     "terser": "5.51.4",
-    "ws": "8.23.1",
-    "tar": "^8.1.9",
+    "ws": "8.23.4",
+    "tar": "^8.2.3",
     "happy-dom": "^21.0.4",
-    "glob": "14.0.6",
+    "glob": "15.0.20",
     "admin": {
       "vitest": "5.1.2"
     },
