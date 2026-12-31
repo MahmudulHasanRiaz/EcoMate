@@ -389,3 +389,53 @@ describe('Gur hero/gallery/form parity (2026-12-31 compare)', () => {
     expect(container.textContent).toContain('© ২০২');
   });
 });
+
+describe('Gur hero/media/tabs/gallery/footer parity (2026-12-31 compare)', () => {
+  it('hero wordmark + headline + CTA, media plates, footer letter/links/credit', () => {
+    const { container } = renderGur();
+    expect(screen.getByText('ম্যাংগো লাভার')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'পিঠা-পায়েসের মিঠে আয়োজন' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'এখনই অর্ডার করুন' })).toBeTruthy();
+    expect(container.querySelector('[data-gur-media]')?.children.length).toBe(7);
+    // Healed album: original 10 named photos.
+    const album = container.querySelector('[data-gur-album]');
+    expect(album?.children.length).toBe(10);
+    expect(screen.getByText('খেজুরতলায় পিঠার আসর')).toBeTruthy();
+    // Sign-off letter + policy links + credit.
+    expect(screen.getByText('ভালোবাসা ভরে পাঠালাম')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'গোপনীয়তা' }).getAttribute('href')).toBe('/privacy-policy');
+    expect(screen.getByRole('link', { name: 'রিটার্ন নীতিমালা' }).getAttribute('href')).toBe('/refund-policy');
+    expect(screen.getByText(/Arc Labs Corporation/)).toBeTruthy();
+    // Bilingual form labels, minus button never blank.
+    expect(screen.getByText(/Full name/)).toBeTruthy();
+    expect(screen.getByText(/Delivery address/)).toBeTruthy();
+    const minus = screen.getAllByRole('button', { name: 'কমান' });
+    expect(minus.every((b) => b.textContent === '−')).toBe(true);
+  });
+
+  it('কোন গুড় কিসে জমে? four tabs switch rows', () => {
+    render(
+      <StorefrontConfigProvider initialConfig={CONFIG}>
+        <AuthProvider>
+          <LandingTemplateRenderer sections={[{
+            type: 'product-info', variant: 'gur', layout: 'uses',
+            title: 'কোন গুড় কিসে জমে?', subtitle: 'ঝোলা গুড়',
+            image: `${IMG}/uses-jhola.webp`,
+            items: [
+              { title: 'চিতই পিঠা', text: 'ডুবিয়ে' },
+              { title: 'ভাপা পিঠা', text: 'ওপরে ঢেলে' },
+              { title: 'রুটি-পরোটা', text: 'ছিঁড়ে ডুবিয়ে' },
+            ],
+          }]} products={[]} />
+        </AuthProvider>
+      </StorefrontConfigProvider>,
+    );
+    for (const name of ['ঝোলা গুড়', 'বীজ গুড়', 'ফয়েল পাটালি', 'ইট পাটালি']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'ফয়েল পাটালি' }));
+    expect(screen.getByRole('button', { name: 'ফয়েল পাটালি' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('পাটিসাপটা')).toBeTruthy();
+    expect(screen.queryByText('রুটি-পরোটা')).toBeNull();
+  });
+});

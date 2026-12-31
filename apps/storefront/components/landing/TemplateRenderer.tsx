@@ -93,6 +93,28 @@ const GUR_CARDS = [
   { key: "foil", match: /ফয়েল|foil/i, image: "https://www.mangolover.com.bd/new-khejurer-gur/card-foil.webp", unit: "কেজি", detail: "", note: "" },
 ];
 const GUR_MEDIA_OUTLETS = ["কালের কণ্ঠ", "ডিবিসি নিউজ", "দৈনিক ইত্তেফাক", "জিটিভি", "যুগান্তর", "সময় টিভি", "আরটিভি"];
+/** Original album: 10 named আসর photos. Only assets already
+ * seeded elsewhere in the preset; merchant gallery wins. */
+const GUR_ALBUM = [
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp", title: "ঝুড়ি ভরা গুড়" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/tree-still.webp", title: "গাছে রসের হাঁড়ি" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/village.webp", title: "গ্রামের উঠোন" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/boil-still.webp", title: "উঠোনে রস জ্বাল" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/uses-jhola.webp", title: "ঝোলা গুড়ে চিতই" },
+  { src: "https://www.mangolover.com.bd/khejurer-gur/uthon/village.webp", title: "খেজুরতলায় পিঠার আসর" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/wheel.webp", title: "এক বাক্সে পাঁচ স্বাদ" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/jar-jhola.webp", title: "ঝোলা গুড়ের জার" },
+  { src: "https://www.mangolover.com.bd/new-khejurer-gur/jar-bij.webp", title: "বীজ গুড়ের জার" },
+  { src: "https://www.mangolover.com.bd/khejurer-gur/gachhi.webp", title: "গাছি" },
+];
+/** কোন গুড় কিসে জমে? original 4 tabs (ঝোলা/বীজ/ফয়েল/ইট).
+ * Rows follow the flavour copy; images are preset assets. */
+const GUR_USES = [
+  { title: "ঝোলা গুড়", image: "https://www.mangolover.com.bd/new-khejurer-gur/uses-jhola.webp", rows: [{ title: "চিতই পিঠা", text: "ডুবিয়ে" }, { title: "ভাপা পিঠা", text: "ওপরে ঢেলে" }, { title: "রুটি-পরোটা", text: "ছিঁড়ে ডুবিয়ে" }] },
+  { title: "বীজ গুড়", image: "https://www.mangolover.com.bd/new-khejurer-gur/jar-bij.webp", rows: [{ title: "মুড়ি", text: "নারকেলের সঙ্গে মেখে" }, { title: "ভাপা পিঠা", text: "ভেতরে দিয়ে" }, { title: "পায়েস", text: "ওপরে ছড়িয়ে" }] },
+  { title: "ফয়েল পাটালি", image: "https://www.mangolover.com.bd/new-khejurer-gur/patali-foil.webp", rows: [{ title: "পাটিসাপটা", text: "নারকেলের সঙ্গে জ্বাল দিয়ে পুর" }, { title: "পায়েস", text: "ভেঙে মিশিয়ে" }, { title: "মোয়া", text: "জ্বাল দিয়ে বেঁধে" }] },
+  { title: "ইট পাটালি", image: "https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp", rows: [{ title: "পায়েস", text: "ভেঙে মিশিয়ে" }, { title: "পাটিসাপটা", text: "পুর বানিয়ে" }, { title: "শীতের পিঠা-পুলি", text: "সারা মৌসুমের জন্য" }] },
+];
 function gurCardRank(name: any): number {
   const n = String(name || "");
   // Family first: "ফ্যামিলি কম্বো-০২ ইট পাটালি" also matches combo+brick.
@@ -163,61 +185,69 @@ function HeroSection({ section }: SectionProps) {
     const packs: string[] = ownPacks.length ? ownPacks : seededPacks;
     const labels: any[] =
       section.items?.length ? section.items : ownPacks.length ? [] : seededLabels;
+    const isDefaultTitle = !section.title || section.title === "খেজুরের গুড়";
+    const cta = section.ctaText === "অর্ডার করুন" ? "এখনই অর্ডার করুন" : section.ctaText;
     return (
       <section className={GUR.bg}>
-        <div className="max-w-[1080px] mx-auto px-5 pt-8 pb-10 text-center">
-          {/* Original hero opens with the brand mark above the
-              badge; seeded fallback like the pack fan (merchant
-              sign-off image is not in this section). */}
-          <span className="relative mx-auto mb-4 block h-16 w-16 md:h-20 md:w-20">
-            <Image src="https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp" alt="" fill className="object-contain" sizes="80px" priority />
-          </span>
-          {section.badgeText ? (
-            <span className="inline-block bg-[#ffe066] text-[#462615] font-bold px-4 py-1.5 rounded-full text-sm -rotate-2">
-              {section.badgeText}
+        <div className="max-w-[1080px] mx-auto px-5 pt-6 pb-8 text-center">
+          {/* Original hero: full wordmark, endorsement, display
+              headline, labelled packs held in the basket, offer
+              + CTA — all above the fold. Compact composite so
+              nothing pushes below the first viewport. */}
+          <div className="flex items-center justify-center gap-3">
+            <span className="relative block h-12 w-12 md:h-14 md:w-14">
+              <Image src="https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp" alt="" fill className="object-contain" sizes="56px" priority />
             </span>
-          ) : null}
-          {(!section.title || section.title === "খেজুরের গুড়") ? (
-            <p className="mt-5 text-base md:text-xl font-extrabold text-[#495322]">পুষ্টিবিদ মুরাদ পারভেজের</p>
-          ) : null}
-          <h1 className="mt-2 font-extrabold leading-[1.1] text-[clamp(49px,6.3vw,97px)]">
-            {section.title || "খেজুরের গুড়"}
-          </h1>
-          {(!section.title || section.title === "খেজুরের গুড়") ? (
-            <p className="mt-3 text-xl md:text-3xl font-extrabold text-[#ab3819]">পিঠা-পায়েসের মিঠে আয়োজন</p>
-          ) : null}
-          <div className="relative mx-auto mt-4 h-48 w-72 md:h-64 md:w-96">
-            <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="384px" priority />
+            <span className="text-left leading-tight">
+              <span className="block text-2xl md:text-3xl font-extrabold">ম্যাংগো লাভার</span>
+              <span className="block text-sm font-bold text-[#495322]">{section.badgeText && section.badgeText !== "ম্যাংগো লাভার · রাজশাহী" ? section.badgeText : "রাজশাহী"}</span>
+            </span>
           </div>
-          {packs.length ? (
-            <div className="mt-2 flex justify-center items-start">
-              {packs.map((src: string, i: number) => (
-                <figure key={i} className="w-20 md:w-36" style={{ transform: `rotate(${(i - (packs.length - 1) / 2) * 5}deg)`, marginInline: i ? "-8px" : 0, zIndex: i }}>
-                  <span className="relative block aspect-[3/4] bg-[#fffdf6] p-1.5 pb-4 rounded-[3px] shadow-[0_10px_22px_-10px_rgba(88,43,19,.27)]">
-                    <Image src={src} alt={labels[i]?.title || ""} fill className="object-cover p-1.5 pb-4" sizes="144px" />
-                  </span>
-                  {labels[i]?.title ? (
-                    <figcaption className="mt-2 text-sm md:text-base font-extrabold leading-tight">{labels[i].title}</figcaption>
-                  ) : null}
-                </figure>
-              ))}
+          {isDefaultTitle ? (
+            <p className="mt-4 text-base md:text-xl font-extrabold text-[#495322]">পুষ্টিবিদ মুরাদ পারভেজের</p>
+          ) : null}
+          <h1 className="mt-1 font-extrabold leading-[1.08] text-[clamp(38px,5.4vw,76px)] text-[#ab3819]">
+            {isDefaultTitle ? "পিঠা-পায়েসের মিঠে আয়োজন" : section.title}
+          </h1>
+          {isDefaultTitle ? (
+            <p className="mt-2 text-xl md:text-2xl font-extrabold">খেজুরের গুড়</p>
+          ) : null}
+          <div className="relative mx-auto mt-3 max-w-[560px]">
+            {packs.length ? (
+              <div className="relative z-10 flex justify-center items-start">
+                {packs.map((src: string, i: number) => (
+                  <figure key={i} className="w-16 md:w-28" style={{ transform: `rotate(${(i - (packs.length - 1) / 2) * 5}deg)`, marginInline: i ? "-6px" : 0, zIndex: i }}>
+                    <span className="relative block aspect-[3/4] bg-[#fffdf6] p-1 pb-3 rounded-[3px] shadow-[0_10px_22px_-10px_rgba(88,43,19,.27)]">
+                      <Image src={src} alt={labels[i]?.title || ""} fill className="object-cover p-1 pb-3" sizes="112px" priority={i === 1} />
+                    </span>
+                    {labels[i]?.title ? (
+                      <figcaption className="mt-1.5 text-xs md:text-sm font-extrabold leading-tight">{labels[i].title}</figcaption>
+                    ) : null}
+                  </figure>
+                ))}
+              </div>
+            ) : null}
+            <div className="relative mx-auto -mt-8 h-36 w-64 md:-mt-12 md:h-48 md:w-80">
+              <Image src={section.image || "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp"} alt={section.title || ""} fill className="object-contain" sizes="320px" priority />
             </div>
-          ) : null}
-          {section.subtitle ? (
-            <p className="mx-auto mt-9 w-fit max-w-full rounded-full bg-[#495322] px-5 py-2.5 text-sm md:text-base font-bold text-[#fffdf6]">
-              {section.subtitle}
-            </p>
-          ) : null}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+            {section.subtitle ? (
+              <p className="rounded-full bg-[#495322] px-5 py-2.5 text-sm md:text-base font-bold text-[#fffdf6]">
+                {section.subtitle}
+              </p>
+            ) : null}
+            {cta ? (
+              <button onClick={scrollToCheckout} className={`inline-block px-8 py-3.5 text-lg ${GUR.cta}`}>
+                {cta}
+              </button>
+            ) : null}
+          </div>
           {section.offerEndsAt || section.stockCount ? (
-            <div className="flex flex-wrap justify-center gap-4 mt-8">
+            <div className="flex flex-wrap justify-center gap-4 mt-6">
               {section.offerEndsAt && <CountdownTimer targetDate={section.offerEndsAt} />}
               {section.stockCount ? <StockIndicator count={section.stockCount} /> : null}
             </div>
-          ) : null}
-          {section.ctaText ? (
-            <button onClick={scrollToCheckout} className={`mt-8 inline-block px-10 py-4 text-lg ${GUR.cta}`}>
-              {section.ctaText}
-            </button>
           ) : null}
         </div>
       </section>
@@ -479,7 +509,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
                     ) : null}
                   </div>
                   <div className="mt-auto flex shrink-0 items-center gap-1 self-start rounded-full bg-[#f4eee3] p-1">
-                    <button type="button" aria-label="কমান" onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95">{qty > 0 ? "−" : ""}</button>
+                    <button type="button" aria-label="কমান" disabled={qty === 0} onClick={() => setQty(qty - 1)} className="h-10 w-10 rounded-full bg-[#fffdf6] text-xl font-bold shadow-sm active:scale-95 disabled:opacity-35">−</button>
                     <span className="min-w-8 px-1 text-center font-extrabold">{bn(qty)}{qty > 0 && GUR_CARDS[gurCardRank(prod.name)] ? <span className="text-xs font-bold"> {GUR_CARDS[gurCardRank(prod.name)].unit}</span> : null}</span>
                     <button type="button" aria-label="বাড়ান" onClick={() => setQty(qty + 1)} className="h-10 w-10 rounded-full bg-[#fbd772] text-xl font-bold shadow-sm active:scale-95">+</button>
                   </div>
@@ -1100,9 +1130,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
             <h3 className="flex items-center gap-3 text-xl font-extrabold"><GurStep n="২" /> কোথায় পাঠাব?</h3>
           ) : null}
           <div className="space-y-4">
+            {gur ? <label className="block -mb-2 text-sm font-extrabold">আপনার নাম <span className="font-semibold opacity-60">Full name</span></label> : null}
             <input type="text" name="name" placeholder={gur ? "আপনার নাম" : "Your Full Name"} required className={inputCls} />
             <div className="relative">
-              <input type="tel" name="phone" placeholder={gur ? "মোবাইল নম্বর" : "Phone Number (11 digits)"} required
+              {gur ? <label className="block mb-1.5 text-sm font-extrabold">মোবাইল নম্বর <span className="font-semibold opacity-60">Phone number</span></label> : null}
+            <input type="tel" name="phone" placeholder={gur ? "মোবাইল নম্বর" : "Phone Number (11 digits)"} required
                 onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))}
                 value={phoneRaw}
                 className={inputCls} />
@@ -1118,6 +1150,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
                 placeholder={gur ? "ইমেইল" : checkoutCfg?.emailRequired ? "Email (required)" : "Email (optional)"}
                 required={!!checkoutCfg?.emailRequired} className={inputCls} />
             )}
+            {gur ? <label className="block -mb-2 text-sm font-extrabold">সম্পূর্ণ ঠিকানা <span className="font-semibold opacity-60">Delivery address</span></label> : null}
             <textarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
               className={`${inputCls} resize-none`} />
             {checkoutCfg?.districtEnabled !== false && (!gur || checkoutCfg?.districtRequired) && (
@@ -1268,9 +1301,9 @@ function TrustBadgesSection({ section }: SectionProps) {
               </div>
             ) : null}
             {outlets.length ? (
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-8 gap-y-3">
+              <div data-gur-media="" className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 {outlets.map((b: any, i: number) => (
-                  <span key={i} className="text-lg md:text-xl font-extrabold opacity-60 grayscale">{b.text || b.label}</span>
+                  <span key={i} className={`rounded-[3px] bg-[#fffdf6] px-4 py-2 shadow-[0_8px_20px_-12px_rgba(88,43,19,.4)] grayscale ${["text-lg font-black tracking-tight", "text-base font-extrabold uppercase", "font-serif text-lg font-bold", "text-lg font-black italic", "font-serif text-xl font-black", "text-base font-extrabold", "text-lg font-black"][i % 7]}`}>{b.text || b.label}</span>
                 ))}
               </div>
             ) : null}
@@ -1291,6 +1324,9 @@ function TrustBadgesSection({ section }: SectionProps) {
                 <Image src={section.image} alt="" fill className="object-contain" sizes="64px" />
               </span>
             ) : null}
+            {/ম্যাংগো লাভার/.test(section.title || "") ? (
+              <p className="mb-2 text-sm font-extrabold uppercase tracking-[0.2em] text-[#fbd772]">ভালোবাসা ভরে পাঠালাম</p>
+            ) : null}
             <h2 className="text-2xl md:text-3xl font-extrabold">{section.title}</h2>
             {lines.map((b: any, i: number) => (
               <p key={i} className="mt-3 text-base md:text-lg font-semibold opacity-90">{b.text || b.label}</p>
@@ -1305,10 +1341,18 @@ function TrustBadgesSection({ section }: SectionProps) {
                 </a>
               </div>
             ) : null}
-            <p className="mt-8 text-sm opacity-70">
+            <nav className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm font-bold">
+              <a href="/privacy-policy" className="underline-offset-4 hover:underline">গোপনীয়তা</a>
+              <a href="/terms-conditions" className="underline-offset-4 hover:underline">শর্তাবলি</a>
+              <a href="/refund-policy" className="underline-offset-4 hover:underline">রিটার্ন নীতিমালা</a>
+            </nav>
+            <p className="mt-6 text-sm opacity-70">
               © {bnYear(new Date().getFullYear())} {section.title.replace(/^বিশ্বাসের সঙ্গে,\s*/, "")}
               {section.subtitle ? ` · ${section.subtitle}` : ""}
             </p>
+            {/ম্যাংগো লাভার/.test(section.title || "") ? (
+              <p className="mt-2 text-xs opacity-60">Designed &amp; Engineered by Arc Labs Corporation</p>
+            ) : null}
           </div>
         </section>
       );
@@ -1467,8 +1511,11 @@ function ImageGallerySection({ section }: SectionProps) {
               className="relative flex-none w-[76vw] max-w-[420px] aspect-[4/5] snap-center bg-[#fffdf6] p-2.5 pb-10 rounded-[3px] shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)]"
               style={{ transform: `rotate(${i % 2 ? 1.2 : -1.2}deg)` }}>
               <span className="relative block h-full w-full overflow-hidden">
-                <Image src={src} alt="" fill className="object-cover" sizes="420px" />
+                <Image src={src} alt={section.items?.[i]?.title || ""} fill className="object-cover" sizes="420px" />
               </span>
+              {section.items?.[i]?.title ? (
+                <span className="absolute inset-x-0 bottom-1.5 text-center text-sm font-extrabold">{section.items[i].title}</span>
+              ) : null}
             </button>
           ))}
         </div>
@@ -1691,9 +1738,44 @@ function ProductInfoSection({ section }: SectionProps) {
       </section>
     );
   }
+  if (section.variant === "gur" && section.layout === "uses" && section.subtitle === "ঝোলা গুড়" && points[0]?.title === "চিতই পিঠা") {
+    // কোন গুড় কিসে জমে? original 4 selectable tabs. Merchant
+    // edits to subtitle/items fall through to the plain block.
+    const tab = GUR_USES[Math.min(selected, GUR_USES.length - 1)];
+    return (
+      <section className={`py-16 md:py-24 ${GUR.bg}`}>
+        <div className="max-w-6xl mx-auto px-5">
+          <h2 className="text-3xl md:text-5xl font-extrabold text-center">{section.title}</h2>
+          <div className="mt-8 flex flex-wrap justify-center gap-3" role="group" aria-label={section.title}>
+            {GUR_USES.map((t, i) => (
+              <button key={t.title} type="button" aria-pressed={i === selected} onClick={() => setSelected(i)}
+                className={`rounded-full px-5 py-2.5 font-extrabold transition-all ${i === selected ? "bg-[#ab3819] text-[#fffdf6] shadow-[0_4px_0_#462615]" : "bg-[#fffdf6] shadow-[0_8px_20px_-10px_rgba(88,43,19,.35)]"}`}>
+                {t.title}
+              </button>
+            ))}
+          </div>
+          <div className="mt-10 grid items-center gap-8 md:grid-cols-2">
+            <span className="relative block aspect-[4/3] overflow-hidden rounded-[3px] bg-[#fffdf6] p-2 pb-6 shadow-[0_14px_30px_-12px_rgba(88,43,19,.35)] rotate-1">
+              <Image src={section.images?.[selected] || tab.image} alt={tab.title} fill className="object-cover p-2 pb-6" sizes="(max-width: 768px) 100vw, 540px" />
+            </span>
+            <div>
+              <h3 className="mb-4 text-2xl md:text-3xl font-extrabold text-[#ab3819]">{tab.title}</h3>
+              <ul className={`rounded-[3px] px-7 py-3 ${GUR.card}`}>
+                {tab.rows.map((row, i) => (
+                  <li key={i} className="flex items-baseline justify-between gap-4 border-b border-[#462615]/10 py-4 last:border-0">
+                    <span className="text-lg md:text-xl font-extrabold">{row.title}</span>
+                    <span className="text-right font-semibold opacity-85">{row.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (section.variant === "gur") {
-    // কোন গুড় কিসে জমে? — image beside serving rows. Also the
-    // plain gur product-info composition for older pages.
+    // Plain gur product-info composition for older pages.
     return (
       <section className={`py-16 md:py-24 ${GUR.bg}`}>
         <div className="max-w-6xl mx-auto px-5">
@@ -1857,20 +1939,26 @@ export default function LandingTemplateRenderer({
   const renderSections = (() => {
     const list = sections || [];
     const isGur = list.some((s: any) => s?.variant === "gur");
-    const hasAlbum = list.some(
+    if (!isGur) return list;
+    const albumAt = list.findIndex(
       (s: any) => s?.type === "image-gallery" && s?.layout !== "journey" && !s?.hidden,
     );
-    if (!isGur || hasAlbum) return list;
+    if (albumAt >= 0) {
+      // Seeded 6-photo album (preset/heal) grows to the original
+      // 10 named photos; a merchant-customised gallery wins.
+      const cur: string[] = (list[albumAt].images || []).filter(Boolean);
+      const seeded = new Set(GUR_ALBUM.map((a) => a.src));
+      if (cur.length && cur.length < GUR_ALBUM.length && cur.every((src) => seeded.has(src))) {
+        const next = [...list];
+        next[albumAt] = { ...list[albumAt], images: GUR_ALBUM.map((a) => a.src), items: GUR_ALBUM.map((a) => ({ title: a.title })) };
+        return next;
+      }
+      return list;
+    }
     const album = {
       type: "image-gallery", variant: "gur", layout: "album", title: "",
-      images: [
-        "https://www.mangolover.com.bd/new-khejurer-gur/basket.webp",
-        "https://www.mangolover.com.bd/new-khejurer-gur/tree-still.webp",
-        "https://www.mangolover.com.bd/new-khejurer-gur/village.webp",
-        "https://www.mangolover.com.bd/new-khejurer-gur/boil-still.webp",
-        "https://www.mangolover.com.bd/new-khejurer-gur/uses-jhola.webp",
-        "https://www.mangolover.com.bd/khejurer-gur/uthon/village.webp",
-      ],
+      images: GUR_ALBUM.map((a) => a.src),
+      items: GUR_ALBUM.map((a) => ({ title: a.title })),
     };
     const journeyAt = list.findIndex((s: any) => s?.type === "image-gallery" && s?.layout === "journey");
     if (journeyAt < 0) return list;
