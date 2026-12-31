@@ -278,14 +278,29 @@ pub async fn status_counts(conn: &mut PgConnection) -> Result<Vec<(String, i64)>
     .map_err(db_err)
 }
 
-/// Detail with domains/planVersion/subscription + invoice/payment
-/// counts. Invoice/provisioning/binding includes: next slice
-/// (labelled in coverage doc), counts already exact.
+/// Provisioning jobs for alias `t`, latest first: the console
+/// create flow and tenant page read `provisioningJobs[0]` for the
+/// FAILED banner + Retry action, so this must be the real rows —
+/// an empty stub hid a failed demo provisioning run entirely
+/// (2026-12-31: tenant stuck PROVISIONING, no error, no retry).
+const PROVISIONING_JOBS_JSON: &str = r#"COALESCE((SELECT jsonb_agg(jsonb_build_object(
+    'id', j.id, 'tenantId', j."tenantId", 'signupId', j."signupId",
+    'status', j.status, 'step', j.step, 'error', j.error,
+    'attempts', j.attempts,
+    'createdAt', to_char(j."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'updatedAt', to_char(j."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+    ORDER BY j."createdAt" DESC, j.id DESC)
+  FROM "ProvisioningJob" j WHERE j."tenantId"::text = t.id::text), '[]'::jsonb)"#;
+
+/// Detail with domains/planVersion/subscription/provisioningJobs
+/// + invoice/payment counts. Invoice/binding includes: next
+/// slice (labelled in coverage doc), counts already exact.
 pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<Value>, ApiError> {
     let sql = format!(
         r#"SELECT {tenant} || jsonb_build_object(
              'domains', {domains}, 'planVersion', {pv},
              'subscription', {sub},
+             'provisioningJobs', {jobs},
              '_count', jsonb_build_object(
                'invoices', (SELECT count(*) FROM "Invoice" WHERE "tenantId"::text = t.id::text),
                'payments', (SELECT count(*) FROM "Payment" WHERE "tenantId"::text = t.id::text))) AS j
@@ -294,6 +309,7 @@ pub async fn detail_tenant(conn: &mut PgConnection, id: Uuid) -> Result<Option<V
         domains = DOMAINS_JSON,
         pv = plan_version_json(r#"t."planVersionId""#),
         sub = subscription_json(),
+        jobs = PROVISIONING_JOBS_JSON,
     );
     let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id.to_string())
