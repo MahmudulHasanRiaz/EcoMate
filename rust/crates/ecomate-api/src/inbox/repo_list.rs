@@ -227,7 +227,7 @@ pub async fn entity_for_list(
     )
     .bind(tenant_id)
     .bind(entity_id)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)
 }
