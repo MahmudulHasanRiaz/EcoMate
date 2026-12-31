@@ -574,7 +574,9 @@ pub(crate) async fn renormalize_failed_voice(
         },
         |conn| {
             Box::pin(async move {
-                super::repo_list::message_by_client_id(conn, &tenant, &conv, &cmid).await
+                super::repo_list::message_by_client_id(conn, &tenant, &conv, &cmid)
+                    .await
+                    .map_err(ApiErr)
             })
         },
     )

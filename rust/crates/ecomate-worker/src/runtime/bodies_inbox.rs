@@ -552,14 +552,16 @@ impl DbInboxSender {
         // Structured log line (stored lastError prose alone made
         // IG voice refusals undiagnosable): code/subcode +
         // fbtrace_id are what Meta support asks for.
+        let fbtrace_id = v
+            .pointer("/error/fbtrace_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         tracing::warn!(
             status,
             code = ?code,
             subcode = ?subcode,
-            fbtrace_id = v
-                .pointer("/error/fbtrace_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            fbtrace_id = %fbtrace_id,
             error = %msg,
             "graph send refused"
         );
