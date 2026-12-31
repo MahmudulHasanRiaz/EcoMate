@@ -1398,7 +1398,7 @@ function ImageGallerySection({ section }: SectionProps) {
   useEffect(() => {
     if (!gur || !trackRef.current || images.length < 3) return;
     const el = trackRef.current.children[2] as HTMLElement | undefined;
-    el?.scrollIntoView({ behavior: "auto", inline: "center", block: "nearest" });
+    if (typeof el?.scrollIntoView === "function") el.scrollIntoView({ behavior: "auto", inline: "center", block: "nearest" });
     // start-index 2 only, once
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gur]);
