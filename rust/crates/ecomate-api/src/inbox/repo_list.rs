@@ -1347,7 +1347,7 @@ mod staff_perf_pg_tests {
         assert!(team["longestWaitingSeconds"].as_f64().unwrap() >= 0.0);
         assert_eq!(team["waitingUnassigned"], 0);
         // Overnight c12 counts 1800 business seconds.
-        assert!((team["avgReplySeconds"].as_f64().unwrap() - 13800.0 / 9.0).abs() < 0.01);
+        assert!((team["avgReplySeconds"].as_f64().unwrap() - 13800.0 / 9.0).abs() < 0.01, "team={team}");
         assert_eq!(team["fastestReplySeconds"], 600.0);
         assert_eq!(team["slowestReplySeconds"], 3600.0);
         assert_eq!(team["replySamples"], 9);
