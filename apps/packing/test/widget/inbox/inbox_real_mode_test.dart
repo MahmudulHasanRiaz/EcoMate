@@ -422,6 +422,9 @@ void main() {
     expect(find.text('Panjabi'), findsOneWidget);
     await tester.tap(find.text('Panjabi'));
     await tester.pumpAndSettle();
+    // Multi-step flow (Boss): products -> checkout -> submit.
+    await tester.tap(find.text('Checkout →'));
+    await tester.pumpAndSettle();
     // Submit button is the dialog action (last Create order).
     await tester.tap(find.text('Create order').last);
     await tester.pumpAndSettle();

@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
-import 'package:get_it/get_it.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:image_picker/image_picker.dart';
@@ -7946,7 +7947,10 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Row(
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
                   Text(
                     '1 · ${strings.inboxStepProducts}'
@@ -7957,7 +7961,7 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                           : FontWeight.w400,
                     ),
                   ),
-                  const Text('  →  '),
+                  const Text('→'),
                   Text(
                     '2 · ${strings.inboxStepCheckout}',
                     style: TextStyle(
@@ -7966,7 +7970,6 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
                           : FontWeight.w400,
                     ),
                   ),
-                  const Spacer(),
                   if (meaningful)
                     TextButton(
                       onPressed: _discard,
@@ -8659,11 +8662,18 @@ class _AttachSheetState extends State<_AttachSheet>
   bool _denied = false;
   bool _permanent = false;
 
+  /// Recent-photo grid is a phone-OS feature (photo_manager).
+  /// `widget.mobile` is only layout width — a narrow desktop/web
+  /// window must never call PhotoManager (it throws a type error
+  /// there); the Gallery/File options below still work everywhere.
+  bool get _photoGridSupported =>
+      widget.mobile && !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.mobile) unawaited(_load());
+    if (_photoGridSupported) unawaited(_load());
   }
 
   @override
@@ -8797,7 +8807,7 @@ class _AttachSheetState extends State<_AttachSheet>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            if (widget.mobile)
+            if (_photoGridSupported)
               Flexible(
                 child: _denied
                     ? Padding(
