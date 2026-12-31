@@ -106,7 +106,7 @@ fn line_similarity(a: &str, b: &str) -> f64 {
 
 /// Slight-edit threshold: at or above this the typed line is the
 /// same address corrected, not a new one.
-const SLIGHT_EDIT_SIMILARITY: f64 = 0.75;
+const SLIGHT_EDIT_SIMILARITY: f64 = 0.7;
 
 pub(super) struct ShippingAddressInput {
     /// Saved address the staff picked, when they picked one. Editing
