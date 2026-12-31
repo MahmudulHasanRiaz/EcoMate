@@ -116,6 +116,8 @@ class InboxConversation {
     this.customerAvatarSeed,
     this.messagingWindow = 'none',
     this.lastInboundAt,
+    this.customerId,
+    this.summary,
   });
 
   final String id;
@@ -191,6 +193,14 @@ class InboxConversation {
   final String messagingWindow;
   final DateTime? lastInboundAt;
 
+  /// Linked customer profile id (detail payload customerSummary),
+  /// when the conversation resolved one.
+  final String? customerId;
+
+  /// Order-history summary from the detail payload; null on list
+  /// rows / when no customer is linked (hidden, never faked).
+  final InboxCustomerSummary? summary;
+
   bool get windowBlocked =>
       messagingWindow == 'closed' || messagingWindow == 'template_only';
 
@@ -231,9 +241,12 @@ class InboxConversation {
       typing: typing ?? this.typing,
       tags: tags ?? this.tags,
       assigneeId: clearAssigneeId ? null : (assigneeId ?? this.assigneeId),
-      assigneeEmail: clearAssignee ? null : (assigneeEmail ?? this.assigneeEmail),
-      assigneeImageUrl:
-          clearAssignee ? null : (assigneeImageUrl ?? this.assigneeImageUrl),
+      assigneeEmail: clearAssignee
+          ? null
+          : (assigneeEmail ?? this.assigneeEmail),
+      assigneeImageUrl: clearAssignee
+          ? null
+          : (assigneeImageUrl ?? this.assigneeImageUrl),
       messagingWindow: messagingWindow ?? this.messagingWindow,
       lastInboundAt: lastInboundAt,
       status: status ?? this.status,
@@ -248,6 +261,8 @@ class InboxConversation {
       customerProfilePictureUrl: customerProfilePictureUrl,
       customerAvatarSeed: customerAvatarSeed,
       phone: phone,
+      customerId: customerId,
+      summary: summary,
       orderCount: orderCount,
       totalSpent: totalSpent,
       lastOrderLabel: lastOrderLabel,
@@ -578,12 +593,16 @@ class InboxProduct {
     required this.id,
     required this.name,
     required this.price,
+    this.sku,
+    this.barcode,
     this.variants = const <InboxProductVariant>[],
   });
 
   final String id;
   final String name;
   final num price;
+  final String? sku;
+  final String? barcode;
   final List<InboxProductVariant> variants;
 }
 
@@ -592,11 +611,116 @@ class InboxProductVariant {
     required this.id,
     required this.name,
     required this.price,
+    this.sku,
   });
 
   final String id;
   final String name;
   final num price;
+  final String? sku;
+}
+
+/// One dispatch of a recent order (admin tracking link included).
+class InboxOrderDispatch {
+  const InboxOrderDispatch({
+    required this.id,
+    required this.courier,
+    this.trackingCode,
+    this.trackingUrl,
+    this.status,
+    this.courierStatus,
+    this.createdAt,
+  });
+
+  final String id;
+  final String courier;
+  final String? trackingCode;
+
+  /// Same tracking link the admin order/dispatch screens show.
+  final String? trackingUrl;
+  final String? status;
+  final String? courierStatus;
+  final DateTime? createdAt;
+}
+
+class InboxRecentOrder {
+  const InboxRecentOrder({
+    required this.id,
+    required this.label,
+    this.status,
+    this.total,
+    this.createdAt,
+    this.dispatches = const <InboxOrderDispatch>[],
+  });
+
+  final String id;
+  final String label;
+  final String? status;
+  final num? total;
+  final DateTime? createdAt;
+  final List<InboxOrderDispatch> dispatches;
+}
+
+class InboxSavedAddress {
+  const InboxSavedAddress({
+    required this.id,
+    required this.addressLine,
+    this.fullName,
+    this.phone,
+    this.isDefault = false,
+  });
+
+  final String id;
+  final String addressLine;
+  final String? fullName;
+  final String? phone;
+  final bool isDefault;
+}
+
+/// Customer order-history summary (backend customerSummary).
+class InboxCustomerSummary {
+  const InboxCustomerSummary({
+    this.totalOrders,
+    this.byStatus = const <String, int>{},
+    this.successRatio,
+    this.totalSpent,
+    this.address,
+    this.phones = const <String>[],
+    this.addresses = const <InboxSavedAddress>[],
+    this.names = const <String>[],
+    this.recentOrders = const <InboxRecentOrder>[],
+  });
+
+  final int? totalOrders;
+  final Map<String, int> byStatus;
+
+  /// Delivered / (delivered + returned-cancelled-failed), 0..1.
+  final double? successRatio;
+  final num? totalSpent;
+  final String? address;
+  final List<String> phones;
+  final List<InboxSavedAddress> addresses;
+  final List<String> names;
+  final List<InboxRecentOrder> recentOrders;
+}
+
+/// Courier history for one phone (GET /couriers/customer-history).
+class InboxCourierHistory {
+  const InboxCourierHistory({
+    required this.courier,
+    this.success = 0,
+    this.cancel = 0,
+    this.total = 0,
+    this.successRatio,
+  });
+
+  final String courier;
+  final int success;
+  final int cancel;
+  final int total;
+
+  /// Percent 0..100 as the courier reports it; null = no history.
+  final double? successRatio;
 }
 
 /// One create-order line (admin CreateOrderDialog CartLine).
@@ -615,11 +739,35 @@ class InboxOrderLine {
   final int quantity;
   final num price;
 
-  InboxOrderLine copyWith({int? quantity}) => InboxOrderLine(
+  InboxOrderLine copyWith({int? quantity, num? price}) => InboxOrderLine(
     productId: productId,
     variantId: variantId,
     name: name,
     quantity: quantity ?? this.quantity,
-    price: price,
+    price: price ?? this.price,
   );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'productId': productId,
+    'variantId': ?variantId,
+    'name': name,
+    'quantity': quantity,
+    'price': price,
+  };
+
+  static InboxOrderLine? fromJson(Map<String, dynamic> json) {
+    final productId = json['productId'];
+    if (productId is! String || productId.isEmpty) return null;
+    final quantity = json['quantity'];
+    final price = json['price'];
+    return InboxOrderLine(
+      productId: productId,
+      variantId: json['variantId'] is String
+          ? json['variantId'] as String
+          : null,
+      name: json['name'] is String ? json['name'] as String : '',
+      quantity: quantity is num ? quantity.toInt().clamp(1, 9999) : 1,
+      price: price is num ? price : 0,
+    );
+  }
 }

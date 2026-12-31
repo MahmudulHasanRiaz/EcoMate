@@ -127,7 +127,14 @@ pub(super) async fn customer_summary(
             "SELECT jsonb_build_object('id',o.id,'displayId',o.\"displayId\",\
              'total',o.total::text,'paymentStatus',o.\"paymentStatus\"::text,\
              'status',COALESCE(st.name,'Unknown'),'createdAt',o.\"createdAt\",\
-             'shippingAddress',o.\"shippingAddress\") AS j \
+             'shippingAddress',o.\"shippingAddress\",\
+             'dispatches',COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+               'id',d.id,'courier',d.courier::text,'trackingCode',d.\"trackingCode\",\
+               'trackingUrl',d.\"trackingUrl\",'status',d.status::text,\
+               'courierStatus',d.\"courierStatus\",'createdAt',d.\"createdAt\") \
+               ORDER BY d.\"createdAt\" DESC, d.id DESC) \
+               FROM \"Dispatch\" d WHERE d.tenant_id = $1::uuid \
+               AND d.\"orderId\" = o.id),'[]'::jsonb)) AS j \
              FROM \"Order\" o LEFT JOIN \"OrderStatus\" st \
              ON st.tenant_id = $1::uuid AND st.id = o.\"statusId\" \
              WHERE o.tenant_id = $1::uuid AND (o.\"customerId\" = $2 \
@@ -218,9 +225,67 @@ pub(super) async fn customer_summary(
                 "id": r["id"], "displayId": r["displayId"], "total": r["total"],
                 "paymentStatus": r["paymentStatus"], "status": r["status"],
                 "createdAt": r["createdAt"],
+                "dispatches": r["dispatches"],
             })
         })
         .collect();
+    // Linked phones + saved shipping addresses (multiple names /
+    // phones / addresses the checkout picker offers). Default
+    // first, then newest.
+    let phones: Vec<Value> = {
+        let rows = sqlx::query(
+            "SELECT jsonb_build_object('phone',ph.phone,'source',ph.source) AS j \
+             FROM \"CustomerPhone\" ph WHERE ph.tenant_id = $1::uuid \
+             AND ph.\"customerProfileId\" = $2 \
+             ORDER BY (ph.source = 'primary') DESC, ph.\"createdAt\" ASC",
+        )
+        .bind(tid)
+        .bind(&pid)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| ApiErr(repo::db_err(e)))?;
+        use sqlx::Row;
+        rows.iter().map(|r| r.get::<Value, _>("j")).collect()
+    };
+    let addresses: Vec<Value> = {
+        let rows = sqlx::query(
+            "SELECT jsonb_build_object('id',a.id,'fullName',a.\"fullName\",\
+             'phone',a.phone,'addressLine',a.\"addressLine\",'area',a.area,\
+             'thana',a.thana,'district',a.district,'isDefault',a.\"isDefault\") AS j \
+             FROM \"CustomerAddress\" a WHERE a.tenant_id = $1::uuid \
+             AND a.\"customerProfileId\" = $2 AND a.type::text = 'SHIPPING' \
+             ORDER BY a.\"isDefault\" DESC, a.\"updatedAt\" DESC, a.id DESC LIMIT 20",
+        )
+        .bind(tid)
+        .bind(&pid)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| ApiErr(repo::db_err(e)))?;
+        use sqlx::Row;
+        rows.iter().map(|r| r.get::<Value, _>("j")).collect()
+    };
+    // Distinct names this customer has ordered / received under:
+    // profile name first, then address-book recipient names.
+    let mut names: Vec<Value> = vec![];
+    let mut push_name = |raw: Option<&str>| {
+        if let Some(n) = raw.map(str::trim).filter(|n| !n.is_empty())
+            && !names.iter().any(|v| v.as_str() == Some(n))
+        {
+            names.push(json!(n));
+        }
+    };
+    push_name(s(profile, "name").as_deref());
+    for a in &addresses {
+        push_name(a["fullName"].as_str());
+    }
+    // Success ratio = delivered / (delivered + returned-cancelled-
+    // failed): pending orders must not drag it down. Null when no
+    // order has reached a final outcome yet.
+    let success_ratio = if delivered + returned > 0 {
+        json!(((delivered as f64 / (delivered + returned) as f64) * 10000.0).round() / 10000.0)
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "matched": true,
         "customer": profile,
@@ -230,6 +295,10 @@ pub(super) async fn customer_summary(
         "deliveredRatio": ratio(delivered),
         "returnedCancelledFailed": returned,
         "returnedCancelledFailedRatio": ratio(returned),
+        "successRatio": success_ratio,
+        "phones": phones,
+        "addresses": addresses,
+        "names": names,
         "recentOrders": recent_out,
         "email": profile["email"],
         "dateOfBirth": profile["dateOfBirth"],

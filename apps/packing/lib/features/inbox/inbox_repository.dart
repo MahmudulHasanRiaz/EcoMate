@@ -13,8 +13,9 @@
 ///   priority urgent/high/normal, accountName).
 /// - Thread: `GET .../{id}` returns the conversation view plus
 ///   `messages` (realtime_message shape, oldest-first),
-///   `messageCount`, `customerSummary` (null — not yet ported in
-///   Rust, so order stats stay hidden, never faked).
+///   `messageCount`, `customerSummary` (order-history summary:
+///   count/byStatus/successRatio/recentOrders+dispatches,
+///   phones/addresses/names; absent = hidden, never faked).
 /// - Older: `GET .../{id}/messages?cursor=&limit=` returns
 ///   `{items,nextCursor}` newest-first; cursor = last message id.
 library;
@@ -188,8 +189,7 @@ class InboxRepository {
         id: id,
         name: name.isEmpty ? _string(user['name']) : name,
         email: _string(user['email']),
-        imageUrl:
-            _string(user['profilePictureUrl']) ?? _string(user['image']),
+        imageUrl: _string(user['profilePictureUrl']) ?? _string(user['image']),
       );
     } catch (_) {
       return null;
@@ -346,6 +346,14 @@ class InboxRepository {
     ].where((product) => product.id.isNotEmpty).toList(growable: false);
   }
 
+  /// Courier delivery history by phone (admin card parity).
+  /// Empty list = no courier reported history for the number.
+  Future<List<InboxCourierHistory>> courierHistory(String phone) async {
+    if (phone.trim().isEmpty) return const <InboxCourierHistory>[];
+    final json = await api.courierCustomerHistory(phone.trim());
+    return courierHistoryFromJson(json);
+  }
+
   /// Account/Page/website filter options (web parity): entities
   /// first (`salesChannelEntityId`), then unlinked connections
   /// (`connectionId`). Labels are server names, never invented.
@@ -489,7 +497,12 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
         _string(json['profilePic']) ??
         _string(json['customerPhotoUrl']) ??
         _string(json['photoUrl']),
-    phone: _string(json['customerPhone']) ?? '',
+    phone:
+        _string(json['customerPhone']) ??
+        _string(_map(_map(json['customerSummary'])['customer'])['phone']) ??
+        '',
+    customerId: _string(_map(_map(json['customerSummary'])['customer'])['id']),
+    summary: customerSummaryFromJson(_map(json['customerSummary'])),
     messagingWindow: _string(json['messagingWindow']) ?? 'none',
     lastInboundAt: DateTime.tryParse(_string(json['lastInboundAt']) ?? ''),
     tags: <String>[
@@ -871,6 +884,8 @@ InboxProduct productFromJson(Map<String, dynamic> json) {
     id: _string(json['id']) ?? '',
     name: _string(json['name']) ?? '',
     price: priceOf(json),
+    sku: _string(json['sku']),
+    barcode: _string(json['barcode']),
     variants: <InboxProductVariant>[
       if (variantsRaw is List)
         for (final row in variantsRaw)
@@ -879,6 +894,7 @@ InboxProduct productFromJson(Map<String, dynamic> json) {
               id: _string(row['id'])!,
               name: _string(row['name']) ?? _string(row['sku']) ?? '',
               price: _num(row['salePrice']) ?? _num(row['price']) ?? 0,
+              sku: _string(row['sku']),
             ),
     ],
   );
@@ -919,6 +935,102 @@ InboxAttachment? attachmentFromUpload(
   );
 }
 
+/// Backend customerSummary -> profile model. Null when the payload
+/// carries no summary (list rows, unlinked customer).
+InboxCustomerSummary? customerSummaryFromJson(Map<String, dynamic> json) {
+  if (json.isEmpty) return null;
+  final byStatusRaw = _map(json['byStatus']);
+  final recentRaw = json['recentOrders'];
+  final phonesRaw = json['phones'];
+  final addressesRaw = json['addresses'];
+  final namesRaw = json['names'];
+  return InboxCustomerSummary(
+    totalOrders: _int(json['totalOrders']),
+    byStatus: <String, int>{
+      for (final entry in byStatusRaw.entries)
+        if ((_int(entry.value) ?? 0) > 0) entry.key: _int(entry.value)!,
+    },
+    successRatio: _num(json['successRatio'])?.toDouble(),
+    totalSpent: _num(json['totalSpent']),
+    address: _string(json['address']),
+    phones: <String>[
+      if (phonesRaw is List)
+        for (final row in phonesRaw)
+          if (row is Map && _string(row['phone']) != null)
+            _string(row['phone'])!
+          else if (row is String && row.isNotEmpty)
+            row,
+    ],
+    addresses: <InboxSavedAddress>[
+      if (addressesRaw is List)
+        for (final row in addressesRaw)
+          if (row is Map &&
+              _string(row['id']) != null &&
+              _string(row['addressLine']) != null)
+            InboxSavedAddress(
+              id: _string(row['id'])!,
+              addressLine: _string(row['addressLine'])!,
+              fullName: _string(row['fullName']),
+              phone: _string(row['phone']),
+              isDefault: row['isDefault'] == true,
+            ),
+    ],
+    names: <String>[
+      if (namesRaw is List)
+        for (final row in namesRaw)
+          if (row is String && row.trim().isNotEmpty) row.trim(),
+    ],
+    recentOrders: <InboxRecentOrder>[
+      if (recentRaw is List)
+        for (final row in recentRaw)
+          if (row is Map && _string(row['id']) != null)
+            InboxRecentOrder(
+              id: _string(row['id'])!,
+              label: _string(row['displayId']) ?? '#${_string(row['id'])}',
+              status: _string(row['status']),
+              total: _num(row['total']),
+              createdAt: DateTime.tryParse(_string(row['createdAt']) ?? ''),
+              dispatches: <InboxOrderDispatch>[
+                if (row['dispatches'] is List)
+                  for (final d in row['dispatches'] as List)
+                    if (d is Map && _string(d['id']) != null)
+                      InboxOrderDispatch(
+                        id: _string(d['id'])!,
+                        courier: _string(d['courier']) ?? '',
+                        trackingCode: _string(d['trackingCode']),
+                        trackingUrl: _string(d['trackingUrl']),
+                        status: _string(d['status']),
+                        courierStatus: _string(d['courierStatus']),
+                        createdAt: DateTime.tryParse(
+                          _string(d['createdAt']) ?? '',
+                        ),
+                      ),
+              ],
+            ),
+    ],
+  );
+}
+
+/// `{steadfast: {report: {...}|null, ...}, ...}` -> rows with data.
+List<InboxCourierHistory> courierHistoryFromJson(Map<String, dynamic> json) {
+  final rows = <InboxCourierHistory>[];
+  for (final entry in json.entries) {
+    final report = _map(_map(entry.value)['report']);
+    if (report.isEmpty) continue;
+    rows.add(
+      InboxCourierHistory(
+        courier: entry.key,
+        success: _int(report['success']) ?? 0,
+        cancel: _int(report['cancel']) ?? 0,
+        total: _int(report['total']) ?? 0,
+        successRatio: _num(report['successRatio'])?.toDouble(),
+      ),
+    );
+  }
+  rows.sort((a, b) => a.courier.compareTo(b.courier));
+  return rows;
+}
+
 /// `POST /orders` body from a conversation (admin CreateOrderDialog
 /// exact shape: channel WEBSITE vs MESSAGING, sourceSlug per
 /// channel, COD, office note attribution). Nothing invented:
@@ -929,6 +1041,13 @@ Map<String, dynamic> createOrderBody({
   required String name,
   required String phone,
   String address = '',
+  String? addressId,
+  bool deliverToOther = false,
+  String recipientName = '',
+  String recipientPhone = '',
+  String recipientAddress = '',
+  String? recipientAddressId,
+  String? idempotencyKey,
   num shippingCharge = 0,
 }) {
   final channel = InboxWire.channelValue(conversation.channel);
@@ -940,7 +1059,17 @@ Map<String, dynamic> createOrderBody({
     InboxChannel.website => null,
   };
   final entityName = conversation.accountName;
+  // Delivery to someone else: customer stays the order identity,
+  // recipient rides in shippingAddress (saved as an additional
+  // address server-side, never linked as the customer's phone).
+  final shipName = deliverToOther ? recipientName : name;
+  final shipPhone = deliverToOther ? recipientPhone : phone;
+  final shipAddress = deliverToOther ? recipientAddress : address;
+  final shipAddressId = deliverToOther ? recipientAddressId : addressId;
   return <String, dynamic>{
+    'idempotencyKey': ?idempotencyKey,
+    if (conversation.customerId != null && conversation.customerId!.isNotEmpty)
+      'customerId': conversation.customerId,
     'items': <Map<String, dynamic>>[
       for (final line in lines)
         <String, dynamic>{
@@ -960,8 +1089,13 @@ Map<String, dynamic> createOrderBody({
     'sourceSlug': ?sourceSlug,
     if (name.trim().isNotEmpty) 'guestName': name.trim(),
     if (phone.trim().isNotEmpty) 'guestPhone': phone.trim(),
-    if (address.trim().isNotEmpty)
-      'shippingAddress': <String, dynamic>{'address': address.trim()},
+    if (shipAddress.trim().isNotEmpty)
+      'shippingAddress': <String, dynamic>{
+        'address': shipAddress.trim(),
+        if (shipName.trim().isNotEmpty) 'fullName': shipName.trim(),
+        if (shipPhone.trim().isNotEmpty) 'phone': shipPhone.trim(),
+        'addressId': ?shipAddressId,
+      },
     'paymentOptionType': 'CASH_ON_DELIVERY',
     'officeNotes':
         'Created from Unified Inbox ($channel'

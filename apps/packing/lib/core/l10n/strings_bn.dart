@@ -701,6 +701,32 @@ class BnStrings extends AppStrings {
   String get inboxAttachImage => 'ছবি';
   @override
   String get inboxCreateOrder => 'অর্ডার তৈরি করুন';
+  String get inboxStepProducts => 'পণ্য';
+  String get inboxStepCheckout => 'চেকআউট';
+  String get inboxDiscardDraft => 'ড্রাফট বাদ দিন';
+  String get inboxDraftRestored =>
+      'ড্রাফট ফিরে এসেছে — যেখানে ছেড়েছিলেন সেখান থেকে চালিয়ে যান';
+  String get inboxDeliverToOther => 'অন্য কারো কাছে ডেলিভারি';
+  String get inboxRecipientName => 'যিনি পাবেন তার নাম';
+  String get inboxRecipientPhone => 'যিনি পাবেন তার ফোন';
+  String get inboxRecipientAddress => 'যিনি পাবেন তার ঠিকানা';
+  String get inboxSavedNames => 'সেভ করা নাম';
+  String get inboxSavedPhones => 'সেভ করা ফোন';
+  String get inboxSavedAddresses => 'সেভ করা ঠিকানা';
+  String get inboxRecentOrders => 'সাম্প্রতিক অর্ডার';
+  String get inboxSeeAll => 'সব দেখুন';
+  String get inboxShowLess => 'কম দেখুন';
+  String get inboxSuccessRatio => 'সফলতার হার';
+  String get inboxCourierHistory => 'কুরিয়ার হিস্ট্রি';
+  String get inboxSendTracking => 'ট্র্যাকিং পাঠান';
+  String get inboxChooseDispatch => 'ডিসপ্যাচ বেছে নিন';
+  String get inboxTrackingSent => 'কাস্টমারকে ট্র্যাকিং লিংক পাঠানো হয়েছে';
+  String get inboxScanBarcode => 'বারকোড স্ক্যান করুন';
+  String get inboxSubtotal => 'সাবটোটাল';
+  String get inboxBack => 'পেছনে';
+  String get inboxNoCourierHistory => 'এই নম্বরে কুরিয়ার হিস্ট্রি নেই';
+  String get inboxDelivered => 'ডেলিভারি হয়েছে';
+  String get inboxCancelled => 'বাতিল';
   @override
   String get inboxCustomer => 'কাস্টমার';
   @override

@@ -108,6 +108,10 @@ pub(super) struct CustomerWrites {
     pub(super) ensure_profile: Option<(Option<String>, String, String, Option<String>)>,
     /// Secondary phone to link to dto.customer_id at tx time.
     pub(super) link_secondary: Option<String>,
+    /// New phone typed for an already-linked customer (staff
+    /// checkout): linked as an ADDITIONAL number on the same
+    /// customer, never a new customer.
+    pub(super) link_additional_phone: Option<String>,
 }
 
 /// Create order entry: pre-tx legs then ONE main tx.
@@ -447,6 +451,36 @@ pub async fn create_order(
                 .or_else(|| linked.as_ref().and_then(|l| l.email.clone()));
             customer_writes.ensure_profile =
                 Some((dto.guest_phone.clone(), desired_phone, name, email));
+        }
+    }
+    // Staff checkout for a linked customer with a NEW phone typed:
+    // that number becomes an additional linked phone on the same
+    // customer (multiple phones), unless another customer owns it.
+    if is_staff
+        && dto.customer_id.is_some()
+        && let Some(phone) = dto.guest_phone.clone()
+    {
+        let primary = linked.as_ref().and_then(|l| l.phone.clone());
+        if Some(&phone) != primary.as_ref() {
+            let t = tid_s.clone();
+            let p2 = phone.clone();
+            let owner = pre(&db, tid, move |conn| {
+                Box::pin(async move {
+                    customer::customer_by_linked_phone(&mut *conn, &t, &p2)
+                        .await
+                        .map_err(ApiErr)
+                })
+            })
+            .await?;
+            match owner {
+                Some(owner) if Some(&owner) != dto.customer_id.as_ref() => {
+                    return Err(HttpError::conflict(
+                        "This phone number is already linked to another customer.",
+                    ));
+                }
+                Some(_) => {}
+                None => customer_writes.link_additional_phone = Some(phone),
+            }
         }
     }
     if let Some(secondary) = dto.secondary_phone.clone() {

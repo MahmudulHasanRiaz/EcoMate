@@ -3,6 +3,7 @@
 //! Coverage + remaining routes: rust/ORDERS-COVERAGE.md.
 
 mod create;
+mod create_address;
 mod create_customer;
 mod create_idempotency;
 mod create_leads;

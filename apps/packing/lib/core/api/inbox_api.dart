@@ -71,6 +71,10 @@ abstract class InboxApi {
   /// CreateOrderDialog body). Returns `{id,displayId,...}`.
   Future<Map<String, dynamic>> createOrder(Map<String, dynamic> body);
 
+  /// `GET /couriers/customer-history?phone=` — per-courier delivery
+  /// history for a phone number (same source as the admin card).
+  Future<Map<String, dynamic>> courierCustomerHistory(String phone);
+
   /// `PATCH /inbox/conversations/{id}` — assignedToUserId (null
   /// unassigns), status OPEN/PENDING/RESOLVED, markRead.
   Future<Map<String, dynamic>> updateConversation(
@@ -308,6 +312,13 @@ class HttpInboxApi implements InboxApi {
   @override
   Future<Map<String, dynamic>> createOrder(Map<String, dynamic> body) =>
       _call('POST', '/orders', body: body);
+
+  @override
+  Future<Map<String, dynamic>> courierCustomerHistory(String phone) => _call(
+    'GET',
+    '/couriers/customer-history',
+    query: <String, String>{'phone': phone},
+  );
 
   @override
   Future<Map<String, dynamic>> updateConversation(

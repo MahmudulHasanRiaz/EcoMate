@@ -1399,6 +1399,7 @@ export function ThreadView({
         {!locked && showCustomer && (
           <div className='max-h-64 shrink-0 overflow-y-auto border-b xl:hidden'>
             <CustomerPanel
+              conversationId={conversation.id}
               customer={conversation.customer}
               source={{
                 channel: conversation.channel,
@@ -2236,6 +2237,7 @@ export function ThreadView({
       {/* Customer panel, wide screens */}
       <aside className='hidden w-72 shrink-0 border-l xl:block'>
         <CustomerPanel
+          conversationId={conversation.id}
           customer={conversation.customer}
           source={{
             channel: conversation.channel,

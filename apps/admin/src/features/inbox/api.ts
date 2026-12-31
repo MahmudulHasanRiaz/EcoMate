@@ -343,15 +343,40 @@ export interface InboxMessage {
   failed?: boolean
 }
 
+export interface OrderDispatch {
+  id: string
+  courier: string
+  trackingCode?: string | null
+  /** Same tracking link the admin order/dispatch screens show. */
+  trackingUrl?: string | null
+  status?: string
+  courierStatus?: string | null
+  createdAt?: string
+}
+
 export interface RecentOrder {
   id: string
   label: string
   status?: string
   total?: number
   createdAt?: string
+  dispatches?: OrderDispatch[]
+}
+
+export interface CustomerSavedAddress {
+  id: string
+  fullName?: string | null
+  phone?: string | null
+  addressLine: string
+  area?: string | null
+  thana?: string | null
+  district?: string | null
+  isDefault?: boolean
 }
 
 export interface CustomerPanelData {
+  /** Linked customer profile id, when the conversation resolved one. */
+  id?: string
   name: string
   phone?: string
   profilePictureUrl?: string | null
@@ -370,6 +395,16 @@ export interface CustomerPanelData {
   firstSeenAt?: string | null
   lastSeenAt?: string | null
   totalConversations?: number
+  /** Order count per status name (backend byStatus). */
+  byStatus?: Record<string, number>
+  /** Delivered / (delivered + returned-cancelled-failed), 0..1. */
+  successRatio?: number | null
+  /** All linked phones (primary first). */
+  phones?: string[]
+  /** Saved shipping addresses, default first. */
+  addresses?: CustomerSavedAddress[]
+  /** Distinct names ordered/received under. */
+  names?: string[]
   recentOrders: RecentOrder[]
 }
 
@@ -820,8 +855,42 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
     status: asString(order.status),
     total: asNumber(pick(order, ['total', 'grandTotal', 'amount'])),
     createdAt: asString(order.createdAt),
+    dispatches: unwrapList(order.dispatches).map((d) => ({
+      id: String(pick(d, ['id']) ?? ''),
+      courier: asString(d.courier) ?? '',
+      trackingCode: asString(d.trackingCode),
+      trackingUrl: asString(d.trackingUrl),
+      status: asString(d.status),
+      courierStatus: asString(d.courierStatus),
+      createdAt: asString(d.createdAt),
+    })),
   }))
+  const byStatusRaw = asRecord(pick(summary, ['byStatus']))
+  const byStatus: Record<string, number> = {}
+  for (const [k, v] of Object.entries(byStatusRaw)) {
+    const n = asNumber(v)
+    if (n !== undefined) byStatus[k] = n
+  }
+  const phones = unwrapList(pick(summary, ['phones']))
+    .map((row) => asString(pick(row, ['phone'])) ?? asString(row))
+    .filter((v): v is string => !!v)
+  const addresses = unwrapList(pick(summary, ['addresses']))
+    .map((row) => ({
+      id: String(pick(row, ['id']) ?? ''),
+      fullName: asString(row.fullName),
+      phone: asString(row.phone),
+      addressLine: asString(row.addressLine) ?? '',
+      area: asString(row.area),
+      thana: asString(row.thana),
+      district: asString(row.district),
+      isDefault: row.isDefault === true,
+    }))
+    .filter((a) => a.id && a.addressLine)
+  const names = (Array.isArray(summary.names) ? summary.names : [])
+    .map((v: unknown) => asString(v))
+    .filter((v): v is string => !!v)
   return {
+    id: asString(customer.id),
     name:
       asString(pick(customer, ['name', 'customerName'])) ?? fallback.customerName,
     phone: asString(customer.phone) ?? fallback.customerPhone,
@@ -868,6 +937,11 @@ function normalizeCustomer(raw: Raw, fallback: ConversationSummary): CustomerPan
     totalConversations:
       asNumber(pick(summary, ['totalConversations'])) ??
       asNumber(customer.totalConversations),
+    byStatus,
+    successRatio: asNumber(pick(summary, ['successRatio'])) ?? null,
+    phones,
+    addresses,
+    names,
     recentOrders,
   }
 }

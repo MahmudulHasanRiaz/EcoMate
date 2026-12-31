@@ -682,6 +682,32 @@ class EnStrings extends AppStrings {
   String get inboxAttachImage => 'Image';
   @override
   String get inboxCreateOrder => 'Create order';
+  String get inboxStepProducts => 'Products';
+  String get inboxStepCheckout => 'Checkout';
+  String get inboxDiscardDraft => 'Discard draft';
+  String get inboxDraftRestored =>
+      'Draft restored — continue where you left off';
+  String get inboxDeliverToOther => 'Deliver to someone else';
+  String get inboxRecipientName => 'Recipient name';
+  String get inboxRecipientPhone => 'Recipient phone';
+  String get inboxRecipientAddress => 'Recipient address';
+  String get inboxSavedNames => 'Saved names';
+  String get inboxSavedPhones => 'Saved phones';
+  String get inboxSavedAddresses => 'Saved addresses';
+  String get inboxRecentOrders => 'Recent orders';
+  String get inboxSeeAll => 'See all';
+  String get inboxShowLess => 'Show less';
+  String get inboxSuccessRatio => 'Success ratio';
+  String get inboxCourierHistory => 'Courier history';
+  String get inboxSendTracking => 'Send tracking';
+  String get inboxChooseDispatch => 'Choose dispatch';
+  String get inboxTrackingSent => 'Tracking link sent to customer';
+  String get inboxScanBarcode => 'Scan barcode';
+  String get inboxSubtotal => 'Subtotal';
+  String get inboxBack => 'Back';
+  String get inboxNoCourierHistory => 'No courier history for this number';
+  String get inboxDelivered => 'Delivered';
+  String get inboxCancelled => 'Cancelled';
   @override
   String get inboxCustomer => 'Customer';
   @override

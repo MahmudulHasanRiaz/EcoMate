@@ -34,7 +34,11 @@ import 'inbox_background_send.dart';
 import 'inbox_cache.dart';
 import 'inbox_media.dart';
 import 'inbox_media_widgets.dart';
+
+import 'package:mobile_scanner/mobile_scanner.dart';
+
 import 'inbox_models.dart';
+import 'order_draft.dart';
 import 'inbox_motion.dart';
 import 'inbox_permissions.dart';
 import 'platform_icon.dart';
@@ -311,6 +315,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       _amplitudes.removeRange(0, _amplitudes.length - cap);
     }
   }
+
   // Start-in-flight guard (Boss voice-failed after Allow): the
   // permission dialog outlives the long-press, so hold-release
   // used to call stop()/send on a recorder that had not started
@@ -612,11 +617,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// instead of downloading full-size images on tap.
   void _prefetchProfileMedia(List<InboxMessage> messages) {
     final preview = profileMediaPreview(collectChatMedia(messages));
-    InboxThumbCache.prefetch(<String>[
-      for (final item in preview)
-        if (!item.isVideo)
-          thumbnailUrl(resolveMediaUrl(item.url, _mediaOrigin) ?? ''),
-    ].where((url) => url.isNotEmpty));
+    InboxThumbCache.prefetch(
+      <String>[
+        for (final item in preview)
+          if (!item.isVideo)
+            thumbnailUrl(resolveMediaUrl(item.url, _mediaOrigin) ?? ''),
+      ].where((url) => url.isNotEmpty),
+    );
   }
 
   /// After the first server page: prefetch the threads staff are
@@ -644,7 +651,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       unawaited(
         _repo!
             .thread(c.id)
-              .then((page) {
+            .then((page) {
               if (mounted && (_messages[c.id]?.isEmpty ?? true)) {
                 _messages[c.id] = page.messages;
                 _prefetchProfileMedia(page.messages);
@@ -1049,10 +1056,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               status: event.status,
               lastError: event.lastError,
             );
-            _messages[conversationId] = _withWatermark(
-              conversationId,
-              patched,
-            );
+            _messages[conversationId] = _withWatermark(conversationId, patched);
             // Identical list = no row matched (settle patch beat
             // the send ack; optimistic id still local). Heal
             // from the server instead of dropping the tick.
@@ -1115,10 +1119,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           var replaced = false;
           _conversations = <InboxConversation>[
             for (final c in _conversations)
-              if (c.id != id)
-                c
-              else if (!replaced && (replaced = true))
-                row,
+              if (c.id != id) c else if (!replaced && (replaced = true)) row,
           ];
         }
       });
@@ -1183,12 +1184,16 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// Other-staff assignee identity: list rows often carry only
   /// assigneeId, so join staffOptions by id for name/email/photo
   /// instead of showing a generic marker for a known colleague.
-  ({String id, String name, String? email, String? imageUrl})?
-  _assigneeStaff(InboxConversation c) {
+  ({String id, String name, String? email, String? imageUrl})? _assigneeStaff(
+    InboxConversation c,
+  ) {
     final id = c.assigneeId;
     if (id == null || id.isEmpty) return null;
-    for (final staff in _staffOptions ??
-        const <({String id, String name, String? email, String? imageUrl})>[]) {
+    for (final staff
+        in _staffOptions ??
+            const <
+              ({String id, String name, String? email, String? imageUrl})
+            >[]) {
       if (staff.id == id) return staff;
     }
     return null;
@@ -1768,12 +1773,15 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   String _friendlySendError(String? raw) {
     final strings = context.strings;
     final text = (raw ?? '').toLowerCase();
-    if (text.contains('window') || text.contains('human_agent') ||
+    if (text.contains('window') ||
+        text.contains('human_agent') ||
         text.contains('template_required')) {
       return strings.inboxWindowClosed;
     }
-    if (text.contains('unsupported') || text.contains('format') ||
-        text.contains('transcode') || text.contains('conversion')) {
+    if (text.contains('unsupported') ||
+        text.contains('format') ||
+        text.contains('transcode') ||
+        text.contains('conversion')) {
       return strings.inboxVoiceFormatUnsupported;
     }
     if (text.contains('disconnected') || text.contains('connection')) {
@@ -2232,189 +2240,189 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
           child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Builder(
-                builder: (context) {
-                  final user = GetIt.instance.isRegistered<AuthRepository>()
-                      ? GetIt.instance<AuthRepository>().currentUser
-                      : null;
-                  final name = (user?.name ?? '').trim().isNotEmpty
-                      ? user!.name!.trim()
-                      : (user?.email ?? '');
-                  return Row(
-                    children: <Widget>[
-                      StaffAvatar(
-                        name: user?.name,
-                        email: user?.email,
-                        imageUrl: user?.image,
-                        origin: _mediaOrigin,
-                        radius: 22,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            if ((user?.email ?? '').isNotEmpty &&
-                                user!.email != name)
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Builder(
+                  builder: (context) {
+                    final user = GetIt.instance.isRegistered<AuthRepository>()
+                        ? GetIt.instance<AuthRepository>().currentUser
+                        : null;
+                    final name = (user?.name ?? '').trim().isNotEmpty
+                        ? user!.name!.trim()
+                        : (user?.email ?? '');
+                    return Row(
+                      children: <Widget>[
+                        StaffAvatar(
+                          name: user?.name,
+                          email: user?.email,
+                          imageUrl: user?.image,
+                          origin: _mediaOrigin,
+                          radius: 22,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
                               Text(
-                                user.email,
+                                name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 20),
-              _orgSection(strings, sheetContext),
-              const SizedBox(height: 16),
-              Text(
-                strings.themeModeLabel,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 8),
-              AnimatedBuilder(
-                animation: ThemeController.instance,
-                builder: (context, _) => SegmentedButton<ThemeMode>(
-                  showSelectedIcon: false,
-                  segments: <ButtonSegment<ThemeMode>>[
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.system,
-                      icon: const Icon(Icons.brightness_auto_outlined),
-                      label: Text(strings.themeSystem),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.light,
-                      icon: const Icon(Icons.light_mode_outlined),
-                      label: Text(strings.themeLight),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.dark,
-                      icon: const Icon(Icons.dark_mode_outlined),
-                      label: Text(strings.themeDark),
-                    ),
-                  ],
-                  selected: <ThemeMode>{ThemeController.instance.mode},
-                  onSelectionChanged: (selection) => unawaited(
-                    ThemeController.instance.setMode(selection.first),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                strings.languageTitle,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 8),
-              AnimatedBuilder(
-                animation: LocaleController.instance,
-                builder: (context, _) => SegmentedButton<AppLanguage>(
-                  showSelectedIcon: false,
-                  segments: <ButtonSegment<AppLanguage>>[
-                    ButtonSegment<AppLanguage>(
-                      value: AppLanguage.en,
-                      label: Text(strings.languageEnglish),
-                    ),
-                    ButtonSegment<AppLanguage>(
-                      value: AppLanguage.bn,
-                      label: Text(strings.languageBangla),
-                    ),
-                  ],
-                  selected: <AppLanguage>{LocaleController.instance.language},
-                  onSelectionChanged: (selection) => unawaited(
-                    LocaleController.instance.setLanguage(selection.first),
-                  ),
-                ),
-              ),
-              // Staff performance: owner/admin + view_inbox only,
-              // hidden otherwise (never locked). Role from the
-              // ACTIVE org membership, not any org.
-              if (_real && GetIt.instance.isRegistered<AuthRepository>())
-                FutureBuilder<ActiveOrg?>(
-                  future: GetIt.instance<AuthRepository>().activeOrg,
-                  builder: (context, snapshot) {
-                    if (!inboxCanViewStaffPerformance(
-                      widget.permissions,
-                      snapshot.data?.role,
-                    )) {
-                      return const SizedBox.shrink();
-                    }
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.insights_outlined),
-                      title: Text(strings.staffPerfTitle),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () {
-                        Navigator.of(sheetContext).pop();
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => StaffPerformancePage(api: _api),
+                              if ((user?.email ?? '').isNotEmpty &&
+                                  user!.email != name)
+                                Text(
+                                  user.email,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
                           ),
-                        );
-                      },
+                        ),
+                      ],
                     );
                   },
                 ),
-              const AppUpdateTile(flavor: AppFlavor.inbox),
-              const SizedBox(height: 8),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.logout_outlined,
-                  color: Theme.of(sheetContext).colorScheme.error,
-                ),
-                title: Text(
-                  strings.signOut,
+                const SizedBox(height: 20),
+                _orgSection(strings, sheetContext),
+                const SizedBox(height: 16),
+                Text(
+                  strings.themeModeLabel,
                   style: TextStyle(
-                    color: Theme.of(sheetContext).colorScheme.error,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
                   ),
                 ),
-                onTap: () async {
-                  Navigator.of(sheetContext).pop();
-                  if (GetIt.instance.isRegistered<AuthRepository>()) {
-                    await GetIt.instance<AuthRepository>().signOut();
-                  }
-                  if (mounted) {
-                    Navigator.of(context)
-                        .pushNamedAndRemoveUntil('/login', (_) => false);
-                  }
-                },
-              ),
-            ],
-          ),
+                const SizedBox(height: 8),
+                AnimatedBuilder(
+                  animation: ThemeController.instance,
+                  builder: (context, _) => SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    segments: <ButtonSegment<ThemeMode>>[
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.system,
+                        icon: const Icon(Icons.brightness_auto_outlined),
+                        label: Text(strings.themeSystem),
+                      ),
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.light,
+                        icon: const Icon(Icons.light_mode_outlined),
+                        label: Text(strings.themeLight),
+                      ),
+                      ButtonSegment<ThemeMode>(
+                        value: ThemeMode.dark,
+                        icon: const Icon(Icons.dark_mode_outlined),
+                        label: Text(strings.themeDark),
+                      ),
+                    ],
+                    selected: <ThemeMode>{ThemeController.instance.mode},
+                    onSelectionChanged: (selection) => unawaited(
+                      ThemeController.instance.setMode(selection.first),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  strings.languageTitle,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.8,
+                    color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                AnimatedBuilder(
+                  animation: LocaleController.instance,
+                  builder: (context, _) => SegmentedButton<AppLanguage>(
+                    showSelectedIcon: false,
+                    segments: <ButtonSegment<AppLanguage>>[
+                      ButtonSegment<AppLanguage>(
+                        value: AppLanguage.en,
+                        label: Text(strings.languageEnglish),
+                      ),
+                      ButtonSegment<AppLanguage>(
+                        value: AppLanguage.bn,
+                        label: Text(strings.languageBangla),
+                      ),
+                    ],
+                    selected: <AppLanguage>{LocaleController.instance.language},
+                    onSelectionChanged: (selection) => unawaited(
+                      LocaleController.instance.setLanguage(selection.first),
+                    ),
+                  ),
+                ),
+                // Staff performance: owner/admin + view_inbox only,
+                // hidden otherwise (never locked). Role from the
+                // ACTIVE org membership, not any org.
+                if (_real && GetIt.instance.isRegistered<AuthRepository>())
+                  FutureBuilder<ActiveOrg?>(
+                    future: GetIt.instance<AuthRepository>().activeOrg,
+                    builder: (context, snapshot) {
+                      if (!inboxCanViewStaffPerformance(
+                        widget.permissions,
+                        snapshot.data?.role,
+                      )) {
+                        return const SizedBox.shrink();
+                      }
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.insights_outlined),
+                        title: Text(strings.staffPerfTitle),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => StaffPerformancePage(api: _api),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                const AppUpdateTile(flavor: AppFlavor.inbox),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.logout_outlined,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    strings.signOut,
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    if (GetIt.instance.isRegistered<AuthRepository>()) {
+                      await GetIt.instance<AuthRepository>().signOut();
+                    }
+                    if (mounted) {
+                      Navigator.of(context)
+                          .pushNamedAndRemoveUntil('/login', (_) => false);
+                    }
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -4151,37 +4159,37 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             }
           },
           child: Row(
-          children: <Widget>[
-            _avatar(c, radius: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    c.customerName.trim().isEmpty
-                        ? strings.inboxUnknownCustomer
-                        : c.customerName.trim(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
+            children: <Widget>[
+              _avatar(c, radius: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      c.customerName.trim().isEmpty
+                          ? strings.inboxUnknownCustomer
+                          : c.customerName.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  Text(
-                    c.typing ? strings.inboxTyping : _sourceLabel(c),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: c.typing
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurfaceVariant,
+                    Text(
+                      c.typing ? strings.inboxTyping : _sourceLabel(c),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: c.typing
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
         actions: <Widget>[
@@ -4387,8 +4395,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                                   : strings.inboxWindowClosed,
                               style: TextStyle(
                                 fontSize: 12.5,
-                                color:
-                                    theme.colorScheme.onSecondaryContainer,
+                                color: theme.colorScheme.onSecondaryContainer,
                               ),
                             ),
                           ),
@@ -6960,9 +6967,14 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               ),
             ),
           ),
-          // customerSummary is null in Rust (not yet ported):
-          // order stats stay hidden in real mode, never faked.
-          if (!_real) ...<Widget>[
+          // Order-history summary (backend customerSummary): count,
+          // success ratio, per-status counts, limited recent orders
+          // with See all, tap for detail, one-click tracking send.
+          // Absent summary = hidden, never faked.
+          if (fresh.summary != null) ...<Widget>[
+            const SizedBox(height: 18),
+            _orderHistorySection(fresh),
+          ] else if (!_real) ...<Widget>[
             const SizedBox(height: 18),
             Row(
               children: <Widget>[
@@ -6980,6 +6992,10 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             const SizedBox(height: 12),
             _stat(strings.inboxLastOrder, fresh.lastOrderLabel),
           ],
+          if (_real && fresh.phone.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 18),
+            _courierHistorySection(fresh),
+          ],
           if (fresh.accountName.isNotEmpty) ...<Widget>[
             const SizedBox(height: 18),
             _stat(_channelLabel(fresh.channel), fresh.accountName),
@@ -6989,9 +7005,8 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           // media opens full gallery. Collected ONCE per build
           // (the old panel re-collected per tile/tap and loaded
           // full-size photos with no decode cap).
-          if (collectChatMedia(
-            _messages[fresh.id] ?? const <InboxMessage>[],
-          ).isNotEmpty) ...<Widget>[
+          if (collectChatMedia(_messages[fresh.id] ?? const <InboxMessage>[])
+              .isNotEmpty) ...<Widget>[
             const SizedBox(height: 18),
             Row(
               children: <Widget>[
@@ -7141,6 +7156,333 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     );
   }
 
+  // ---- Customer order history -------------------------------------------
+
+  /// Conversation whose recent orders are expanded (See all).
+  String? _expandedOrdersFor;
+
+  /// Courier history cache by phone (one fetch per profile open).
+  final Map<String, Future<List<InboxCourierHistory>>> _courierHistoryCache =
+      <String, Future<List<InboxCourierHistory>>>{};
+
+  static String _courierLabel(String courier) =>
+      switch (courier.toLowerCase()) {
+        'steadfast' => 'Steadfast',
+        'pathao' => 'Pathao',
+        'redx' => 'RedX',
+        'carrybee' => 'Carrybee',
+        _ => courier,
+      };
+
+  Widget _orderHistorySection(InboxConversation fresh) {
+    final strings = context.strings;
+    final theme = Theme.of(context);
+    final summary = fresh.summary!;
+    final expanded = _expandedOrdersFor == fresh.id;
+    final visible = expanded
+        ? summary.recentOrders
+        : summary.recentOrders.take(3).toList();
+    final byStatus = summary.byStatus.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            if (summary.totalOrders != null)
+              Expanded(
+                child: _stat(
+                  strings.inboxOrders,
+                  strings.numText(summary.totalOrders!),
+                ),
+              ),
+            if (summary.successRatio != null)
+              Expanded(
+                child: _stat(
+                  strings.inboxSuccessRatio,
+                  '${strings.numText((summary.successRatio! * 100).round())}%',
+                ),
+              ),
+            if (summary.totalSpent != null)
+              Expanded(
+                child: _stat(
+                  strings.inboxTotalSpent,
+                  '৳${strings.numText(summary.totalSpent!.round())}',
+                ),
+              ),
+          ],
+        ),
+        if (byStatus.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final entry in byStatus)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '${entry.key} ${strings.numText(entry.value)}',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (summary.recentOrders.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  strings.inboxRecentOrders,
+                  style: theme.textTheme.labelLarge,
+                ),
+              ),
+              if (summary.recentOrders.length > 3)
+                TextButton(
+                  onPressed: () => setState(
+                    () => _expandedOrdersFor = expanded ? null : fresh.id,
+                  ),
+                  child: Text(
+                    expanded ? strings.inboxShowLess : strings.inboxSeeAll,
+                  ),
+                ),
+            ],
+          ),
+          for (final order in visible)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(order.label),
+              subtitle: Text(
+                <String>[
+                  if (order.status != null) order.status!,
+                  if (order.createdAt != null)
+                    formatMessageTime(order.createdAt!.toLocal()),
+                ].join(' · '),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (order.total != null)
+                    Text('৳${strings.numText(order.total!.round())}'),
+                  if (_real &&
+                      order.dispatches.any((d) => d.trackingUrl != null))
+                    IconButton(
+                      icon: const Icon(Icons.send_outlined, size: 18),
+                      tooltip: strings.inboxSendTracking,
+                      onPressed: () =>
+                          unawaited(_sendTrackingFlow(fresh, order)),
+                    ),
+                ],
+              ),
+              onTap: () => _showOrderDetail(fresh, order),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _courierHistorySection(InboxConversation fresh) {
+    final strings = context.strings;
+    final theme = Theme.of(context);
+    final future = _courierHistoryCache.putIfAbsent(
+      fresh.phone,
+      () => _repo!.courierHistory(fresh.phone),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(strings.inboxCourierHistory, style: theme.textTheme.labelLarge),
+        const SizedBox(height: 6),
+        FutureBuilder<List<InboxCourierHistory>>(
+          future: future,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(),
+              );
+            }
+            final rows = snapshot.data ?? const <InboxCourierHistory>[];
+            if (snapshot.hasError || rows.isEmpty) {
+              return Text(
+                strings.inboxNoCourierHistory,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              );
+            }
+            return Column(
+              children: <Widget>[
+                for (final row in rows)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_courierLabel(row.courier)),
+                    subtitle: Text(
+                      '${strings.inboxDelivered} ${strings.numText(row.success)}'
+                      ' · ${strings.inboxCancelled} ${strings.numText(row.cancel)}'
+                      ' · ${strings.inboxOrders} ${strings.numText(row.total)}',
+                    ),
+                    trailing: row.successRatio == null
+                        ? null
+                        : Text(
+                            '${strings.numText(row.successRatio!.round())}%',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// Tap a recent order: detail sheet with its dispatches.
+  void _showOrderDetail(InboxConversation fresh, InboxRecentOrder order) {
+    final strings = context.strings;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      sheetAnimationStyle: InboxMotion.sheetStyle(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                order.label,
+                style: Theme.of(sheetContext).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                <String>[
+                  if (order.status != null) order.status!,
+                  if (order.total != null)
+                    '৳${strings.numText(order.total!.round())}',
+                  if (order.createdAt != null)
+                    formatMessageTime(order.createdAt!.toLocal()),
+                ].join(' · '),
+              ),
+              for (final dispatch in order.dispatches)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.local_shipping_outlined),
+                  title: Text(
+                    '${_courierLabel(dispatch.courier)}'
+                    '${dispatch.trackingCode != null ? ' · ${dispatch.trackingCode}' : ''}',
+                  ),
+                  subtitle: Text(
+                    dispatch.courierStatus ?? dispatch.status ?? '',
+                  ),
+                  trailing: dispatch.trackingUrl == null
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.send_outlined, size: 18),
+                          tooltip: strings.inboxSendTracking,
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            unawaited(_sendTracking(fresh, order, dispatch));
+                          },
+                        ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One dispatch with a link = one tap sends it. Several = staff
+  /// chooses which dispatch's link goes to the customer.
+  Future<void> _sendTrackingFlow(
+    InboxConversation fresh,
+    InboxRecentOrder order,
+  ) async {
+    final strings = context.strings;
+    final trackable = order.dispatches
+        .where((d) => d.trackingUrl != null)
+        .toList();
+    if (trackable.isEmpty) return;
+    if (trackable.length == 1) {
+      await _sendTracking(fresh, order, trackable.first);
+      return;
+    }
+    final picked = await showModalBottomSheet<InboxOrderDispatch>(
+      context: context,
+      showDragHandle: true,
+      sheetAnimationStyle: InboxMotion.sheetStyle(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Text(
+                '${strings.inboxChooseDispatch} — ${order.label}',
+                style: Theme.of(sheetContext).textTheme.titleMedium,
+              ),
+            ),
+            for (final dispatch in trackable)
+              ListTile(
+                leading: const Icon(Icons.local_shipping_outlined),
+                title: Text(
+                  '${_courierLabel(dispatch.courier)}'
+                  '${dispatch.trackingCode != null ? ' · ${dispatch.trackingCode}' : ''}',
+                ),
+                subtitle: Text(dispatch.courierStatus ?? dispatch.status ?? ''),
+                trailing: const Icon(Icons.send_outlined, size: 18),
+                onTap: () => Navigator.of(sheetContext).pop(dispatch),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      await _sendTracking(fresh, order, picked);
+    }
+  }
+
+  Future<void> _sendTracking(
+    InboxConversation fresh,
+    InboxRecentOrder order,
+    InboxOrderDispatch dispatch,
+  ) async {
+    final strings = context.strings;
+    // Same tracking link the admin order/dispatch screens show.
+    final body = <String>[
+      'আপনার অর্ডার ${order.label} (${_courierLabel(dispatch.courier)}) ট্র্যাক করুন:',
+      dispatch.trackingUrl!,
+      if (dispatch.trackingCode != null)
+        'Tracking code: ${dispatch.trackingCode}',
+    ].join('\n');
+    try {
+      await _api.sendMessageHttp(
+        conversationId: fresh.id,
+        body: body,
+        internalNote: false,
+        clientMessageId: 'tracking-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (mounted) _snack(strings.inboxTrackingSent);
+    } catch (_) {
+      if (mounted) _snack(strings.inboxOrderFailed);
+    }
+  }
+
   Future<void> _addTagFlow(InboxConversation c) async {
     final strings = context.strings;
     final controller = TextEditingController();
@@ -7230,47 +7572,104 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   };
 }
 
-/// Create order from chat (Phase 3): real `GET /products` picker +
-/// `POST /orders`, admin CreateOrderDialog parity — variant pick
-/// when several, never silently the first; name/phone prefilled
-/// from the conversation, nothing invented.
+/// Create order from chat, multi-step (web CreateOrderDialog
+/// parity): (1) products — search or scan, variant pick when
+/// several (never silently the first), serial-numbered cart with
+/// quantities; (2) checkout — linked customer prefilled and
+/// editable, saved names/phones/addresses one tap away, delivery
+/// to someone else, submit. The form is a persistent draft per
+/// conversation: leave and return resumes it, discard is one tap.
 class _CreateOrderDialog extends StatefulWidget {
   const _CreateOrderDialog({
     required this.conversation,
     required this.repository,
     required this.api,
+    this.draftStore,
   });
 
   final InboxConversation conversation;
   final InboxRepository repository;
   final InboxApi api;
 
+  /// Test seam; production uses secure storage.
+  final OrderDraftStore? draftStore;
+
   @override
   State<_CreateOrderDialog> createState() => _CreateOrderDialogState();
 }
 
 class _CreateOrderDialogState extends State<_CreateOrderDialog> {
-  late final TextEditingController _name = TextEditingController(
-    text: widget.conversation.customerName,
-  );
-  late final TextEditingController _phone = TextEditingController(
-    text: widget.conversation.phone,
-  );
+  late final OrderDraftStore _store =
+      widget.draftStore ?? SecureOrderDraftStore();
+
+  late final InboxOrderDraft _prefill = _buildPrefill();
+  late InboxOrderDraft _draft = _prefill;
+  bool _restored = false;
+
+  final TextEditingController _name = TextEditingController();
+  final TextEditingController _phone = TextEditingController();
   final TextEditingController _address = TextEditingController();
+  final TextEditingController _recipientName = TextEditingController();
+  final TextEditingController _recipientPhone = TextEditingController();
+  final TextEditingController _recipientAddress = TextEditingController();
   final TextEditingController _shipping = TextEditingController(text: '0');
   final TextEditingController _search = TextEditingController();
   List<InboxProduct> _results = const <InboxProduct>[];
-  List<InboxOrderLine> _lines = const <InboxOrderLine>[];
   bool _loading = true;
   bool _failed = false;
   bool _submitting = false;
   Timer? _debounce;
   int _requestSeq = 0;
+  String? _idempotencyKey;
+
+  InboxOrderDraft _buildPrefill() {
+    final c = widget.conversation;
+    final summary = c.summary;
+    final saved = summary?.addresses ?? const <InboxSavedAddress>[];
+    final defaultAddress = saved.isEmpty
+        ? null
+        : saved.firstWhere((a) => a.isDefault, orElse: () => saved.first);
+    return InboxOrderDraft(
+      name: c.customerName,
+      phone: c.phone,
+      address: defaultAddress?.addressLine ?? summary?.address ?? '',
+      addressId: defaultAddress?.id,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _applyToControllers(_draft);
+    unawaited(_restore());
     unawaited(_load(''));
+  }
+
+  Future<void> _restore() async {
+    final saved = await _store.load(widget.conversation.id);
+    if (!mounted || saved == null) return;
+    if (!saved.isMeaningfulAgainst(_prefill)) return;
+    setState(() {
+      _draft = saved;
+      _restored = true;
+      _applyToControllers(saved);
+    });
+  }
+
+  void _applyToControllers(InboxOrderDraft d) {
+    _name.text = d.name;
+    _phone.text = d.phone;
+    _address.text = d.address;
+    _recipientName.text = d.recipientName;
+    _recipientPhone.text = d.recipientPhone;
+    _recipientAddress.text = d.recipientAddress;
+    _shipping.text = d.shippingCharge;
+  }
+
+  /// Single write path: update state + persist the draft.
+  void _update(InboxOrderDraft next) {
+    setState(() => _draft = next);
+    unawaited(_store.save(widget.conversation.id, next, _prefill));
   }
 
   @override
@@ -7279,6 +7678,9 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
     _name.dispose();
     _phone.dispose();
     _address.dispose();
+    _recipientName.dispose();
+    _recipientPhone.dispose();
+    _recipientAddress.dispose();
     _shipping.dispose();
     _search.dispose();
     super.dispose();
@@ -7310,47 +7712,56 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
     }
   }
 
-  num get _total =>
-      _lines.fold<num>(0, (sum, l) => sum + l.price * l.quantity) +
-      (num.tryParse(_shipping.text.trim()) ?? 0);
+  num get _subtotal =>
+      _draft.lines.fold<num>(0, (sum, l) => sum + l.price * l.quantity);
+
+  num get _total => _subtotal + (num.tryParse(_shipping.text.trim()) ?? 0);
+
+  bool get _checkoutValid =>
+      _name.text.trim().isNotEmpty &&
+      _phone.text.trim().isNotEmpty &&
+      (!_draft.deliverToOther ||
+          (_recipientName.text.trim().isNotEmpty &&
+              _recipientPhone.text.trim().isNotEmpty &&
+              _recipientAddress.text.trim().isNotEmpty));
 
   bool get _canSubmit =>
-      !_submitting &&
-      _lines.isNotEmpty &&
-      _name.text.trim().isNotEmpty &&
-      _phone.text.trim().isNotEmpty;
+      !_submitting && _draft.lines.isNotEmpty && _checkoutValid;
 
   void _addLine(InboxProduct product, [InboxProductVariant? variant]) {
     final chosen =
         variant ??
         (product.variants.length == 1 ? product.variants.first : null);
     final price = chosen?.price ?? product.price;
-    final index = _lines.indexWhere(
+    final lines = _draft.lines;
+    final index = lines.indexWhere(
       (l) => l.productId == product.id && l.variantId == chosen?.id,
     );
-    setState(() {
-      if (index >= 0) {
-        _lines = <InboxOrderLine>[
-          for (var i = 0; i < _lines.length; i++)
-            i == index
-                ? _lines[i].copyWith(quantity: _lines[i].quantity + 1)
-                : _lines[i],
-        ];
-      } else {
-        _lines = <InboxOrderLine>[
-          ..._lines,
-          InboxOrderLine(
-            productId: product.id,
-            variantId: chosen?.id,
-            name: chosen != null && chosen.name.isNotEmpty
-                ? '${product.name} (${chosen.name})'
-                : product.name,
-            quantity: 1,
-            price: price,
-          ),
-        ];
-      }
-    });
+    _update(
+      _draft.copyWith(
+        lines: index >= 0
+            ? <InboxOrderLine>[
+                for (var i = 0; i < lines.length; i++)
+                  i == index
+                      ? lines[i].copyWith(quantity: lines[i].quantity + 1)
+                      : lines[i],
+              ]
+            : <InboxOrderLine>[
+                ...lines,
+                InboxOrderLine(
+                  productId: product.id,
+                  variantId: chosen?.id,
+                  name: chosen != null && chosen.name.isNotEmpty
+                      ? '${product.name} (${chosen.name})'
+                      : product.name,
+                  quantity: 1,
+                  price: price,
+                ),
+              ],
+      ),
+    );
+    _search.clear();
+    unawaited(_load(''));
   }
 
   Future<void> _pickProduct(InboxProduct product) async {
@@ -7378,20 +7789,91 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
     if (picked != null && mounted) _addLine(product, picked);
   }
 
+  /// Scan / exact SKU: the scanned or typed code adds the exact
+  /// product or variant, same rule as the manual order form.
+  Future<void> _handleCode(String code) async {
+    final q = code.trim().toLowerCase();
+    if (q.isEmpty) return;
+    await _load(code.trim());
+    if (!mounted) return;
+    for (final product in _results) {
+      for (final variant in product.variants) {
+        if (variant.sku?.toLowerCase() == q) {
+          _addLine(product, variant);
+          return;
+        }
+      }
+      if (product.sku?.toLowerCase() == q ||
+          product.barcode?.toLowerCase() == q) {
+        await _pickProduct(product);
+        return;
+      }
+    }
+    if (_results.length == 1) {
+      await _pickProduct(_results.first);
+      return;
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.strings.inboxNoProducts)));
+    }
+  }
+
+  Future<void> _scan() async {
+    final code = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => SizedBox(
+        height: MediaQuery.sizeOf(sheetContext).height * 0.55,
+        child: MobileScanner(
+          onDetect: (capture) {
+            final value = capture.barcodes.firstOrNull?.rawValue;
+            if (value != null && value.isNotEmpty) {
+              Navigator.of(sheetContext).pop(value);
+            }
+          },
+          errorBuilder: (context, error) => Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                context.strings.inboxSearchProducts,
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (code != null && mounted) await _handleCode(code);
+  }
+
   Future<void> _submit() async {
     final strings = context.strings;
     setState(() => _submitting = true);
+    _idempotencyKey ??=
+        'inbox-${DateTime.now().microsecondsSinceEpoch}-'
+        '${widget.conversation.id.hashCode.abs()}';
     try {
       final order = await widget.api.createOrder(
         createOrderBody(
           conversation: widget.conversation,
-          lines: _lines,
+          lines: _draft.lines,
           name: _name.text,
           phone: _phone.text,
           address: _address.text,
+          addressId: _draft.addressId,
+          deliverToOther: _draft.deliverToOther,
+          recipientName: _recipientName.text,
+          recipientPhone: _recipientPhone.text,
+          recipientAddress: _recipientAddress.text,
+          recipientAddressId: _draft.recipientAddressId,
+          idempotencyKey: _idempotencyKey,
           shippingCharge: num.tryParse(_shipping.text.trim()) ?? 0,
         ),
       );
+      await _store.clear(widget.conversation.id);
       if (!mounted) return;
       final displayId = order['displayId'];
       Navigator.of(context).pop(displayId is String ? displayId : '');
@@ -7403,9 +7885,47 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
     }
   }
 
+  void _discard() {
+    unawaited(_store.clear(widget.conversation.id));
+    setState(() {
+      _draft = _prefill;
+      _restored = false;
+      _applyToControllers(_prefill);
+    });
+  }
+
+  Widget _chipRow(
+    String label,
+    List<String> values,
+    String current,
+    ValueChanged<String> onPick,
+  ) {
+    if (values.length <= 1) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Text(label, style: Theme.of(context).textTheme.labelSmall),
+          for (final value in values)
+            ChoiceChip(
+              label: Text(value),
+              selected: value == current,
+              visualDensity: VisualDensity.compact,
+              onSelected: (_) => onPick(value),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = context.strings;
+    final summary = widget.conversation.summary;
+    final meaningful = _draft.isMeaningfulAgainst(_prefill);
     return AlertDialog(
       title: Text(strings.inboxCreateOrder),
       content: SizedBox(
@@ -7415,141 +7935,360 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              TextField(
-                controller: _name,
-                decoration: InputDecoration(
-                  labelText: strings.inboxCustomerName,
-                ),
-                onChanged: (_) => setState(() {}),
+              Row(
+                children: <Widget>[
+                  Text(
+                    '1 · ${strings.inboxStepProducts}'
+                    '${_draft.lines.isNotEmpty ? ' (${strings.numText(_draft.lines.length)})' : ''}',
+                    style: TextStyle(
+                      fontWeight: _draft.step == 1
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
+                  const Text('  →  '),
+                  Text(
+                    '2 · ${strings.inboxStepCheckout}',
+                    style: TextStyle(
+                      fontWeight: _draft.step == 2
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (meaningful)
+                    TextButton(
+                      onPressed: _discard,
+                      child: Text(strings.inboxDiscardDraft),
+                    ),
+                ],
               ),
-              TextField(
-                controller: _phone,
-                keyboardType: TextInputType.phone,
-                decoration: InputDecoration(labelText: strings.inboxPhone),
-                onChanged: (_) => setState(() {}),
-              ),
-              TextField(
-                controller: _address,
-                decoration: InputDecoration(labelText: strings.inboxAddress),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _search,
-                decoration: InputDecoration(
-                  hintText: strings.inboxSearchProducts,
-                  prefixIcon: const Icon(Icons.search),
-                  isDense: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
+              if (_restored && meaningful)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    strings.inboxDraftRestored,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
-                onChanged: (value) {
-                  _debounce?.cancel();
-                  _debounce = Timer(
-                    const Duration(milliseconds: 300),
-                    () => unawaited(_load(value)),
-                  );
-                },
-              ),
-              const SizedBox(height: 8),
-              if (_loading)
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_failed)
-                Text(strings.inboxProductsFailed)
-              else if (_results.isEmpty)
-                Text(strings.inboxNoProducts)
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _results.length,
-                    itemBuilder: (context, index) {
-                      final product = _results[index];
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          product.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+              if (_draft.step == 1) ...<Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _search,
+                        decoration: InputDecoration(
+                          hintText: strings.inboxSearchProducts,
+                          prefixIcon: const Icon(Icons.search),
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
-                        trailing: Text('৳${product.price.toInt()}'),
-                        onTap: () => unawaited(_pickProduct(product)),
-                      );
-                    },
-                  ),
-                ),
-              if (_lines.isNotEmpty) ...<Widget>[
-                const Divider(),
-                for (var i = 0; i < _lines.length; i++)
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          _lines[i].name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        onChanged: (value) {
+                          _debounce?.cancel();
+                          _debounce = Timer(
+                            const Duration(milliseconds: 300),
+                            () => unawaited(_load(value)),
+                          );
+                        },
+                        onSubmitted: (value) => unawaited(_handleCode(value)),
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.remove_circle_outline),
-                        onPressed: () => setState(() {
-                          final line = _lines[i];
-                          _lines = line.quantity <= 1
-                              ? <InboxOrderLine>[
-                                  for (var j = 0; j < _lines.length; j++)
-                                    if (j != i) _lines[j],
-                                ]
-                              : <InboxOrderLine>[
-                                  for (var j = 0; j < _lines.length; j++)
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.qr_code_scanner),
+                      tooltip: strings.inboxScanBarcode,
+                      onPressed: () => unawaited(_scan()),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_failed)
+                  Text(strings.inboxProductsFailed)
+                else if (_results.isEmpty)
+                  Text(strings.inboxNoProducts)
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _results.length,
+                      itemBuilder: (context, index) {
+                        final product = _results[index];
+                        return ListTile(
+                          dense: true,
+                          title: Text(
+                            product.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Text('৳${product.price.toInt()}'),
+                          onTap: () => unawaited(_pickProduct(product)),
+                        );
+                      },
+                    ),
+                  ),
+                if (_draft.lines.isNotEmpty) ...<Widget>[
+                  const Divider(),
+                  for (var i = 0; i < _draft.lines.length; i++)
+                    Row(
+                      children: <Widget>[
+                        SizedBox(
+                          width: 24,
+                          child: Text(
+                            strings.numText(i + 1),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            _draft.lines[i].name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: () {
+                            final line = _draft.lines[i];
+                            _update(
+                              _draft.copyWith(
+                                lines: line.quantity <= 1
+                                    ? <InboxOrderLine>[
+                                        for (
+                                          var j = 0;
+                                          j < _draft.lines.length;
+                                          j++
+                                        )
+                                          if (j != i) _draft.lines[j],
+                                      ]
+                                    : <InboxOrderLine>[
+                                        for (
+                                          var j = 0;
+                                          j < _draft.lines.length;
+                                          j++
+                                        )
+                                          j == i
+                                              ? line.copyWith(
+                                                  quantity: line.quantity - 1,
+                                                )
+                                              : _draft.lines[j],
+                                      ],
+                              ),
+                            );
+                          },
+                        ),
+                        Text(strings.numText(_draft.lines[i].quantity)),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: () {
+                            final line = _draft.lines[i];
+                            _update(
+                              _draft.copyWith(
+                                lines: <InboxOrderLine>[
+                                  for (var j = 0; j < _draft.lines.length; j++)
                                     j == i
                                         ? line.copyWith(
-                                            quantity: line.quantity - 1,
+                                            quantity: line.quantity + 1,
                                           )
-                                        : _lines[j],
-                                ];
-                        }),
-                      ),
-                      Text(strings.numText(_lines[i].quantity)),
-                      IconButton(
-                        icon: const Icon(Icons.add_circle_outline),
-                        onPressed: () => setState(() {
-                          _lines = <InboxOrderLine>[
-                            for (var j = 0; j < _lines.length; j++)
-                              j == i
-                                  ? _lines[j].copyWith(
-                                      quantity: _lines[j].quantity + 1,
-                                    )
-                                  : _lines[j],
-                          ];
-                        }),
-                      ),
-                      Text(
-                        '৳${(_lines[i].price * _lines[i].quantity).toInt()}',
-                      ),
-                    ],
+                                        : _draft.lines[j],
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                        Text(
+                          '৳${(_draft.lines[i].price * _draft.lines[i].quantity).toInt()}',
+                        ),
+                      ],
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      '${strings.inboxSubtotal}: ৳${_subtotal.toInt()}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   ),
+                ],
+              ] else ...<Widget>[
+                TextField(
+                  controller: _name,
+                  decoration: InputDecoration(
+                    labelText: strings.inboxCustomerName,
+                  ),
+                  onChanged: (v) => _update(_draft.copyWith(name: v)),
+                ),
+                _chipRow(
+                  strings.inboxSavedNames,
+                  summary?.names ?? const <String>[],
+                  _name.text,
+                  (v) {
+                    _name.text = v;
+                    _update(_draft.copyWith(name: v));
+                  },
+                ),
+                TextField(
+                  controller: _phone,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(labelText: strings.inboxPhone),
+                  onChanged: (v) => _update(_draft.copyWith(phone: v)),
+                ),
+                _chipRow(
+                  strings.inboxSavedPhones,
+                  summary?.phones ?? const <String>[],
+                  _phone.text,
+                  (v) {
+                    _phone.text = v;
+                    _update(_draft.copyWith(phone: v));
+                  },
+                ),
+                TextField(
+                  controller: _address,
+                  decoration: InputDecoration(labelText: strings.inboxAddress),
+                  onChanged: (v) => _update(
+                    _draft.copyWith(address: v, clearAddressId: true),
+                  ),
+                ),
+                if ((summary?.addresses.length ?? 0) > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          strings.inboxSavedAddresses,
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                        for (final a in summary!.addresses)
+                          ChoiceChip(
+                            label: Text(
+                              a.fullName != null
+                                  ? '${a.fullName} · ${a.addressLine}'
+                                  : a.addressLine,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            selected: a.id == _draft.addressId,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              _address.text = a.addressLine;
+                              if (a.fullName != null) _name.text = a.fullName!;
+                              if (a.phone != null) _phone.text = a.phone!;
+                              _update(
+                                _draft.copyWith(
+                                  address: a.addressLine,
+                                  addressId: a.id,
+                                  name: a.fullName ?? _draft.name,
+                                  phone: a.phone ?? _draft.phone,
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(strings.inboxDeliverToOther),
+                  value: _draft.deliverToOther,
+                  onChanged: (v) => _update(_draft.copyWith(deliverToOther: v)),
+                ),
+                if (_draft.deliverToOther) ...<Widget>[
+                  TextField(
+                    controller: _recipientName,
+                    decoration: InputDecoration(
+                      labelText: strings.inboxRecipientName,
+                    ),
+                    onChanged: (v) =>
+                        _update(_draft.copyWith(recipientName: v)),
+                  ),
+                  TextField(
+                    controller: _recipientPhone,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: strings.inboxRecipientPhone,
+                    ),
+                    onChanged: (v) =>
+                        _update(_draft.copyWith(recipientPhone: v)),
+                  ),
+                  TextField(
+                    controller: _recipientAddress,
+                    decoration: InputDecoration(
+                      labelText: strings.inboxRecipientAddress,
+                    ),
+                    onChanged: (v) => _update(
+                      _draft.copyWith(
+                        recipientAddress: v,
+                        clearRecipientAddressId: true,
+                      ),
+                    ),
+                  ),
+                  if ((summary?.addresses.length ?? 0) > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          for (final a in summary!.addresses)
+                            ChoiceChip(
+                              label: Text(
+                                a.fullName != null
+                                    ? '${a.fullName} · ${a.addressLine}'
+                                    : a.addressLine,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              selected: a.id == _draft.recipientAddressId,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) {
+                                _recipientAddress.text = a.addressLine;
+                                if (a.fullName != null) {
+                                  _recipientName.text = a.fullName!;
+                                }
+                                if (a.phone != null) {
+                                  _recipientPhone.text = a.phone!;
+                                }
+                                _update(
+                                  _draft.copyWith(
+                                    recipientAddress: a.addressLine,
+                                    recipientAddressId: a.id,
+                                    recipientName:
+                                        a.fullName ?? _draft.recipientName,
+                                    recipientPhone:
+                                        a.phone ?? _draft.recipientPhone,
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _shipping,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: strings.inboxShippingCharge,
+                  ),
+                  onChanged: (v) => _update(_draft.copyWith(shippingCharge: v)),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '${strings.inboxTotal}: ৳${_total.toInt()}',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
               ],
-              const SizedBox(height: 8),
-              TextField(
-                controller: _shipping,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: strings.inboxShippingCharge,
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  '${strings.inboxTotal}: ৳${_total.toInt()}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
             ],
           ),
         ),
@@ -7559,10 +8298,25 @@ class _CreateOrderDialogState extends State<_CreateOrderDialog> {
           onPressed: _submitting ? null : () => Navigator.of(context).pop(),
           child: Text(strings.cancel),
         ),
-        FilledButton(
-          onPressed: _canSubmit ? () => unawaited(_submit()) : null,
-          child: Text(strings.inboxCreateOrder),
-        ),
+        if (_draft.step == 1)
+          FilledButton(
+            onPressed: _draft.lines.isEmpty
+                ? null
+                : () => _update(_draft.copyWith(step: 2)),
+            child: Text('${strings.inboxStepCheckout} →'),
+          )
+        else ...<Widget>[
+          TextButton(
+            onPressed: _submitting
+                ? null
+                : () => _update(_draft.copyWith(step: 1)),
+            child: Text('← ${strings.inboxBack}'),
+          ),
+          FilledButton(
+            onPressed: _canSubmit ? () => unawaited(_submit()) : null,
+            child: Text(strings.inboxCreateOrder),
+          ),
+        ],
       ],
     );
   }

@@ -4,6 +4,8 @@ import { apiClient } from '@/lib/api-client'
 export interface ProductOption {
   id: string
   name: string
+  sku?: string
+  barcode?: string
   salePrice?: number | string
   basePrice?: number | string
   price?: number | string

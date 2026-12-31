@@ -106,6 +106,23 @@ async fn create_tx_body(
     {
         super::create_customer::link_phone(&mut *conn, tid, &cid, secondary, "secondary").await?;
     }
+    if let Some(phone) = &prep.customer_writes.link_additional_phone
+        && let Some(cid) = prep.dto.customer_id.clone()
+    {
+        super::create_customer::link_phone(&mut *conn, tid, &cid, phone, "secondary").await?;
+    }
+    // Address book: save the shipping address against the linked
+    // customer (slight edit rewrites the same row, a new address /
+    // recipient becomes an additional row). Same tx as the order.
+    if let Some(cid) = prep.dto.customer_id.clone()
+        && let Some(input) = super::create_address::shipping_input(
+            prep.dto.shipping_address.as_ref(),
+            prep.dto.guest_name.as_deref().unwrap_or_default(),
+            prep.dto.guest_phone.as_deref().unwrap_or_default(),
+        )
+    {
+        super::create_address::save_shipping_address(&mut *conn, tid, &cid, &input).await?;
+    }
     let dto = &prep.dto;
     // Leg 1: transition-actor GUCs for DB trigger.
     sqlx::query(
