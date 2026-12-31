@@ -32,7 +32,7 @@ export default function TrackingScripts() {
   const canGa4 = hasPlanFeature(config, 'integration_ga4');
   const canGoogleAds = hasPlanFeature(config, 'integration_google_ads');
   const canClarity = hasPlanFeature(config, 'integration_clarity');
-  const metaIds: string[] = canMeta && config.meta.pixelEnabled
+  const configMetaIds: string[] = canMeta && config.meta.pixelEnabled
     ? config.meta.pixelIds?.length
       ? config.meta.pixelIds
       : config.meta.pixelId
@@ -40,15 +40,13 @@ export default function TrackingScripts() {
         : []
     : [];
   // Stable dependency key — the array identity changes on every render.
-  const metaIdsKey = metaIds.join(',');
-  const tiktokCodes: string[] = canTiktok && config.tiktok.pixelEnabled
+  const configTiktokCodes: string[] = canTiktok && config.tiktok.pixelEnabled
     ? config.tiktok.pixelCodes?.length
       ? config.tiktok.pixelCodes
       : config.tiktok.pixelCode
         ? [config.tiktok.pixelCode]
         : []
     : [];
-  const tiktokCode = tiktokCodes[0] || "";
   // GA4 + Microsoft Clarity are tenant-configured, entitlement-gated
   // platforms resolved by the backend (/tracking/config): null there means
   // hidden on this storefront. The NEXT_PUBLIC env id is only a fallback
@@ -58,6 +56,11 @@ export default function TrackingScripts() {
     clarity: { projectId: string } | null;
     ga4Ids: string[];
     clarityIds: string[];
+    // Assignment-resolved Meta/TikTok browser ids for THIS target
+    // (landing slug or resolved website) from /tracking/config.
+    // null = not resolved yet / request failed (config fallback).
+    metaIds: string[] | null;
+    tiktokCodes: string[] | null;
   } | null>(null);
   const [platformsFailed, setPlatformsFailed] = useState(false);
   const gaMeasurementId = !canGa4
@@ -88,6 +91,27 @@ export default function TrackingScripts() {
         : clarityProjectId
           ? [clarityProjectId]
           : [];
+  // Landing-assigned Meta/TikTok groups win over the website
+  // config: the storefront config resolves groups for the website
+  // target only, while /tracking/config resolves the landing
+  // target — without this the browser fired the website pixel
+  // while the CAPI mirror dispatched to the landing group.
+  // Scripts render only after consentChecked (same fetch), so the
+  // override lands before any tag loads. Empty assigned list =
+  // explicitly no group for this target; config fallback applies
+  // only when the request failed (platforms null/failed).
+  const metaIds: string[] = !canMeta || !config.meta.pixelEnabled
+    ? []
+    : platforms?.metaIds?.length
+      ? platforms.metaIds
+      : configMetaIds;
+  const metaIdsKey = metaIds.join(',');
+  const tiktokCodes: string[] = !canTiktok || !config.tiktok.pixelEnabled
+    ? []
+    : platforms?.tiktokCodes?.length
+      ? platforms.tiktokCodes
+      : configTiktokCodes;
+  const tiktokCode = tiktokCodes[0] || "";
   const gaAdsConversionId = canGoogleAds
     ? process.env.NEXT_PUBLIC_GA_ADS_CONVERSION_ID || ''
     : '';
@@ -130,13 +154,15 @@ export default function TrackingScripts() {
       signal: controller.signal,
     })
       .then((r) => r.json())
-      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean; ga4?: { measurementId: string } | null; clarity?: { projectId: string } | null; groups?: { ga4?: { browserId: string }[]; clarity?: { browserId: string }[] } }) => {
+      .then((d: { consentRequired?: boolean; advancedMatching?: boolean; externalIdEnabled?: boolean; ga4?: { measurementId: string } | null; clarity?: { projectId: string } | null; groups?: { meta?: { browserId: string }[]; tiktok?: { browserId: string }[]; ga4?: { browserId: string }[]; clarity?: { browserId: string }[] } }) => {
         if (!cancelled) {
           setPlatforms({
             ga4: d.ga4 ?? null,
             clarity: d.clarity ?? null,
             ga4Ids: (d.groups?.ga4 ?? []).map((g) => g.browserId).filter(Boolean),
             clarityIds: (d.groups?.clarity ?? []).map((g) => g.browserId).filter(Boolean),
+            metaIds: (d.groups?.meta ?? []).map((g) => g.browserId).filter(Boolean),
+            tiktokCodes: (d.groups?.tiktok ?? []).map((g) => g.browserId).filter(Boolean),
           });
         }
         if (cancelled) return;

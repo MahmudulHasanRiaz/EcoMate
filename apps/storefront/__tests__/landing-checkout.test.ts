@@ -67,3 +67,38 @@ describe('availableGateways — tenant payment config', () => {
     ).toEqual(['sslcommerz']);
   });
 });
+
+import {
+  buildLandingFunnelData,
+  landingCheckoutSignature,
+} from '@/lib/landing-checkout';
+
+describe('landing funnel payloads — InitiateCheckout/Purchase parity', () => {
+  const lines = [
+    { productId: 'p1', productName: 'Gur 1kg', quantity: 2, price: 500 },
+    { productId: 'p2', productName: 'Gur 500g', quantity: 0, price: 300 },
+  ];
+
+  it('builds value/contents from active lines only', () => {
+    const data = buildLandingFunnelData(lines, 'BDT');
+    expect(data).toMatchObject({
+      value: 1000,
+      currency: 'BDT',
+      content_type: 'product',
+      content_ids: ['p1'],
+      content_name: 'Gur 1kg',
+      num_items: 2,
+      contents: [{ id: 'p1', quantity: 2, item_price: 500 }],
+    });
+  });
+
+  it('signature is material: quantity change changes it, zero lines do not', () => {
+    expect(landingCheckoutSignature(lines)).toBe(
+      landingCheckoutSignature([lines[0]]),
+    );
+    expect(
+      landingCheckoutSignature([{ ...lines[0], quantity: 3 }]),
+    ).not.toBe(landingCheckoutSignature(lines));
+    expect(landingCheckoutSignature([lines[1]])).toBe('');
+  });
+});

@@ -1,4 +1,6 @@
 import { getLandingAttribution } from "./attribution";
+import { resolveCatalogId } from "./catalog-id";
+import { trackAddToCart, trackEvent } from "./tracking";
 import { foldBanglaDigits } from "./phone-utils";
 import { getCookie, getOrCreateCtxId } from "./tracking-client";
 
@@ -156,4 +158,133 @@ export function availableGateways(
       g.enabled !== false &&
       (!paymentOptions || paymentOptions[g.paymentOptionType] !== false),
   );
+}
+
+/** One landing order line, as the order context / checkout payloads carry it. */
+export interface LandingTrackLine {
+  productId: string;
+  variantId?: string;
+  productName?: string;
+  quantity: number;
+  price: number;
+}
+
+/**
+ * Catalog id for a landing line: the parent product registry
+ * (window.EcoMate.products, set by the template/custom renderers)
+ * carries sku/variants; without it the internal id is the only
+ * honest identifier (same fallback as the tracking bridge).
+ */
+export function landingLineCatalogId(line: LandingTrackLine): string {
+  try {
+    const registry: any[] =
+      (typeof window !== "undefined" && (window as any).EcoMate?.products) || [];
+    const product = registry.find((p) => p?.id === line.productId);
+    if (product) {
+      const variant = line.variantId
+        ? product.variants?.find((v: any) => v?.id === line.variantId)
+        : undefined;
+      return resolveCatalogId(product, variant);
+    }
+  } catch { /* registry is best-effort */ }
+  return line.productId;
+}
+
+/** Shared Meta-shaped funnel payload (InitiateCheckout / Purchase). */
+export function buildLandingFunnelData(
+  lines: LandingTrackLine[],
+  currency: string,
+): Record<string, unknown> {
+  const active = lines.filter((l) => l.productId && l.quantity > 0);
+  const contents = active.map((l) => ({
+    id: landingLineCatalogId(l),
+    quantity: l.quantity,
+    item_price: l.price,
+  }));
+  return {
+    value: active.reduce((s, l) => s + l.price * l.quantity, 0),
+    currency: currency || "BDT",
+    content_type: "product",
+    content_ids: [...new Set(contents.map((c) => c.id))],
+    content_name: active[0]?.productName,
+    num_items: active.reduce((s, l) => s + l.quantity, 0),
+    contents,
+  };
+}
+
+/** Material signature: same lines+quantities+value = same checkout. */
+export function landingCheckoutSignature(lines: LandingTrackLine[]): string {
+  return lines
+    .filter((l) => l.quantity > 0)
+    .map((l) => `${l.productId}:${l.variantId || ""}:${l.quantity}:${l.price}`)
+    .join("|");
+}
+
+/**
+ * InitiateCheckout for a landing checkout, deduped by material
+ * signature + journey ctx (refresh/re-render of the same bill keeps
+ * one event_id; a material change mints a new one) — the same
+ * contract as the website checkout page.
+ */
+export function fireLandingInitiateCheckout(
+  lines: LandingTrackLine[],
+  currency: string,
+  userData?: Record<string, unknown>,
+): void {
+  const signature = landingCheckoutSignature(lines);
+  if (!signature) return;
+  const ctx = getOrCreateCtxId();
+  let hash = 0;
+  for (let i = 0; i < signature.length; i++) {
+    hash = ((hash << 5) - hash + signature.charCodeAt(i)) | 0;
+  }
+  trackEvent(
+    "InitiateCheckout",
+    buildLandingFunnelData(lines, currency),
+    { country: "BD", ...(userData || {}) } as any,
+    `initiate_checkout_${(hash >>> 0).toString(36)}_${ctx.slice(-8)}`,
+  );
+}
+
+/**
+ * Purchase for a placed landing order. The canonical event_id
+ * purchase_{order.id} matches the website thank-you page, so the
+ * browser Pixel and the server CAPI mirror dedup as one event and
+ * validated-mode dispatch has a snapshot to release. Value is the
+ * server order total (delivery/coupon included), never the
+ * client-side estimate, when the response carries it.
+ */
+export function fireLandingPurchase(
+  order: { id: string; displayId?: string; total?: number | string | null },
+  lines: LandingTrackLine[],
+  currency: string,
+  userData?: Record<string, unknown>,
+): void {
+  if (!order?.id) return;
+  const data = buildLandingFunnelData(lines, currency);
+  const total = Number(order.total);
+  if (Number.isFinite(total) && total > 0) data.value = total;
+  trackEvent(
+    "Purchase",
+    { ...data, order_id: order.displayId || order.id },
+    { country: "BD", ...(userData || {}) } as any,
+    `purchase_${order.id}`,
+  );
+}
+
+/** AddToCart when a landing quantity genuinely increases. */
+export function fireLandingAddToCart(
+  line: LandingTrackLine,
+  quantityAdded: number,
+  currency: string,
+): void {
+  if (quantityAdded <= 0) return;
+  trackAddToCart({
+    contentId: landingLineCatalogId(line),
+    contentName: line.productName,
+    unitPrice: line.price,
+    quantityAdded,
+    currency: currency || "BDT",
+    country: "BD",
+  });
 }

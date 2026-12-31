@@ -19,6 +19,9 @@ import { checkoutIdempotencyKey, clearCheckoutIdempotencyKey } from "@/lib/idemp
 import {
   captureIncompleteLead,
   collectCheckoutSignals,
+  fireLandingInitiateCheckout,
+  fireLandingPurchase,
+  type LandingTrackLine,
 } from "@/lib/landing-checkout";
 
 /**
@@ -168,6 +171,32 @@ export default function LandingCustomRenderer({
       if (!validated.ok) throw new Error(validated.error);
       checkoutInFlight = true;
       checkoutAttempts += 1;
+      // Funnel lines priced from the parent registry (the sandbox
+      // proposal carries no prices; the server total wins at
+      // Purchase time).
+      const registry: any[] = (window as any).EcoMate?.products || [];
+      const trackLines: LandingTrackLine[] = (
+        (validated.payload as any).items || []
+      ).map((it: any) => {
+        const prod = registry.find((x) => x?.id === it.productId);
+        const variant = it.variantId
+          ? prod?.variants?.find((v: any) => v?.id === it.variantId)
+          : undefined;
+        return {
+          productId: it.productId,
+          variantId: it.variantId,
+          productName: prod?.name,
+          quantity: it.quantity,
+          price: Number(variant?.price ?? prod?.salePrice ?? prod?.price ?? 0) || 0,
+        };
+      });
+      const trackUser = {
+        phone: (validated.payload as any).guestPhone,
+        name: (validated.payload as any).guestName,
+        email: (validated.payload as any).guestEmail,
+        city: (validated.payload as any).district,
+      };
+      fireLandingInitiateCheckout(trackLines, currency, trackUser);
       try {
         // Parent first-party signals — the sandbox never supplies
         // attribution/session/device; the parent collects its own.
@@ -198,7 +227,7 @@ export default function LandingCustomRenderer({
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body?.message || `Order failed (${res.status})`);
         clearCheckoutIdempotencyKey("landing-custom");
-        (window as any).EcoMate?.track?.("InitiateCheckout", { orderId: body?.id });
+        fireLandingPurchase(body, trackLines, currency, trackUser);
         // Slim receipt only — the full order row never enters the sandbox.
         return { id: body?.id, orderNumber: body?.orderNumber, total: body?.total };
       } finally {

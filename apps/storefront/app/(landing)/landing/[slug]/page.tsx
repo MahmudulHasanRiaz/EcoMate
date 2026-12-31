@@ -137,6 +137,15 @@ export default async function LandingPage(props: {
   // on page load. Section-level product cards (grids/recommendations) are NOT
   // included — those fire no ViewContent on render.
   const primaryIds = new Set(page.productIds || []);
+  // Section-only assignment (Gur template) is still a dedicated product
+  // surface: fall back to section-assigned products so ViewContent
+  // fires exactly as it does for top-level assignment.
+  if (primaryIds.size === 0 && page.pageType === "template") {
+    page.sections?.forEach((s: any) => {
+      if (s.productId) primaryIds.add(s.productId);
+      s.productIds?.forEach((id: string) => primaryIds.add(id));
+    });
+  }
   const primaryProducts = products.filter((p: any) => p?.id && primaryIds.has(p.id));
   const builderDoc = parseThemeDocument((page.trackingJson as any)?.builderDocument);
   // Gur/Food landings carry their own sign-off/footer; the generic
