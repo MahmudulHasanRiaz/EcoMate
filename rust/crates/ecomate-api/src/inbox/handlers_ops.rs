@@ -349,13 +349,9 @@ pub async fn get_conversation(
             // Organized customer identity: same profile + report
             // + every linked account from any of the customer's
             // conversations (customer_identity module).
-            let summary = super::customer_identity::identity_payload(
-                conn,
-                &tenant_id,
-                &id,
-                &entitled,
-            )
-            .await?;
+            let summary =
+                super::customer_identity::identity_payload(conn, &tenant_id, &id, &entitled)
+                    .await?;
             Ok::<_, ApiErr>((conversation, enriched, count, summary))
         })
     })

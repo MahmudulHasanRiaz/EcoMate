@@ -387,7 +387,11 @@ async fn collect_tx(
             "UPDATE \"InboxConversation\" SET \"customerId\" = $3, \
              \"updatedAt\" = (now() AT TIME ZONE 'UTC') \
              WHERE tenant_id = $1::uuid AND id = $2",
-            &[Some(tid.into()), Some(conversation_id.into()), Some(pid.clone())],
+            &[
+                Some(tid.into()),
+                Some(conversation_id.into()),
+                Some(pid.clone()),
+            ],
         )
         .await?;
     }

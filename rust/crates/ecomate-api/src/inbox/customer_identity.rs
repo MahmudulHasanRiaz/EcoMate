@@ -46,7 +46,10 @@ fn not_found(m: &str) -> ApiErr {
     ApiErr(HttpError::not_found(m.to_string()))
 }
 fn s(v: &Value, k: &str) -> Option<String> {
-    v[k].as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+    v[k].as_str()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
 }
 
 const PROFILE_J: &str = "jsonb_build_object('id',p.id,'name',p.name,'phone',p.phone,\
@@ -152,11 +155,7 @@ async fn profile_by_phone(
     }))
 }
 
-async fn conversation_row(
-    conn: &mut PgConnection,
-    tid: &str,
-    id: &str,
-) -> R<Option<Value>> {
+async fn conversation_row(conn: &mut PgConnection, tid: &str, id: &str) -> R<Option<Value>> {
     q1(
         conn,
         "SELECT jsonb_build_object('id',c.id,'channel',c.channel::text,\
@@ -223,10 +222,8 @@ async fn accounts(
             let mut v = r.get::<Value, _>("j");
             let conv_id = s(&v, "conversationId").unwrap_or_default();
             v["isCurrent"] = json!(conv_id == current_id);
-            v["linked"] = json!(
-                profile_id.is_some()
-                    && s(&v, "customerId").as_deref() == profile_id
-            );
+            v["linked"] =
+                json!(profile_id.is_some() && s(&v, "customerId").as_deref() == profile_id);
             // Same generated avatar as the list/thread for this
             // account (seed prefers the linked customer, so all
             // linked accounts share one avatar).
@@ -281,18 +278,9 @@ pub(super) async fn identity_payload(
             .map_err(ApiErr)?,
     };
 
-    let account_rows = accounts(
-        conn,
-        tid,
-        profile_id.as_deref(),
-        conversation_id,
-        entitled,
-    )
-    .await?;
-    let first_seen = account_rows
-        .iter()
-        .filter_map(|a| s(a, "createdAt"))
-        .min();
+    let account_rows =
+        accounts(conn, tid, profile_id.as_deref(), conversation_id, entitled).await?;
+    let first_seen = account_rows.iter().filter_map(|a| s(a, "createdAt")).min();
     let last_seen = account_rows
         .iter()
         .filter_map(|a| s(a, "lastMessageAt"))
@@ -362,7 +350,10 @@ pub(super) async fn identity_payload(
     if out.get("deliveredOrders").is_none() {
         out["deliveredOrders"] = out["delivered"].clone();
     }
-    if let Some(spent) = out["totalSpent"].as_str().and_then(|v| v.parse::<f64>().ok()) {
+    if let Some(spent) = out["totalSpent"]
+        .as_str()
+        .and_then(|v| v.parse::<f64>().ok())
+    {
         out["totalSpent"] = json!(spent);
     }
     out["customerId"] = json!(profile_id);
@@ -508,11 +499,7 @@ pub(crate) async fn auto_link_by_phone(
         "UPDATE \"InboxConversation\" SET \"customerId\" = $3, \
          \"updatedAt\" = (now() AT TIME ZONE 'UTC') \
          WHERE tenant_id = $1::uuid AND id = $2 AND \"customerId\" IS NULL",
-        &[
-            Some(tid.into()),
-            Some(conversation_id.into()),
-            Some(pid),
-        ],
+        &[Some(tid.into()), Some(conversation_id.into()), Some(pid)],
     )
     .await
     .map_err(|ApiErr(e)| e)?;
@@ -540,9 +527,7 @@ async fn assert_conversation_channel(
         ..TxOptions::default()
     };
     let row = with_tenant(&state.db, tid, opts, |conn| {
-        Box::pin(async move {
-            conversation_row(conn, &tenant_id, &conv_id).await
-        })
+        Box::pin(async move { conversation_row(conn, &tenant_id, &conv_id).await })
     })
     .await
     .map_err(|ApiErr(e)| e)?;
@@ -574,9 +559,7 @@ pub async fn get_customer(
         ..TxOptions::default()
     };
     let result = with_tenant(&state.db, tid, opts, |conn| {
-        Box::pin(async move {
-            identity_payload(conn, &tenant_id, &id, &entitled).await
-        })
+        Box::pin(async move { identity_payload(conn, &tenant_id, &id, &entitled).await })
     })
     .await;
     match result {
@@ -717,7 +700,10 @@ pub async fn unlink_customer(
     let conv_id = id.clone();
     let result = with_tenant(&state.db, tid, TxOptions::default(), |conn| {
         Box::pin(async move {
-            if conversation_row(conn, &tenant_id, &conv_id).await?.is_none() {
+            if conversation_row(conn, &tenant_id, &conv_id)
+                .await?
+                .is_none()
+            {
                 return Err(not_found("Conversation not found"));
             }
             set_customer(conn, &tenant_id, &conv_id, None).await?;
@@ -735,7 +721,9 @@ pub async fn unlink_customer(
 }
 
 fn escape_like(q: &str) -> String {
-    q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    q.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// GET /api/inbox/customer-search?q=&excludeConversationId=

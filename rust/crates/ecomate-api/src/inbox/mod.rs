@@ -181,8 +181,7 @@ pub fn router(state: Arc<InboxState>) -> Router {
         )
         .route(
             "/api/inbox/conversations/{id}/customer/link",
-            post(customer_identity::link_customer)
-                .delete(customer_identity::unlink_customer),
+            post(customer_identity::link_customer).delete(customer_identity::unlink_customer),
         )
         .route(
             "/api/inbox/conversations/{id}/collect",
