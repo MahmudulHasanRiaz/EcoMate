@@ -1,11 +1,14 @@
-import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
-
 // Landing footer. Contact data is bound to the storefront config —
 // blank-is-invisible: when the store has not set a phone/email, the
 // contact lines (and the whole Contact block) render nothing, never a
 // dummy like 01XXXXXXXXX / support@example.com.
-export default async function LandingFooter() {
-  const config = await getStorefrontConfigServer().catch(() => null);
+export default function LandingFooter({
+  config,
+}: {
+  config?: {
+    store?: { name?: string; tagline?: string; phone?: string; email?: string };
+  } | null;
+}) {
   const storeName = config?.store?.name || "EcoMate";
   const tagline = config?.store?.tagline || "";
   const phone = config?.store?.phone?.trim() || "";

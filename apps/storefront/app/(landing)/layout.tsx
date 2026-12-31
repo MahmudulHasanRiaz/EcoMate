@@ -1,5 +1,6 @@
-import LandingFooter from "@/components/landing/LandingFooter";
-
+// The generic LandingFooter is rendered by the landing page itself
+// (suppressed for Gur/Food own-footer templates), never here — a
+// layout-level footer duplicated below those sign-offs.
 // Landing pages use only the shared root fonts (Geist via `font-sans`).
 // This layout previously declared a second Bangla font instance
 // (--font-hind-siliguri, 5 weights × 2 subsets), but that variable was
@@ -10,7 +11,6 @@ export default function LandingLayout({ children }: { children: React.ReactNode 
   return (
     <div className="font-sans">
       {children}
-      <LandingFooter />
     </div>
   );
 }

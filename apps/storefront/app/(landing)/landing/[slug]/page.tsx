@@ -187,7 +187,7 @@ export default async function LandingPage(props: {
         />
       )}
 
-      {!ownFooter && <LandingFooter />}
+      {!ownFooter && <LandingFooter config={storefrontConfig} />}
     </>
   );
 }
