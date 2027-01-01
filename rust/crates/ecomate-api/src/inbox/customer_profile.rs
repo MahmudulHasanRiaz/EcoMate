@@ -812,21 +812,18 @@ mod tests {
                 ]}
             }]
         });
-        let (name, pic) =
-            parse_conversation_participant("MESSENGER", &body, "psid-9", "page-1");
+        let (name, pic) = parse_conversation_participant("MESSENGER", &body, "psid-9", "page-1");
         assert_eq!(name.as_deref(), Some("Rahim Uddin"));
         assert!(pic.is_some());
         // Another person's row never heals this conversation.
-        let (name, _) =
-            parse_conversation_participant("MESSENGER", &body, "psid-other", "page-1");
+        let (name, _) = parse_conversation_participant("MESSENGER", &body, "psid-other", "page-1");
         assert_eq!(name, None);
         let ig = json!({
             "data": [{"participants": {"data": [
                 {"id": "igsid-1", "username": "rahim.shop"}
             ]}}]
         });
-        let (name, _) =
-            parse_conversation_participant("INSTAGRAM", &ig, "igsid-1", "ig-1");
+        let (name, _) = parse_conversation_participant("INSTAGRAM", &ig, "igsid-1", "ig-1");
         assert_eq!(name.as_deref(), Some("@rahim.shop"));
     }
 
