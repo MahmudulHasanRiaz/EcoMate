@@ -10,10 +10,10 @@ import { getProductBySlug, toCardProduct } from "@/lib/api/products";
 import "./food-space.css";
 
 const Chev = ({ d }: { d: string }) => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
 );
 
-export default function FoodRecent() {
+export default function FoodRecent({ excludeSlug }: { excludeSlug?: string } = {}) {
   const [products, setProducts] = useState<any[]>([]);
   const [canPrev, setCanPrev] = useState(false);
   const [canNext, setCanNext] = useState(true);
@@ -23,12 +23,13 @@ export default function FoodRecent() {
     let live = true;
     let slugs: string[] = [];
     try { slugs = JSON.parse(localStorage.getItem("food-recent") || "[]"); } catch { slugs = []; }
+    if (excludeSlug) slugs = slugs.filter((x) => x !== excludeSlug);
     if (!Array.isArray(slugs) || !slugs.length) return;
     Promise.all(slugs.slice(0, 8).map((slug) =>
       getProductBySlug(slug).then((p: any) => (p ? toCardProduct(p) : null)).catch(() => null),
     )).then((items) => { if (live) setProducts(items.filter(Boolean)); });
     return () => { live = false; };
-  }, []);
+  }, [excludeSlug]);
 
   const syncBtns = () => {
     const r = rowRef.current;
@@ -48,7 +49,7 @@ export default function FoodRecent() {
   return (
     <div className="food-space">
       <section className="blk recent-sec"><div className="wrap">
-        <div className="recent-head reveal inview">
+        <div className="recent-head reveal">
           <h2 className="recent-title">RECENTLY <span className="hlbox">VIEWED</span></h2>
           <div className="recent-nav">
             <button type="button" aria-label="Previous recently viewed products" onClick={() => scroll(-1)} disabled={!canPrev}><Chev d="m14.5 5.5-6 6.5 6 6.5" /></button>

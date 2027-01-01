@@ -37,7 +37,7 @@ const foodProduct = {
 } as any;
 
 describe("A3 food card anatomy", () => {
-  it("mangolover card: inline Save pill, weight line, Add to Cart, flush, no Classic blue", () => {
+  it("Space card: inline Save pill, Add to Cart, flush, no Classic blue", () => {
     const { container } = render(
       <StorefrontConfigProvider initialConfig={CONFIG}>
         <AuthProvider><CartProvider><WishlistProvider>
@@ -46,7 +46,7 @@ describe("A3 food card anatomy", () => {
       </StorefrontConfigProvider>,
     );
     expect(screen.getByText(/Save ৳250/)).toBeDefined();
-    expect(screen.getByText("১ কেজি")).toBeDefined();
+    expect(screen.queryByText("১ কেজি")).toBeNull();
     expect(screen.getByText("Add to Cart")).toBeDefined();
     expect(container.querySelector(".price-row .price")).not.toBeNull();
     expect(container.querySelector(".price-row .save")).not.toBeNull();
@@ -55,7 +55,7 @@ describe("A3 food card anatomy", () => {
     expect(container.innerHTML).not.toContain("text-brand-blue");
   });
 
-  it("imageless food product shows placeholder, no template hardcoded image", () => {
+  it("imageless food product shows empty .ph, no placeholder/template image", () => {
     const { container } = render(
       <StorefrontConfigProvider initialConfig={CONFIG}>
         <AuthProvider><CartProvider><WishlistProvider>
@@ -63,8 +63,7 @@ describe("A3 food card anatomy", () => {
         </WishlistProvider></CartProvider></AuthProvider>
       </StorefrontConfigProvider>,
     );
-    const src = container.querySelector("img")?.getAttribute("src") || "";
-    expect(src).not.toContain("card-jhola"); expect(src).toContain("data:image/svg");
+    expect(container.querySelector(".ph img")).toBeNull();
   });
 
   it("classic card unchanged: percent save + ADD TO CART", () => {
@@ -81,7 +80,7 @@ describe("A3 food card anatomy", () => {
 });
 
 describe("A3 food footer anatomy", () => {
-  it("light footer: amber headings, giant brand, contact, no grey/blue skin text", () => {
+  it("Space footer: amber headings, giant brand, no contact leak, no grey/blue skin text", () => {
     const config = {
       store: { name: "Food Lover", phone: "01700000000", address: "ঢাকা", email: "" },
       social: { facebook: "https://facebook.com/x", instagram: "", youtube: "", whatsapp: "01700000000" },
@@ -92,7 +91,7 @@ describe("A3 food footer anatomy", () => {
     const { container } = render(<FoodFooter config={config} />);
     expect(container.querySelector('[data-footer-variant="food"]')).not.toBeNull();
     expect(screen.getByText("ডেলিভারি")).toBeDefined();
-    expect(screen.getByText("01700000000")).toBeDefined();
+    expect(screen.queryByText("01700000000")).toBeNull();
     expect(container.querySelector(".food-space .foot-bg")).not.toBeNull();
     expect(container.innerHTML).not.toContain("bg-[#2a1205]");
     expect(container.innerHTML).not.toContain("text-gray-");

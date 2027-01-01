@@ -108,6 +108,9 @@ export const SECTION_DEFS = [
       },
       "sticky": {
         "kind": "bool"
+      },
+      "showContactWidget": {
+        "kind": "bool"
       }
     },
     "landing": false,
@@ -230,8 +233,13 @@ export const SECTION_DEFS = [
           "featured",
           "new_arrivals",
           "popular",
-          "category"
+          "category",
+          "manual"
         ]
+      },
+      "productSlugs": {
+        "kind": "text",
+        "max": 1000
       },
       "categoryId": {
         "kind": "ref"
@@ -969,13 +977,14 @@ export const DEFAULT_DOCUMENTS = {
       "settings": {
         "showSearch": true,
         "showCategories": true,
-        "sticky": true
+        "sticky": true,
+        "showContactWidget": false
       }
     },
     "footer": {
       "variant": "food",
       "settings": {
-        "showContact": true,
+        "showContact": false,
         "showSocial": true
       }
     },
@@ -1001,7 +1010,7 @@ export const DEFAULT_DOCUMENTS = {
           "heading": "খেজুরের\nখাঁটি গুড়",
           "subheading": "শীতের ভোরের রস, মাটির চুলায় জ্বাল।",
           "ctaLabel": "অর্ডার করুন",
-          "ctaHref": "/products?category=jaggery"
+          "ctaHref": "/category/jaggery"
         }
       },
       {
@@ -1020,7 +1029,7 @@ export const DEFAULT_DOCUMENTS = {
         "variant": "food-grid",
         "enabled": true,
         "settings": {
-          "heading": "BEST SELLERS-সবচেয়ে জনপ্রিয়",
+          "heading": "BEST SELLERS-সবচেয়ে জনপ্রিয়",
           "source": "popular",
           "limit": 6,
           "columns": 4

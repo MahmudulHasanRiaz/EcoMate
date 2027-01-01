@@ -1,21 +1,28 @@
 /** Food footer — exact Space DOM (foot-bg/grid/mid/bot) with
  * verbatim food-space.css. Content is tenant config truth;
- * absent = hidden. No fake newsletter (no engine backend). */
+ * absent = hidden. No fake newsletter (no engine backend),
+ * no contact block and no app links — Space footer has
+ * neither, and rendering store email/phone here leaked demo
+ * identity values into the brand column. */
 import React from "react";
 import Link from "next/link";
-import { BadgeCheck, Banknote, ShieldCheck, Truck } from "lucide-react";
-import FooterAppLinks from "@/components/FooterAppLinks";
 import { BrandMark } from "@/components/BrandMark";
 import { resolveBrandMark } from "@/lib/brand-mark";
 import { resolveDerivativeUrl } from "@/lib/image-derivative";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
 import "./food-space.css";
 
-const SOCIAL_PATHS: Record<string, string> = {
-  facebook: "M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z",
-  instagram: "M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z",
-  youtube: "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z",
-};
+// Space ICO paths verbatim (food.js): fb blue glyph, yt red
+// rounded rect; Instagram is the shipped Space SVG asset.
+const FbIcon = (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="#1877f2" aria-hidden="true"><path d="M13.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.5 1.6-1.5h1.3V4.9c-.6-.1-1.4-.2-2.2-.2-2.2 0-3.7 1.3-3.7 3.8V11H8v3h2.5v7h3Z" /></svg>
+);
+const YtIcon = (
+  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#ff0033" /><path d="m10 9.5 5 2.5-5 2.5v-5Z" fill="#fff" /></svg>
+);
+const featIcon = (paths: React.ReactNode) => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FBBB14" strokeWidth="1.6" aria-hidden="true">{paths}</svg>
+);
 export default function FoodFooter({ config, settings }: {
   config: StorefrontConfig;
   settings?: { showContact?: boolean; showSocial?: boolean };
@@ -32,16 +39,30 @@ export default function FoodFooter({ config, settings }: {
   const socials = settings?.showSocial === false ? [] : ([
     ["facebook", social.facebook, "Facebook"],
     ["instagram", social.instagram, "Instagram"],
-    ["youtube", social.youtube, "YouTube"],
+    ["youtube", social.youtube, "Youtube"],
   ] as const).filter(([, url]) => url);
   const codEnabled = (config as any).checkout?.paymentOptions?.CASH_ON_DELIVERY === true;
   const feats = [
-    ...(codEnabled ? [{ Icon: Banknote, label: "ক্যাশ অন ডেলিভারি" }] : []),
-    { Icon: Truck, label: "দ্রুত ডেলিভারি" },
-    { Icon: ShieldCheck, label: "নিরাপদ পেমেন্ট" },
-    { Icon: BadgeCheck, label: "মান নিশ্চিত" },
+    ...(codEnabled ? [{
+      label: "ক্যাশ অন ডেলিভারি",
+      icon: featIcon(<><rect x="2.5" y="6" width="19" height="12" rx="2" /><circle cx="12" cy="12" r="3" /></>),
+    }] : []),
+    {
+      label: "দ্রুত ডেলিভারি",
+      icon: featIcon(<><path d="M2 6h13v11H2zM15 10h4l3 3v4h-7" strokeLinejoin="round" /><circle cx="6.5" cy="18.5" r="1.8" /><circle cx="17.5" cy="18.5" r="1.8" /></>),
+    },
+    {
+      label: "নিরাপদ পেমেন্ট",
+      icon: featIcon(<><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z" strokeLinejoin="round" /><path d="m9 12 2 2 4-4" /></>),
+    },
+    {
+      label: "মান নিশ্চিত",
+      icon: featIcon(<><circle cx="12" cy="10" r="6" strokeLinejoin="round" /><path d="m8.5 15-2 6 5.5-3 5.5 3-2-6" strokeLinejoin="round" /><path d="m9.5 10 2 2 3.5-3.5" /></>),
+    },
   ];
   const bst = new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
+  const copy = footerConfig.copyright?.trim()
+    || `© ${new Date().getFullYear()} ${store.name}`;
   return (
     <div className="food-space">
       <footer data-footer-variant="food">
@@ -54,18 +75,13 @@ export default function FoodFooter({ config, settings }: {
             {socials.length > 0 && (
               <div className="socials">
                 {socials.map(([key, url, label]) => (
-                  <a key={key} href={url as string} target="_blank" rel="noreferrer" aria-label={label} className={key === "youtube" ? "yt" : undefined}>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d={SOCIAL_PATHS[key]} /></svg>
+                  <a key={key} href={url as string} target="_blank" rel="noopener noreferrer" aria-label={label} className={key === "youtube" ? "yt" : undefined}>
+                    {key === "facebook" ? FbIcon
+                      : key === "youtube" ? YtIcon
+                      : <img src="/templates/food/instagram.svg" alt="" />}
                   </a>
                 ))}
               </div>
-            )}
-            {settings?.showContact !== false && (store.phone || store.email || store.address) && (
-              <p>
-                {store.phone ? <><a href={`tel:${store.phone}`}>{store.phone}</a><br /></> : null}
-                {store.email ? <><a href={`mailto:${store.email}`}>{store.email}</a><br /></> : null}
-                {store.address || null}
-              </p>
             )}
           </div>
           {groups.length > 0 && (
@@ -87,14 +103,13 @@ export default function FoodFooter({ config, settings }: {
           <div className="foot-orn"><span className="ln"></span><span className="dm"></span><span className="ln"></span></div>
           <p className="foot-name">{store.name}</p>
           <div className="foot-feats">
-            {feats.map(({ Icon, label }) => <div key={label}><Icon size={22} color="#FBBB14" strokeWidth={1.6} /><span>{label}</span></div>)}
+            {feats.map(({ icon, label }) => <div key={label}>{icon}<span>{label}</span></div>)}
           </div>
-          <FooterAppLinks playStoreUrl={(config as any).playStoreUrl || ""} appStoreUrl={(config as any).appStoreUrl || ""} tone="light" />
         </div>
         <div className="foot-bot"><div className="foot-bot-in">
           <div style={{ textAlign: "center" }}>
             <a className="arc" href="https://www.arc-bangladesh.com/" target="_blank" rel="noopener noreferrer"><span className="by">Designed &amp; Engineered by</span><span className="sep"></span><img src="/templates/food/arc.webp" alt="Arc Labs Corporation" loading="lazy" /></a>
-            <span className="copy">© {new Date().getFullYear()} {store.name}</span>
+            <span className="copy">{copy}</span>
           </div>
           <div className="foot-loc">
             <div><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z" /></svg> {store.address || "Dhaka, Bangladesh"}</div>

@@ -14,6 +14,8 @@ import { resolveCatalogId } from "@/lib/catalog-id";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { useAuth } from "@/context/AuthContext";
 import EmblaCarousel from "embla-carousel";
+import { resolveDeliveryCharge } from "@/lib/shipping-charge";
+import { sanitizeDefinition, buildCartCustomization, type CustomizationSelection } from "@/lib/customization";
 import "./gur-space.css";
 
 const A = "/templates/gur";
@@ -105,17 +107,36 @@ const NOTE: Record<string, string> = {
   family: "বীজ গুড় ১ কেজি, ঝোলা গুড় ১ কেজি ও ইট পাটালি ২ কেজি।",
   it: "১টি বারের ওজন প্রায় ২ কেজি, তাই মিনিমাম অর্ডার ২ কেজি করার অনুরোধ রইল।",
 };
-const priceOf = (p: any) => parseFloat(String(p?.variants?.find((v: any) => v.isActive)?.price || p?.salePrice || p?.basePrice || p?.price || 0)) || 0;
+const priceOf = (p: any, v?: any) => parseFloat(String(v?.price || p?.variants?.find((x: any) => x.isActive)?.price || p?.salePrice || p?.basePrice || p?.price || 0)) || 0;
 const compareOf = (p: any) => { const c = parseFloat(String(p?.basePrice || 0)) || 0; return c > priceOf(p) ? c : 0; };
 const imgOf = (p: any) => p?.images?.[0] || p?.variants?.find((v: any) => v?.image)?.image || "";
 /* Gur surface is Bangla-only (never mix languages): a bilingual
  * catalogue name "খেজুরের ঝোলা গুড় | Date Palm Jhola Gur" shows
  * its Bangla part, like the Space copy; product data unchanged. */
 const nameOf = (p: any) => String(p?.name || "").split("|")[0].trim() || String(p?.name || "");
-/* Pack weight from the product name when it carries one (৫০০ গ্রাম
- * sibling was labelled ১ কেজি); canonical pack otherwise. */
-const kgOf = (p: any) => /৫০০\s*গ্রাম|500\s*g/i.test(String(p?.name || "")) ? 0.5 : KG[gurKey(p.name)];
-const labelOf = (p: any) => /৫০০\s*গ্রাম|500\s*g/i.test(String(p?.name || "")) ? "৫০০ গ্রাম" : LABEL[gurKey(p.name)];
+/* Pack weight from the product/variant name when it carries one
+ * (৫০০ গ্রাম sibling was labelled ১ কেজি; a ২ কেজি or 250g pack
+ * must not inherit the canonical ১ কেজি); canonical otherwise. */
+const BN_DIGITS: Record<string, string> = { "০": "0", "১": "1", "২": "2", "৩": "3", "৪": "4", "৫": "5", "৬": "6", "৭": "7", "৮": "8", "৯": "9" };
+export function parsePackKg(text: any): number | null {
+  const s = String(text || "").replace(/[০-৯]/g, (d) => BN_DIGITS[d]);
+  const kg = s.match(/(\d+(?:\.\d+)?)\s*(?:কেজি|kg\b)/i);
+  if (kg) return parseFloat(kg[1]) || null;
+  const g = s.match(/(\d+(?:\.\d+)?)\s*(?:গ্রাম|grams?|g\b)/i);
+  if (g) return (parseFloat(g[1]) || 0) / 1000 || null;
+  return null;
+}
+const variantLabelOf = (v: any) => v?.attributeValues?.map((av: any) => av.attributeValue?.value).filter(Boolean).join(" / ") || v?.name || "";
+const kgOf = (p: any, v?: any) => parsePackKg(variantLabelOf(v)) ?? parsePackKg(p?.name) ?? KG[gurKey(p.name)];
+const labelOf = (p: any, v?: any) => {
+  const kg = parsePackKg(variantLabelOf(v)) ?? parsePackKg(p?.name);
+  if (kg != null) return kg < 1 ? `${bn(Math.round(kg * 1000))} গ্রাম` : `${bn(kg)} কেজি`;
+  return LABEL[gurKey(p.name)];
+};
+const stockOf = (p: any, v?: any) => {
+  const s = v?.stock ?? p?.stock;
+  return typeof s === "number" && Number.isFinite(s) ? Math.max(0, s) : 999;
+};
 
 export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   products: any[]; checkoutNode: ReactNode; freeDelivery?: boolean;
@@ -128,7 +149,32 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   const [galIdx, setGalIdx] = useState(0);
   const [barShow, setBarShow] = useState(false);
   const [thankyou, setThankyou] = useState(false);
+  const [announce, setAnnounce] = useState("");
+  const [district, setDistrict] = useState("");
+  const rollDir = useRef<Record<string, number>>({});
   const qtyOf = (id: string) => items.find((i) => i.productId === id)?.quantity || 0;
+  /* Chosen variant wins over first-active everywhere (price,
+   * label, stock, kg) — the legacy Gur picker had variant chips,
+   * the Space port silently ordered the first variant. */
+  const variantOf = (p: any) => {
+    const line = items.find((i) => i.productId === p.id);
+    return p.variants?.find((v: any) => v.isActive && v.id === line?.variantId)
+      || p.variants?.find((v: any) => v.isActive);
+  };
+  const customizationOf = (p: any) => sanitizeDefinition(p?.customization);
+  const pickVariant = (p: any, v: any) => {
+    const q = Math.max(qtyOf(p.id), MINQ[gurKey(p.name)] || 1);
+    updateItem(p.id, {
+      quantity: Math.min(q, stockOf(p, v)), productName: p.name,
+      productImage: v?.image || imgOf(p) || undefined,
+      price: priceOf(p, v), variantId: v?.id,
+      variantLabel: variantLabelOf(v) || undefined, maxStock: stockOf(p, v),
+    });
+  };
+  const pickCustomization = (p: any, selection: CustomizationSelection) => {
+    const def = customizationOf(p);
+    updateItem(p.id, { customization: buildCartCustomization(def, selection) });
+  };
   /* Order gallery = Space PRODUCTS[6]: canonical packs only,
    * deduped by key (500g sibling must not add a 7th slide and
    * shrink the capsule), imageless products get no blank slide.
@@ -144,9 +190,10 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
   const setQty = (p: any, next: number, noSlide = false) => {
     const min = MINQ[gurKey(p.name)] || 1;
     const cur = qtyOf(p.id);
+    const fv = variantOf(p);
     let v = next <= 0 ? 0 : next < min ? (next < cur ? 0 : min) : Math.min(10, next);
-    const fv = p.variants?.find((x: any) => x.isActive);
-    updateItem(p.id, { quantity: v, productName: p.name, productImage: imgOf(p) || undefined, price: priceOf(p), variantId: fv?.id });
+    v = Math.min(v, stockOf(p, fv));
+    updateItem(p.id, { quantity: v, productName: p.name, productImage: fv?.image || imgOf(p) || undefined, price: priceOf(p, fv), variantId: fv?.id, variantLabel: variantLabelOf(fv) || undefined, maxStock: stockOf(p, fv) });
     // Backend parity with Classic/Food: every quantity increase is an
     // AddToCart through the shared funnel (browser Pixel + CAPI mirror,
     // same event_id). Decrease/deselect fires nothing.
@@ -155,7 +202,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
         contentId: resolveCatalogId(p, fv),
         contentName: p.name,
         contentCategory: typeof p.category === "string" ? p.category : p.category?.name,
-        unitPrice: priceOf(p),
+        unitPrice: priceOf(p, fv),
         quantityAdded: v - cur,
         currency: config?.currency?.code || "BDT",
         email: user?.email,
@@ -180,12 +227,48 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
 
   const selected = products.filter((p) => qtyOf(p.id) > 0);
   const units = selected.reduce((s, p) => s + qtyOf(p.id), 0);
-  const kg = selected.reduce((s, p) => s + kgOf(p) * qtyOf(p.id), 0);
+  const kg = selected.reduce((s, p) => s + kgOf(p, variantOf(p)) * qtyOf(p.id), 0);
   const hasCombo = selected.some((p) => ["combo", "family"].includes(gurKey(p.name)));
   const giftOffered = !hasCombo;
   const giftEarned = giftOffered && kg >= 4;
-  const delivery = freeDelivery ? 0 : units === 0 ? 100 : hasCombo || subtotal >= 2600 ? 0 : 100;
+  /* Delivery truth = tenant shipping config (same resolver as
+   * the bill/backend), never Space's hardcoded ৳100/combo/2600:
+   * memo, sticky bar and delivery line previously promised a
+   * charge the bill did not charge (demo override 60/120). The
+   * landing free-delivery flag still zeroes it, server-verified.
+   * District arrives from the checkout form via event so the
+   * sticky total follows the bill after district selection. */
+  const shippingOptions = config?.shippingMode === "options" ? config.shippingOptions || [] : [];
+  const resolvedDelivery = resolveDeliveryCharge({
+    shippingMode: config?.shippingMode || "auto_district",
+    shippingOptions,
+    selectedShippingOptionId: shippingOptions[0]?.id || null,
+    district: district || undefined,
+    shippingZones: config?.shippingZones || [],
+    districtCharges: config?.districtCharges || {},
+    defaultCharge: config?.delivery?.charge ?? null,
+    freeDeliveryMin: config?.delivery?.freeDeliveryMin || 0,
+    subtotal,
+  });
+  const deliveryConfigured = freeDelivery
+    || (typeof config?.deliveryConfigured === "boolean" ? config.deliveryConfigured : resolvedDelivery.configured);
+  const delivery = freeDelivery ? 0 : resolvedDelivery.charge;
   const total = subtotal + (units ? delivery : 0);
+  useEffect(() => {
+    const onDistrict = (e: Event) => setDistrict(String((e as CustomEvent).detail || ""));
+    window.addEventListener("gur-district", onDistrict);
+    return () => window.removeEventListener("gur-district", onDistrict);
+  }, []);
+  /* Identity/contact: tenant config wins; Space preset values are
+   * the template fallback only when the tenant set nothing (the
+   * demo tenant relies on them). Policy/credit links have no
+   * config source yet — see report. */
+  const callNumber = String(config?.order?.callNumber || config?.store?.phone || "").trim();
+  const waNumber = String(config?.order?.whatsapp || config?.social?.whatsapp || "").trim();
+  const callHref = callNumber ? `tel:${callNumber.replace(/[^+\d]/g, "")}` : "tel:+8801301636461";
+  const callLabel = callNumber ? bn(callNumber.replace(/^\+?880/, "0")) : "০১৩০১-৬৩৬৪৬১";
+  const waHref = waNumber ? `https://wa.me/${waNumber.replace(/\D/g, "").replace(/^0/, "880")}` : "https://wa.me/8801301636461";
+  const storeAddress = String(config?.store?.address || "").trim();
 
   useEffect(() => {
     const root = rootRef.current; if (!root) return;
@@ -303,7 +386,9 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
               <div className="prints" id="prints">
                 {HERO.map((ph, i) => (
                   <div key={ph.src} className={`print p${i}`}>
-                    <button type="button" className="photo" aria-label={`${ph.alt} বড় করে দেখুন`} onClick={() => setLb({ set: HERO, i })}>
+                    <button type="button" className="photo" aria-label={`${ph.alt} বড় করে দেখুন`}
+                      onPointerDown={(e) => { (e.currentTarget as any)._downX = e.clientX; }}
+                      onClick={(e) => { if (Math.abs(e.clientX - ((e.currentTarget as any)._downX ?? e.clientX)) > 8) return; setLb({ set: HERO, i }); }}>
                       <img src={ph.src} alt={ph.alt} draggable={false} {...(i === 2 ? { fetchPriority: "high" as const } : { loading: "lazy" as const })} /><Zoom />
                     </button>
                   </div>
@@ -337,8 +422,8 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                     <h3>{nameOf(p)}</h3>
                     <p>{meta.line}</p>
                     {meta.packNote ? <p className="pack-note"><mark>{meta.packNote}</mark></p> : null}
-                    <div className="price"><span>{taka(priceOf(p))} <small>/ {labelOf(p) === "১ কেজি" ? "কেজি" : labelOf(p)}</small></span>
-                      <button type="button" className="pbtn sm" aria-label={`${nameOf(p)} অর্ডার করুন`} onClick={() => { if (!qtyOf(p.id)) setQty(p, MINQ[gurKey(p.name)] || 1, true); scrollOrder(); }}><span className="back"></span><span className="front">অর্ডার করুন <Plane /></span></button></div>
+                    <div className="price"><span>{taka(priceOf(p, variantOf(p)))} <small>/ {labelOf(p, variantOf(p)) === "১ কেজি" ? "কেজি" : labelOf(p, variantOf(p))}</small></span>
+                      <button type="button" className="pbtn sm" disabled={stockOf(p, variantOf(p)) === 0} aria-label={`${nameOf(p)} অর্ডার করুন`} onClick={() => { if (!qtyOf(p.id)) setQty(p, MINQ[gurKey(p.name)] || 1, true); setAnnounce(`${nameOf(p)} মেমোতে যোগ হয়েছে`); scrollOrder(); }}><span className="back"></span><span className="front">{stockOf(p, variantOf(p)) === 0 ? "স্টক শেষ" : "অর্ডার করুন"} <Plane /></span></button></div>
                   </div>
                 </article>
               ))}
@@ -353,9 +438,10 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
               )}
               <button type="button" className="pbtn" onClick={scrollOrder}><span className="back"></span><span className="front">অর্ডার করুন{units ? ` · ${takaSep(total)}` : ""} <Plane /></span></button>
             </div>
+            <p className="sr-only" role="status" aria-live="polite">{announce}</p>
             <p className="delivery" id="deliveryLine">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4l3 3v4h-7z" /><circle cx="6.5" cy="17.5" r="1.8" /><circle cx="17" cy="17.5" r="1.8" /></svg>
-              {" "}সারা দেশে ডেলিভারি {units && !delivery ? "ফ্রি" : taka(delivery || 100)} &nbsp;·&nbsp; হাতে পেয়ে টাকা দিন
+              {" "}সারা দেশে ডেলিভারি{deliveryConfigured ? <> {units && !delivery ? "ফ্রি" : taka(delivery)}</> : null} &nbsp;·&nbsp; হাতে পেয়ে টাকা দিন
             </p>
           </section>
 
@@ -459,28 +545,77 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
                   <div className="rows" id="rows" role="group" aria-labelledby="km-packs-label" tabIndex={-1}>
                     {products.map((p, pi) => {
                       const key = gurKey(p.name); const q = qtyOf(p.id);
+                      const v = variantOf(p); const stock = stockOf(p, v);
+                      const variants = (p.variants || []).filter((x: any) => x.isActive);
+                      const custDef = customizationOf(p);
+                      const custSel: CustomizationSelection = items.find((i) => i.productId === p.id)?.customization?.selection || { groups: [] };
                       const dup = products.findIndex((x) => gurKey(x.name) === key) !== pi;
+                      const chkId = dup ? `chk-${key}-${pi}` : `chk-${key}`;
                       const pts = Array.from({ length: 20 }, (_, t) => { const n = Math.PI * t / 10 - Math.PI / 2, a = t % 2 ? 11.2 : 14; return (16 + a * Math.cos(n)).toFixed(2) + "," + (16 + a * Math.sin(n)).toFixed(2); }).join(" ");
+                      const setCust = (groupKey: string, patch: { optionKeys?: string[]; text?: string }) => {
+                        const groups = custDef.map((g) => {
+                          const cur = custSel.groups.find((x) => x.key === g.key) || { key: g.key };
+                          return g.key === groupKey ? { ...cur, ...patch } : cur;
+                        });
+                        pickCustomization(p, { groups });
+                      };
                       return (
-                        <div key={p.id} className="row" id={dup ? `row-${key}-${pi}` : `row-${key}`} data-checked={q > 0 ? "true" : "false"} {...(["combo", "family"].includes(key) ? { "data-ships-free": "" } : {})}>
+                        <div key={p.id} className="row" id={dup ? `row-${key}-${pi}` : `row-${key}`} data-checked={q > 0 ? "true" : "false"} {...(freeDelivery && ["combo", "family"].includes(key) ? { "data-ships-free": "" } : {})}>
                           <label className="pick">
-                            <input className="sr-only" id={dup ? `chk-${key}-${pi}` : `chk-${key}`} type="checkbox" checked={q > 0} onChange={(e) => setQty(p, e.target.checked ? (MINQ[key] || 1) : 0)} />
-                            <span className="thumb-wrap">{imgOf(p) ? <img className="thumb" src={imgOf(p)} alt="" width={56} height={56} loading="lazy" /> : null}
+                            <input className="sr-only" id={chkId} type="checkbox" checked={q > 0} disabled={stock === 0} onChange={(e) => setQty(p, e.target.checked ? (MINQ[key] || 1) : 0)} />
+                            <span className="thumb-wrap">{(v?.image || imgOf(p)) ? <img className="thumb" src={v?.image || imgOf(p)} alt="" width={56} height={56} loading="lazy" /> : null}
                               <svg className="check" viewBox="0 0 32 32" aria-hidden="true"><polygon className="ring" points={pts} /><polygon className="edge" points={pts} /><polygon className="fill" points={pts} /><path className="tick" d="M10.5 16.5l3.6 3.6 7.6-8.2" /></svg></span>
-                            <span className="copy"><b>{nameOf(p)}</b><span className="rprice">{taka(priceOf(p))}<small>{labelOf(p) ? ` / ${labelOf(p)}` : ""}</small>{compareOf(p) ? <s>{taka(compareOf(p))}</s> : null}</span></span>
+                            <span className="copy"><b>{nameOf(p)}</b><span className="rprice">{taka(priceOf(p, v))}<small>{labelOf(p, v) ? ` / ${labelOf(p, v)}` : ""}</small>{compareOf(p) ? <s>{taka(compareOf(p))}</s> : null}</span>
+                            {stock === 0 ? <span className="stock-out">স্টক শেষ</span> : stock <= 5 && stock < 999 ? <span className="stock-low">মাত্র {bn(stock)}টি বাকি</span> : null}</span>
                           </label>
                           <div className="ctl">
                             {q > 0 ? (
                               <div className="qty" role="group" aria-label={`${nameOf(p)} পরিমাণ`}>
-                                <button type="button" aria-label="কমান" onClick={() => setQty(p, q - 1)}>−</button>
-                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && typeof el.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) el.animate([{ transform: "translateY(6px)", opacity: 0.4 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(.23,1,.32,1)" }); }}><span>{bn(Math.round(kgOf(p) * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p) * q)}</small></span></output>
-                                <button type="button" aria-label="বাড়ান" disabled={q >= 10} onClick={() => setQty(p, q + 1)}>+</button>
+                                <button type="button" aria-label="কমান" onClick={() => { const next = q - 1; rollDir.current[p.id] = -1; setQty(p, next); if (next < (MINQ[key] || 1)) requestAnimationFrame(() => document.getElementById(chkId)?.focus({ preventScroll: true })); }}>−</button>
+                                <output aria-live="polite"><span className="kg-roll" key={q} ref={(el) => { if (el && typeof el.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) { const dir = rollDir.current[p.id] || 1; el.animate([{ transform: `translateY(${12 * dir}px)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 280, easing: "cubic-bezier(.22,1,.36,1)" }); } }}><span>{bn(Math.round(kgOf(p, v) * q * 10) / 10)} কেজি</span><small>{taka(priceOf(p, v) * q)}</small></span></output>
+                                <button type="button" aria-label="বাড়ান" disabled={q >= Math.min(10, stock)} onClick={() => { rollDir.current[p.id] = 1; setQty(p, q + 1); }}>+</button>
                               </div>
-                            ) : <span className="add" aria-hidden="true">যোগ করুন</span>}
+                            ) : <span className="add" aria-hidden="true">{stock === 0 ? "স্টক শেষ" : "যোগ করুন"}</span>}
                           </div>
+                          {variants.length > 1 ? (
+                            <div className="variant-row" role="group" aria-label={`${nameOf(p)} প্যাক বেছে নিন`}>
+                              {variants.map((x: any) => (
+                                <button key={x.id} type="button" aria-pressed={v?.id === x.id} disabled={stockOf(p, x) === 0}
+                                  className={v?.id === x.id ? "on" : ""} onClick={() => pickVariant(p, x)}>
+                                  {variantLabelOf(x) || taka(priceOf(p, x))}{stockOf(p, x) === 0 ? " · স্টক শেষ" : ""}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                          {q > 0 && custDef.length > 0 ? (
+                            <div className="cust-row">
+                              {custDef.map((g) => {
+                                const cur = custSel.groups.find((x) => x.key === g.key);
+                                return (
+                                  <fieldset key={g.key}>
+                                    <legend>{g.label}{g.required ? " *" : ""}</legend>
+                                    {g.type === "text" ? (
+                                      <input type="text" maxLength={g.maxLength} value={cur?.text || ""}
+                                        onChange={(e) => setCust(g.key, { text: e.target.value })} />
+                                    ) : (g.options || []).map((o) => {
+                                      const on = (cur?.optionKeys || []).includes(o.key);
+                                      return (
+                                        <button key={o.key} type="button" aria-pressed={on} className={on ? "on" : ""}
+                                          onClick={() => setCust(g.key, { optionKeys: g.type === "multi"
+                                            ? (on ? (cur?.optionKeys || []).filter((k) => k !== o.key) : [...(cur?.optionKeys || []), o.key])
+                                            : [o.key] })}>
+                                          {o.label}{o.priceDelta ? ` · +${taka(o.priceDelta)}` : ""}
+                                        </button>
+                                      );
+                                    })}
+                                  </fieldset>
+                                );
+                              })}
+                            </div>
+                          ) : null}
                           {NOTE[key] ? <p className="row-note"><mark>{NOTE[key]}</mark></p> : null}
                           {key === "family" ? <p className="perk-gift"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" /><path d="M5 12v9h14v-9M12 8v13M12 8s-4 0-4-2.5S11 2 12 8Zm0 0s4 0 4-2.5S13 2 12 8Z" /></svg><span>সাথে ৫০০ গ্রাম ঝোলা গুড়</span><b>ফ্রি</b></p> : null}
-                          {["combo", "family"].includes(key) ? <p className="perk-ship"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4l3 3v4h-7z" /><circle cx="6.5" cy="17.5" r="1.8" /><circle cx="17" cy="17.5" r="1.8" /></svg>হোম ডেলিভারি <b>ফ্রি</b></p> : null}
+                          {freeDelivery && ["combo", "family"].includes(key) ? <p className="perk-ship"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 6h12v11H2zM14 10h4l3 3v4h-7z" /><circle cx="6.5" cy="17.5" r="1.8" /><circle cx="17" cy="17.5" r="1.8" /></svg>হোম ডেলিভারি <b>ফ্রি</b></p> : null}
                         </div>
                       );
                     })}
@@ -515,13 +650,13 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
           </div>
           <p className="ft-tag">প্রকৃতির স্বাদ, যত্নের সঙ্গে পৌঁছে দিই আপনার ঘরে।</p>
           <div className="sg">
-            <a className="sg-cell" href="tel:+8801301636461">
+            <a className="sg-cell" href={callHref}>
               <span className="sg-idx num">০১</span>
               <span className="sg-ico sg-phone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path className="ring" d="M8 3c.5 0 2.5 4.5 2.5 5 0 1-1.5 2-2 3s.5 2 1.5 3c.39.39 2 2 3 1.5s2-2 3-2c.5 0 5 2 5 2.5 0 2-1.5 3.5-3 4-1.5.5-2.5.5-4.5 0s-3.5-1-6-3.5S4.5 13 4 11s-.5-3 0-4.5S6 3 8 3Z" /></svg><i></i></span>
-              <b>কল করুন</b><small className="num">০১৩০১-৬৩৬৪৬১</small>
+              <b>কল করুন</b><small className="num">{callLabel}</small>
               <svg className="sg-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9" /></svg>
             </a>
-            <a className="sg-cell" href="https://wa.me/8801301636461" target="_blank" rel="noopener noreferrer">
+            <a className="sg-cell" href={waHref} target="_blank" rel="noopener noreferrer">
               <span className="sg-idx num">০২</span>
               <span className="sg-ico sg-wa"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z" /></svg><i></i></span>
               <b>হোয়াটসঅ্যাপ</b><small>মেসেজে অর্ডার</small>
@@ -535,7 +670,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
             <a href="https://www.gurlover.com.bd/terms-and-conditions" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a>
           </nav>
           <a className="ft-credit" href="https://www.arc-bangladesh.com/" target="_blank" rel="noopener noreferrer"><small>Designed &amp; Engineered by</small><i></i><img src={`${A}/arc.webp`} alt="Arc Labs Corporation" width={188} height={72} loading="lazy" /></a>
-          <p className="ft-copy">© <span className="num">{bn(new Date().getFullYear())}</span> গুড় লাভার · নওহাটা, পবা, রাজশাহী, বাংলাদেশ, <span className="num">৬২১৩</span></p>
+          <p className="ft-copy">© <span className="num">{bn(new Date().getFullYear())}</span> গুড় লাভার · {storeAddress || <>নওহাটা, পবা, রাজশাহী, বাংলাদেশ, <span className="num">৬২১৩</span></>}</p>
         </div>
       </footer>
 
@@ -545,7 +680,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
       </div>
 
       {lb && (
-        <dialog className="lightbox" ref={(el) => { if (el && !el.open) el.showModal(); }} aria-label="ছবির অ্যালবাম" onClose={() => setLb(null)} onClick={(e) => { if (e.target === e.currentTarget) setLb(null); }}>
+        <dialog className="lightbox" ref={(el) => { if (el && !el.open) { try { el.showModal(); } catch { el.setAttribute("open", ""); } } }} aria-label="ছবির অ্যালবাম" onClose={() => setLb(null)} onClick={(e) => { if (e.target === e.currentTarget) setLb(null); }}>
           <button type="button" className="lb-close" aria-label="বন্ধ করুন" onClick={() => setLb(null)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
           <img src={lb.set[lb.i]?.src} alt={lb.set[lb.i]?.alt || ""} />
           <div className="lb-controls">

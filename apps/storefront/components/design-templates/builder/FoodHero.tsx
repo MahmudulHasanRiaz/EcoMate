@@ -4,7 +4,7 @@
  * autoplay, tap zones, swipe, pause on press, reduced-motion
  * off. Slides are tenant config; template fallback slides are
  * the Space hero files under /templates/food/. */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import "./food-space.css";
 
@@ -27,30 +27,33 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
   const list = usable.length ? usable : FALLBACK;
   const [active, setActive] = useState(0);
   const [paused, setPaused] = useState(false);
+  // Space heroRender recreates the story-progress bar on every
+  // pause/resume, restarting the 4.5s slide timer; the epoch
+  // key reproduces that (bar and slide can never desync).
+  const [barEpoch, setBarEpoch] = useState(0);
   const touchX = useRef<number | null>(null);
-  useEffect(() => {
-    if (paused || list.length < 2) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const t = setInterval(() => setActive((a) => (a + 1) % list.length), 4500);
-    return () => clearInterval(t);
-  }, [paused, list.length]);
+  const setPause = (v: boolean) => {
+    setPaused((prev) => {
+      if (prev !== v) setBarEpoch((e) => e + 1);
+      return v;
+    });
+  };
   const slide = list[active] || {};
   const go = (d: number) => setActive((a) => (a + d + list.length) % Math.max(list.length, 1));
   const head = heading || "খেজুরের\nখাঁটি গুড়";
   const headNode = head.split("\n").map((part, i) => <span key={i}>{i > 0 ? <br /> : null}{part}</span>);
   const sub = subheading || "শীতের ভোরের রস, মাটির চুলায় জ্বাল।";
-  const cta = ctaLabel && ctaHref ? { label: ctaLabel, href: slide.href || ctaHref } : { label: "অর্ডার করুন", href: "/products" };
+  const cta = ctaLabel && ctaHref ? { label: ctaLabel, href: ctaHref } : { label: "অর্ডার করুন", href: "/category/jaggery" };
   const bars = (
     <div className="story-bars" data-bars aria-hidden="true">
       {list.map((_, i) => (
-        <span key={i}>{i < active ? <i></i> : i === active ? <i key={active} className="story-progress" style={{ animationDuration: "4500ms", animationPlayState: paused ? "paused" : "running" }}></i> : null}</span>
+        <span key={i}>{i < active ? <i></i> : i === active ? <i key={`${active}-${barEpoch}`} className="story-progress" style={{ animationDuration: "4500ms", animationPlayState: paused ? "paused" : "running" }} onAnimationEnd={() => { if (!paused && list.length > 1) setActive((active + 1) % list.length); }}></i> : null}</span>
       ))}
     </div>
   );
   return (
     <div className="food-space">
       <section className="hero" aria-label={head}
-        onPointerDown={(e) => { if (!(e.target as HTMLElement).closest("a")) setPaused(true); }} onPointerUp={() => setPaused(false)} onPointerLeave={() => setPaused(false)}
         onKeyDown={(e) => { if (e.key === "ArrowRight") go(1); if (e.key === "ArrowLeft") go(-1); }}>
         <div className="hero-m">
           <div className="hero-m-head">
@@ -83,6 +86,8 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
             </ol></div>
           </div>
           <div className="hero-m-card" id="heroCardM"
+            onPointerDown={(e) => { if (!(e.target as HTMLElement).closest("a")) setPause(true); }}
+            onPointerUp={() => setPause(false)} onPointerLeave={() => setPause(false)} onPointerCancel={() => setPause(false)}
             onTouchStart={(e) => { touchX.current = e.touches[0].clientX; }}
             onTouchEnd={(e) => { if (touchX.current === null) return; const dx = e.changedTouches[0].clientX - touchX.current; if (Math.abs(dx) > 40) go(dx < 0 ? 1 : -1); touchX.current = null; }}>
             {list.map((s, i) => (
@@ -101,7 +106,9 @@ export default function FoodHero({ slides, heading, subheading, ctaLabel, ctaHre
         <div className="hero-d">
           <div className="hero-d-head"><div><h1>{headNode}</h1><p className="sub">{sub}</p></div>
             <Link className="btn-order-d" href={cta.href}>{cta.label} <Arrow /></Link></div>
-          <div className="hero-panels" id="heroPanels">
+          <div className="hero-panels" id="heroPanels"
+            onPointerDown={() => setPause(true)}
+            onPointerUp={() => setPause(false)} onPointerLeave={() => setPause(false)} onPointerCancel={() => setPause(false)}>
             {list.map((s, i) => (
               <button key={i} type="button" className={`panel${i === active ? " on" : ""}`} data-panel={i}
                 style={{ flexGrow: i === active ? 3.6 : 1 }} onClick={() => setActive(i)} aria-label={`${s.time || s.title || ""} · ${s.step || s.subtitle || ""}`}>

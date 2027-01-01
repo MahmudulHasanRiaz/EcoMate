@@ -22,3 +22,44 @@
 .gur-space.thankyou .memo-main{padding-top:52px}
 .gur-space.thankyou footer{margin-top:64px}
 @media(max-width:599px){.gur-space.thankyou .memo-main{padding-top:38px}}
+
+/* CN lane (2027-01-02): engine-parity rows (variant/customization/
+   stock — absent in Space, shown only when product data carries
+   them) + mobile clip guards for catalogue-length names. Space
+   rules above stay verbatim; these only add/override where port
+   content differs from Space content. */
+.gur-space .field select{width:100%;min-width:0;height:54px;border:1px solid rgba(91,45,23,.22);border-radius:8px;background:#fff;color:#3a1d0f;outline:none;font:inherit;font-size:16px;padding:0 16px}
+.gur-space .field select:focus{border-color:#5b2d17;box-shadow:0 0 0 3px rgba(246,184,38,.25)}
+.gur-space .variant-row,.gur-space .cust-row{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}
+.gur-space .variant-row button,.gur-space .cust-row button{padding:7px 14px;border:1.5px solid rgba(91,45,23,.35);border-radius:999px;background:#fff;font-size:14px;font-weight:700;color:#5b2d17}
+.gur-space .variant-row button.on,.gur-space .cust-row button.on{background:#495322;border-color:#495322;color:#fffdf6}
+.gur-space .variant-row button:disabled{opacity:.45;cursor:default}
+.gur-space .cust-row fieldset{border:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.gur-space .cust-row legend{font-family:var(--serif);font-size:13px;font-weight:700;color:#5b2d17;padding:0;margin-bottom:6px}
+.gur-space .cust-row input{width:100%;min-width:0;border:1px solid rgba(91,45,23,.22);border-radius:8px;background:#fff;font:inherit;font-size:16px;padding:10px 14px}
+.gur-space .stock-out{font-size:12.5px;font-weight:800;color:#b83755}
+.gur-space .stock-low{font-size:12.5px;font-weight:800;color:#ab3819}
+.gur-space .pbtn:disabled{opacity:.55;cursor:default}
+@media(max-width:740px){
+  /* Catalogue names are longer than Space names: balance-wrap
+     headings instead of clipping/overflowing. */
+  .gur-space h1,.gur-space .shop h2,.gur-space .album h2,.gur-space .detail h3{text-wrap:balance;overflow-wrap:break-word}
+  .gur-space .shop h2 span{white-space:normal}
+  .gur-space .detail h3{line-height:1.22}
+  .gur-space .copy b{text-wrap:balance;overflow-wrap:break-word}
+  .gur-space .gal-capsule{max-width:100%}
+  .gur-space .amounts>div>span{min-width:0;overflow-wrap:break-word}
+  .gur-space .bar p{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gur-space .memo .pbtn .front{white-space:normal;text-align:center}
+  .gur-space .ft-copy{text-wrap:balance}
+}
+@media(max-width:439px){
+  .gur-space .rows{--ctl:112px}
+  .gur-space .qty{grid-template-columns:34px 1fr 34px}
+  .gur-space .qty output{font-size:13.5px}
+}
+@media(max-width:374px){
+  .gur-space .rows{--ctl:104px}
+  .gur-space .qty output{font-size:12.5px}
+  .gur-space .qty output small{font-size:11.5px}
+}

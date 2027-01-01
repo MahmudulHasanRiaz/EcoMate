@@ -208,3 +208,62 @@ describe('Gur Lover landing — Space exact port', () => {
     expect(row500?.querySelector('.rprice')?.textContent).toContain('/ ৫০০ গ্রাম');
   });
 });
+
+describe('Gur landing — CN parity fixes', () => {
+  it('delivery line/memo use tenant config, not Space ৳100, when freeDelivery off', () => {
+    const sections = SECTIONS.map((sec: any) => sec.type === 'checkout-form' ? { ...sec, freeDelivery: false } : sec);
+    const config = { currency: { code: 'BDT', symbol: '৳' }, delivery: { charge: 120, freeDeliveryMin: 2600 }, deliveryConfigured: true } as unknown as StorefrontConfig;
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={config}><AuthProvider>
+        <LandingTemplateRenderer sections={sections} products={PRODUCTS} />
+      </AuthProvider></StorefrontConfigProvider>,
+    );
+    expect(container.querySelector('#deliveryLine')?.textContent).toContain('৳১২০');
+    expect(container.querySelector('#deliveryLine')?.textContent).not.toContain('৳১০০');
+    // combo no longer promises free shipping the bill does not give
+    expect(container.querySelector('#rows')?.textContent).not.toContain('হোম ডেলিভারি');
+    expect(screen.getByRole('button', { name: /অর্ডার নিশ্চিত করুন/ }).textContent).toContain('১,১১০');
+  });
+
+  it('variant chips switch price/label; stock 0 unselectable', () => {
+    const assigned = [{
+      id: 'v1', name: 'ঝোলা গুড়', salePrice: 400, basePrice: 400,
+      images: [`${IMG}/jhola.webp`], stock: 10,
+      variants: [
+        { id: 'va', isActive: true, price: 400, stock: 10, attributeValues: [{ attributeValue: { value: '১ কেজি' } }] },
+        { id: 'vb', isActive: true, price: 250, stock: 10, attributeValues: [{ attributeValue: { value: '৫০০ গ্রাম' } }] },
+      ],
+    }, {
+      id: 'v2', name: 'বীজ গুড়', salePrice: 500, basePrice: 500,
+      images: [`${IMG}/bij.webp`], variants: [], stock: 0,
+    }];
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={CONFIG}><AuthProvider>
+        <LandingTemplateRenderer sections={SECTIONS} products={assigned} />
+      </AuthProvider></StorefrontConfigProvider>,
+    );
+    const chip = screen.getByRole('button', { name: '৫০০ গ্রাম' });
+    fireEvent.click(chip);
+    const row = container.querySelector('#row-jhola');
+    expect(row?.querySelector('.rprice')?.textContent).toContain('৳২৫০');
+    expect(row?.querySelector('.rprice')?.textContent).toContain('/ ৫০০ গ্রাম');
+    const bijRow = container.querySelector('#row-bij');
+    expect(bijRow?.textContent).toContain('স্টক শেষ');
+    expect((bijRow?.querySelector('input[type=checkbox]') as HTMLInputElement)?.disabled).toBe(true);
+  });
+
+  it('config contact wins over Space fallback in footer', () => {
+    const config = {
+      currency: { code: 'BDT', symbol: '৳' }, delivery: { charge: 0, freeDeliveryMin: 0 }, deliveryConfigured: true,
+      store: { name: 'Demo', phone: '01712345678', address: 'ঢাকা, বাংলাদেশ' },
+      order: { callNumber: '', whatsapp: '01712345678' }, social: { whatsapp: '' },
+    } as unknown as StorefrontConfig;
+    const { container } = render(
+      <StorefrontConfigProvider initialConfig={config}><AuthProvider>
+        <LandingTemplateRenderer sections={SECTIONS} products={PRODUCTS} />
+      </AuthProvider></StorefrontConfigProvider>,
+    );
+    expect(screen.getByRole('link', { name: /কল করুন/ }).getAttribute('href')).toBe('tel:01712345678');
+    expect(container.querySelector('.ft-copy')?.textContent).toContain('ঢাকা, বাংলাদেশ');
+  });
+});
