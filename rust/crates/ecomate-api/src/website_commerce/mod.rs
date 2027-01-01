@@ -419,6 +419,32 @@ pub fn overlay_identity_settings(
     }
 }
 
+/// Delivery keys are class C (General default + website
+/// override). Admin saves overrides flag-free, so the read
+/// side must be flag-free too: with WEBSITE_COMMERCE_ENABLED
+/// off, saved delivery overrides were ignored and checkout
+/// still said delivery not set (2027-01-01). Same precedent
+/// as theme/identity overlays above.
+pub const DELIVERY_KEYS: &[&str] = &[
+    "shipping_mode",
+    "delivery_charge",
+    "free_delivery_min",
+    "district_charges",
+];
+
+pub fn overlay_delivery_settings(
+    general: &mut BTreeMap<String, String>,
+    website_rows: &[(String, String)],
+) {
+    for (key, value) in website_rows {
+        if DELIVERY_KEYS.contains(&key.as_str())
+            && let Some(value) = sanitise_website_setting_value(key, value)
+        {
+            general.insert(key.clone(), value);
+        }
+    }
+}
+
 /// One query for a website's settings rows (plan scalability
 /// #7: no per-key loop). Caller runs it inside `with_tenant`
 /// so RLS + the explicit tenant predicate both apply.
@@ -709,5 +735,23 @@ mod tests {
         // SQL pattern misses capi_token; overlay is stricter.
         assert!(is_secret_setting_key("tracking_meta_capi_token"));
         assert!(!is_secret_setting_key("menu_config"));
+    }
+    #[test]
+    fn delivery_overlay_is_flag_free_and_scoped() {
+        let mut map: BTreeMap<String, String> = [("store_name".into(), "General".into())]
+            .into_iter()
+            .collect();
+        overlay_delivery_settings(
+            &mut map,
+            &[
+                ("shipping_mode".into(), "auto_district".into()),
+                ("delivery_charge".into(), "60".into()),
+                ("district_charges".into(), "{\"Dhaka\":60}".into()),
+                ("store_name".into(), "Hijack".into()),
+            ],
+        );
+        assert_eq!(map["delivery_charge"], "60");
+        assert_eq!(map["shipping_mode"], "auto_district");
+        assert_eq!(map["store_name"], "General");
     }
 }

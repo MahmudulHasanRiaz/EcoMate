@@ -6,6 +6,7 @@ import LandingTemplateRenderer from "@/components/landing/TemplateRenderer";
 import LandingCustomRenderer from "@/components/landing/CustomRenderer";
 import LandingPrimaryProductView from "@/components/landing/LandingPrimaryProductView";
 import LandingFooter from "@/components/landing/LandingFooter";
+import LandingContactWidgetFlag from "@/components/landing/LandingContactWidgetFlag";
 import type { Metadata } from "next";
 import nextDynamic from "next/dynamic";
 import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
@@ -164,6 +165,7 @@ export default async function LandingPage(props: {
           custom-code alike): absent = on. The server-rendered flag
           lands before the root-layout widget hydrates, so an off
           page never flashes the default contact widget. */}
+      <LandingContactWidgetFlag off={!contactWidgetEnabled} />
       {!contactWidgetEnabled && (
         <script
           dangerouslySetInnerHTML={{

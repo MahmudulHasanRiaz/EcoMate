@@ -85,6 +85,34 @@ pub async fn storefront(
                 site.is_default_website,
             );
         } else {
+            // Delivery overrides are saved flag-free in admin;
+            // read them flag-free or checkout says not set.
+            // Admin may key the override by the deterministic
+            // default website while the host resolves a registry
+            // row: fall back to those rows when this website has
+            // no delivery override of its own.
+            let has_delivery = website_rows
+                .iter()
+                .any(|(k, _)| website_commerce::DELIVERY_KEYS.contains(&k.as_str()));
+            if !has_delivery {
+                let default_rows = with_tenant(&s.db, t, ro(), |conn| {
+                    Box::pin(async move {
+                        let default_id: uuid::Uuid =
+                            sqlx::query_scalar("SELECT md5($1::text || ':default-website')::uuid")
+                                .bind(t)
+                                .fetch_one(&mut *conn)
+                                .await
+                                .map_err(repo::db_err)?;
+                        website_commerce::load_website_settings(conn, t, default_id)
+                            .await
+                            .map_err(repo::db_err)
+                    })
+                })
+                .await
+                .unwrap_or_default();
+                website_commerce::overlay_delivery_settings(&mut map, &default_rows);
+            }
+            website_commerce::overlay_delivery_settings(&mut map, &website_rows);
             website_commerce::overlay_identity_settings(
                 &mut map,
                 &website_rows,

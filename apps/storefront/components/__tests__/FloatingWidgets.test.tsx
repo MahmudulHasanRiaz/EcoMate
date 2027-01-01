@@ -124,6 +124,19 @@ describe('FloatingWidgets contact branding', () => {
     expect(document.documentElement.dataset.ecomateSupport).toBeUndefined();
   });
 
+  it('contact widget OFF applied after mount hides Support (soft navigation)', async () => {
+    renderWidget();
+    expect(byLabel('Open chat options')).not.toBeNull();
+    await act(async () => {
+      document.documentElement.dataset.ecomateLandingContactWidget = 'off';
+    });
+    expect(byLabel('Open chat options')).toBeNull();
+    await act(async () => {
+      delete document.documentElement.dataset.ecomateLandingContactWidget;
+    });
+    expect(byLabel('Open chat options')).not.toBeNull();
+  });
+
   it('single support button: live chat is an option inside it, no offset stacking', () => {
     document.documentElement.dataset.ecomateLiveChat = '1';
     const html = renderWidget().innerHTML;

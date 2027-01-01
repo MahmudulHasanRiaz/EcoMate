@@ -111,7 +111,34 @@ pub(super) async fn resolve_shipping(
         ],
     )
     .await?;
-    if let Some(site) = &prep.website {
+    // Delivery overrides are saved flag-free in admin, so read
+    // them flag-free: prep.website is commerce-gated and was
+    // None with WEBSITE_COMMERCE_ENABLED off, leaving checkout
+    // "delivery not set" despite saved overrides (2027-01-01).
+    // Candidates in priority order: commerce site, identity
+    // site, deterministic default website (admin override may
+    // be keyed by it while the host resolves a registry row).
+    let mut candidates: Vec<uuid::Uuid> = vec![];
+    for site in [&prep.website, &prep.order_website] {
+        if let Some(site) = site
+            && !candidates.contains(&site.website_id)
+        {
+            candidates.push(site.website_id);
+        }
+    }
+    if !prep.is_staff {
+        let default_id: uuid::Uuid =
+            sqlx::query_scalar("SELECT md5($1 || ':default-website')::uuid")
+                .bind(tid)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(repo::internal)?;
+        if !candidates.contains(&default_id) {
+            candidates.push(default_id);
+        }
+    }
+    // Lowest priority first so higher-priority rows win.
+    for website_id in candidates.iter().rev() {
         let rows: Vec<(String, String)> = sqlx::query_as(
             r#"SELECT key, value FROM "WebsiteSetting"
                WHERE tenant_id = $1::uuid AND website_id = $2::uuid
@@ -119,7 +146,7 @@ pub(super) async fn resolve_shipping(
                              'free_delivery_min','district_charges')"#,
         )
         .bind(tid)
-        .bind(site.website_id)
+        .bind(website_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(repo::internal)?;
