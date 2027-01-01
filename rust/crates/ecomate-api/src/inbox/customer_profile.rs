@@ -180,10 +180,7 @@ fn claim_attempt(key: &str, cooldown: Duration) -> bool {
     if map.len() > 4096 {
         map.retain(|_, at| at.elapsed() < ATTEMPT_COOLDOWN);
     }
-    if map
-        .get(key)
-        .is_some_and(|at| at.elapsed() < cooldown)
-    {
+    if map.get(key).is_some_and(|at| at.elapsed() < cooldown) {
         return false;
     }
     map.insert(key.to_string(), Instant::now());
@@ -449,8 +446,8 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
                     channel,
                     status,
                     attempt,
-                    code = body["error"]["code"].as_i64(),
-                    subcode = body["error"]["error_subcode"].as_i64(),
+                    code = ?body["error"]["code"].as_i64(),
+                    subcode = ?body["error"]["error_subcode"].as_i64(),
                     "customer profile enrichment refused by provider"
                 );
             }
