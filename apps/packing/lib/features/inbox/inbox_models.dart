@@ -83,6 +83,32 @@ class InboxQueueToggles {
 /// double tick, seen = blue double tick, failed = retry.
 enum InboxMessageStatus { sending, sent, delivered, seen, failed }
 
+/// Customer-experienced response times for one conversation
+/// (backend `responseTime`): each customer burst -> first human
+/// reply. Powers the minimal list avg badge + the low-priority
+/// profile response section (Boss 2027-01-01).
+class InboxResponseStats {
+  const InboxResponseStats({
+    required this.count,
+    required this.averageMs,
+    required this.fastestMs,
+    required this.slowestMs,
+    required this.firstMs,
+    this.pendingMs,
+  });
+
+  final int count;
+  final int averageMs;
+  final int fastestMs;
+  final int slowestMs;
+
+  /// First reply wait this customer ever had here.
+  final int firstMs;
+  final int? pendingMs;
+
+  bool get hasReplies => count > 0;
+}
+
 class InboxConversation {
   const InboxConversation({
     required this.id,
@@ -118,6 +144,7 @@ class InboxConversation {
     this.lastInboundAt,
     this.customerId,
     this.summary,
+    this.responseStats,
   });
 
   final String id;
@@ -201,6 +228,9 @@ class InboxConversation {
   /// rows / when no customer is linked (hidden, never faked).
   final InboxCustomerSummary? summary;
 
+  /// Response-time aggregate; null = no reply yet / not sent.
+  final InboxResponseStats? responseStats;
+
   /// Real (non-placeholder) customer name, or '' when the row
   /// only carries a generic label.
   String get realCustomerName {
@@ -266,6 +296,7 @@ class InboxConversation {
       lastInboundAt: lastInboundAt,
       customerId: customerId ?? previous.customerId,
       summary: summary ?? previous.summary,
+      responseStats: responseStats ?? previous.responseStats,
     );
   }
 
@@ -335,6 +366,7 @@ class InboxConversation {
       totalSpent: totalSpent,
       lastOrderLabel: lastOrderLabel,
       note: note ?? this.note,
+      responseStats: responseStats,
     );
   }
 }

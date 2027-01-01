@@ -407,6 +407,7 @@ pub fn response_time_stats(
             average_ms: 0,
             fastest_ms: 0,
             slowest_ms: 0,
+            first_ms: 0,
             pending_ms: Some((now_ms - since).max(0)),
         });
     }
@@ -420,6 +421,7 @@ pub fn response_time_stats(
         average_ms: average,
         fastest_ms: sorted_lat[0],
         slowest_ms: sorted_lat[sorted_lat.len() - 1],
+        first_ms: latencies[0],
         pending_ms: waiting_since.map(|since| (now_ms - since).max(0)),
     })
 }

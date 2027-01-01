@@ -23,10 +23,12 @@ import {
   type CustomerSearchResult,
   type OrderDispatch,
   type RecentOrder,
+  type ResponseTimeStats,
 } from './api'
 import { useAdminLanguage } from '@/lib/language'
 import {
   ChannelIdentityBadge,
+  ResponseExperience,
   channelLabel,
   type ChannelIdentity,
 } from './shared'
@@ -81,8 +83,11 @@ export function CustomerPanel({
   customer,
   source,
   conversationId,
+  responseTime,
 }: {
   customer: CustomerPanelData
+  /** This customer's response experience; rendered last. */
+  responseTime?: ResponseTimeStats | null
   /** Where this customer came from — one badge, channel + source identity. */
   source?: ChannelIdentity
   /** Conversation the tracking link is sent into. Absent = no send. */
@@ -538,6 +543,10 @@ export function CustomerPanel({
       {customer.phone && (
         <CourierCustomerHistoryCard phone={customer.phone} defaultOpen={false} />
       )}
+
+      {/* Response experience — deliberately last / low
+          priority (Boss 2027-01-01), below orders + courier. */}
+      <ResponseExperience stats={responseTime} />
 
       <Link
         to='/op/orders'

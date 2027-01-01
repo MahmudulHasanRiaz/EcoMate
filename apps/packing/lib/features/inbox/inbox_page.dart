@@ -4113,6 +4113,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                                   ),
                                 ),
                               ),
+                              // Minimal avg-response badge (Boss
+                              // 2027-01-01): colour + number only.
+                              if (c.responseStats?.hasReplies ?? false) ...<Widget>[
+                                const SizedBox(width: 8),
+                                ResponseAvgBadge(stats: c.responseStats!),
+                              ],
                             ],
                           ),
                         ],
@@ -7321,6 +7327,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 ? () => unawaited(_createOrderFlow(fresh))
                 : () => _snack(strings.inboxCreateOrder),
           ),
+          // Response experience — deliberately last / low
+          // priority (Boss 2027-01-01): how long this customer
+          // waits for us, below every important section.
+          if (fresh.responseStats?.hasReplies ?? false) ...<Widget>[
+            const SizedBox(height: 18),
+            ResponseExperienceSection(stats: fresh.responseStats!),
+          ],
         ],
       ),
     );

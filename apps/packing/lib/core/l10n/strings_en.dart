@@ -1142,6 +1142,8 @@ class EnStrings extends AppStrings {
   @override
   String get staffPerfAvgReply => 'Average reply';
   @override
+  String get inboxResponseExperience => 'Response experience';
+  @override
   String get staffPerfFastestReply => 'Fastest reply';
   @override
   String get staffPerfSlowestReply => 'Slowest reply';

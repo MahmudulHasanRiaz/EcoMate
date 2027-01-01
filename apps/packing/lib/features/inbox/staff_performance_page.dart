@@ -10,6 +10,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/api/inbox_api.dart';
 import '../../core/l10n/app_strings.dart';
+import 'dart:math' as math;
+
+import 'inbox_models.dart';
 import 'platform_icon.dart';
 import 'staff_avatar.dart';
 
@@ -55,6 +58,259 @@ String staffPerfDuration(num? seconds) {
   if (h < 24) return m % 60 == 0 ? '${h}h' : '${h}h ${m % 60}m';
   final d = h ~/ 24;
   return h % 24 == 0 ? '${d}d' : '${d}d ${h % 24}h';
+}
+
+
+/// Design language for response analytics (Boss 2027-01-01):
+/// design/style speaks, text is only the required number.
+/// One speed colour scale everywhere — list badge, profile,
+/// analytics: green fast, teal ok, amber slow, red very slow.
+Color responseSpeedColor(num seconds) {
+  if (seconds <= 300) return const Color(0xFF16A34A);
+  if (seconds <= 900) return const Color(0xFF0D9488);
+  if (seconds <= 3600) return const Color(0xFFD97706);
+  return const Color(0xFFDC2626);
+}
+
+/// Minimal avg-response badge for the conversation list:
+/// colour dot + number only, no sentence.
+class ResponseAvgBadge extends StatelessWidget {
+  const ResponseAvgBadge({super.key, required this.stats});
+
+  final InboxResponseStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!stats.hasReplies) return const SizedBox.shrink();
+    final strings = context.strings;
+    final avgSeconds = stats.averageMs / 1000;
+    final color = responseSpeedColor(avgSeconds);
+    return Tooltip(
+      message:
+          '${strings.staffPerfAvgReply} '
+          '${strings.digits(staffPerfDuration(avgSeconds))}',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.timer_outlined, size: 10, color: color),
+            const SizedBox(width: 2),
+            Text(
+              strings.digits(staffPerfDuration(avgSeconds)),
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Horizontal speed scale: gradient track, log-positioned dots.
+/// The shape tells the story; labels stay tiny/optional.
+class ResponseScale extends StatelessWidget {
+  const ResponseScale({super.key, required this.points, this.height = 8});
+
+  /// (seconds, dot colour, dot size)
+  final List<(num, Color, double)> points;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final values = points.map((e) => e.$1.toDouble()).where((v) => v > 0);
+    if (values.isEmpty) return const SizedBox.shrink();
+    final lo = math.log(values.reduce(math.min) + 1);
+    var hi = math.log(values.reduce(math.max) + 1);
+    if (hi - lo < 0.5) hi = lo + 0.5;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        return SizedBox(
+          height: height + 8,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 4,
+                child: Container(
+                  height: height,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    gradient: const LinearGradient(
+                      colors: <Color>[
+                        Color(0xFF16A34A),
+                        Color(0xFF0D9488),
+                        Color(0xFFD97706),
+                        Color(0xFFDC2626),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              for (final (seconds, color, size) in points)
+                if (seconds > 0)
+                  Positioned(
+                    left:
+                        ((math.log(seconds.toDouble() + 1) - lo) / (hi - lo)) *
+                            (width - size),
+                    top: 4 + (height - size) / 2,
+                    child: Container(
+                      width: size,
+                      height: size,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Customer-profile response section — deliberately low
+/// priority (bottom of profile, muted): how long THIS customer
+/// waits for us. Big avg, first/slowest as icon numbers, scale.
+class ResponseExperienceSection extends StatelessWidget {
+  const ResponseExperienceSection({super.key, required this.stats});
+
+  final InboxResponseStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!stats.hasReplies) return const SizedBox.shrink();
+    final strings = context.strings;
+    final theme = Theme.of(context);
+    String d(int ms) => strings.digits(staffPerfDuration(ms / 1000));
+    final avgColor = responseSpeedColor(stats.averageMs / 1000);
+    Widget mini(IconData icon, String label, String value, Color color) {
+      return Expanded(
+        child: Column(
+          children: <Widget>[
+            Icon(icon, size: 16, color: color),
+            const SizedBox(height: 3),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                Icons.timer_outlined,
+                size: 15,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                strings.inboxResponseExperience,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                strings.numText(stats.count),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              mini(
+                Icons.flag_outlined,
+                strings.staffPerfFirstReply,
+                d(stats.firstMs),
+                responseSpeedColor(stats.firstMs / 1000),
+              ),
+              mini(
+                Icons.speed_outlined,
+                strings.staffPerfAvgReply,
+                d(stats.averageMs),
+                avgColor,
+              ),
+              mini(
+                Icons.hourglass_bottom_outlined,
+                strings.staffPerfSlowestReply,
+                d(stats.slowestMs),
+                responseSpeedColor(stats.slowestMs / 1000),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ResponseScale(
+            points: <(num, Color, double)>[
+              (
+                stats.fastestMs / 1000,
+                responseSpeedColor(stats.fastestMs / 1000),
+                10,
+              ),
+              (stats.firstMs / 1000, theme.colorScheme.primary, 12),
+              (stats.averageMs / 1000, avgColor, 16),
+              (
+                stats.slowestMs / 1000,
+                responseSpeedColor(stats.slowestMs / 1000),
+                10,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class StaffPerformancePage extends StatefulWidget {
@@ -266,7 +522,7 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
               else
                 for (final row in staff)
                   if (row is Map<String, dynamic>)
-                    _staffRow(strings, theme, row),
+                    _staffRow(strings, theme, row, (team is Map ? team['avgReplySeconds'] : null) as num?),
             ],
           ],
         ),
@@ -279,45 +535,78 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
     Map<String, dynamic> team,
     Object? config,
   ) {
+    final theme = Theme.of(context);
     final longest = team['longestWaitingSeconds'] as num?;
     final waiting = (team['waitingNow'] as num?)?.toInt() ?? 0;
     final unassigned = (team['waitingUnassigned'] as num?)?.toInt() ?? 0;
-    final danger = longest != null && longest > 3600;
-    Widget card(String label, String value, {String? sub, bool red = false}) {
-      final theme = Theme.of(context);
+    final avg = team['avgReplySeconds'] as num?;
+    final sla = team['slaBreachPct'] as num?;
+    final cfg = config is Map ? config : null;
+    final hours = cfg?['weeklyHours'];
+    String? window;
+    if (hours is Map) {
+      for (final v in hours.values) {
+        if (v is List && v.length >= 2) {
+          window = '${v[0]}–${v[1]}';
+          break;
+        }
+      }
+    }
+    String d(num? s) => strings.digits(staffPerfDuration(s));
+
+    Widget tile(
+      IconData icon,
+      String label,
+      String value, {
+      String? sub,
+      Color? color,
+    }) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         decoration: BoxDecoration(
           color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: theme.colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(16),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+            Row(
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: color ?? theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
             ),
+            const SizedBox(height: 4),
             Text(
               strings.digits(value),
               style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-                color: red ? theme.colorScheme.error : null,
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+                color: color,
               ),
             ),
             if (sub != null)
               Text(
                 strings.digits(sub),
                 style: TextStyle(
-                  fontSize: 12,
-                  color: red
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.onSurfaceVariant,
+                  fontSize: 11,
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
           ],
@@ -325,137 +614,253 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
       );
     }
 
-    final cards = <Widget>[
-      card(
-        strings.staffPerfConversationsHandled,
-        '${(team['handled'] as num?)?.toInt() ?? 0}',
-      ),
-      card(
-        strings.staffPerfFirstReply,
-        staffPerfDuration(team['medianFirstReplySeconds'] as num?),
-        sub:
-            '${strings.staffPerfMedian} · P90 '
-            '${staffPerfDuration(team['p90FirstReplySeconds'] as num?)}'
-            ' · n=${(team['firstReplySamples'] as num?)?.toInt() ?? 0}',
-      ),
-      card(
-        strings.staffPerfHandlingTime,
-        staffPerfDuration(team['medianHandlingSeconds'] as num?),
-      ),
-      card(
-        strings.staffPerfWaitingNow,
-        '$waiting',
-        sub: waiting > 0
-            ? '${strings.staffPerfMedian} '
-                  '${staffPerfDuration(team['medianWaitingSeconds'] as num?)}'
-                  ' · P90 '
-                  '${staffPerfDuration(team['p90WaitingSeconds'] as num?)}\n'
-                  '${strings.staffPerfLongestWaiting} '
-                  '${staffPerfDuration(longest)}'
-                  '${unassigned > 0 ? ' · $unassigned ${strings.inboxUnassignedLabel}' : ''}'
-            : null,
-        red: danger,
-      ),
-    ];
-    // Equal-height pairs (Boss design rule): IntrinsicHeight +
-    // stretch so a card with a sub-line never towers over its
-    // neighbour.
-    Widget pair(Widget a, Widget b) => IntrinsicHeight(
+    Widget row3(Widget a, Widget b, Widget c) => IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Expanded(child: a),
           const SizedBox(width: 8),
           Expanded(child: b),
+          const SizedBox(width: 8),
+          Expanded(child: c),
         ],
       ),
     );
+
     return Column(
       children: <Widget>[
-        pair(cards[0], cards[1]),
-        const SizedBox(height: 8),
-        pair(cards[2], cards[3]),
-        const SizedBox(height: 8),
-        // Reply time (each customer burst -> first human reply):
-        // average / fastest / slowest, clean 3 numbers.
-        IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        // Hero: handled + average reply as the two big numbers,
+        // speed scale underneath — shape first, text minimal.
+        Container(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[
+                theme.colorScheme.primaryContainer,
+                theme.colorScheme.surfaceContainerHighest.withValues(
+                  alpha: 0.55,
+                ),
+              ],
+            ),
+          ),
+          child: Column(
             children: <Widget>[
-              Expanded(
-                child: card(
-                  strings.staffPerfAvgReply,
-                  staffPerfDuration(team['avgReplySeconds'] as num?),
-                  sub:
-                      '${strings.staffPerfMedian} '
-                      '${staffPerfDuration(team['medianReplySeconds'] as num?)}'
-                      ' · P90 '
-                      '${staffPerfDuration(team['p90ReplySeconds'] as num?)}'
-                      ' · n=${(team['replySamples'] as num?)?.toInt() ?? 0}',
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          strings.numText(
+                            (team['handled'] as num?)?.toInt() ?? 0,
+                          ),
+                          style: const TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.8,
+                            height: 1,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          strings.staffPerfConversationsHandled,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: <Widget>[
+                        Text(
+                          d(avg),
+                          style: TextStyle(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.8,
+                            height: 1,
+                            color: avg == null
+                                ? null
+                                : responseSpeedColor(avg),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          strings.staffPerfAvgReply,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        Text(
+                          strings.digits(
+                            '${strings.staffPerfMedian} '
+                            '${d(team['medianReplySeconds'] as num?)}'
+                            ' · P90 ${d(team['p90ReplySeconds'] as num?)}'
+                            ' · n=${(team['replySamples'] as num?)?.toInt() ?? 0}',
+                          ),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: card(
-                  strings.staffPerfFastestReply,
-                  staffPerfDuration(team['fastestReplySeconds'] as num?),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: card(
-                  strings.staffPerfSlowestReply,
-                  staffPerfDuration(team['slowestReplySeconds'] as num?),
-                ),
+              const SizedBox(height: 12),
+              ResponseScale(
+                points: <(num, Color, double)>[
+                  if (team['fastestReplySeconds'] is num)
+                    (
+                      team['fastestReplySeconds'] as num,
+                      const Color(0xFF16A34A),
+                      11,
+                    ),
+                  if (team['medianReplySeconds'] is num)
+                    (
+                      team['medianReplySeconds'] as num,
+                      theme.colorScheme.primary,
+                      13,
+                    ),
+                  if (avg != null) (avg, responseSpeedColor(avg), 17),
+                  if (team['p90ReplySeconds'] is num)
+                    (
+                      team['p90ReplySeconds'] as num,
+                      const Color(0xFFD97706),
+                      13,
+                    ),
+                  if (team['slowestReplySeconds'] is num)
+                    (
+                      team['slowestReplySeconds'] as num,
+                      const Color(0xFFDC2626),
+                      11,
+                    ),
+                ],
               ),
             ],
           ),
         ),
         const SizedBox(height: 8),
-        // SLA + business-hours summary — one slim strip, web parity.
-        Builder(
-          builder: (context) {
-            final theme = Theme.of(context);
-            final sla = team['slaBreachPct'] as num?;
-            final cfg = config is Map ? config : null;
-            final hours = cfg?['weeklyHours'];
-            String? window;
-            if (hours is Map) {
-              for (final v in hours.values) {
-                if (v is List && v.length >= 2) {
-                  window = '${v[0]}–${v[1]}';
-                  break;
-                }
-              }
-            }
-            final tz = cfg?['timezone'] as String?;
-            return Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 10,
-              ),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: theme.colorScheme.outlineVariant),
-              ),
-              child: Text(
-                strings.digits(
-                  '${strings.staffPerfSlaBreach} '
-                  '${sla == null ? '—' : '${sla.toStringAsFixed(1)}%'}'
-                  '${window == null ? '' : ' · ${strings.staffPerfBusinessHours} $window${tz == null ? '' : ' · $tz'}'}',
+        row3(
+          tile(
+            Icons.flag_outlined,
+            strings.staffPerfFirstReply,
+            d(team['medianFirstReplySeconds'] as num?),
+            sub:
+                '${strings.staffPerfMedian} · P90 '
+                '${d(team['p90FirstReplySeconds'] as num?)}'
+                ' · n=${(team['firstReplySamples'] as num?)?.toInt() ?? 0}',
+            color: team['medianFirstReplySeconds'] is num
+                ? responseSpeedColor(team['medianFirstReplySeconds'] as num)
+                : null,
+          ),
+          tile(
+            Icons.hourglass_top_outlined,
+            strings.staffPerfHandlingTime,
+            d(team['medianHandlingSeconds'] as num?),
+          ),
+          tile(
+            Icons.schedule_outlined,
+            strings.staffPerfWaitingNow,
+            '$waiting',
+            sub: waiting > 0
+                ? '${d(longest)}${unassigned > 0 ? ' · $unassigned' : ''}'
+                : null,
+            color: waiting > 0 && longest != null && longest > 3600
+                ? theme.colorScheme.error
+                : null,
+          ),
+        ),
+        const SizedBox(height: 8),
+        row3(
+          tile(
+            Icons.bolt_outlined,
+            strings.staffPerfFastestReply,
+            d(team['fastestReplySeconds'] as num?),
+            color: const Color(0xFF16A34A),
+          ),
+          tile(
+            Icons.hourglass_bottom_outlined,
+            strings.staffPerfSlowestReply,
+            d(team['slowestReplySeconds'] as num?),
+            color: const Color(0xFFDC2626),
+          ),
+          // SLA as a ring: the filled arc IS the breach share.
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      CircularProgressIndicator(
+                        value: ((sla ?? 0) / 100).clamp(0.0, 1.0),
+                        strokeWidth: 5,
+                        color: (sla ?? 0) > 0
+                            ? theme.colorScheme.error
+                            : const Color(0xFF16A34A),
+                        backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                      ),
+                      Text(
+                        strings.digits(
+                          sla == null ? '—' : '${sla.toStringAsFixed(1)}%',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: (sla ?? 0) > 0
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.onSurfaceVariant,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        strings.staffPerfSlaBreach,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (window != null)
+                        Text(
+                          strings.digits(window),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            );
-          },
+              ],
+            ),
+          ),
         ),
       ],
     );
@@ -465,69 +870,200 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
     AppStrings strings,
     ThemeData theme,
     Map<String, dynamic> row,
+    num? teamAvg,
   ) {
     final userId = row['userId'] as String? ?? '';
     final expanded = _expandedUserId == userId;
+    final avg = row['avgReplySeconds'] as num?;
+    final sla = row['slaBreachPct'] as num?;
     String n(String key) => strings.numText((row[key] as num?)?.toInt() ?? 0);
     String d(String key) => strings.digits(staffPerfDuration(row[key] as num?));
+    Widget count(IconData icon, String value, {Color? color}) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            icon,
+            size: 14,
+            color: color ?? theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      );
+    }
+
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
         children: <Widget>[
-          // Material so the ListTile ink/background is not hidden
-          // by the card's DecoratedBox (framework assertion).
           Material(
             color: Colors.transparent,
-            child: ListTile(
-              leading: StaffAvatar(
-                name: row['name'] is String ? row['name'] as String : null,
-                email: row['email'] is String ? row['email'] as String : null,
-                imageUrl: switch (row['imageUrl'] ??
-                    row['avatarUrl'] ??
-                    row['profileImageUrl']) {
-                  final String url => url,
-                  _ => null,
-                },
-                radius: 18,
-              ),
-              title: Text(
-                (row['name'] as String?)?.trim().isNotEmpty == true
-                    ? row['name'] as String
-                    : '—',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                '${strings.staffPerfHandled} ${n('handled')} · '
-                '${strings.staffPerfReplies} ${n('replies')} · '
-                '${strings.inboxResolved} ${n('resolved')}\n'
-                '${strings.staffPerfFirstReply} '
-                '${d('medianFirstReplySeconds')} · '
-                '${strings.staffPerfHandlingTime} '
-                '${d('medianHandlingSeconds')} · '
-                '${strings.staffPerfWaitingNow} ${n('waitingNow')}\n'
-                '${strings.staffPerfAvgReply} ${d('avgReplySeconds')} · '
-                '${strings.staffPerfFastestReply} '
-                '${d('fastestReplySeconds')} · '
-                '${strings.staffPerfSlowestReply} '
-                '${d('slowestReplySeconds')}\n'
-                'P90 ${d('p90FirstReplySeconds')} · '
-                '${strings.staffPerfMedian} ${d('medianReplySeconds')} · '
-                '${strings.staffPerfSlaBreach} '
-                '${row['slaBreachPct'] == null ? '—' : strings.digits('${(row['slaBreachPct'] as num).toStringAsFixed(1)}%')}',
-                style: const TextStyle(fontSize: 12.5, height: 1.45),
-              ),
-              trailing: Icon(
-                expanded ? Icons.expand_less : Icons.expand_more,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
               onTap: () => _toggleRow(userId),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                child: Column(
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        StaffAvatar(
+                          name: row['name'] is String
+                              ? row['name'] as String
+                              : null,
+                          email: row['email'] is String
+                              ? row['email'] as String
+                              : null,
+                          imageUrl: switch (row['imageUrl'] ??
+                              row['avatarUrl'] ??
+                              row['profileImageUrl']) {
+                            final String url => url,
+                            _ => null,
+                          },
+                          radius: 19,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            (row['name'] as String?)?.trim().isNotEmpty == true
+                                ? row['name'] as String
+                                : '—',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (avg != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: responseSpeedColor(
+                                avg,
+                              ).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  Icons.timer_outlined,
+                                  size: 12,
+                                  color: responseSpeedColor(avg),
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  d('avgReplySeconds'),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: responseSpeedColor(avg),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          expanded ? Icons.expand_less : Icons.expand_more,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    // Avg bar against the team average marker: longer
+                    // than the marker = slower than team, at a glance.
+                    if (avg != null && teamAvg != null && teamAvg > 0)
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final scale = math.max(avg, teamAvg) * 1.15;
+                          return Stack(
+                            clipBehavior: Clip.none,
+                            children: <Widget>[
+                              Container(
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                              Container(
+                                height: 7,
+                                width: constraints.maxWidth * (avg / scale),
+                                decoration: BoxDecoration(
+                                  color: responseSpeedColor(avg),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                              Positioned(
+                                left: constraints.maxWidth * (teamAvg / scale),
+                                top: -3,
+                                child: Container(
+                                  width: 2.5,
+                                  height: 13,
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.onSurface,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        count(Icons.forum_outlined, n('handled')),
+                        count(Icons.reply_outlined, n('replies')),
+                        count(
+                          Icons.check_circle_outline,
+                          n('resolved'),
+                          color: const Color(0xFF16A34A),
+                        ),
+                        count(Icons.flag_outlined, d('medianFirstReplySeconds')),
+                        count(
+                          Icons.hourglass_top_outlined,
+                          d('medianHandlingSeconds'),
+                        ),
+                        count(
+                          Icons.schedule_outlined,
+                          n('waitingNow'),
+                          color: ((row['waitingNow'] as num?) ?? 0) > 0
+                              ? theme.colorScheme.error
+                              : null,
+                        ),
+                        if (sla != null)
+                          count(
+                            Icons.shield_outlined,
+                            strings.digits('${sla.toStringAsFixed(1)}%'),
+                            color: sla > 0 ? theme.colorScheme.error : null,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
           if (expanded) ...<Widget>[
@@ -599,7 +1135,30 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
     final resolved = conv['status'] == 'RESOLVED';
     final waiting = conv['waitingSeconds'] as num?;
     final danger = !resolved && waiting != null && waiting > 3600;
+    final avg = conv['avgReplySeconds'] as num?;
     String d(num? seconds) => strings.digits(staffPerfDuration(seconds));
+    Widget mini(IconData icon, String value, {Color? color}) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            icon,
+            size: 13,
+            color: color ?? theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Row(
@@ -618,28 +1177,46 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
             ),
           ),
           const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              '${strings.staffPerfFirstReply} '
-              '${d(conv['firstReplySeconds'] as num?)} · '
-              '${resolved ? strings.staffPerfHandlingTime : strings.staffPerfWaitingNow} '
-              '${d(resolved ? conv['handlingSeconds'] as num? : (waiting ?? conv['openSeconds'] as num?))}\n'
-              '${strings.staffPerfAvgReply} '
-              '${d(conv['avgReplySeconds'] as num?)} · '
-              '${strings.staffPerfFastestReply} '
-              '${d(conv['fastestReplySeconds'] as num?)} · '
-              '${strings.staffPerfSlowestReply} '
-              '${d(conv['slowestReplySeconds'] as num?)}',
-              textAlign: TextAlign.end,
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.4,
-                color: danger
-                    ? theme.colorScheme.error
-                    : theme.colorScheme.onSurfaceVariant,
+          mini(Icons.flag_outlined, d(conv['firstReplySeconds'] as num?)),
+          const SizedBox(width: 10),
+          mini(
+            resolved ? Icons.hourglass_top_outlined : Icons.schedule_outlined,
+            d(
+              resolved
+                  ? conv['handlingSeconds'] as num?
+                  : (waiting ?? conv['openSeconds'] as num?),
+            ),
+            color: danger ? theme.colorScheme.error : null,
+          ),
+          if (avg != null) ...<Widget>[
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: responseSpeedColor(avg).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.timer_outlined,
+                    size: 11,
+                    color: responseSpeedColor(avg),
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    d(avg),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: responseSpeedColor(avg),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
+          ],
         ],
       ),
     );

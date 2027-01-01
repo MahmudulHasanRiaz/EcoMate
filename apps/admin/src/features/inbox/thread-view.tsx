@@ -1401,6 +1401,7 @@ export function ThreadView({
             <CustomerPanel
               conversationId={conversation.id}
               customer={conversation.customer}
+              responseTime={conversation.responseTime}
               source={{
                 channel: conversation.channel,
                 entityName: conversation.salesChannelEntityName,
@@ -2239,6 +2240,7 @@ export function ThreadView({
         <CustomerPanel
           conversationId={conversation.id}
           customer={conversation.customer}
+          responseTime={conversation.responseTime}
           source={{
             channel: conversation.channel,
             entityName: conversation.salesChannelEntityName,

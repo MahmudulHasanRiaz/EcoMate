@@ -1158,6 +1158,8 @@ class BnStrings extends AppStrings {
   @override
   String get staffPerfAvgReply => 'গড় রিপ্লাই';
   @override
+  String get inboxResponseExperience => 'রেসপন্স অভিজ্ঞতা';
+  @override
   String get staffPerfFastestReply => 'সবচেয়ে দ্রুত রিপ্লাই';
   @override
   String get staffPerfSlowestReply => 'সবচেয়ে ধীর রিপ্লাই';

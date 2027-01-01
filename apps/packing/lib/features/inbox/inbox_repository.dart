@@ -503,6 +503,7 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
         '',
     customerId: _string(_map(_map(json['customerSummary'])['customer'])['id']),
     summary: customerSummaryFromJson(_map(json['customerSummary'])),
+    responseStats: _responseStatsFromJson(_map(json['responseTime'])),
     messagingWindow: _string(json['messagingWindow']) ?? 'none',
     lastInboundAt: DateTime.tryParse(_string(json['lastInboundAt']) ?? ''),
     tags: <String>[
@@ -510,6 +511,20 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
         for (final tag in tagsRaw)
           if (tag is Map && _string(tag['name']) != null) _string(tag['name'])!,
     ],
+  );
+}
+
+InboxResponseStats? _responseStatsFromJson(Map<String, dynamic> json) {
+  final count = _int(json['count']);
+  final averageMs = _int(json['averageMs']);
+  if (count == null || averageMs == null) return null;
+  return InboxResponseStats(
+    count: count,
+    averageMs: averageMs,
+    fastestMs: _int(json['fastestMs']) ?? averageMs,
+    slowestMs: _int(json['slowestMs']) ?? averageMs,
+    firstMs: _int(json['firstMs']) ?? averageMs,
+    pendingMs: _int(json['pendingMs']),
   );
 }
 

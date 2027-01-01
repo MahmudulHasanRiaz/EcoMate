@@ -24,6 +24,19 @@ use super::repo_list;
 use super::repo_list::ListPlan;
 use crate::tenant_middleware::TenantContext;
 
+
+/// Wire shape shared by list badge, thread detail and the
+/// customer-profile response section.
+fn response_stats_json(
+    s: &ecomate_domain::inbox::ResponseTimeStats,
+) -> Value {
+    json!({
+        "count": s.count, "averageMs": s.average_ms,
+        "fastestMs": s.fastest_ms, "slowestMs": s.slowest_ms,
+        "firstMs": s.first_ms, "pendingMs": s.pending_ms,
+    })
+}
+
 /// GET /api/inbox/conversations — validated plan + keyset cursor.
 pub async fn list_conversations(
     State(state): State<Arc<InboxState>>,
@@ -246,13 +259,73 @@ pub async fn list_conversations(
                     )));
                 }
             }
-            repo_list::list_conversations(conn, &tenant_id, &plan, limit)
-                .await
-                .map_err(ApiErr::from)
+            let (rows, total) =
+                repo_list::list_conversations(conn, &tenant_id, &plan, limit).await?;
+            // Per-conversation response stats for the list badge
+            // (Boss 2027-01-01: minimal avg badge in the message
+            // list). One query for the whole page, same human-only
+            // segment definition as the thread detail below.
+            let ids: Vec<String> = rows
+                .iter()
+                .take(limit as usize)
+                .filter_map(|r| r["id"].as_str().map(str::to_string))
+                .collect();
+            let mut stats_by_id: std::collections::HashMap<String, Value> =
+                std::collections::HashMap::new();
+            if !ids.is_empty() {
+                let msgs: Vec<(String, String, i64, Option<String>, Option<String>)> =
+                    sqlx::query_as(
+                        r#"SELECT "conversationId", direction::text,
+                                  (extract(epoch FROM "createdAt") * 1000)::bigint,
+                                  to_jsonb(m)->>'actor_kind', m."senderUserId"
+                             FROM "InboxMessage" m
+                            WHERE m.tenant_id = $1::uuid
+                              AND m."conversationId" = ANY($2::text[])
+                              AND m.status::text <> 'FAILED'
+                              AND m."deletedAt" IS NULL
+                            ORDER BY m."conversationId", m."createdAt", m.id"#,
+                    )
+                    .bind(&tenant_id)
+                    .bind(&ids)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|_| ApiErr(HttpError::internal()))?;
+                let mut by_conv: std::collections::HashMap<
+                    String,
+                    Vec<(Direction, i64)>,
+                > = std::collections::HashMap::new();
+                for (cid, dir, at, actor, sender) in msgs {
+                    let Some(dir) = Direction::parse(&dir) else {
+                        continue;
+                    };
+                    match dir {
+                        Direction::Inbound
+                            if actor.as_deref().is_some_and(|a| a != "customer") =>
+                        {
+                            continue;
+                        }
+                        Direction::Outbound
+                            if actor.as_deref().is_some_and(|a| a != "human_agent")
+                                || (actor.is_none() && sender.is_none()) =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    by_conv.entry(cid).or_default().push((dir, at));
+                }
+                let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
+                for (cid, input) in by_conv {
+                    if let Some(s) = response_time_stats(&input, now_ms) {
+                        stats_by_id.insert(cid, response_stats_json(&s));
+                    }
+                }
+            }
+            Ok::<_, ApiErr>((rows, total, stats_by_id))
         })
     })
     .await;
-    let (rows, total) = match result {
+    let (rows, total, stats_by_id) = match result {
         Ok(v) => v,
         Err(ApiErr(e)) => return err_response(&e, path),
     };
@@ -275,15 +348,15 @@ pub async fn list_conversations(
     } else {
         None
     };
-    // responseTime + viewer per row: viewer presence is realtime-lane
-    // state (null here); responseTime SQL aggregate not yet ported
-    // (null = no completed segment shape) — coverage doc.
+    // viewer presence is realtime-lane state (null here);
+    // responseTime is the real per-conversation aggregate above.
     spawn_meta_profile_enrichment(state.clone(), tid, page.clone());
     let data: Vec<Value> = page
         .into_iter()
         .map(|row| {
+            let id = row["id"].as_str().unwrap_or_default().to_string();
             let mut view = conversation_view(row);
-            view["responseTime"] = Value::Null;
+            view["responseTime"] = stats_by_id.get(&id).cloned().unwrap_or(Value::Null);
             view["viewer"] = Value::Null;
             view
         })
@@ -409,11 +482,7 @@ pub async fn get_conversation(
     view["messageCount"] = json!(count);
     view["customerSummary"] = summary;
     view["responseTime"] = match stats {
-        Some(s) => json!({
-            "count": s.count, "averageMs": s.average_ms,
-            "fastestMs": s.fastest_ms, "slowestMs": s.slowest_ms,
-            "pendingMs": s.pending_ms,
-        }),
+        Some(s) => response_stats_json(&s),
         None => Value::Null,
     };
     view["viewer"] = Value::Null;

@@ -287,6 +287,8 @@ pub struct ResponseTimeStats {
     pub fastest_ms: i64,
     /// Slowest segment ms.
     pub slowest_ms: i64,
+    /// First completed segment ms (customer's first reply wait).
+    pub first_ms: i64,
     /// Current unanswered wait ms, if any.
     pub pending_ms: Option<i64>,
 }

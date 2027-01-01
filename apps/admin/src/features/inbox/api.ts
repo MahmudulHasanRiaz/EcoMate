@@ -267,6 +267,8 @@ export interface ResponseTimeStats {
   fastestMs: number
   /** Longest reply (slowest / max delay). */
   slowestMs: number
+  /** First reply wait this customer ever had here. */
+  firstMs: number
   /** Ms the latest unanswered customer message has been waiting, else null. */
   pendingMs: number | null
 }
@@ -711,6 +713,7 @@ export function normalizeConversation(rawInput: unknown): ConversationSummary {
         averageMs,
         fastestMs,
         slowestMs,
+        firstMs: asNumber(stats.firstMs) ?? averageMs,
         pendingMs:
           typeof stats.pendingMs === 'number' ? stats.pendingMs : null,
       }

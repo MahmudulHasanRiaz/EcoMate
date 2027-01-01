@@ -161,59 +161,150 @@ export function formatDuration(ms: number | null | undefined): string {
 }
 
 /**
- * Response-time badge: the fastest reply (minimum delay) is the
- * headline — best speed first — with average and slowest (max delay)
- * in the detail. Clicking opens the compact detail: fastest, average,
- * slowest, replies counted, and how long the latest unanswered message
- * has been waiting. Nothing when no reply has been measured yet.
+ * Design language for response analytics (Boss 2027-01-01):
+ * design/style speaks, text is only the required number. One
+ * speed colour scale everywhere — list badge, profile,
+ * analytics: green fast, teal ok, amber slow, red very slow.
+ */
+export function responseSpeedColor(seconds: number): string {
+  if (seconds <= 300) return '#16a34a'
+  if (seconds <= 900) return '#0d9488'
+  if (seconds <= 3600) return '#d97706'
+  return '#dc2626'
+}
+
+/** Gradient speed scale with log-positioned dots. */
+export function ResponseScale({
+  points,
+}: {
+  points: { seconds: number; color: string; size?: number }[]
+}) {
+  const values = points.map((p) => p.seconds).filter((v) => v > 0)
+  if (values.length === 0) return null
+  const lo = Math.log(Math.min(...values) + 1)
+  let hi = Math.log(Math.max(...values) + 1)
+  if (hi - lo < 0.5) hi = lo + 0.5
+  return (
+    <div className='relative h-4' aria-hidden>
+      <div
+        className='absolute inset-x-0 top-1 h-2 rounded-full'
+        style={{
+          background:
+            'linear-gradient(90deg,#16a34a,#0d9488,#d97706,#dc2626)',
+        }}
+      />
+      {points
+        .filter((p) => p.seconds > 0)
+        .map((p, i) => {
+          const size = p.size ?? 11
+          const pct = ((Math.log(p.seconds + 1) - lo) / (hi - lo)) * 100
+          return (
+            <span
+              key={i}
+              className='absolute top-1 rounded-full border-2 border-background'
+              style={{
+                width: size,
+                height: size,
+                left: `calc(${pct}% - ${size / 2}px)`,
+                marginTop: (8 - size) / 2,
+                background: p.color,
+              }}
+            />
+          )
+        })}
+    </div>
+  )
+}
+
+/**
+ * Minimal avg-response badge for the conversation list: colour
+ * dot + number only. Click opens the visual detail (scale +
+ * first/fastest/slowest icon numbers, no text wall).
  */
 export function ResponseTimeBadge({ stats }: { stats: ResponseTimeStats | null | undefined }) {
-  if (!stats) return null
+  if (!stats || stats.count === 0) return null
+  const avgSeconds = stats.averageMs / 1000
+  const color = responseSpeedColor(avgSeconds)
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type='button'
-          title='Fastest staff reply to a customer message — click for average and slowest'
-          aria-label={`Fastest response time ${formatDuration(stats.fastestMs)} — click for details`}
+          title={`Average reply ${formatDuration(stats.averageMs)}`}
+          aria-label={`Average response time ${formatDuration(stats.averageMs)} — click for details`}
           onClick={(e) => e.stopPropagation()}
-          className='inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground hover:text-foreground'
+          className='inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-bold'
+          style={{ color, background: `${color}1f` }}
         >
+          <span
+            className='size-1.5 rounded-full'
+            style={{ background: color }}
+            aria-hidden
+          />
           <Timer className='size-3' aria-hidden />
-          fastest reply {formatDuration(stats.fastestMs)}
+          {formatDuration(stats.averageMs)}
         </button>
       </PopoverTrigger>
-      <PopoverContent align='start' className='w-56 p-3'>
-        <p className='text-xs font-semibold'>Response time</p>
-        <dl className='mt-2 flex flex-col gap-1.5 text-xs'>
-          <div className='flex items-center justify-between gap-2'>
-            <dt className='text-muted-foreground'>Fastest reply</dt>
-            <dd className='font-semibold'>{formatDuration(stats.fastestMs)}</dd>
-          </div>
-          <div className='flex items-center justify-between gap-2'>
-            <dt className='text-muted-foreground'>Average</dt>
-            <dd className='font-semibold'>{formatDuration(stats.averageMs)}</dd>
-          </div>
-          <div className='flex items-center justify-between gap-2'>
-            <dt className='text-muted-foreground'>Slowest reply</dt>
-            <dd className='font-semibold'>{formatDuration(stats.slowestMs)}</dd>
-          </div>
-          <div className='flex items-center justify-between gap-2'>
-            <dt className='text-muted-foreground'>Replies counted</dt>
-            <dd className='font-semibold'>{stats.count}</dd>
-          </div>
-          {stats.pendingMs !== null && (
-            <div className='flex items-center justify-between gap-2'>
-              <dt className='text-muted-foreground'>Waiting now</dt>
-              <dd className='font-semibold text-destructive'>{formatDuration(stats.pendingMs)}</dd>
-            </div>
-          )}
-        </dl>
-        <p className='mt-2 text-[11px] leading-snug text-muted-foreground'>
-          Customer message → first staff reply, from real message times.
-        </p>
+      <PopoverContent align='start' className='w-60 p-3'>
+        <ResponseExperience stats={stats} bare />
       </PopoverContent>
     </Popover>
+  )
+}
+
+/**
+ * Customer response experience — profile bottom section
+ * (deliberately low priority) and badge popover share this:
+ * big avg, first/slowest icon numbers, speed scale.
+ */
+export function ResponseExperience({
+  stats,
+  bare = false,
+}: {
+  stats: ResponseTimeStats | null | undefined
+  bare?: boolean
+}) {
+  if (!stats || stats.count === 0) return null
+  const avgColor = responseSpeedColor(stats.averageMs / 1000)
+  const mini = (label: string, ms: number, big = false) => (
+    <div className='flex flex-1 flex-col items-center gap-0.5'>
+      <span
+        className={big ? 'text-lg font-extrabold' : 'text-sm font-bold'}
+        style={{ color: responseSpeedColor(ms / 1000) }}
+      >
+        {formatDuration(ms)}
+      </span>
+      <span className='text-[10px] text-muted-foreground'>{label}</span>
+    </div>
+  )
+  return (
+    <div className={bare ? '' : 'rounded-[4px] border bg-muted/30 px-3 py-2.5'}>
+      <div className='mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground'>
+        <Timer className='size-3.5' aria-hidden />
+        <span>Response experience</span>
+        <span className='ml-auto text-[11px] font-medium'>{stats.count}</span>
+      </div>
+      <div className='flex items-start'>
+        {mini('First reply', stats.firstMs)}
+        {mini('Average reply', stats.averageMs, true)}
+        {mini('Slowest reply', stats.slowestMs)}
+      </div>
+      <div className='mt-2'>
+        <ResponseScale
+          points={[
+            { seconds: stats.fastestMs / 1000, color: responseSpeedColor(stats.fastestMs / 1000), size: 10 },
+            { seconds: stats.firstMs / 1000, color: 'var(--primary)', size: 12 },
+            { seconds: stats.averageMs / 1000, color: avgColor, size: 16 },
+            { seconds: stats.slowestMs / 1000, color: responseSpeedColor(stats.slowestMs / 1000), size: 10 },
+          ]}
+        />
+      </div>
+      {stats.pendingMs !== null && (
+        <p className='mt-1 text-center text-[11px] font-semibold text-destructive'>
+          {formatDuration(stats.pendingMs)}
+        </p>
+      )}
+    </div>
   )
 }
 

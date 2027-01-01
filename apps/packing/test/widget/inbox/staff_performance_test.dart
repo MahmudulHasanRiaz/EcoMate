@@ -1,5 +1,6 @@
 import 'package:ecomate_packing/core/api/inbox_api.dart';
 import 'package:ecomate_packing/features/inbox/inbox_access.dart';
+import 'package:ecomate_packing/features/inbox/inbox_models.dart';
 import 'package:ecomate_packing/features/inbox/staff_performance_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -189,5 +190,34 @@ void main() {
     await tester.tap(find.text('Ayesha'));
     await tester.pumpAndSettle();
     expect(find.text('Rahim'), findsOneWidget);
+  });
+
+  testWidgets('avg badge + profile response section are visual numbers', (
+    tester,
+  ) async {
+    const stats = InboxResponseStats(
+      count: 4,
+      averageMs: 900000,
+      fastestMs: 60000,
+      slowestMs: 3600000,
+      firstMs: 600000,
+    );
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              ResponseAvgBadge(stats: stats),
+              ResponseExperienceSection(stats: stats),
+            ],
+          ),
+        ),
+      ),
+    );
+    // Badge avg + section avg both show the number, no text wall.
+    expect(find.text('15m'), findsNWidgets(2));
+    expect(find.text('10m'), findsOneWidget);
+    expect(find.text('1h'), findsOneWidget);
+    expect(find.text('Response experience'), findsOneWidget);
   });
 }
