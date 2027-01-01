@@ -272,9 +272,8 @@ pub async fn list_conversations(
             let mut stats_by_id: std::collections::HashMap<String, Value> =
                 std::collections::HashMap::new();
             if !ids.is_empty() {
-                let msgs: Vec<ResponseMsgRow> =
-                    sqlx::query_as(
-                        r#"SELECT "conversationId", direction::text,
+                let msgs: Vec<ResponseMsgRow> = sqlx::query_as(
+                    r#"SELECT "conversationId", direction::text,
                                   (extract(epoch FROM "createdAt") * 1000)::bigint,
                                   to_jsonb(m)->>'actor_kind', m."senderUserId"
                              FROM "InboxMessage" m
@@ -283,12 +282,12 @@ pub async fn list_conversations(
                               AND m.status::text <> 'FAILED'
                               AND m."deletedAt" IS NULL
                             ORDER BY m."conversationId", m."createdAt", m.id"#,
-                    )
-                    .bind(&tenant_id)
-                    .bind(&ids)
-                    .fetch_all(&mut *conn)
-                    .await
-                    .map_err(|_| ApiErr(HttpError::internal()))?;
+                )
+                .bind(&tenant_id)
+                .bind(&ids)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|_| ApiErr(HttpError::internal()))?;
                 let mut by_conv: std::collections::HashMap<String, Vec<(Direction, i64)>> =
                     std::collections::HashMap::new();
                 for (cid, dir, at, actor, sender) in msgs {
