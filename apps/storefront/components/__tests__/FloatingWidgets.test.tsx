@@ -65,6 +65,7 @@ describe('FloatingWidgets contact branding', () => {
   afterEach(() => {
     act(() => root?.unmount());
     container?.remove();
+    delete document.documentElement.dataset.ecomateLandingContactWidget;
   });
 
   it('closed contact button uses tenant primary token, not accent/coral', () => {
@@ -110,6 +111,17 @@ describe('FloatingWidgets contact branding', () => {
     expect(byLabel('WhatsApp')?.getAttribute('href')).toBe('https://wa.me/8801711000000');
     expect(byLabel('Direct Call')?.getAttribute('href')).toBe('tel:+8801711000000');
     expect(byLabel('Messenger')).toBeNull();
+  });
+
+  it('per-landing contact widget OFF hides the whole Support button', () => {
+    // Landing publish with contactWidgetEnabled=false sets this
+    // dataset flag server-side; WhatsApp/Messenger/Call are
+    // configured, yet no contact widget may show.
+    document.documentElement.dataset.ecomateLandingContactWidget = 'off';
+    renderWidget();
+    expect(byLabel('Open chat options')).toBeNull();
+    expect(container.textContent).not.toContain('Support');
+    expect(document.documentElement.dataset.ecomateSupport).toBeUndefined();
   });
 
   it('single support button: live chat is an option inside it, no offset stacking', () => {

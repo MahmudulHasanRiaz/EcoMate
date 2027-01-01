@@ -3,7 +3,7 @@ import {
   COLOR_DEFAULTS, COLOR_KEYS, OVERRIDE_KEYS, WEBSITE_SECTIONS,
   canManageWebsites, countWebsites, effectiveColor, isBooleanKey,
   isOverridden, isValidJsonSetting, jsonSettingSummary,
-  pendingCustomDomain, resolveWebsiteSetting, settingLabel,
+  pendingCustomDomain, resolveWebsiteSetting, settingLabel, shouldArmOverride,
   slugifyWebsiteName, subdomainHost, visitHost,
   type EcoMateWebsite, type WebsiteSettings,
 } from './api'
@@ -29,6 +29,21 @@ describe('resolveWebsiteSetting', () => {
   it('absent everywhere stays absent, never fabricated', () => {
     expect(resolveWebsiteSetting('seo_title', data))
       .toEqual({ value: '', source: 'none' })
+  })
+})
+
+describe('override enable with empty default (delivery keys)', () => {
+  it('empty default arms local editing, never writes empty', () => {
+    // delivery_charge / district_charges unset in General: the
+    // Override click must not PUT '' (server validation rejects
+    // it and the field stayed locked on staging).
+    expect(shouldArmOverride('')).toBe(true)
+    expect(shouldArmOverride('  ')).toBe(true)
+  })
+  it('non-empty default copies into the override row as before', () => {
+    expect(shouldArmOverride('60')).toBe(false)
+    expect(shouldArmOverride('{"Dhaka":60}')).toBe(false)
+    expect(shouldArmOverride('false')).toBe(false)
   })
 })
 

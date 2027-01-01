@@ -26,7 +26,7 @@ import {
   COLOR_DEFAULTS, COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS,
   OVERRIDE_SECTION, WEBSITE_SECTIONS, canManageWebsites,
   effectiveColor, isBooleanKey, isOverridden, isValidJsonSetting,
-  jsonSettingSummary, resolveWebsiteSetting, settingLabel,
+  jsonSettingSummary, resolveWebsiteSetting, settingLabel, shouldArmOverride,
   subdomainHost, websitesApi, type WebsiteSection,
   type WebsiteSettings,
 } from './api'
@@ -47,6 +47,11 @@ function FieldRow({ websiteId, settingKey, data, override }: {
   const [value, setValue] = useState(resolved.value)
   const [picker, setPicker] = useState(false)
   const [editingJson, setEditingJson] = useState(false)
+  // Override armed locally (empty General default): field editable,
+  // nothing written until a real value is saved — writing the
+  // empty default is rejected for delivery keys and locked the
+  // field on staging.
+  const [armed, setArmed] = useState(false)
   useEffect(() => { setValue(resolved.value) }, [resolved.value])
   const dirty = value !== resolved.value
   const isJson = JSON_KEYS.has(settingKey)
@@ -60,7 +65,7 @@ function FieldRow({ websiteId, settingKey, data, override }: {
   })
   const clear = useMutation({
     mutationFn: () => websitesApi.clear(websiteId, settingKey),
-    onSuccess: () => { toast.success('Saved'); invalidate() },
+    onSuccess: () => { toast.success('Saved'); setArmed(false); invalidate() },
     onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Save failed'),
   })
 
@@ -76,7 +81,7 @@ function FieldRow({ websiteId, settingKey, data, override }: {
   }
 
   // C-class inherited: read-only until the user opts into an override.
-  const inherited = !!override && !overridden
+  const inherited = !!override && !overridden && !armed
   const label = settingLabel(settingKey)
   const saveButton = dirty && !inherited && (
     <Button size='sm' className='h-8 shrink-0 rounded-[4px]'
@@ -164,14 +169,27 @@ function FieldRow({ websiteId, settingKey, data, override }: {
           <>
             <Pill tone='n'>Default</Pill>
             <Button size='sm' variant='outline' className='h-8 rounded-[4px]'
-              onClick={() => save.mutate(resolved.value)}>Override</Button>
+              onClick={() => {
+                if (shouldArmOverride(resolved.value)) {
+                  setArmed(true)
+                  if (isJson) setEditingJson(true)
+                } else {
+                  save.mutate(resolved.value)
+                }
+              }}>Override</Button>
           </>
         ) : (
           <>
             <Pill tone='g'>Override</Pill>
             <Button size='sm' variant='ghost' className='h-8 rounded-[4px]'
               title='Use default' aria-label='Use default'
-              onClick={() => clear.mutate()}>
+              onClick={() => {
+                if (armed && !overridden) {
+                  setArmed(false); setValue(resolved.value); setEditingJson(false)
+                } else {
+                  clear.mutate()
+                }
+              }}>
               <RotateCcw className='h-3.5 w-3.5' />
             </Button>
           </>
