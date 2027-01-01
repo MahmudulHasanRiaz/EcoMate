@@ -622,6 +622,8 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
         // the short unknown-name cooldown.
         return;
     }
+    let has_name = name.is_some();
+    let has_picture = picture.is_some();
     let tid2 = tenant_id.to_string();
     let cid2 = conversation_id.to_string();
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
@@ -642,8 +644,8 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
     if matches!(updated, Ok(true)) {
         tracing::info!(
             channel,
-            has_name = name.is_some(),
-            has_picture = picture.is_some(),
+            has_name,
+            has_picture,
             "customer profile enrichment healed"
         );
     }
