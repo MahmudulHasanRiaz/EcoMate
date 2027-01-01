@@ -424,7 +424,7 @@
    with ellipsis inside their row, actions wrap below on mobile. */
 .page-title,
 main[data-layout] :is(h1, h2):not([data-slot='card-title']):not([data-slot='dialog-title']):not([data-slot='sheet-title']) {
-  font-size: 1.25rem;
+  font-size: 1.0625rem; /* 17px mobile */
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -451,4 +451,20 @@ main[data-layout] :has(> :is(h1, h2)) > :is(h1, h2) {
 /* Sticky shell header always paints above page content. */
 [data-shell-header] {
   isolation: isolate;
+}
+
+/* Back button + title: one line always, small breathing space. */
+main[data-layout] :has(> :is(button, a) + :is(h1, h2)) {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+main[data-layout] :has(> :is(button, a) + :is(h1, h2)) > :is(button, a) {
+  flex: none;
+}
+@media (max-width: 639px) {
+  main[data-layout] {
+    padding-block: 0.75rem;
+  }
 }
