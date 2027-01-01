@@ -18,7 +18,7 @@ const PageSectionRenderer = nextDynamic(() =>
     .then((m) => m.PageSectionRenderer),
 );
 const FoodPdp = nextDynamic(() =>
-  import("@/components/design-templates/builder/FoodPdp"),
+  import("@/components/design-templates/food/FoodPdp"),
 );
 
 // Tenant-scoped render: the root layout forces dynamic so one host's PDP can

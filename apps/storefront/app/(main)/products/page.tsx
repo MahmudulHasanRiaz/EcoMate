@@ -12,7 +12,7 @@ const PageSectionRenderer = nextDynamic(() =>
     .then((m) => m.PageSectionRenderer),
 );
 const FoodListing = nextDynamic(() =>
-  import("@/components/design-templates/builder/FoodListing"),
+  import("@/components/design-templates/food/FoodListing"),
 );
 
 // Force dynamic rendering so storefront config (hideOosFromArchive) is always fresh
