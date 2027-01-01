@@ -321,6 +321,13 @@ pub(super) async fn write_order(
         .sales_channel
         .clone()
         .unwrap_or_else(|| "WEBSITE".into());
+    let (source_slug, source_entity) = resolve_source_slug(
+        &mut *conn,
+        dto.source_type.as_deref(),
+        dto.source_slug.as_deref(),
+        dto.source_entity.clone(),
+    )
+    .await?;
     let mut showroom_id: Option<String> = None;
     if let Some(sid) = &dto.showroom_id {
         let row = sqlx::query(
@@ -495,10 +502,10 @@ pub(super) async fn write_order(
     .bind(&sales_channel)
     .bind(&dto.source_platform)
     .bind(&dto.source_type)
-    .bind(&dto.source_entity)
+    .bind(&source_entity)
     .bind(&dto.channel)
     .bind(&dto.channel_entity)
-    .bind(&dto.source_slug)
+    .bind(&source_slug)
     .bind(&dto.acquisition_type)
     .bind(&showroom_id)
     .bind(&dto.tracking_session_id)
@@ -826,4 +833,127 @@ pub(super) async fn write_order(
     .await
     .map_err(repo::internal)?;
     create_response::build_response(&mut *conn, tid, prep, lines, &item_ids, &order_id).await
+}
+
+/// Resolve Order sourceSlug/sourceEntity (see leg 15 comment in
+/// write_order): landing slug -> sourceEntity, sourceSlug only
+/// when the slug exists in the SourcePlatform FK lookup.
+pub(super) async fn resolve_source_slug(
+    conn: &mut PgConnection,
+    source_type: Option<&str>,
+    source_slug: Option<&str>,
+    source_entity: Option<String>,
+) -> Result<(Option<String>, Option<String>), HttpError> {
+    // Order."sourceSlug" is FK-bound to the global "SourcePlatform"
+    // lookup (facebook/instagram/...), but landing checkout sends
+    // sourceType="landing" + sourceSlug=<landing slug> (gur-lover)
+    // so resolve_shipping can read the published landing's
+    // free-delivery flag. Binding the landing slug into the FK
+    // column died P2003 "Referenced record not found" on every
+    // landing COD order (still failing on b62cd1e after PR #70
+    // fixed customer/shipping FKs). Landing identity belongs in
+    // sourceEntity; sourceSlug binds only a slug that exists in
+    // SourcePlatform (POS validate_source parity). Unknown
+    // platform slugs are preserved in sourceEntity when empty,
+    // never bound unchecked.
+
+    let slug = source_slug
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let entity = source_entity.filter(|v| !v.trim().is_empty());
+    Ok(match slug {
+        None => (None, entity),
+        Some(slug) if source_type == Some("landing") => {
+            (None, entity.or(Some(slug)))
+        }
+        Some(slug) => {
+            // Old DB without the lookup table has no FK either;
+            // pass the slug through instead of failing checkout.
+            let table: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass('\"SourcePlatform\"')::text")
+                    .fetch_one(conn)
+                    .await
+                    .map_err(repo::internal)?;
+            if table.is_none() {
+                (Some(slug), entity)
+            } else {
+                let known: Option<String> = sqlx::query_scalar(
+                    "SELECT slug FROM \"SourcePlatform\" WHERE slug = $1 LIMIT 1",
+                )
+                .bind(&slug)
+                .fetch_optional(conn)
+                .await
+                .map_err(repo::internal)?;
+                match known {
+                    Some(slug) => (Some(slug), entity),
+                    None => (None, entity.or(Some(slug))),
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod resolve_source_slug_pg_tests {
+    use super::resolve_source_slug;
+    use sqlx::Connection;
+
+    /// Gur landing COD P2003 (b62cd1e, after PR #70): landing
+    /// checkout sends sourceSlug="gur-lover", but Order.sourceSlug
+    /// FKs to SourcePlatform(slug) where no such row exists.
+    /// Resolver must move the landing slug to sourceEntity, keep
+    /// known platform slugs, and never bind an unknown slug.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_landing_slug_never_binds_source_slug_fk() {
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let schema = format!("source_slug_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("SET search_path TO {schema}"),
+            "CREATE TABLE \"SourcePlatform\" (slug text PRIMARY KEY)".to_string(),
+            "INSERT INTO \"SourcePlatform\" VALUES ('facebook')".to_string(),
+            // Legacy FK shape: order insert must accept resolver output.
+            "CREATE TABLE \"Order\" (id text, \"sourceSlug\" text \
+             REFERENCES \"SourcePlatform\"(slug), \"sourceEntity\" text)"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let (slug, entity) =
+            resolve_source_slug(&mut conn, Some("landing"), Some("gur-lover"), None)
+                .await
+                .expect("landing");
+        assert_eq!(slug, None);
+        assert_eq!(entity.as_deref(), Some("gur-lover"));
+        sqlx::query("INSERT INTO \"Order\" VALUES ('o1',$1,$2)")
+            .bind(&slug)
+            .bind(&entity)
+            .execute(&mut conn)
+            .await
+            .expect("landing order insert passes FK");
+        let (slug, entity) =
+            resolve_source_slug(&mut conn, Some("AD"), Some("facebook"), None)
+                .await
+                .expect("known platform");
+        assert_eq!(slug.as_deref(), Some("facebook"));
+        assert_eq!(entity, None);
+        let (slug, entity) =
+            resolve_source_slug(&mut conn, Some("AD"), Some("unknown-platform"), None)
+                .await
+                .expect("unknown platform");
+        assert_eq!(slug, None);
+        assert_eq!(entity.as_deref(), Some("unknown-platform"));
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .expect("drop schema");
+    }
 }
