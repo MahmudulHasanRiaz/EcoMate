@@ -274,7 +274,7 @@ pub async fn list_conversations(
             if !ids.is_empty() {
                 let msgs: Vec<ResponseMsgRow> = sqlx::query_as(
                     r#"SELECT "conversationId", direction::text,
-                                  (extract(epoch FROM "createdAt") * 1000)::bigint,
+                                  (extract(epoch FROM m."createdAt") * 1000)::bigint,
                                   to_jsonb(m)->>'actor_kind', m."senderUserId"
                              FROM "InboxMessage" m
                             WHERE m.tenant_id = $1::uuid
