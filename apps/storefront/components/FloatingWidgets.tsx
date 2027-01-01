@@ -23,11 +23,28 @@ export default function FloatingWidgets() {
   // Live Chat) did not — OFF publish still showed the widget.
   // Read in the initializer so it never flashes; the floating
   // cart is not a contact widget and stays.
-  const [landingWidgetOff] = useState(
+  const [landingWidgetOff, setLandingWidgetOff] = useState(
     () =>
       typeof document !== "undefined" &&
       document.documentElement.dataset.ecomateLandingContactWidget === "off",
   );
+  // Root-layout widget mounts once: a useState initializer alone
+  // never re-reads the flag on client-side navigation into an
+  // OFF landing (or after the toggle is saved and the page is
+  // revisited soft), so "Open live chat"/Support stayed visible.
+  // Sync on pathname + dataset mutation, both directions.
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () =>
+      setLandingWidgetOff(root.dataset.ecomateLandingContactWidget === "off");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-ecomate-landing-contact-widget"],
+    });
+    return () => observer.disconnect();
+  }, [pathname]);
   useEffect(() => {
     if (landingWidgetOff) return;
     const root = document.documentElement;
@@ -40,7 +57,7 @@ export default function FloatingWidgets() {
       delete root.dataset.ecomateSupport;
       window.removeEventListener("ecomate:live-chat-available", sync);
     };
-  }, []);
+  }, [landingWidgetOff]);
 
   if (pathname && pathname.startsWith('/checkout')) return null;
 

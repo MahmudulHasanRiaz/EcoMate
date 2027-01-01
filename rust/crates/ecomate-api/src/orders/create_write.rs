@@ -864,9 +864,7 @@ pub(super) async fn resolve_source_slug(
     let entity = source_entity.filter(|v| !v.trim().is_empty());
     Ok(match slug {
         None => (None, entity),
-        Some(slug) if source_type == Some("landing") => {
-            (None, entity.or(Some(slug)))
-        }
+        Some(slug) if source_type == Some("landing") => (None, entity.or(Some(slug))),
         Some(slug) => {
             // Old DB without the lookup table has no FK either;
             // pass the slug through instead of failing checkout.
@@ -939,10 +937,9 @@ mod resolve_source_slug_pg_tests {
             .execute(&mut conn)
             .await
             .expect("landing order insert passes FK");
-        let (slug, entity) =
-            resolve_source_slug(&mut conn, Some("AD"), Some("facebook"), None)
-                .await
-                .expect("known platform");
+        let (slug, entity) = resolve_source_slug(&mut conn, Some("AD"), Some("facebook"), None)
+            .await
+            .expect("known platform");
         assert_eq!(slug.as_deref(), Some("facebook"));
         assert_eq!(entity, None);
         let (slug, entity) =

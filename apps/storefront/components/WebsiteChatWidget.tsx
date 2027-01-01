@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CornerUpLeft, ImagePlus, MessageCircle, Mic, Pencil, Send, SmilePlus, Trash2, X } from "lucide-react";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { usePathname } from "next/navigation";
 import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
 import { foldBanglaDigits } from "@/lib/phone-utils";
 
@@ -539,11 +540,27 @@ export default function WebsiteChatWidget() {
   const { config } = useStorefrontConfig();
   // Per-landing toggle: the landing page server-renders this dataset
   // flag when its contact widget is off (all templates + custom code).
-  const [landingWidgetOff] = useState(
+  const pathname = usePathname();
+  const [landingWidgetOff, setLandingWidgetOff] = useState(
     () =>
       typeof document !== "undefined" &&
       document.documentElement.dataset.ecomateLandingContactWidget === "off",
   );
+  // Root-layout widget mounts once: re-read the per-landing flag
+  // on client-side navigation / dataset change, or an OFF
+  // landing reached soft still shows "Open live chat".
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () =>
+      setLandingWidgetOff(root.dataset.ecomateLandingContactWidget === "off");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-ecomate-landing-contact-widget"],
+    });
+    return () => observer.disconnect();
+  }, [pathname]);
   const settingOn = isWebsiteLiveChatSettingOn(config) && !landingWidgetOff;
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
