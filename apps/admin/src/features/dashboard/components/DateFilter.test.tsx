@@ -72,9 +72,29 @@ describe('DateFilter', () => {
 
     await view.getByRole('button', { name: /Custom/ }).click()
 
-    // The calendar opens on the current month (December 2026).
-    await view.getByRole('button', { name: /December 1st, 2026/ }).click()
-    await view.getByRole('button', { name: /December 5th, 2026/ }).click()
+    // The calendar opens on the current month, so never hardcode a
+    // month/year here (December 2026 literals timed out on
+    // 2027-01-01 when the calendar opened on January). Step back to
+    // the previous month instead: it is fully in the past, so its
+    // 1st and 5th are always enabled — unlike the current month's
+    // 5th on the 1st-4th, which is a disabled future day.
+    const now = new Date()
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+    const monthName = prev.toLocaleString('en-US', { month: 'long' })
+    const year = prev.getFullYear()
+    // Summary dates go through the Dhaka formatter (formatParam).
+    const iso = (day: number) =>
+      dhakaDate.format(new Date(year, prev.getMonth(), day))
+
+    await view
+      .getByRole('button', { name: 'Go to the Previous Month' })
+      .click()
+    await view
+      .getByRole('button', { name: new RegExp(`${monthName} 1st, ${year}`) })
+      .click()
+    await view
+      .getByRole('button', { name: new RegExp(`${monthName} 5th, ${year}`) })
+      .click()
 
     // Start and end are separate, solid endpoints. (The popover renders
     // in a Radix portal, so query the document, not the render container.)
@@ -90,8 +110,8 @@ describe('DateFilter', () => {
       .toBeEnabled()
     const popoverText =
       popoverDoc.querySelector('[data-slot="popover-content"]')?.textContent ?? ''
-    expect(popoverText).toContain('2026-12-01')
-    expect(popoverText).toContain('2026-12-05')
+    expect(popoverText).toContain(iso(1))
+    expect(popoverText).toContain(iso(5))
     expect(popoverText).toContain('5 days')
   })
 
