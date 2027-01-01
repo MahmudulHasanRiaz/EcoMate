@@ -24,12 +24,9 @@ use super::repo_list;
 use super::repo_list::ListPlan;
 use crate::tenant_middleware::TenantContext;
 
-
 /// Wire shape shared by list badge, thread detail and the
 /// customer-profile response section.
-fn response_stats_json(
-    s: &ecomate_domain::inbox::ResponseTimeStats,
-) -> Value {
+fn response_stats_json(s: &ecomate_domain::inbox::ResponseTimeStats) -> Value {
     json!({
         "count": s.count, "averageMs": s.average_ms,
         "fastestMs": s.fastest_ms, "slowestMs": s.slowest_ms,
@@ -290,18 +287,14 @@ pub async fn list_conversations(
                     .fetch_all(&mut *conn)
                     .await
                     .map_err(|_| ApiErr(HttpError::internal()))?;
-                let mut by_conv: std::collections::HashMap<
-                    String,
-                    Vec<(Direction, i64)>,
-                > = std::collections::HashMap::new();
+                let mut by_conv: std::collections::HashMap<String, Vec<(Direction, i64)>> =
+                    std::collections::HashMap::new();
                 for (cid, dir, at, actor, sender) in msgs {
                     let Some(dir) = Direction::parse(&dir) else {
                         continue;
                     };
                     match dir {
-                        Direction::Inbound
-                            if actor.as_deref().is_some_and(|a| a != "customer") =>
-                        {
+                        Direction::Inbound if actor.as_deref().is_some_and(|a| a != "customer") => {
                             continue;
                         }
                         Direction::Outbound

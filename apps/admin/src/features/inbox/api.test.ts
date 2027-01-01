@@ -540,6 +540,7 @@ describe('rich message normalisation', () => {
               averageMs: 180_000,
               fastestMs: 60_000,
               slowestMs: 300_000,
+              firstMs: 60_000,
               pendingMs: null,
             },
           },
@@ -552,6 +553,7 @@ describe('rich message normalisation', () => {
       averageMs: 180_000,
       fastestMs: 60_000,
       slowestMs: 300_000,
+      firstMs: 60_000,
       pendingMs: null,
     })
     mockApi.get.mockResolvedValue({
