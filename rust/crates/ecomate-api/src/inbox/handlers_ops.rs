@@ -26,6 +26,8 @@ use crate::tenant_middleware::TenantContext;
 
 /// Wire shape shared by list badge, thread detail and the
 /// customer-profile response section.
+type ResponseMsgRow = (String, String, i64, Option<String>, Option<String>);
+
 fn response_stats_json(s: &ecomate_domain::inbox::ResponseTimeStats) -> Value {
     json!({
         "count": s.count, "averageMs": s.average_ms,
@@ -270,7 +272,7 @@ pub async fn list_conversations(
             let mut stats_by_id: std::collections::HashMap<String, Value> =
                 std::collections::HashMap::new();
             if !ids.is_empty() {
-                let msgs: Vec<(String, String, i64, Option<String>, Option<String>)> =
+                let msgs: Vec<ResponseMsgRow> =
                     sqlx::query_as(
                         r#"SELECT "conversationId", direction::text,
                                   (extract(epoch FROM "createdAt") * 1000)::bigint,
