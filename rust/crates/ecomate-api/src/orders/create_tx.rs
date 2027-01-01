@@ -111,6 +111,20 @@ async fn create_tx_body(
     {
         super::create_customer::link_phone(&mut *conn, tid, &cid, phone, "secondary").await?;
     }
+    // Any customer_id reaching the order insert must have a
+    // CustomerProfile row (Order.customerId / CustomerAddress
+    // FKs): a logged-in staff/owner ordering from a landing
+    // page sends their own user id, which has no customer
+    // profile, and ensure_profile above only runs when a phone
+    // was resolved. Guarantee the row here, in the same tx.
+    if let Some(cid) = prep.dto.customer_id.clone() {
+        let name = prep
+            .dto
+            .guest_name
+            .clone()
+            .unwrap_or_else(|| "Customer".into());
+        super::create_customer::ensure_profile_row(&mut *conn, tid, &cid, &name).await?;
+    }
     // Address book: save the shipping address against the linked
     // customer (slight edit rewrites the same row, a new address /
     // recipient becomes an additional row). Same tx as the order.

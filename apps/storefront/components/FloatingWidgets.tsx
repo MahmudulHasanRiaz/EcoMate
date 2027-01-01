@@ -16,7 +16,20 @@ export default function FloatingWidgets() {
   // button): WebsiteChatWidget announces availability and listens for
   // the open event; dataset flags cover either mount order.
   const [liveChat, setLiveChat] = useState(false);
+  // Per-landing contact-widget toggle: the landing page
+  // server-renders this dataset flag when its widget is off.
+  // WebsiteChatWidget already honoured it, but this default
+  // contact widget (Support button: WhatsApp/Messenger/Call/
+  // Live Chat) did not — OFF publish still showed the widget.
+  // Read in the initializer so it never flashes; the floating
+  // cart is not a contact widget and stays.
+  const [landingWidgetOff] = useState(
+    () =>
+      typeof document !== "undefined" &&
+      document.documentElement.dataset.ecomateLandingContactWidget === "off",
+  );
   useEffect(() => {
+    if (landingWidgetOff) return;
     const root = document.documentElement;
     root.dataset.ecomateSupport = "1";
     window.dispatchEvent(new Event("ecomate:support-widget"));
@@ -99,7 +112,7 @@ export default function FloatingWidgets() {
 
       {/* Floating Chat Button — hidden on PDP mobile, and hidden entirely
           when no contact channel is configured (never a dead-end X). */}
-      {chatOptions.length > 0 && (
+      {!landingWidgetOff && chatOptions.length > 0 && (
       <div className={`fixed bottom-[calc(var(--ecomate-chat-bottom-mobile)+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
         <AnimatePresence>
           {isChatOpen && (

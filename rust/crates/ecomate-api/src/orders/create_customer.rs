@@ -58,6 +58,36 @@ pub(super) async fn link_phone(
     Ok(())
 }
 
+/// Guarantee a CustomerProfile row exists for `id` before any
+/// FK-bearing write (CustomerPhone, CustomerAddress, Order.
+/// customerId). find-or-create inserts the profile with
+/// ON CONFLICT DO NOTHING: a phone/email unique owned by another
+/// profile silently skips the insert, the returned id then has
+/// no profile row, and the next insert dies P2003 "Referenced
+/// record not found" (Gur landing COD on staging, where the
+/// checkout phone belonged to a legacy User). Contact fields
+/// stay null here — identity enrichment already ran; this only
+/// makes the referenced row exist.
+pub(super) async fn ensure_profile_row(
+    conn: &mut PgConnection,
+    tid: &str,
+    id: &str,
+    name: &str,
+) -> R<()> {
+    sqlx::query(
+        "INSERT INTO \"CustomerProfile\" (tenant_id, id, phone, name, email, \"createdAt\", \"updatedAt\") \
+         VALUES ($1::uuid,$2,NULL,$3,NULL, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(tid)
+    .bind(id)
+    .bind(name)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_pg)?;
+    Ok(())
+}
+
 /// Linked phones of a customer (for blocked sweep).
 pub(super) async fn linked_phones(
     conn: &mut PgConnection,
@@ -182,6 +212,7 @@ pub(super) async fn find_or_create_customer(
         .execute(&mut *conn)
         .await
         .map_err(map_pg)?;
+        ensure_profile_row(&mut *conn, tid, &id, name).await?;
         let _ = link_phone(&mut *conn, tid, &id, phone, "primary").await;
         return Ok(id);
     }
@@ -259,6 +290,7 @@ pub(super) async fn find_or_create_customer(
     .execute(&mut *conn)
     .await
     .map_err(map_pg)?;
+    ensure_profile_row(&mut *conn, tid, &id, name).await?;
     let _ = link_phone(&mut *conn, tid, &id, phone, "primary").await;
     Ok(id)
 }
@@ -410,4 +442,64 @@ pub(super) async fn resolve_existing_customer(
     .await
     .map_err(internal)?;
     Ok(legacy.map(|r| r.get("id")))
+}
+
+#[cfg(test)]
+mod ensure_profile_row_pg_tests {
+    use super::ensure_profile_row;
+    use sqlx::Connection;
+
+    /// Gur landing COD P2003: the checkout phone belonged to a
+    /// legacy User whose profile insert was skipped by a phone
+    /// unique owned by another profile (ON CONFLICT DO NOTHING),
+    /// so Order.customerId referenced a missing CustomerProfile.
+    /// ensure_profile_row must create the referenced row (null
+    /// contact fields) and be idempotent.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    #[allow(clippy::expect_used)]
+    async fn pg_ensure_profile_row_creates_missing_referenced_row() {
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let schema = format!("ensure_profile_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        for stmt in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("SET search_path TO {schema}"),
+            "CREATE TABLE \"CustomerProfile\" (tenant_id uuid, id text, phone text UNIQUE, \
+             name text, email text UNIQUE, \"createdAt\" timestamp, \"updatedAt\" timestamp, \
+             PRIMARY KEY (tenant_id, id))"
+                .to_string(),
+            // Another profile already owns the checkout phone.
+            "INSERT INTO \"CustomerProfile\" VALUES \
+             ('11111111-1111-4111-8111-111111111111','other','01712345678','Other',NULL,now(),now())"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let tid = "11111111-1111-4111-8111-111111111111";
+        ensure_profile_row(&mut conn, tid, "legacy-owner", "Guest")
+            .await
+            .expect("ensure");
+        ensure_profile_row(&mut conn, tid, "legacy-owner", "Guest")
+            .await
+            .expect("ensure idempotent");
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM \"CustomerProfile\" WHERE tenant_id = $1::uuid AND id = 'legacy-owner'",
+        )
+        .bind(tid)
+        .fetch_one(&mut conn)
+        .await
+        .expect("count");
+        assert_eq!(n, 1, "referenced profile row must exist exactly once");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {schema} CASCADE"
+        )))
+        .execute(&mut conn)
+        .await
+        .expect("drop schema");
+    }
 }

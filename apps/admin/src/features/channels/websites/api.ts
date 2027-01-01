@@ -302,6 +302,18 @@ export function isOverridden(key: string, data: WebsiteSettings): boolean {
   return key in data.website
 }
 
+/** Enabling an override copies the General default into a website
+ *  row — but an EMPTY default must never be written: delivery keys
+ *  (delivery_charge / district_charges / shipping_mode /
+ *  free_delivery_min) reject empty values server-side, so clicking
+ *  Override on an unset default dead-ended with a validation toast
+ *  and the field stayed read-only. Empty default = arm local
+ *  editing instead; the row is written only when the merchant
+ *  types a real value and saves. */
+export function shouldArmOverride(resolvedValue: string): boolean {
+  return resolvedValue.trim() === ''
+}
+
 const LABELS: Record<string, string> = {
   store_name: 'Website name', store_tagline: 'Tagline', store_logo: 'Logo',
   storefront_favicon: 'Favicon', storefront_og_image: 'Share image',
