@@ -870,7 +870,7 @@ pub(super) async fn resolve_source_slug(
             // pass the slug through instead of failing checkout.
             let table: Option<String> =
                 sqlx::query_scalar("SELECT to_regclass('\"SourcePlatform\"')::text")
-                    .fetch_one(conn)
+                    .fetch_one(&mut *conn)
                     .await
                     .map_err(repo::internal)?;
             if table.is_none() {
@@ -880,7 +880,7 @@ pub(super) async fn resolve_source_slug(
                     "SELECT slug FROM \"SourcePlatform\" WHERE slug = $1 LIMIT 1",
                 )
                 .bind(&slug)
-                .fetch_optional(conn)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(repo::internal)?;
                 match known {
