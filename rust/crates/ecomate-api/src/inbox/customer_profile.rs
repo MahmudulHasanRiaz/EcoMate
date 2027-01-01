@@ -172,7 +172,7 @@ pub(crate) fn meta_profile_needs_enrichment(row: &Value) -> bool {
     !profile_checked_recently(row)
 }
 
-fn claim_attempt(key: &str) -> bool {
+fn claim_attempt(key: &str, cooldown: Duration) -> bool {
     let Ok(mut guard) = ATTEMPTS.lock() else {
         return false;
     };
@@ -182,7 +182,7 @@ fn claim_attempt(key: &str) -> bool {
     }
     if map
         .get(key)
-        .is_some_and(|at| at.elapsed() < ATTEMPT_COOLDOWN)
+        .is_some_and(|at| at.elapsed() < cooldown)
     {
         return false;
     }
@@ -407,7 +407,7 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
     let fields = if channel == "INSTAGRAM" {
         "name,username,profile_pic"
     } else {
-        "first_name,last_name,name,profile_pic"
+        "first_name,last_name,profile_pic"
     };
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -416,32 +416,55 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
         Ok(client) => client,
         Err(_) => return,
     };
-    let response = client
-        .get(format!(
-            "https://graph.facebook.com/v21.0/{}?fields={fields}",
-            percent_encode(&external_id)
-        ))
-        .bearer_auth(token)
-        .send()
-        .await;
-    let body = match response {
-        Ok(res) if res.status().is_success() => res.json::<Value>().await.unwrap_or(Value::Null),
-        Ok(res) => {
-            // Permission pending / app review / expired token: keep
-            // the generated avatar, retry after the attempt cooldown.
-            tracing::warn!(
-                channel,
-                status = res.status().as_u16(),
-                "customer profile enrichment refused by provider"
-            );
-            return;
+    // A brand-new PSID can return an empty/error profile for a
+    // few seconds after the first message; retry briefly in the
+    // background instead of leaving "Unknown customer" for an
+    // hour (Boss 2027-01-01).
+    let mut parsed = (None, None);
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(if attempt == 1 { 3 } else { 12 })).await;
         }
-        Err(_) => {
-            tracing::warn!(channel, "customer profile enrichment unreachable");
-            return;
+        let response = client
+            .get(format!(
+                "https://graph.facebook.com/v21.0/{}?fields={fields}",
+                percent_encode(&external_id)
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await;
+        match response {
+            Ok(res) if res.status().is_success() => {
+                let body = res.json::<Value>().await.unwrap_or(Value::Null);
+                parsed = parse_meta_profile(&channel, &body);
+                if parsed.0.is_some() || parsed.1.is_some() {
+                    break;
+                }
+                tracing::warn!(channel, attempt, "customer profile enrichment empty");
+            }
+            Ok(res) => {
+                let status = res.status().as_u16();
+                let body = res.json::<Value>().await.unwrap_or(Value::Null);
+                tracing::warn!(
+                    channel,
+                    status,
+                    attempt,
+                    code = body["error"]["code"].as_i64(),
+                    subcode = body["error"]["error_subcode"].as_i64(),
+                    "customer profile enrichment refused by provider"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(channel, attempt, "customer profile enrichment unreachable");
+            }
         }
-    };
-    let (name, picture) = parse_meta_profile(&channel, &body);
+    }
+    let (name, picture) = parsed;
+    if name.is_none() && picture.is_none() {
+        // Do not mark checked: list/detail re-open retries after
+        // the short unknown-name cooldown.
+        return;
+    }
     let tid2 = tenant_id.to_string();
     let cid2 = conversation_id.to_string();
     let updated = with_tenant(&state.db, tenant_id, TxOptions::default(), |conn| {
@@ -490,7 +513,15 @@ pub(crate) fn spawn_meta_profile_enrichment(
                 non_empty(&row, "connectionId").unwrap_or_default(),
                 non_empty(&row, "externalThreadId").unwrap_or_default()
             );
-            if claim_attempt(&key) {
+            // Unknown-name rows heal fast (Boss 2027-01-01: a new
+            // Messenger customer stayed Unknown); picture-only
+            // refresh keeps the hour cooldown.
+            let cooldown = if generic_name(non_empty(&row, "customerName")) {
+                Duration::from_secs(120)
+            } else {
+                ATTEMPT_COOLDOWN
+            };
+            if claim_attempt(&key, cooldown) {
                 non_empty(&row, "id").map(str::to_string)
             } else {
                 None

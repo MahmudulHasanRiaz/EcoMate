@@ -329,7 +329,7 @@ function AttachmentView({ message }: { message: InboxMessage }) {
         draggable={false}
         className={
           kind === 'sticker'
-            ? 'block h-auto max-h-32 w-auto max-w-32 object-contain'
+            ? 'block h-auto max-h-20 w-auto max-w-20 rounded-[4px] object-contain'
             : 'block h-auto max-h-56 w-full max-w-64 rounded-[4px] bg-muted object-cover'
         }
         loading='lazy'

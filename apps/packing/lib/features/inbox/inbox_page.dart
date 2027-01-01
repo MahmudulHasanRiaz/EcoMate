@@ -4567,6 +4567,15 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   /// row(s), catalog cards, file/unknown rows, then the caption.
   /// Replaces the old else-if chain that rendered exactly one
   /// kind and dropped the rest (and the caption).
+  bool _isStickerOnly(InboxMessage m) {
+    final a = m.effectiveAttachments;
+    return a.isNotEmpty &&
+        a.every((x) => x.isSticker) &&
+        m.quote == null &&
+        !m.isNote &&
+        (m.caption == null || m.caption!.trim().isEmpty);
+  }
+
   Widget _messageContent(
     InboxMessage m,
     Color textColor, {
@@ -4649,12 +4658,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         // huge photo collage tile (Boss 2027-01-01).
         for (final sticker in stickers)
           SizedBox(
-            width: 120,
-            height: 120,
+            width: 76,
+            height: 76,
             child: CachedMediaThumb(
               url: resolveMediaUrl(sticker.url, _mediaOrigin) ?? sticker.url,
               fit: BoxFit.contain,
-              cacheWidth: 240,
+              cacheWidth: 228,
               fallback: Icon(
                 Icons.thumb_up_alt_outlined,
                 color: textColor,
@@ -4961,9 +4970,14 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                 maxWidth: MediaQuery.sizeOf(context).width * 0.78,
               ),
               margin: EdgeInsets.only(top: grouped ? 2 : 10, bottom: 2),
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+              // Messenger like/sticker-only: no boxed bubble,
+              // the sticker itself is the message (Boss
+              // 2027-01-01, premium exact).
+              padding: _isStickerOnly(m)
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.fromLTRB(12, 8, 12, 6),
               decoration: BoxDecoration(
-                color: bubbleColor,
+                color: _isStickerOnly(m) ? Colors.transparent : bubbleColor,
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(18),
                   topRight: const Radius.circular(18),
