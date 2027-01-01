@@ -21,6 +21,7 @@ use super::repo;
 use super::repo_config;
 use super::repo_list;
 use super::repo_write;
+use crate::guard::{AuthUser, UserRole};
 use crate::tenant_middleware::TenantContext;
 
 fn validation(errors: Vec<String>, path: &str) -> Response {
@@ -608,6 +609,66 @@ fn resolve_range(
     Ok((fmt_date(from_d), fmt_date(to_d)))
 }
 
+/// Boss 2027-01-01: admin panel sees everyone's response
+/// analytics; each staff member must ALSO see their own in
+/// their own inbox to self-monitor. Owner/admin = team scope;
+/// every other staff role = self scope, backend-enforced (the
+/// Flutter entry was owner/admin-only so staff saw nothing,
+/// while web showed everyone the whole team).
+fn analytics_team_view(actor: Option<&AuthUser>) -> bool {
+    match actor {
+        None => true,
+        Some(user) => matches!(user.role, UserRole::Superadmin | UserRole::Admin),
+    }
+}
+
+/// Zero-activity own row so a staff member with no replies in
+/// range still sees their own analytics page, not "no staff".
+fn own_zero_row(user: &AuthUser) -> serde_json::Value {
+    let name = format!("{} {}", user.first_name, user.last_name)
+        .trim()
+        .to_string();
+    json!({
+        "userId": user.user_id,
+        "id": user.user_id,
+        "name": if name.is_empty() { serde_json::Value::Null } else { json!(name) },
+        "handled": 0, "replies": 0, "resolved": 0,
+        "medianFirstReplySeconds": null, "medianHandlingSeconds": null,
+        "avgFirstResponseMinutes": null, "firstResponseSampleSize": 0,
+        "waitingNow": 0, "assigned": 0, "open": 0, "pending": 0,
+        "avgReplySeconds": null, "fastestReplySeconds": null,
+        "slowestReplySeconds": null, "replySamples": 0,
+        "slaBreachPct": null, "p90FirstReplySeconds": null,
+        "medianReplySeconds": null, "p90ReplySeconds": null,
+        "medianWaitingSeconds": null, "p90WaitingSeconds": null,
+    })
+}
+
+/// Team-strip shape derived from the viewer's own row (self
+/// scope): same fields clients already render, own numbers only.
+fn own_team_strip(row: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "handled": row["handled"], "replies": row["replies"],
+        "resolved": row["resolved"],
+        "medianFirstReplySeconds": row["medianFirstReplySeconds"],
+        "medianHandlingSeconds": row["medianHandlingSeconds"],
+        "waitingNow": row["waitingNow"],
+        "longestWaitingSeconds": null, "waitingUnassigned": 0,
+        "avgReplySeconds": row["avgReplySeconds"],
+        "fastestReplySeconds": row["fastestReplySeconds"],
+        "slowestReplySeconds": row["slowestReplySeconds"],
+        "replySamples": row["replySamples"],
+        "p90FirstReplySeconds": row["p90FirstReplySeconds"],
+        "medianReplySeconds": row["medianReplySeconds"],
+        "p90ReplySeconds": row["p90ReplySeconds"],
+        "firstReplySamples": row["firstResponseSampleSize"],
+        "slaBreachPct": row["slaBreachPct"],
+        "resolutionSlaBreachPct": null, "waitingSlaBreach": 0,
+        "medianWaitingSeconds": row["medianWaitingSeconds"],
+        "p90WaitingSeconds": row["p90WaitingSeconds"],
+    })
+}
+
 /// GET /api/inbox/analytics-config — effective per-tenant
 /// business hours / idle / timezone / SLA config (defaults
 /// when never saved; `configured` says whether a row exists).
@@ -654,9 +715,18 @@ pub async fn get_analytics_config(
 pub async fn put_analytics_config(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<AuthUser>>,
     JsonBody(input): JsonBody<serde_json::Value>,
 ) -> Response {
     let path = "/api/inbox/analytics-config";
+    // Business-hours/SLA config is an owner/admin decision; a
+    // staff member viewing their own analytics must not edit it.
+    if !analytics_team_view(actor.as_ref().map(|Extension(u)| u)) {
+        return err_response(
+            &HttpError::forbidden("Only owner/admin can change analytics config"),
+            path,
+        );
+    }
     let config = match ecomate_domain::inbox::normalize_analytics_config(&input) {
         Ok(c) => c,
         Err(errors) => return validation(errors, path),
@@ -699,6 +769,7 @@ pub async fn put_analytics_config(
 pub async fn staff_performance(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<AuthUser>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let path = "/api/inbox/staff-performance";
@@ -721,6 +792,8 @@ pub async fn staff_performance(
         ..TxOptions::default()
     };
     let (from_q, to_q) = (from.clone(), to.clone());
+    let viewer = actor.map(|Extension(u)| u);
+    let team_view = analytics_team_view(viewer.as_ref());
     let result = with_tenant(&state.db, tid, opts, |conn| {
         Box::pin(async move {
             let (team, mut staff, config) =
@@ -743,8 +816,27 @@ pub async fn staff_performance(
                 // Legacy id alias for older clients.
                 row["id"] = row["userId"].clone();
             }
+            // Self scope: only the viewer's own row (profile id
+            // or legacy central id), team strip = own numbers.
+            let (team, staff, scope) = if team_view || viewer.is_none() {
+                (team, staff, "team")
+            } else if let Some(user) = viewer.as_ref() {
+                let own = staff
+                    .into_iter()
+                    .find(|r| {
+                        r["userId"].as_str() == Some(user.user_id.as_str())
+                            || r["userId"].as_str() == Some(user.central_user_id.as_str())
+                    })
+                    .unwrap_or_else(|| own_zero_row(user));
+                let strip = own_team_strip(&own);
+                (strip, vec![own], "self")
+            } else {
+                (team, staff, "team")
+            };
             Ok::<_, ApiErr>(json!({
                 "range": {"from": from_q, "to": to_q},
+                "scope": scope,
+                "viewerUserId": viewer.as_ref().map(|u| u.user_id.clone()),
                 "team": team,
                 "staff": staff,
                 "config": config,
@@ -763,13 +855,27 @@ pub async fn staff_performance(
 pub async fn staff_performance_conversations(
     State(state): State<Arc<InboxState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
+    actor: Option<Extension<AuthUser>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let path = "/api/inbox/staff-performance/conversations";
     let Some(user_id) = q.get("userId").filter(|v| !v.trim().is_empty()) else {
         return err_response(&HttpError::bad_request("userId is required"), path);
     };
-    let user_id = user_id.clone();
+    let mut user_id = user_id.clone();
+    // Self scope drilldown: own conversations only, normalised
+    // to the tenant profile id the report attributes by.
+    if !analytics_team_view(actor.as_ref().map(|Extension(u)| u))
+        && let Some(user) = actor.as_ref().map(|Extension(u)| u)
+    {
+        if user_id != user.user_id && user_id != user.central_user_id {
+            return err_response(
+                &HttpError::forbidden("Staff can only view their own performance"),
+                path,
+            );
+        }
+        user_id = user.user_id.clone();
+    }
     let (from, to) = match resolve_range(
         q.get("from").map(String::as_str),
         q.get("to").map(String::as_str),

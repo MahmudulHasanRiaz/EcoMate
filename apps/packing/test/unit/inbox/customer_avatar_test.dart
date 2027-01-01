@@ -1,4 +1,5 @@
 import 'package:ecomate_packing/features/inbox/customer_avatar.dart';
+import 'package:ecomate_packing/features/inbox/inbox_models.dart';
 import 'package:ecomate_packing/features/inbox/inbox_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -95,5 +96,44 @@ void main() {
     expect(find.byType(GeneratedCustomerAvatar), findsOneWidget);
     expect(find.byType(CustomPaint), findsWidgets);
     expect(find.text('R'), findsNothing);
+  });
+
+  group('identity heal merge', () {
+    test('generic server row never erases real name/photo', () {
+      const previous = InboxConversation(
+        id: 'c1',
+        customerName: 'Rahim Uddin',
+        channel: InboxChannel.messenger,
+        preview: 'hi',
+        waitingMinutes: 0,
+        unread: 0,
+        customerProfilePictureUrl: 'https://cdn.example.test/rahim.jpg',
+      );
+      const fresh = InboxConversation(
+        id: 'c1',
+        customerName: 'Unknown customer',
+        channel: InboxChannel.messenger,
+        preview: 'hello',
+        waitingMinutes: 5,
+        unread: 1,
+      );
+      final merged = fresh.mergeIdentityFrom(previous);
+      expect(merged.customerName, 'Rahim Uddin');
+      expect(
+        merged.customerProfilePictureUrl,
+        'https://cdn.example.test/rahim.jpg',
+      );
+      expect(merged.preview, 'hello');
+      // Real server identity still wins.
+      const healed = InboxConversation(
+        id: 'c1',
+        customerName: 'Karim',
+        channel: InboxChannel.messenger,
+        preview: 'x',
+        waitingMinutes: 0,
+        unread: 0,
+      );
+      expect(healed.mergeIdentityFrom(previous).customerName, 'Karim');
+    });
   });
 }

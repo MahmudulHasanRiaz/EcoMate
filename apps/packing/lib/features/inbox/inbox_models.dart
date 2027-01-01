@@ -201,6 +201,74 @@ class InboxConversation {
   /// rows / when no customer is linked (hidden, never faked).
   final InboxCustomerSummary? summary;
 
+  /// Real (non-placeholder) customer name, or '' when the row
+  /// only carries a generic label.
+  String get realCustomerName {
+    final name = customerName.trim();
+    return switch (name.toLowerCase()) {
+      '' || 'customer' || 'unknown' || 'unknown customer' ||
+      'visitor' || 'guest' => '',
+      _ => name,
+    };
+  }
+
+  String? get realProfilePictureUrl {
+    final url = customerProfilePictureUrl ?? avatarUrl;
+    return (url == null || url.trim().isEmpty) ? null : url;
+  }
+
+  /// Identity heal merge (Boss 2027-01-01: existing name/photo
+  /// disappeared): a fresher server/cache row must never erase a
+  /// real name/photo we already had with a generic/empty one.
+  /// Server truth wins when it actually carries identity.
+  InboxConversation mergeIdentityFrom(InboxConversation? previous) {
+    if (previous == null || previous.id != id) return this;
+    final name = realCustomerName.isNotEmpty
+        ? customerName
+        : previous.realCustomerName.isNotEmpty
+        ? previous.customerName
+        : customerName;
+    final picture = realProfilePictureUrl ?? previous.realProfilePictureUrl;
+    if (name == customerName && picture == realProfilePictureUrl) {
+      return this;
+    }
+    return InboxConversation(
+      id: id,
+      customerName: name,
+      channel: channel,
+      preview: preview,
+      waitingMinutes: waitingMinutes,
+      unread: unread,
+      assigneeName: assigneeName,
+      priority: priority,
+      resolved: resolved,
+      typing: typing,
+      tags: tags,
+      phone: phone.isNotEmpty ? phone : previous.phone,
+      orderCount: orderCount,
+      totalSpent: totalSpent,
+      lastOrderLabel: lastOrderLabel,
+      note: note,
+      assigneeId: assigneeId,
+      assigneeEmail: assigneeEmail,
+      assigneeImageUrl: assigneeImageUrl,
+      status: status,
+      accountName: accountName,
+      customerReadThroughAt: customerReadThroughAt,
+      lastMessageAt: lastMessageAt,
+      entityName: entityName,
+      entityUsername: entityUsername,
+      entityPhone: entityPhone,
+      avatarUrl: picture,
+      customerProfilePictureUrl: picture,
+      customerAvatarSeed: customerAvatarSeed ?? previous.customerAvatarSeed,
+      messagingWindow: messagingWindow,
+      lastInboundAt: lastInboundAt,
+      customerId: customerId ?? previous.customerId,
+      summary: summary ?? previous.summary,
+    );
+  }
+
   bool get windowBlocked =>
       messagingWindow == 'closed' || messagingWindow == 'template_only';
 

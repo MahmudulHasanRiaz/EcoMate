@@ -234,6 +234,8 @@ export interface InboxAnalyticsConfig {
 
 export interface StaffPerformanceReport {
   range: { from: string; to: string }
+  /** team = owner/admin whole team; self = own analytics only. */
+  scope: 'team' | 'self'
   team: StaffPerformanceTeam
   staff: StaffPerformanceRow[]
   config?: InboxAnalyticsConfig
@@ -2497,6 +2499,7 @@ export const inboxApi = {
         const num = (v: unknown) => asNumber(v) ?? 0
         const numOrNull = (v: unknown) => asNumber(v) ?? null
         return {
+          scope: raw.scope === 'self' ? 'self' : 'team',
           range: {
             from: asString(asRecord(raw.range).from) ?? range?.from ?? '',
             to: asString(asRecord(raw.range).to) ?? range?.to ?? '',

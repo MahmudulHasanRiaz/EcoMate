@@ -131,7 +131,7 @@ void main() {
   });
 
   group('inboxCanViewStaffPerformance', () {
-    test('owner/admin + view_inbox only, hidden otherwise', () {
+    test('every staff with view_inbox; team only owner/admin', () {
       expect(
         inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'owner'),
         isTrue,
@@ -140,16 +140,24 @@ void main() {
         inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'admin'),
         isTrue,
       );
+      // Own analytics in own inbox (Boss 2027-01-01).
       expect(
         inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'employee'),
+        isTrue,
+      );
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'cashier'),
+        isTrue,
+      );
+      expect(
+        inboxCanViewStaffPerformance(<String>{'view_inbox'}, 'customer'),
         isFalse,
       );
       expect(inboxCanViewStaffPerformance(<String>{}, 'owner'), isFalse);
       expect(inboxCanViewStaffPerformance(null, 'owner'), isFalse);
-      expect(
-        inboxCanViewStaffPerformance(<String>{'view_inbox'}, null),
-        isFalse,
-      );
+      expect(inboxCanViewTeamPerformance('owner'), isTrue);
+      expect(inboxCanViewTeamPerformance('admin'), isTrue);
+      expect(inboxCanViewTeamPerformance('employee'), isFalse);
     });
   });
 

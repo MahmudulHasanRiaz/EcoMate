@@ -312,49 +312,6 @@ class CustomerAvatar extends StatelessWidget {
         return GeneratedCustomerAvatar(seed: seed, radius: radius);
       }
     }
-    final hash = GeneratedAvatar.fnv1a(seed);
-    final colors = GeneratedAvatar.palettes[hash % 8];
-    final angle = ((hash >> 5) % 8) * 0.7853981633974483;
-    final displayName = (name ?? c?.customerName ?? '').trim();
-    final initials = displayName
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .take(2)
-        .map((w) => w[0].toUpperCase())
-        .join();
-    Widget generated() => Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment(-_cos(angle), -_sin(angle)),
-              end: Alignment(_cos(angle), _sin(angle)),
-              colors: colors,
-            ),
-            shape: BoxShape.circle,
-          ),
-        ),
-        CustomPaint(
-          painter: _PatternPainter(
-            pattern: (hash >> 3) % 4,
-            seed: hash,
-          ),
-        ),
-        Center(
-          child: initials.isEmpty
-              ? Icon(Icons.person, size: radius * 0.95, color: Colors.white)
-              : Text(
-                  initials,
-                  style: TextStyle(
-                    fontSize: radius * 0.72,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-        ),
-      ],
-    );
     final url = resolveMediaUrl(
       profilePictureUrl ?? c?.customerProfilePictureUrl ?? c?.avatarUrl,
       origin,
@@ -372,7 +329,7 @@ class CustomerAvatar extends StatelessWidget {
                   child: CachedMediaThumb(
                     url: url,
                     cacheWidth: (radius * 4).round(),
-                    fallback: generated(),
+                    fallback: GeneratedCustomerAvatar(seed: seed, radius: radius),
                   ),
                 )
               : GeneratedCustomerAvatar(seed: seed, radius: radius),
@@ -400,91 +357,4 @@ class CustomerAvatar extends StatelessWidget {
     );
   }
 
-  static double _cos(double a) => <double>[
-    1,
-    0.7071,
-    0,
-    -0.7071,
-    -1,
-    -0.7071,
-    0,
-    0.7071,
-  ][(a / 0.7853981633974483).round() % 8];
-  static double _sin(double a) => <double>[
-    0,
-    0.7071,
-    1,
-    0.7071,
-    0,
-    -0.7071,
-    -1,
-    -0.7071,
-  ][(a / 0.7853981633974483).round() % 8];
-}
-
-class _PatternPainter extends CustomPainter {
-  const _PatternPainter({required this.pattern, required this.seed});
-
-  final int pattern;
-  final int seed;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.16)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.045;
-    final center = Offset(size.width / 2, size.height / 2);
-    canvas.save();
-    canvas.clipPath(
-      Path()..addOval(Rect.fromLTWH(0, 0, size.width, size.height)),
-    );
-    switch (pattern) {
-      case 0: // rings
-        for (var i = 1; i <= 3; i++) {
-          canvas.drawCircle(center, size.width * 0.16 * i, paint);
-        }
-      case 1: // dots
-        paint.style = PaintingStyle.fill;
-        final step = size.width / 4;
-        for (var x = 0; x < 4; x++) {
-          for (var y = 0; y < 4; y++) {
-            if ((x + y + seed) % 2 == 0) {
-              canvas.drawCircle(
-                Offset(step * x + step / 2, step * y + step / 2),
-                size.width * 0.035,
-                paint,
-              );
-            }
-          }
-        }
-      case 2: // diagonal bands
-        for (var i = -2; i < 5; i++) {
-          final o = size.width * 0.22 * i;
-          canvas.drawLine(
-            Offset(o, size.height),
-            Offset(o + size.width * 0.7, 0),
-            paint,
-          );
-        }
-      default: // arcs
-        for (var i = 0; i < 3; i++) {
-          canvas.drawArc(
-            Rect.fromCircle(
-              center: Offset(size.width * 0.85, size.height * 0.15),
-              radius: size.width * (0.25 + 0.22 * i),
-            ),
-            0.6,
-            2.2,
-            false,
-            paint,
-          );
-        }
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_PatternPainter old) =>
-      old.pattern != pattern || old.seed != seed;
 }

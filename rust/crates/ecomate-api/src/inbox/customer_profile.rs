@@ -31,7 +31,11 @@ use uuid::Uuid;
 
 use super::handlers::{ApiErr, InboxState};
 
-const PROFILE_REFRESH_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+// Provider profile_pic URLs expire (fbcdn `oe`); a 7-day check
+// left dead URLs rendering initials for days (Boss 2027-01-01:
+// existing name/photo disappeared). Refresh daily, and sooner
+// when the URL's own expiry is near/past.
+const PROFILE_REFRESH_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 const ATTEMPT_COOLDOWN: Duration = Duration::from_secs(60 * 60);
 const MAX_BACKFILL_PER_REQUEST: usize = 20;
 
@@ -151,6 +155,32 @@ fn profile_checked_recently(row: &Value) -> bool {
     now.saturating_sub(checked) < PROFILE_REFRESH_AFTER_MS
 }
 
+/// Expiry epoch seconds embedded in a provider picture URL
+/// (fbcdn `oe` is hex epoch; some CDNs use decimal `expires`).
+fn picture_url_expiry(url: &str) -> Option<i64> {
+    let query = url.split('?').nth(1)?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        match key {
+            "oe" => return i64::from_str_radix(value, 16).ok(),
+            "expires" | "exp" => return value.parse::<i64>().ok(),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn picture_expired_or_expiring(row: &Value) -> bool {
+    let Some(url) = non_empty(row, "customerProfilePictureUrl") else {
+        return false;
+    };
+    let Some(expiry) = picture_url_expiry(url) else {
+        return false;
+    };
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    expiry <= now + 24 * 60 * 60
+}
+
 /// Whether a Messenger/Instagram row should be enriched now. A row
 /// checked recently with a real name but no picture (permission
 /// pending / platform gives none) is left alone until the refresh
@@ -164,6 +194,9 @@ pub(crate) fn meta_profile_needs_enrichment(row: &Value) -> bool {
         return false;
     }
     if generic_name(non_empty(row, "customerName")) {
+        return true;
+    }
+    if picture_expired_or_expiring(row) {
         return true;
     }
     if valid_profile_picture_url(non_empty(row, "customerProfilePictureUrl")).is_none() {
@@ -222,7 +255,12 @@ pub(crate) async fn store_customer_profile(
     profile_picture_url: Option<&str>,
     mark_checked: bool,
 ) -> Result<bool, HttpError> {
-    let name = customer_name.map(str::trim).filter(|v| !v.is_empty());
+    // A generic placeholder ("Unknown customer", "Visitor", ...)
+    // must never overwrite a real stored name (Boss 2027-01-01:
+    // existing name disappeared). Generic = no name supplied.
+    let name = customer_name
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !generic_name(Some(v)));
     let picture = valid_profile_picture_url(profile_picture_url);
     if name.is_none() && picture.is_none() && !mark_checked {
         return Ok(false);
@@ -335,6 +373,73 @@ pub(crate) fn parse_meta_profile(channel: &str, body: &Value) -> (Option<String>
     (name, picture)
 }
 
+/// Parse a Page/IG conversations response
+/// (`/{account}/conversations?user_id={psid}&fields=participants`).
+/// The User Profile API needs Advanced Access + the Business
+/// Asset User Profile Access feature (App Review not yet
+/// submitted), so it refuses ordinary customers and they stayed
+/// "Unknown customer" forever (Boss 2027-01-01). The
+/// conversation participants edge names the same person with the
+/// page token we already send with — heal from there when the
+/// profile API refuses/empties. Messenger: name; Instagram:
+/// username (name when present). Picture when the edge gives one.
+pub(crate) fn parse_conversation_participant(
+    channel: &str,
+    body: &Value,
+    external_id: &str,
+    account_id: &str,
+) -> (Option<String>, Option<String>) {
+    let Some(conversations) = body["data"].as_array() else {
+        return (None, None);
+    };
+    for conversation in conversations {
+        let Some(participants) = conversation["participants"]["data"].as_array() else {
+            continue;
+        };
+        for participant in participants {
+            let id = participant["id"].as_str().unwrap_or_default();
+            if id.is_empty() || id == account_id {
+                continue;
+            }
+            if !external_id.is_empty() && id != external_id {
+                continue;
+            }
+            let name = participant["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !generic_name(Some(v)))
+                .map(str::to_string)
+                .or_else(|| {
+                    if channel == "INSTAGRAM" {
+                        participant["username"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .map(|v| {
+                                if v.starts_with('@') {
+                                    v.to_string()
+                                } else {
+                                    format!("@{v}")
+                                }
+                            })
+                    } else {
+                        None
+                    }
+                });
+            let picture = valid_profile_picture_url(
+                participant["picture"]["data"]["url"]
+                    .as_str()
+                    .or_else(|| participant["profile_pic"].as_str())
+                    .or_else(|| participant["picture"].as_str()),
+            );
+            if name.is_some() || picture.is_some() {
+                return (name, picture);
+            }
+        }
+    }
+    (None, None)
+}
+
 fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -394,6 +499,9 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
     let external_id = non_empty(&probe, "externalThreadId")
         .unwrap_or_default()
         .to_string();
+    let account_id = non_empty(&connection, "externalAccountId")
+        .unwrap_or_default()
+        .to_string();
     let Some(token) = decrypt_connection_token(&connection) else {
         tracing::warn!(
             channel,
@@ -448,11 +556,63 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
                     attempt,
                     code = ?body["error"]["code"].as_i64(),
                     subcode = ?body["error"]["error_subcode"].as_i64(),
+                    message = body["error"]["message"].as_str().unwrap_or_default(),
                     "customer profile enrichment refused by provider"
                 );
+                // A refusal (permission/feature gate) will not
+                // heal by retrying the same call — fall through
+                // to the participants edge immediately.
+                break;
             }
             Err(_) => {
                 tracing::warn!(channel, attempt, "customer profile enrichment unreachable");
+            }
+        }
+    }
+    if (parsed.0.is_none() || parsed.1.is_none()) && !account_id.is_empty() {
+        let platform = if channel == "INSTAGRAM" {
+            "instagram"
+        } else {
+            "messenger"
+        };
+        let response = client
+            .get(format!(
+                "https://graph.facebook.com/v21.0/{}/conversations?platform={platform}&user_id={}&fields=participants{{id,name,username,picture}}",
+                percent_encode(&account_id),
+                percent_encode(&external_id)
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await;
+        match response {
+            Ok(res) if res.status().is_success() => {
+                let body = res.json::<Value>().await.unwrap_or(Value::Null);
+                let (name, picture) =
+                    parse_conversation_participant(&channel, &body, &external_id, &account_id);
+                if parsed.0.is_none() {
+                    parsed.0 = name;
+                }
+                if parsed.1.is_none() {
+                    parsed.1 = picture;
+                }
+            }
+            Ok(res) => {
+                let status = res.status().as_u16();
+                let body = res.json::<Value>().await.unwrap_or(Value::Null);
+                tracing::warn!(
+                    channel,
+                    status,
+                    code = ?body["error"]["code"].as_i64(),
+                    subcode = ?body["error"]["error_subcode"].as_i64(),
+                    message = body["error"]["message"].as_str().unwrap_or_default(),
+                    "customer profile participants fallback refused by provider"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    channel,
+                    "customer profile participants fallback unreachable"
+                );
             }
         }
     }
@@ -479,6 +639,14 @@ async fn enrich_one(state: &Arc<InboxState>, tenant_id: Uuid, conversation_id: &
         })
     })
     .await;
+    if matches!(updated, Ok(true)) {
+        tracing::info!(
+            channel,
+            has_name = name.is_some(),
+            has_picture = picture.is_some(),
+            "customer profile enrichment healed"
+        );
+    }
     if matches!(updated, Ok(true))
         && let Some(publish) = &state.publish
     {
@@ -630,5 +798,55 @@ mod tests {
                     .unwrap()
         });
         assert!(!meta_profile_needs_enrichment(&checked_no_pic));
+    }
+
+    #[test]
+    fn participants_fallback_names_the_customer() {
+        let body = json!({
+            "data": [{
+                "id": "t_1",
+                "participants": {"data": [
+                    {"id": "page-1", "name": "ZAMMAM"},
+                    {"id": "psid-9", "name": "Rahim Uddin",
+                     "picture": {"data": {"url": "https://scontent.xx.fbcdn.net/r.jpg?oe=7FFFFFFF"}}}
+                ]}
+            }]
+        });
+        let (name, pic) =
+            parse_conversation_participant("MESSENGER", &body, "psid-9", "page-1");
+        assert_eq!(name.as_deref(), Some("Rahim Uddin"));
+        assert!(pic.is_some());
+        // Another person's row never heals this conversation.
+        let (name, _) =
+            parse_conversation_participant("MESSENGER", &body, "psid-other", "page-1");
+        assert_eq!(name, None);
+        let ig = json!({
+            "data": [{"participants": {"data": [
+                {"id": "igsid-1", "username": "rahim.shop"}
+            ]}}]
+        });
+        let (name, _) =
+            parse_conversation_participant("INSTAGRAM", &ig, "igsid-1", "ig-1");
+        assert_eq!(name.as_deref(), Some("@rahim.shop"));
+    }
+
+    #[test]
+    fn expired_picture_url_needs_enrichment() {
+        // oe=1 (1970) is long expired even though checked recently.
+        let row = json!({
+            "channel": "MESSENGER", "connectionId": "c1",
+            "externalThreadId": "psid-1", "customerName": "Rahim",
+            "customerProfilePictureUrl":
+                "https://scontent.xx.fbcdn.net/r.jpg?oe=00000001",
+            "customerProfilePictureUpdatedAt":
+                time::OffsetDateTime::now_utc()
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap()
+        });
+        assert!(meta_profile_needs_enrichment(&row));
+        assert_eq!(
+            picture_url_expiry("https://x.fbcdn.net/a.jpg?oe=65F00000"),
+            Some(0x65F00000)
+        );
     }
 }

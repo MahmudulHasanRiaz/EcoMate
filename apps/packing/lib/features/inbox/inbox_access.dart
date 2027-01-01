@@ -17,12 +17,21 @@ bool inboxCanSend(Set<String>? permissions) {
       permissions.contains('edit_inbox');
 }
 
-/// Whether the staff-performance report entry shows: owner/admin
-/// checking the team, with view_inbox. Hidden otherwise — never a
-/// locked row (Boss rule). Null permissions/role = unknown, hide.
+/// Whether the performance report entry shows (Boss 2027-01-01):
+/// EVERY staff member with view_inbox sees it — owner/admin get
+/// the whole team, each other staff member gets their OWN
+/// response analytics in their own inbox to self-monitor
+/// (backend scope-enforced). Hidden without view_inbox — never
+/// a locked row. Null permissions = unknown, hide; a customer
+/// role never sees it.
 bool inboxCanViewStaffPerformance(Set<String>? permissions, String? role) {
   if (permissions == null || !permissions.contains('view_inbox')) {
     return false;
   }
-  return role == 'owner' || role == 'admin' || role == 'superadmin';
+  return role != 'customer';
 }
+
+/// Whether the viewer sees the whole team (owner/admin) rather
+/// than only their own analytics.
+bool inboxCanViewTeamPerformance(String? role) =>
+    role == 'owner' || role == 'admin' || role == 'superadmin';

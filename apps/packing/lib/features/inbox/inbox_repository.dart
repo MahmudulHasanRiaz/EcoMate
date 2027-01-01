@@ -514,15 +514,18 @@ InboxConversation conversationFromJson(Map<String, dynamic> json) {
 }
 
 String _customerName(Map<String, dynamic> json) {
-  final named = _string(json['customerName']);
-  if (named != null &&
-      named.isNotEmpty &&
-      !RegExp(
-        r'^(customer|unknown|visitor|guest)$',
+  bool generic(String? v) =>
+      v == null ||
+      v.trim().isEmpty ||
+      RegExp(
+        r'^(customer|unknown( customer)?|visitor|guest)$',
         caseSensitive: false,
-      ).hasMatch(named.trim())) {
-    return named;
-  }
+      ).hasMatch(v.trim());
+  final named = _string(json['customerName']);
+  if (!generic(named)) return named!;
+  // Linked customer profile name heals a generic platform row.
+  final linked = _string(_map(_map(json['customerSummary'])['customer'])['name']);
+  if (!generic(linked)) return linked!;
   final phone = _string(json['customerPhone']);
   if (phone != null && phone.isNotEmpty) return phone;
   return named ?? '';

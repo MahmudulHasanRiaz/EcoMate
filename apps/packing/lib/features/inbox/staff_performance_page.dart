@@ -1,8 +1,9 @@
-/// Staff performance (Boss 2026-12-30) — EcoChat owner view, same
-/// clean 3 blocks as web: range chips, team strip 2x2, staff rows
-/// tap -> that staff's conversations. Medians credited to whoever
-/// actually replied/resolved. Entry gated by
-/// [inboxCanViewStaffPerformance] (hidden, never locked).
+/// Staff performance (Boss 2026-12-30; own view 2027-01-01) —
+/// owner/admin see the whole team, every other staff member sees
+/// ONLY their own response analytics in their own inbox
+/// (backend `scope: self`, enforced server-side). Same clean
+/// blocks as web: range chips, strip, rows tap -> conversations.
+/// Entry gated by [inboxCanViewStaffPerformance].
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -183,12 +184,13 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
     final theme = Theme.of(context);
     final team = _report?['team'];
     final staff = _report?['staff'];
+    final selfScope = _report?['scope'] == 'self';
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 52,
         centerTitle: false,
         title: Text(
-          strings.staffPerfTitle,
+          selfScope ? strings.staffPerfMyTitle : strings.staffPerfTitle,
           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
         ),
       ),
@@ -254,7 +256,9 @@ class _StaffPerformancePageState extends State<StaffPerformancePage> {
                 Padding(
                   padding: const EdgeInsets.only(top: 32),
                   child: Text(
-                    strings.staffPerfNoActivity,
+                    selfScope
+                        ? strings.staffPerfMyNoActivity
+                        : strings.staffPerfNoActivity,
                     textAlign: TextAlign.center,
                     style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),

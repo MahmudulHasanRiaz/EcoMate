@@ -348,7 +348,7 @@ function PerformanceBody() {
         ))}
       </div>
 
-      <AnalyticsConfigCard />
+      {query.data?.scope !== 'self' && <AnalyticsConfigCard />}
 
       {query.isError ? (
         <InboxErrorState error={query.error} onRetry={() => query.refetch()} />
@@ -397,7 +397,9 @@ function PerformanceBody() {
             </div>
           ) : staff.length === 0 ? (
             <p className='rounded-[4px] border border-dashed p-6 text-center text-sm text-muted-foreground'>
-              No staff activity in this range
+              {query.data?.scope === 'self'
+                ? 'No activity of yours in this range'
+                : 'No staff activity in this range'}
             </p>
           ) : (
             <div className='min-h-0 overflow-auto rounded-[4px] border bg-card'>

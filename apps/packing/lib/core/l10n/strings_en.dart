@@ -1112,6 +1112,10 @@ class EnStrings extends AppStrings {
   @override
   String get staffPerfTitle => 'Staff performance';
   @override
+  String get staffPerfMyTitle => 'My performance';
+  @override
+  String get staffPerfMyNoActivity => 'No activity of yours in this range';
+  @override
   String get staffPerf7Days => '7 days';
   @override
   String get staffPerf30Days => '30 days';

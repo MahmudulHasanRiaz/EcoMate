@@ -1128,6 +1128,10 @@ class BnStrings extends AppStrings {
   @override
   String get staffPerfTitle => 'স্টাফ পারফরম্যান্স';
   @override
+  String get staffPerfMyTitle => 'আমার পারফরম্যান্স';
+  @override
+  String get staffPerfMyNoActivity => 'এই সময়ে আপনার কোনো কাজ নেই';
+  @override
   String get staffPerf7Days => '৭ দিন';
   @override
   String get staffPerf30Days => '৩০ দিন';

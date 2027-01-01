@@ -536,6 +536,8 @@ abstract class AppStrings {
 
   // ---- Staff performance --------------------------------------------------
   String get staffPerfTitle;
+  String get staffPerfMyTitle;
+  String get staffPerfMyNoActivity;
   String get staffPerf7Days;
   String get staffPerf30Days;
   String get staffPerfThisMonth;

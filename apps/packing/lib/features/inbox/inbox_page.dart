@@ -777,6 +777,17 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         extra: _extraFilters,
       );
       if (!mounted || seq != _loadSeq) return;
+      // Identity heal merge: a server row carrying a generic
+      // name / no photo must never erase the real name/photo
+      // already on screen or in the offline cache (Boss
+      // 2027-01-01: existing name/photo disappeared).
+      final previousById = <String, InboxConversation>{
+        for (final c in _conversations) c.id: c,
+      };
+      final healedRows = <InboxConversation>[
+        for (final row in page.rows)
+          row.mergeIdentityFrom(previousById[row.id]),
+      ];
       setState(() {
         // Pagination dedupe: cursor pages can overlap rows a
         // realtime delta already moved in — never show a chat
@@ -785,13 +796,13 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           final known = _conversations.map((c) => c.id).toSet();
           _conversations = <InboxConversation>[
             ..._conversations,
-            for (final row in page.rows)
+            for (final row in healedRows)
               if (known.add(row.id)) row,
           ];
         } else {
           final known = <String>{};
           _conversations = <InboxConversation>[
-            for (final row in page.rows)
+            for (final row in healedRows)
               if (known.add(row.id)) row,
           ];
         }
@@ -806,12 +817,12 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
               _extraFilters.isEmpty) {
             unawaited(
               _resolveOrgKey().then(
-                (orgKey) => InboxCache.saveList(orgKey, page.rows),
+                (orgKey) => InboxCache.saveList(orgKey, healedRows),
               ),
             );
           }
           WidgetsBinding.instance.addPostFrameCallback(
-            (_) => _warmUp(page.rows),
+            (_) => _warmUp(healedRows),
           );
         }
         _loading = false;
@@ -1178,7 +1189,8 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
     try {
       final json = await _api.conversation(id);
       if (!mounted) return;
-      final row = conversationFromJson(json);
+      final previous = _conversations.where((c) => c.id == id).firstOrNull;
+      final row = conversationFromJson(json).mergeIdentityFrom(previous);
       setState(() {
         final index = _conversations.indexWhere((c) => c.id == id);
         if (index == -1) {
@@ -1208,7 +1220,8 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
   void _update(InboxConversation next) {
     setState(() {
       _conversations = <InboxConversation>[
-        for (final c in _conversations) c.id == next.id ? next : c,
+        for (final c in _conversations)
+          c.id == next.id ? next.mergeIdentityFrom(c) : c,
       ];
     });
   }
@@ -2081,9 +2094,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         titleSpacing: 16,
         title: const AppBrandTitle('EcoChat'),
         actions: <Widget>[
-          // Staff performance: visible header entry for
-          // owner/admin (Boss could not find it buried in the
-          // profile sheet). Hidden, never locked, otherwise.
+          // Performance: visible header entry for every staff
+          // member (Boss 2027-01-01: own analytics in own
+          // inbox; owner/admin see the team). Hidden otherwise.
           if (_real && GetIt.instance.isRegistered<AuthRepository>())
             FutureBuilder<ActiveOrg?>(
               future: GetIt.instance<AuthRepository>().activeOrg,
@@ -2438,9 +2451,9 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                // Staff performance: owner/admin + view_inbox only,
-                // hidden otherwise (never locked). Role from the
-                // ACTIVE org membership, not any org.
+                // Performance: every staff member with view_inbox
+                // (own analytics; team for owner/admin), hidden
+                // otherwise. Role from the ACTIVE org membership.
                 if (_real && GetIt.instance.isRegistered<AuthRepository>())
                   FutureBuilder<ActiveOrg?>(
                     future: GetIt.instance<AuthRepository>().activeOrg,
