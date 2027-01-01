@@ -1256,7 +1256,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
     const callNumber = String(config?.order?.callNumber || config?.store?.phone || "").trim();
     const waNumber = String(config?.order?.whatsapp || config?.social?.whatsapp || "").trim();
     const callHref = callNumber ? `tel:${callNumber.replace(/[^+\d]/g, "")}` : "tel:+8801301636461";
-    const callLabel = callNumber ? bn(callNumber.replace(/^\+?880/, "0")) : "০১৩০১-৬৩৬৪৬১";
+    const callLabel = callNumber ? callNumber.replace(/^\+?880/, "0").replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]) : "০১৩০১-৬৩৬৪৬১";
     const waHref = waNumber ? `https://wa.me/${waNumber.replace(/\D/g, "").replace(/^0/, "880")}` : "https://wa.me/8801301636461";
     const giftEarned = !hasCombo && totalKg >= 4;
     const eta = gurDeliveryEstimate().replace("সম্ভাব্য ডেলিভারি ", "");
