@@ -495,11 +495,9 @@ mod ensure_profile_row_pg_tests {
         .await
         .expect("count");
         assert_eq!(n, 1, "referenced profile row must exist exactly once");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP SCHEMA {schema} CASCADE"
-        )))
-        .execute(&mut conn)
-        .await
-        .expect("drop schema");
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .expect("drop schema");
     }
 }

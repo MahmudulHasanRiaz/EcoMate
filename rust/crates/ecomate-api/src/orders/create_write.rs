@@ -436,19 +436,18 @@ pub(super) async fn write_order(
     // the row exists for this tenant; options mode already
     // rejected unavailable options above, so dropping an
     // unknown id here never changes the derived charge.
-    let selected_shipping_option_id: Option<String> =
-        match &dto.selected_shipping_option_id {
-            Some(id) => sqlx::query_scalar::<_, String>(
-                "SELECT so.id FROM \"ShippingOption\" so \
+    let selected_shipping_option_id: Option<String> = match &dto.selected_shipping_option_id {
+        Some(id) => sqlx::query_scalar::<_, String>(
+            "SELECT so.id FROM \"ShippingOption\" so \
                  WHERE so.tenant_id = $1::uuid AND so.id = $2 LIMIT 1",
-            )
-            .bind(tid)
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(repo::internal)?,
-            None => None,
-        };
+        )
+        .bind(tid)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(repo::internal)?,
+        None => None,
+    };
     let order_query = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"Order\" (tenant_id, id, \"displayId\", \"customerId\", \"statusId\", \
          subtotal, \"shippingCharge\", \"shippingChargeOverridden\", \"selectedShippingOptionId\", \
