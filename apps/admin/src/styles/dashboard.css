@@ -417,3 +417,54 @@
     height: 22px;
   }
 }
+
+/* ---- Unified page title/header (Boss, 2027-01-01) ----
+   Every admin page title one format; long titles never break to a
+   second line or slide under the sticky header — they truncate
+   with ellipsis inside their row, actions wrap below on mobile. */
+.page-title,
+main[data-layout] :is(h1, h2):not([data-slot='card-title']):not([data-slot='dialog-title']):not([data-slot='sheet-title']) {
+  font-size: 1.0625rem; /* 17px mobile */
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+@media (min-width: 640px) {
+  .page-title,
+  main[data-layout] :is(h1, h2):not([data-slot='card-title']):not([data-slot='dialog-title']):not([data-slot='sheet-title']) {
+    font-size: 1.5rem;
+  }
+}
+/* Title row: title shrinks, actions wrap under — never overwrite. */
+main[data-layout] :has(> :is(h1, h2)) {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+main[data-layout] :has(> :is(h1, h2)) > :is(h1, h2) {
+  flex: 1 1 auto;
+}
+/* Sticky shell header always paints above page content. */
+[data-shell-header] {
+  isolation: isolate;
+}
+
+/* Back button + title: one line always, small breathing space. */
+main[data-layout] :has(> :is(button, a) + :is(h1, h2)) {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+}
+main[data-layout] :has(> :is(button, a) + :is(h1, h2)) > :is(button, a) {
+  flex: none;
+}
+@media (max-width: 639px) {
+  main[data-layout] {
+    padding-block: 0.75rem;
+  }
+}
