@@ -378,13 +378,42 @@
   padding-inline-end: 2rem;
 }
 
-/* ---- Lane D 2026-12-27: mobile drawer touch rows ----
-   Sidebar nav rows are 30/26px desktop-density; in the mobile drawer
-   they are touch targets, so floor them at 40px below md. Unlayered
-   on purpose: must beat the Tailwind min-h utilities on the rows. */
+/* ---- Mobile drawer: compact, not sparse (Boss, 2027-01-01) ----
+   Rows stay 44px touch targets, but the air around them goes:
+   menu gap + space-y stacked to 6px, dividers ate 16px, group and
+   content padding stacked again. Scoped to the mobile sheet so
+   desktop density is untouched. Unlayered on purpose: must beat
+   the Tailwind utilities on the rows/groups. */
 @media (max-width: 767px) {
-  .nav-item,
-  .nav-sub-item {
-    min-height: 40px;
+  [data-mobile='true'] [data-slot='sidebar-header'],
+  [data-mobile='true'] [data-slot='sidebar-footer'] {
+    gap: 0.25rem;
+    padding: 0.375rem;
+  }
+  [data-mobile='true'] [data-slot='sidebar-content'] {
+    gap: 0;
+  }
+  [data-mobile='true'] [data-slot='sidebar-group'] {
+    padding: 0.125rem 0.25rem;
+  }
+  [data-mobile='true'] [data-slot='sidebar-menu'] {
+    gap: 0.125rem;
+    padding-inline: 0.25rem;
+  }
+  [data-mobile='true'] [data-slot='sidebar-menu'] > li {
+    margin-top: 0;
+  }
+  [data-mobile='true'] [data-sidebar-group-divider] {
+    margin-block: 0.25rem;
+  }
+  [data-mobile='true'] .nav-item,
+  [data-mobile='true'] .nav-sub-item {
+    min-height: 44px;
+    padding-block: 0.375rem;
+    font-size: 0.84375rem; /* 13.5px — fills the row, Bangla-safe */
+  }
+  [data-mobile='true'] .nav-chip {
+    width: 22px;
+    height: 22px;
   }
 }
