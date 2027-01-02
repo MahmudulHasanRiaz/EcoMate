@@ -20,6 +20,7 @@ import {
   type PublicGateway,
 } from '@/lib/landing-checkout';
 import { foldBanglaDigits } from '@/lib/phone-utils';
+import EcoMateCredit from '@/components/EcoMateCredit';
 import { useAutoDiscounts } from '@/hooks/useAutoDiscounts';
 import nextDynamic from "next/dynamic";
 // Online-payment popup shared with website checkout; lazy so COD
@@ -1814,7 +1815,7 @@ function TrustBadgesSection({ section }: SectionProps) {
               {section.subtitle ? ` · ${section.subtitle}` : ""}
             </p>
             {/ম্যাংগো লাভার/.test(section.title || "") ? (
-              <p className="mt-2 text-xs opacity-60">Designed &amp; Engineered by Arc Labs Corporation</p>
+              <div className="mt-3 flex justify-center"><EcoMateCredit tone="dark" /></div>
             ) : null}
           </div>
         </section>
