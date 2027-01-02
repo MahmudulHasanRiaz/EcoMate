@@ -349,19 +349,21 @@ pub fn decode_cursor(cursor: &str) -> RuleResult<ListCursor> {
     }
 }
 
-/// Waiting minutes + operational priority (Node `conversationView`).
+/// Waiting minutes + operational priority, canonical model
+/// (pre-AI gate): `waiting_since_ms` is the first unreplied
+/// customer inbound (no later human_agent outbound), computed
+/// in SQL with the same predicate as overview/staff waiting —
+/// unreadCount/lastMessageAt are NOT inputs (a bot reply or a
+/// read receipt must not clear/restart the human queue).
 /// Returns `(waiting_minutes, priority)`.
 pub fn waiting_priority(
     status: ConversationStatus,
-    unread_count: i64,
-    last_message_at_ms: Option<i64>,
+    waiting_since_ms: Option<i64>,
     assigned: bool,
     now_ms: i64,
 ) -> (Option<i64>, &'static str) {
-    let waiting =
-        status != ConversationStatus::Resolved && unread_count > 0 && last_message_at_ms.is_some();
-    let minutes = if waiting {
-        last_message_at_ms.map(|at| ((now_ms - at) / 60_000).max(0))
+    let minutes = if status != ConversationStatus::Resolved {
+        waiting_since_ms.map(|at| ((now_ms - at) / 60_000).max(0))
     } else {
         None
     };

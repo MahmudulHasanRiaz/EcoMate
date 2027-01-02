@@ -1354,7 +1354,11 @@ mod staff_perf_pg_tests {
                -- c12 overnight: inbound 23:00 Dhaka, reply 09:30
                -- next morning = 30 business minutes, not 10.5h.
                ('11111111-1111-1111-1111-111111111111','c12','MESSENGER','OPEN','user-a','Cust12',
-                '2026-12-28 17:00:00',NULL,'2026-12-29 03:30:00',NULL)"#,
+                '2026-12-28 17:00:00',NULL,'2026-12-29 03:30:00',NULL),
+               ('11111111-1111-1111-1111-111111111111','c13','MESSENGER','RESOLVED','user-a','Cust13',
+                '2026-12-31 04:00:00','2026-12-31 05:00:00','2026-12-31 04:30:00','user-a'),
+               ('11111111-1111-1111-1111-111111111111','c14','MESSENGER','RESOLVED','user-a','Cust14',
+                '2026-12-31 04:00:00','2026-12-31 05:00:00','2026-12-31 04:10:00','user-a')"#,
             r#"INSERT INTO "InboxMessage"
                  (tenant_id,id,"conversationId",direction,"senderUserId",
                   "createdAt",status,"deletedAt",actor_kind) VALUES
@@ -1388,12 +1392,20 @@ mod staff_perf_pg_tests {
                ('11111111-1111-1111-1111-111111111111','m28','c11','INBOUND',NULL,'2026-12-29 04:00:00','SENT',NULL,'customer'),
                ('11111111-1111-1111-1111-111111111111','m29','c11','OUTBOUND','user-b','2026-12-29 04:20:00','SENT',NULL,'human_agent'),
                ('11111111-1111-1111-1111-111111111111','m30','c12','INBOUND',NULL,'2026-12-28 17:00:00','SENT',NULL,'customer'),
-               ('11111111-1111-1111-1111-111111111111','m31','c12','OUTBOUND','user-a','2026-12-29 03:30:00','SENT',NULL,'human_agent')"#,
+               ('11111111-1111-1111-1111-111111111111','m31','c12','OUTBOUND','user-a','2026-12-29 03:30:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m32','c13','INBOUND',NULL,'2026-12-31 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m33','c13','OUTBOUND',NULL,'2026-12-31 04:01:00','SENT',NULL,'ai'),
+               ('11111111-1111-1111-1111-111111111111','m34','c13','OUTBOUND','user-a','2026-12-31 04:30:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m35','c14','INBOUND',NULL,'2026-12-31 04:00:00','SENT',NULL,'customer'),
+               ('11111111-1111-1111-1111-111111111111','m36','c14','OUTBOUND','user-a','2026-12-31 04:10:00','SENT',NULL,'human_agent'),
+               ('11111111-1111-1111-1111-111111111111','m37','c14','INBOUND',NULL,'2026-12-31 04:15:00','SENT',NULL,'customer')"#,
             r#"INSERT INTO "InboxConversationEvent" VALUES
                ('11111111-1111-1111-1111-111111111111','e1','c1','resolved','user-b','2026-12-28 06:10:00'),
                ('11111111-1111-1111-1111-111111111111','e2','c11','resolved','user-a','2026-12-28 05:00:00'),
                ('11111111-1111-1111-1111-111111111111','e3','c11','reopened',NULL,'2026-12-29 04:00:00'),
-               ('11111111-1111-1111-1111-111111111111','e4','c11','resolved','user-b','2026-12-29 06:00:00')"#,
+               ('11111111-1111-1111-1111-111111111111','e4','c11','resolved','user-b','2026-12-29 06:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e5','c13','resolved','user-a','2026-12-31 05:00:00'),
+               ('11111111-1111-1111-1111-111111111111','e6','c14','resolved','user-a','2026-12-31 05:00:00')"#,
         ] {
             sqlx::query(stmt).execute(&mut conn).await.expect("setup");
         }
@@ -1488,5 +1500,23 @@ mod staff_perf_pg_tests {
         .expect("range");
         assert_eq!(team2["handled"], 2);
         assert_eq!(team2["resolved"], 1);
+
+        // Pre-AI traces Dec-31: ai reply (04:01) must not anchor
+        // Human FRT (human 04:30 => 1800s); customer closing
+        // message after human reply creates no ART sample.
+        let (team3, _, _) = super::staff_performance(
+            &mut conn,
+            "11111111-1111-1111-1111-111111111111",
+            &entitled,
+            "2026-12-31",
+            "2026-12-31",
+        )
+        .await
+        .expect("ai/closing range");
+        assert_eq!(team3["handled"], 2);
+        assert_eq!(team3["replies"], 2);
+        assert_eq!(team3["medianFirstReplySeconds"], 1200.0);
+        assert_eq!(team3["slowestReplySeconds"], 1800.0);
+        assert_eq!(team3["replySamples"], 2);
     }
 }

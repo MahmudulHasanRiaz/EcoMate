@@ -205,10 +205,24 @@ impl ActorKind {
         }
     }
 
-    /// Derive from insert-site evidence. Echo (own Page/account
-    /// reply from outside EcoMate) is a human reply,
-    /// unattributed; auto-reply metadata is system evidence;
-    /// sender-less outbound without evidence stays Unknown.
+    /// Meta echo classification (pre-AI gate): an echo carrying
+    /// `app_id` was sent through an app — bot, third-party CRM,
+    /// or our own automation — so it is never stamped
+    /// human_agent and never clears the human waiting queue /
+    /// anchors Human FRT. Only an app-less echo (human typing in
+    /// Meta Business Suite / Page inbox) is a human reply,
+    /// unattributed. Staff sends from EcoMate claim their own
+    /// row on echo-merge, keeping the staff sender + human stamp.
+    pub fn derive_echo(app_id: Option<&str>) -> ActorKind {
+        match app_id {
+            Some(id) if !id.trim().is_empty() => ActorKind::Bot,
+            _ => ActorKind::HumanAgent,
+        }
+    }
+
+    /// Derive from insert-site evidence. Echo uses
+    /// `derive_echo` appId rules; auto-reply metadata is system
+    /// evidence; sender-less outbound stays Unknown.
     pub fn derive(
         direction: Direction,
         has_sender: bool,
@@ -225,7 +239,8 @@ impl ActorKind {
                 }
             }
             Direction::Outbound if auto_reply => ActorKind::SystemAutoReply,
-            Direction::Outbound if has_sender || echo => ActorKind::HumanAgent,
+            Direction::Outbound if has_sender => ActorKind::HumanAgent,
+            Direction::Outbound if echo => ActorKind::derive_echo(None),
             Direction::Outbound => ActorKind::Unknown,
         }
     }

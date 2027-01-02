@@ -313,13 +313,12 @@ fn cursor_roundtrip_and_queue() {
 fn waiting_priority_thresholds() {
     let now = 100 * 60_000;
     assert_eq!(
-        waiting_priority(ConversationStatus::Open, 1, Some(0), true, now),
+        waiting_priority(ConversationStatus::Open, Some(0), true, now),
         (Some(100), "urgent")
     );
     assert_eq!(
         waiting_priority(
             ConversationStatus::Open,
-            1,
             Some(now - 20 * 60_000),
             true,
             now
@@ -330,7 +329,6 @@ fn waiting_priority_thresholds() {
     assert_eq!(
         waiting_priority(
             ConversationStatus::Open,
-            1,
             Some(now - 5 * 60_000),
             false,
             now
@@ -339,11 +337,11 @@ fn waiting_priority_thresholds() {
         "high"
     );
     assert_eq!(
-        waiting_priority(ConversationStatus::Resolved, 5, Some(0), false, now),
+        waiting_priority(ConversationStatus::Resolved, Some(0), false, now),
         (None, "normal")
     );
     assert_eq!(
-        waiting_priority(ConversationStatus::Open, 0, Some(0), false, now),
+        waiting_priority(ConversationStatus::Open, None, false, now),
         (None, "normal")
     );
 }

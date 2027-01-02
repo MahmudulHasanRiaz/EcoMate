@@ -158,12 +158,22 @@ fn env_number(env: &HashMap<String, String>, name: &str, fallback: u64, min: u64
     }
 }
 
+/// Fail-closed environment classification (pre-AI gate): only
+/// explicit staging/dev/development/test/local are non-strict.
+/// Missing or unknown DEPLOYMENT_ENV is production-strict, so a
+/// forgotten env can never silently allow the owner DSN
+/// fallback or a BYPASSRLS role. Compose defaults staging.
+pub fn deployment_is_production_strict(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("staging" | "dev" | "development" | "test" | "local")
+    )
+}
+
 impl PoolConfig {
     /// Parse from an env map (testable; `from_env` wraps process env).
     pub fn from_env_map(kind: DbKind, env: &HashMap<String, String>) -> DbResult<Self> {
-        let production = env
-            .get("DEPLOYMENT_ENV")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("production"));
+        let production = deployment_is_production_strict(env.get("DEPLOYMENT_ENV").map(String::as_str));
         // P0 audit: production tenant pool must never fall back
         // to the owner DATABASE_URL (superuser/owner bypasses or
         // can disable RLS). Staging keeps the fallback so local
@@ -303,8 +313,9 @@ impl DbPool {
         )
         .fetch_optional(&self.pool)
         .await;
-        let production = std::env::var("DEPLOYMENT_ENV")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("production"));
+        let production = deployment_is_production_strict(
+            std::env::var("DEPLOYMENT_ENV").ok().as_deref(),
+        );
         match row {
             Ok(Some((false, false))) => {
                 tracing::info!("tenant db role assertion ok (NOSUPERUSER NOBYPASSRLS)");
@@ -330,7 +341,8 @@ impl DbPool {
     }
 
     pub async fn prewarm(&self) {
-        self.assert_tenant_role_safe().await;
+        // Role assertion is a fatal boot gate in main (awaited
+        // before listener), not here in the spawned prewarm.
         let mut held = Vec::new();
         for _ in 0..self.config.prewarm.min(self.config.max_connections) {
             match self.pool.acquire().await {

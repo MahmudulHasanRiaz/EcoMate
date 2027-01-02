@@ -164,15 +164,16 @@ fn iso_to_ms(iso: &str) -> Option<i64> {
 /// Node `conversationView`: tags flattened, account fields, waiting.
 pub(super) fn conversation_view(mut row: Value) -> Value {
     let status = row["status"].as_str().unwrap_or("");
-    let unread = row["unreadCount"].as_i64().unwrap_or(0);
-    let last_ms = row["lastMessageAt"].as_str().and_then(iso_to_ms);
+    // Canonical waiting anchor from SQL (first unreplied
+    // customer inbound); unread/lastMessageAt diverge.
+    let waiting_since_ms = row["waitingSinceAt"].as_str().and_then(iso_to_ms);
     let assigned = row["assignedToUserId"].as_str().is_some();
     let status_enum = match status {
         "PENDING" => ConversationStatus::Pending,
         "RESOLVED" => ConversationStatus::Resolved,
         _ => ConversationStatus::Open,
     };
-    let (waiting, priority) = waiting_priority(status_enum, unread, last_ms, assigned, now_ms());
+    let (waiting, priority) = waiting_priority(status_enum, waiting_since_ms, assigned, now_ms());
     let conn = row["connection"].clone();
     row["accountName"] = conn["displayName"].clone();
     row["connectionStatus"] = conn["status"].clone();

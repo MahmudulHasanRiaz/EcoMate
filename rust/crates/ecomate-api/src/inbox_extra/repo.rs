@@ -322,6 +322,10 @@ pub async fn create_visitor_conversation(
         q = q.bind(website_id).bind(website_name);
     }
     q.execute(&mut *conn).await.map_err(db_err)?;
+    crate::inbox::bridge::record_conversation_event(
+        conn, tenant_id, &id, "session_started", None,
+    )
+    .await?;
     // Live Chat photo when the visitor surface supplied one;
     // schema-guarded inside (generated avatar until DDL lands).
     crate::inbox::store_customer_profile(
@@ -478,6 +482,14 @@ pub async fn insert_inbound_message(
             tenant_id,
             conversation_id,
             "reopened",
+            None,
+        )
+        .await?;
+        crate::inbox::bridge::record_conversation_event(
+            conn,
+            tenant_id,
+            conversation_id,
+            "session_started",
             None,
         )
         .await?;
@@ -777,6 +789,10 @@ pub async fn ingest_conversation(
         .await
         .map_err(db_err)?;
     if let Some(id) = inserted {
+        crate::inbox::bridge::record_conversation_event(
+            conn, tenant_id, &id, "session_started", None,
+        )
+        .await?;
         crate::inbox::store_customer_profile(
             conn,
             tenant_id,
@@ -841,6 +857,13 @@ pub async fn ingest_message(
     if existing.is_some() {
         return Ok(false);
     }
+    // Echo merge behavior (documented, pre-AI gate): claim
+    // matches body+recent+clientMessageId only; reply-quote and
+    // media refs are NOT repointed (the claimed staff row keeps
+    // its own replyTo/media, the echo's refs are dropped with
+    // the echo). Identical-body ambiguity: newest claimable row
+    // wins. Unclaimed echoes insert with derive_echo appId
+    // classification below.
     // Echo of our own send (Boss 2027-01-01: sent "1" once, thread
     // showed pending Retry + sent): Meta echo can land before the
     // worker stamps externalMessageId on the staff row. Inserting
@@ -896,10 +919,11 @@ pub async fn ingest_message(
     if done.rows_affected() == 0 {
         return Ok(false);
     }
-    // Actor taxonomy at ingest: customer inbound; Page-app echo
-    // is a human reply (unattributed — no staff id); auto-reply
-    // metadata is system evidence; anything else outbound is
-    // unknown and never anchors human metrics.
+    // Actor taxonomy at ingest: customer inbound; echo with
+    // Meta appId = bot/third-party/app send, never human_agent
+    // (pre-AI gate); app-less echo = human in Meta inbox;
+    // auto-reply metadata is system evidence; anything else
+    // outbound is unknown and never anchors human metrics.
     let actor_kind = if direction == "INBOUND" {
         "customer"
     } else if metadata
@@ -908,7 +932,10 @@ pub async fn ingest_message(
     {
         "system_auto_reply"
     } else if metadata.get("echo").and_then(Value::as_bool) == Some(true) {
-        "human_agent"
+        match metadata.get("appId").and_then(Value::as_str) {
+            Some(id) if !id.trim().is_empty() => "bot",
+            _ => "human_agent",
+        }
     } else {
         "unknown"
     };
@@ -967,6 +994,14 @@ pub async fn ingest_message(
             tenant_id,
             conversation_id,
             "reopened",
+            None,
+        )
+        .await?;
+        crate::inbox::bridge::record_conversation_event(
+            conn,
+            tenant_id,
+            conversation_id,
+            "session_started",
             None,
         )
         .await?;
@@ -1286,6 +1321,7 @@ pub async fn start_operator_conversation(
                RETURNING jsonb_build_object('id', id, 'status', status,
                  'assignedToUserId', "assignedToUserId")"#
         );
+        let was_resolved = row["status"].as_str() == Some("RESOLVED");
         row = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant_id)
             .bind(&id)
@@ -1293,6 +1329,16 @@ pub async fn start_operator_conversation(
             .fetch_one(conn)
             .await
             .map_err(db_err)?;
+        if was_resolved {
+            crate::inbox::bridge::record_conversation_event(
+                conn, tenant_id, &id, "reopened", Some(operator_profile_id),
+            )
+            .await?;
+            crate::inbox::bridge::record_conversation_event(
+                conn, tenant_id, &id, "session_started", Some(operator_profile_id),
+            )
+            .await?;
+        }
         return Ok((row, false));
     }
     let id = uuid::Uuid::new_v4().to_string();
