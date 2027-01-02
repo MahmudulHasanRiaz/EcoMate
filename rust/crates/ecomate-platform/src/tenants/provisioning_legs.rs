@@ -114,19 +114,6 @@ pub fn identity_create_decision(
     }
 }
 
-#[cfg(test)]
-mod identity_tests {
-    use super::identity_create_decision;
-    #[test]
-    fn existing_account_password_never_silently_ignored() {
-        assert!(identity_create_decision(true, true, false).is_err());
-        assert!(identity_create_decision(true, false, true).is_ok());
-        assert!(identity_create_decision(false, true, false).is_ok());
-        assert!(identity_create_decision(false, false, true).is_err());
-        assert!(identity_create_decision(true, false, false).is_ok());
-    }
-}
-
 /// Ensure the owner's central identity: BA user (by email) + org
 /// whose id IS the tenant id + owner member row. Password is set
 /// only when creating the user, or when an operator explicitly
@@ -325,4 +312,17 @@ pub(super) async fn probe_ready(host: &str) -> Result<(), String> {
     Err(format!(
         "TENANT_NOT_READY: Tenant host {host} not ready yet ({last})"
     ))
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::identity_create_decision;
+    #[test]
+    fn existing_account_password_never_silently_ignored() {
+        assert!(identity_create_decision(true, true, false).is_err());
+        assert!(identity_create_decision(true, false, true).is_ok());
+        assert!(identity_create_decision(false, true, false).is_ok());
+        assert!(identity_create_decision(false, false, true).is_err());
+        assert!(identity_create_decision(true, false, false).is_ok());
+    }
 }
