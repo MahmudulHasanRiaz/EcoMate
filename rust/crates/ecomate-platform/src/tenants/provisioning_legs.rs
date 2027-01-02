@@ -74,6 +74,46 @@ pub(super) async fn auth_call(
     Err(format!("Failed to {action}: {message}"))
 }
 
+/// Central identity lookup by email (None = no account yet).
+/// Used as a preflight BEFORE any tenant/signup write so an
+/// existing account is never silently given a different
+/// password expectation (the supplied password used to be
+/// ignored for existing users while the UI promised it).
+pub async fn lookup_owner_identity(email: &str) -> Result<Option<Value>, String> {
+    let email = email.trim().to_lowercase();
+    auth_call(
+        "GET",
+        &format!(
+            "/internal/users/by-email?email={}",
+            proxy::encode_component(&email)
+        ),
+        None,
+        200,
+        "fetch central user by email",
+    )
+    .await
+}
+
+/// Create-tenant identity decision (pure, unit-tested):
+/// existing account + supplied password is a conflict, never a
+/// silent ignore and never an operator password takeover;
+/// existing-account mode requires the account to really exist.
+pub fn identity_create_decision(
+    exists: bool,
+    password_supplied: bool,
+    existing_account_mode: bool,
+) -> Result<(), &'static str> {
+    match (exists, password_supplied, existing_account_mode) {
+        (true, true, _) => Err(
+            "This email already has an EcoMate account. Its password will not be changed here: create the tenant for the existing account (owner signs in with their current password) or reset the password separately.",
+        ),
+        (false, _, true) => Err(
+            "No EcoMate account exists for this email yet. Set an owner password to create the account with the tenant.",
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Ensure the owner's central identity: BA user (by email) + org
 /// whose id IS the tenant id + owner member row. Password is set
 /// only when creating the user, or when an operator explicitly
@@ -85,17 +125,7 @@ pub async fn ensure_owner_identity(
     set_password_if_exists: bool,
 ) -> Result<(String, String), String> {
     let email = owner_email.trim().to_lowercase();
-    let existing = auth_call(
-        "GET",
-        &format!(
-            "/internal/users/by-email?email={}",
-            proxy::encode_component(&email)
-        ),
-        None,
-        200,
-        "fetch central user by email",
-    )
-    .await?;
+    let existing = lookup_owner_identity(&email).await?;
     let user_id = match existing {
         None => {
             let mut body = json!({
@@ -282,4 +312,17 @@ pub(super) async fn probe_ready(host: &str) -> Result<(), String> {
     Err(format!(
         "TENANT_NOT_READY: Tenant host {host} not ready yet ({last})"
     ))
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::identity_create_decision;
+    #[test]
+    fn existing_account_password_never_silently_ignored() {
+        assert!(identity_create_decision(true, true, false).is_err());
+        assert!(identity_create_decision(true, false, true).is_ok());
+        assert!(identity_create_decision(false, true, false).is_ok());
+        assert!(identity_create_decision(false, false, true).is_err());
+        assert!(identity_create_decision(true, false, false).is_ok());
+    }
 }

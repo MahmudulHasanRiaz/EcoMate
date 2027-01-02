@@ -67,6 +67,13 @@ export function TenantCreatePage() {
   const [slugCheck, setSlugCheck] = useState<
     'idle' | 'checking' | 'taken' | 'free' | 'unknown'
   >('idle');
+  // Owner identity: an email that already has a central
+  // EcoMate account is linked as-is — its password is never
+  // changed here, so the password field is replaced by that
+  // notice instead of silently not applying.
+  const [ownerIdentity, setOwnerIdentity] = useState<
+    'idle' | 'checking' | 'existing' | 'new' | 'unknown'
+  >('idle');
 
   useEffect(() => {
     if (!leadId) return;
@@ -199,12 +206,41 @@ export function TenantCreatePage() {
     };
   }, [api, slug]);
 
+  // Debounced owner-identity check (operator endpoint,
+  // existence only). A failed check never blocks: the API
+  // re-checks before any write and rejects a password for an
+  // existing account with a clear message.
+  useEffect(() => {
+    const email = ownerEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setOwnerIdentity('idle');
+      return;
+    }
+    setOwnerIdentity('checking');
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api(`/tenants/owner-identity?email=${encodeURIComponent(email)}`)
+        .then((response) => readJson<{ exists: boolean }>(response))
+        .then((result) => {
+          if (!cancelled) setOwnerIdentity(result.exists ? 'existing' : 'new');
+        })
+        .catch(() => {
+          if (!cancelled) setOwnerIdentity('unknown');
+        });
+    }, 450);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [api, ownerEmail]);
+
   const values = {
     name,
     slug,
     ownerEmail,
     ownerPhone,
     ownerPassword,
+    ownerExistingAccount: ownerIdentity === 'existing',
     planVersionId,
     trialDays,
   };
@@ -237,9 +273,10 @@ export function TenantCreatePage() {
         name: name.trim(),
         slug: slug.trim().toLowerCase(),
         ownerEmail: ownerEmail.trim(),
-        ownerPassword,
         planVersionId,
       };
+      if (ownerIdentity === 'existing') body.ownerExistingAccount = true;
+      else body.ownerPassword = ownerPassword;
       if (ownerPhone.trim()) body.ownerPhone = ownerPhone.trim();
       if (trialDays.trim()) body.trialDays = Number(trialDays);
       const created = await api('/tenants', {
@@ -295,7 +332,7 @@ export function TenantCreatePage() {
       <PageHeader
         eyebrow="Tenants"
         title="New tenant"
-        description="Create a store and provision it immediately. The owner signs in to their admin with the email and password below."
+        description="Create a store and provision it immediately. A new owner signs in with the password below; an existing EcoMate account is linked and keeps its current password."
       />
       <p className="breadcrumb">
         <Link to="/tenants">Tenants</Link>
@@ -395,6 +432,14 @@ export function TenantCreatePage() {
                 />
                 {fieldError('ownerPhone')}
               </label>
+              {ownerIdentity === 'existing' ? (
+                <div className="notice" role="status">
+                  This email already has an EcoMate account. The tenant
+                  will be linked to that account — the owner signs in
+                  with their current password. No new password is set
+                  here.
+                </div>
+              ) : (
               <label>
                 Owner password
                 <span style={{ display: 'flex', gap: 6 }}>
@@ -418,7 +463,17 @@ export function TenantCreatePage() {
                   </button>
                 </span>
                 {fieldError('ownerPassword')}
+                {ownerIdentity === 'checking' ? (
+                  <span className="muted-note">Checking owner account…</span>
+                ) : ownerIdentity === 'unknown' ? (
+                  <span className="muted-note">
+                    Owner account could not be checked — if it already
+                    exists, the API will ask you to use the existing
+                    account instead of a new password.
+                  </span>
+                ) : null}
               </label>
+              )}
               <label>
                 Plan
                 <select
