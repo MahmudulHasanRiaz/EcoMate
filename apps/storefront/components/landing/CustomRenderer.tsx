@@ -5,6 +5,7 @@ import { LandingOrderProvider, useOrder, type OrderLineItem } from "./LandingOrd
 import nextDynamic from "next/dynamic";
 const PaymentPopup = nextDynamic(() => import("@/app/(main)/checkout/PaymentPopup").then(m => m.PaymentPopup), { ssr: false });
 import { CheckoutFormSection } from "./TemplateRenderer";
+import { resolveCheckoutFields, type LandingCheckoutFields } from "@/lib/checkout-fields";
 import {
   LANDING_MSG,
   LANDING_SANDBOX_ATTR,
@@ -69,6 +70,7 @@ export default function LandingCustomRenderer({
   currency = "BDT",
   title,
   landingSlug,
+  checkoutFields,
 }: {
   html: string;
   css?: string | null;
@@ -80,6 +82,7 @@ export default function LandingCustomRenderer({
   currency?: string;
   title?: string;
   landingSlug?: string;
+  checkoutFields?: LandingCheckoutFields;
 }) {
   const { config } = useStorefrontConfig();
   const configRef = useRef(config);
@@ -169,8 +172,7 @@ export default function LandingCustomRenderer({
       const validated = validateCheckoutPayload(raw, allowedIds, {
         shippingMode: cfg?.shippingMode,
         shippingOptions: cfg?.shippingOptions,
-        districtRequired: cfg?.checkout?.districtRequired,
-        thanaRequired: cfg?.checkout?.thanaRequired,
+        ...resolveCheckoutFields(cfg?.checkout, checkoutFields),
         emailRequired: cfg?.checkout?.emailRequired,
         codEnabled: cfg?.checkout?.paymentOptions?.CASH_ON_DELIVERY !== false,
         paymentOptions: cfg?.checkout?.paymentOptions,
@@ -394,7 +396,7 @@ export default function LandingCustomRenderer({
           const cfg = configRef.current;
           reply(msg.id, {
             currency,
-            checkout: cfg?.checkout || {},
+            checkout: { ...(cfg?.checkout || {}), ...resolveCheckoutFields(cfg?.checkout, checkoutFields) },
             shippingMode: cfg?.shippingMode,
             shippingOptions: cfg?.shippingOptions || [],
             delivery: cfg?.delivery || {},
@@ -500,6 +502,7 @@ export default function LandingCustomRenderer({
             section={{ title: "Complete Your Order", type: "checkout-form" }}
             index={0}
             landingSlug={landingSlug}
+            checkoutFields={checkoutFields}
           />
         </div>
       </div>

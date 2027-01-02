@@ -432,12 +432,24 @@ pub const DELIVERY_KEYS: &[&str] = &[
     "district_charges",
 ];
 
+/// Per-website checkout field keys (district/thana enable +
+/// required). Same flag-free precedent as delivery: admin saves
+/// the override in Website settings > Contact, Checkout &
+/// Delivery regardless of WEBSITE_COMMERCE_ENABLED, so the read
+/// side must honour it flag-free or the override is a dead knob.
+pub const CHECKOUT_FIELD_KEYS: &[&str] = &[
+    "checkout_district_enabled",
+    "checkout_district_required",
+    "checkout_thana_enabled",
+    "checkout_thana_required",
+];
+
 pub fn overlay_delivery_settings(
     general: &mut BTreeMap<String, String>,
     website_rows: &[(String, String)],
 ) {
     for (key, value) in website_rows {
-        if DELIVERY_KEYS.contains(&key.as_str())
+        if (DELIVERY_KEYS.contains(&key.as_str()) || CHECKOUT_FIELD_KEYS.contains(&key.as_str()))
             && let Some(value) = sanitise_website_setting_value(key, value)
         {
             general.insert(key.clone(), value);
@@ -747,11 +759,15 @@ mod tests {
                 ("shipping_mode".into(), "auto_district".into()),
                 ("delivery_charge".into(), "60".into()),
                 ("district_charges".into(), "{\"Dhaka\":60}".into()),
+                ("checkout_district_enabled".into(), "false".into()),
+                ("checkout_thana_required".into(), "true".into()),
                 ("store_name".into(), "Hijack".into()),
             ],
         );
         assert_eq!(map["delivery_charge"], "60");
         assert_eq!(map["shipping_mode"], "auto_district");
+        assert_eq!(map["checkout_district_enabled"], "false");
+        assert_eq!(map["checkout_thana_required"], "true");
         assert_eq!(map["store_name"], "General");
     }
 }

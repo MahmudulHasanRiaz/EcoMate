@@ -32,6 +32,7 @@ const PaymentPopup = nextDynamic(
 );
 import GurSpace, { parsePackKg } from "./GurSpace";
 import { getDistricts, getThanas } from "@/lib/api/delivery-areas";
+import { resolveCheckoutFields, type LandingCheckoutFields } from "@/lib/checkout-fields";
 import { sanitizeDefinition } from "@/lib/customization";
 
 /**
@@ -67,6 +68,7 @@ interface SectionProps {
    * false always wins). Parent computes once for picker+bill. */
   freeDelivery?: boolean;
   landingSlug?: string;
+  checkoutFields?: LandingCheckoutFields;
 }
 
 // Gur Lover design tokens (original khejurer-gur page): cream paper,
@@ -814,7 +816,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
   );
 }
 
-export function CheckoutFormSection({ section, freeDelivery, landingSlug, products }: SectionProps) {
+export function CheckoutFormSection({ section, freeDelivery, landingSlug, products, checkoutFields }: SectionProps) {
   const landingFree = freeDelivery ?? landingFreeDelivery([section]);
   const [step, setStep] = useState<"form" | "submitting" | "success" | "error">("form");
   const [placed, setPlaced] = useState<any>(null);
@@ -867,7 +869,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
     orderId: string; total: number; viewToken?: string;
     guestPhone?: string; guestName?: string;
   } | null>(null);
-  const checkoutCfg = config?.checkout;
+  const checkoutCfg = { ...config?.checkout, ...resolveCheckoutFields(config?.checkout, checkoutFields) };
   const paymentOptions = checkoutCfg?.paymentOptions;
 
   // Enabled gateways only (tenant config), same source as storefront
@@ -1385,26 +1387,26 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             <div className="field full"><label htmlFor="km-email">ইমেইল<small>Email</small></label>
               <input id="km-email" name="email" type="email" required /></div>
           ) : null}
-          {checkoutCfg?.districtRequired ? (
-            <div className="field full"><label htmlFor="km-district">জেলা<small>District</small></label>
+          {checkoutCfg?.districtEnabled !== false ? (
+            <div className="field full"><label htmlFor="km-district">জেলা<small>District{checkoutCfg?.districtRequired ? "" : " (optional)"}</small></label>
               {districtOptions.length ? (
-                <select id="km-district" name="district" required value={district} onChange={(e) => pickDistrict(e.target.value)}>
+                <select id="km-district" name="district" required={!!checkoutCfg?.districtRequired} value={district} onChange={(e) => pickDistrict(e.target.value)}>
                   <option value="">জেলা সিলেক্ট করুন</option>
                   {districtOptions.map((d: any) => <option key={d.name} value={d.name}>{d.nameBn || d.name}</option>)}
                 </select>
               ) : (
-                <input id="km-district" name="district" type="text" required value={district} onChange={(e) => pickDistrict(e.target.value)} />
+                <input id="km-district" name="district" type="text" required={!!checkoutCfg?.districtRequired} value={district} onChange={(e) => pickDistrict(e.target.value)} />
               )}</div>
           ) : null}
-          {checkoutCfg?.thanaRequired ? (
-            <div className="field full"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana</small></label>
+          {checkoutCfg?.thanaEnabled !== false ? (
+            <div className="field full"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana{checkoutCfg?.thanaRequired ? "" : " (optional)"}</small></label>
               {thanaOptions.length ? (
-                <select id="km-thana" name="thana" required value={thana} onChange={(e) => setThana(e.target.value)}>
+                <select id="km-thana" name="thana" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)}>
                   <option value="">থানা/উপজেলা সিলেক্ট করুন</option>
                   {thanaOptions.map((t: any) => <option key={t.name} value={t.name}>{t.nameBn || t.name}</option>)}
                 </select>
               ) : (
-                <input id="km-thana" name="thana" type="text" required value={thana} onChange={(e) => setThana(e.target.value)} />
+                <input id="km-thana" name="thana" type="text" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)} />
               )}</div>
           ) : null}
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
@@ -2373,11 +2375,13 @@ export default function LandingTemplateRenderer({
   products,
   primaryColor,
   landingSlug,
+  checkoutFields,
 }: {
   sections: any[];
   products?: any[];
   primaryColor?: string;
   landingSlug?: string;
+  checkoutFields?: LandingCheckoutFields;
 }) {
   // Initialize order items from products. Original Gur page loads
   // with the first (combo) choice already in the bill.
@@ -2430,7 +2434,7 @@ export default function LandingTemplateRenderer({
     // A hidden section renders nothing — the admin toggle ("This section
     // is hidden and will not appear on the published page") must hold.
     if (section.hidden) return null;
-    const sectionProps = { section, index: i, products, freeDelivery, landingSlug };
+    const sectionProps = { section, index: i, products, freeDelivery, landingSlug, checkoutFields };
     switch (section.type) {
       case "hero": return <HeroSection key={i} {...sectionProps} />;
       case "features": return <FeaturesSection key={i} {...sectionProps} />;
@@ -2499,6 +2503,7 @@ export default function LandingTemplateRenderer({
               products={orderedProducts}
               freeDelivery={freeDelivery}
               landingSlug={landingSlug}
+              checkoutFields={checkoutFields}
             />
           )}
         />

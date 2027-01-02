@@ -19,12 +19,27 @@ export function getLandingPageStatus(
 
 /** Merge the new primary colour into the stored trackingJson, preserving
  *  every other key (ogImage, …) instead of overwriting the whole object. */
+export type CheckoutFieldMode = 'inherit' | 'off' | 'optional' | 'required'
+export interface LandingCheckoutFields { district: CheckoutFieldMode; thana: CheckoutFieldMode }
+const CHECKOUT_FIELD_MODES = new Set(['inherit', 'off', 'optional', 'required'])
+/** Per-landing district/thana mode; absent/junk = inherit the
+ *  website override / General checkout default. */
+export function landingCheckoutFields(
+  trackingJson: Record<string, any> | null | undefined,
+): LandingCheckoutFields {
+  const cf = trackingJson?.checkoutFields || {}
+  const mode = (v: any): CheckoutFieldMode => CHECKOUT_FIELD_MODES.has(v) ? v : 'inherit'
+  return { district: mode(cf.district), thana: mode(cf.thana) }
+}
+
 export function mergeTrackingJson(
   existing: Record<string, any> | null | undefined,
   primaryColor: string,
   contactWidgetEnabled = true,
+  checkoutFields?: LandingCheckoutFields,
 ): Record<string, any> {
-  return { ...(existing || {}), primaryColor, contactWidgetEnabled }
+  return { ...(existing || {}), primaryColor, contactWidgetEnabled,
+    ...(checkoutFields ? { checkoutFields } : {}) }
 }
 
 /** Per-landing contact-widget toggle: absent = ON (pages created
@@ -48,6 +63,7 @@ export interface SavePayloadInput {
   productIds: string[]
   primaryColor: string
   contactWidgetEnabled?: boolean
+  checkoutFields?: LandingCheckoutFields
   existingTrackingJson?: Record<string, any> | null
   /** Phase 7: undefined = omit (single-website tenant). */
   websiteId?: string | null
@@ -74,7 +90,7 @@ export function buildSavePayload(input: SavePayloadInput): Record<string, any> {
     customCss: input.customCss,
     customJs: input.customJs,
     productIds: input.productIds,
-    trackingJson: mergeTrackingJson(input.existingTrackingJson, input.primaryColor, input.contactWidgetEnabled ?? true),
+    trackingJson: mergeTrackingJson(input.existingTrackingJson, input.primaryColor, input.contactWidgetEnabled ?? true, input.checkoutFields),
     ...(input.websiteId !== undefined ? { websiteId: input.websiteId } : {}),
   }
 }

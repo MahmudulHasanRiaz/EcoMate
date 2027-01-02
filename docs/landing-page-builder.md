@@ -41,6 +41,15 @@ sections/document and shows that id as Active until changed.
 
 - Fields per tenant config: name, BD phone, email (enabled/required),
   district/thana (enabled/required), address, order notes.
+- District/thana fields: per-website override (Website settings >
+  Contact, Checkout & Delivery: `checkout_district_enabled/required`,
+  `checkout_thana_enabled/required`, General default otherwise,
+  honoured flag-free) and per-landing mode in the landing editor
+  General tab (`trackingJson.checkoutFields.district/thana`:
+  `inherit` = website/General, `off`, `optional`, `required`).
+  District off hides thana. Applies to template, builder and
+  custom-code landings (bridge `checkout.config` + submit
+  validation carry the resolved values).
 - Coupon: validate (`GET /api/coupons/validate`), apply/remove, discount
   on post-auto-discount base; only a valid coupon is sent.
 - Automatic discounts: `useAutoDiscounts` evaluation, combine-off

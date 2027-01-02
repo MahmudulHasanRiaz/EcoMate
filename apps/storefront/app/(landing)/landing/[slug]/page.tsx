@@ -201,6 +201,7 @@ export default async function LandingPage(props: {
               products={products}
               landingSlug={page.slug}
               primaryColor={(page.trackingJson as any)?.primaryColor}
+              checkoutFields={(page.trackingJson as any)?.checkoutFields}
             />
           }
         />
@@ -213,6 +214,7 @@ export default async function LandingPage(props: {
           products={products}
           landingSlug={page.slug}
           primaryColor={(page.trackingJson as any)?.primaryColor}
+              checkoutFields={(page.trackingJson as any)?.checkoutFields}
         />
       )}
 
@@ -227,6 +229,7 @@ export default async function LandingPage(props: {
           title={page.title}
           currency={storefrontConfig?.currency?.code || "BDT"}
           landingSlug={page.slug}
+          checkoutFields={(page.trackingJson as any)?.checkoutFields}
         />
       )}
 
