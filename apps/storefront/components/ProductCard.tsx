@@ -181,9 +181,12 @@ const isVar = product.type === 'variable' && (
       x = rect.left + rect.width / 2;
       y = rect.top + rect.height / 2;
     }
-    window.dispatchEvent(new CustomEvent('fly-to-cart', {
-      detail: { x, y, image: effectiveImage || PLACEHOLDER_IMAGE }
-    }));
+    const foodCard = variant === "food";
+    if (!foodCard) {
+      window.dispatchEvent(new CustomEvent('fly-to-cart', {
+        detail: { x, y, image: effectiveImage || PLACEHOLDER_IMAGE }
+      }));
+    }
     addToCart({
       id: product.id,
       name: product.name,
@@ -194,7 +197,13 @@ const isVar = product.type === 'variable' && (
       slug: product.slug,
       category: product.category,
       catalogId: resolveCatalogId(product),
-    });
+    }, foodCard);
+    if (foodCard) {
+      // Space showToast: FoodHeader renders the .toast DOM.
+      window.dispatchEvent(new CustomEvent('food-added-to-cart', {
+        detail: { name: product.name, size: (product as any).variantLabel || "", image: effectiveImage || "" },
+      }));
+    }
     trackAddToCart({
       contentId: resolveCatalogId(product),
       contentName: product.name,
@@ -219,6 +228,55 @@ const isVar = product.type === 'variable' && (
       || (product as any).variantLabel || "")
     : "";
   const aspect = getAspectStyle(config.catalogImageRatio);
+
+  if (food) {
+    // Exact Space cardHTML DOM: article.card > a(flex:1) >
+    // .ph + .meta(h3 + .price-row), then button.add-btn.
+    // No wishlist heart, weight line, From/range price,
+    // placeholder image or in-cart stepper — Space has none;
+    // product image is Product.images[0] only, absent = empty .ph.
+    const price = product.priceRange ? product.priceRange.min : product.price;
+    const cmp = product.originalPrice && product.originalPrice > price
+      ? product.originalPrice : undefined;
+    const sym = config.currency.symbol;
+    return (
+      <article data-card-variant="food" className="food-space card"
+        style={{ transitionDelay: `${(index || 0) * 0.08}s` }}>
+        <Link href={linkUrl} style={{ display: "block", flex: 1 }} scroll={true}>
+          <div className="ph">
+            {effectiveImage ? (
+              <Image key={retryKey} id={`img-${product.id}`} src={derivativeUrl}
+                alt={product.name} fill
+                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
+                priority={priority === true}
+                fetchPriority={priority === true ? "high" : "auto"}
+                loading={priority === true ? "eager" : "lazy"}
+                decoding="async" onError={handleImageError} />
+            ) : null}
+            {isOos ? <span className="soldout">Sold out</span> : null}
+          </div>
+          <div className="meta">
+            <h3>{product.name}</h3>
+            <div className="price-row">
+              <span className="price">{sym}{price.toLocaleString("en-US")}</span>
+              {cmp ? <span className="compare">{sym}{cmp.toLocaleString("en-US")}</span> : null}
+              {cmp ? <span className="save">Save {sym}{(cmp - price).toLocaleString("en-US")}</span> : null}
+            </div>
+          </div>
+        </Link>
+        <button type="button" className="add-btn" disabled={isOos}
+          onClick={handleAddToCart}>Add to Cart</button>
+        {variantPickerEverOpened && pickerProduct && (
+          <VariantPickerModal
+            product={pickerProduct}
+            open={variantPickerOpen}
+            onClose={() => setVariantPickerOpen(false)}
+            flyTarget={flyTarget}
+          />
+        )}
+      </article>
+    );
+  }
 
   return (
     <div data-card-variant={variant || "fashion-large"} className={`${food ? "food-space card bg-transparent" : "bg-white rounded-[3px]"} overflow-hidden flex ${variant === "list-row" ? "flex-row" : "flex-col"} h-full ${variant === "compact-price" ? "border border-transparent shadow-none" : food ? "" : "border border-gray-200"} relative group transition-shadow duration-[var(--duration-med)] ease-out ${food ? "" : "hover:shadow-[0_12px_30px_-12px_rgba(0,0,0,0.18)]"} select-none`} style={food ? { transitionDelay: `${Math.min((index || 0) * 0.08, 0.48)}s` } : undefined}>

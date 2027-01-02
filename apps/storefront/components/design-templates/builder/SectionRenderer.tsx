@@ -25,7 +25,9 @@ import Testimonials from "@/components/Testimonials";
 import {
   getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer,
   getBrandsServer, fetchProductCardsServer, getCategoriesServer,
+  getProductBySlugServer,
 } from "@/lib/api/products-server";
+import { toCardProduct } from "@/lib/api/products";
 import { hasPlanFeature } from "@/lib/api/storefront-config";
 import {
   enabledSections, type PageId, type ThemeDocument, type ThemeSection,
@@ -45,6 +47,24 @@ async function railProducts(section: ThemeSection, config: any) {
   try {
     if (s.source === "new_arrivals") return await getNewArrivalsServer(limit);
     if (s.source === "popular") return await getPopularItemsServer(limit);
+    if (s.source === "manual") {
+      // Merchant-curated rail in exact slug order (Space BEST
+      // SELLERS is a curated TOP list; popularity sort cannot
+      // reproduce a curated order). Missing/inactive slugs drop.
+      const slugs = String(s.productSlugs || "")
+        .split(",").map((x: string) => x.trim()).filter(Boolean).slice(0, limit);
+      const found = await Promise.all(slugs.map((slug: string) =>
+        getProductBySlugServer(slug).catch(() => null)));
+      return found.filter(Boolean).map((p: any) => toCardProduct(p));
+    }
+    if (s.source === "featured") {
+      const res = await fetchProductCardsServer({
+        isActive: true, isFeatured: true, perPage: limit,
+        sort: "createdAt", order: "asc",
+        hasStock: config?.features?.hideOosFromArchive === true || undefined,
+      });
+      return res.data;
+    }
     if (s.source === "category") {
       // Preset category rails carry a slug (tenant category ids
       // are unknowable in a template preset); resolve slug -> id
@@ -58,6 +78,9 @@ async function railProducts(section: ThemeSection, config: any) {
       if (!categoryId) return [];
       const res = await fetchProductCardsServer({
         categoryId, isActive: true, perPage: limit,
+        // Space category rail = catalogue order (oldest first);
+        // backend default is newest first, which reversed rails.
+        sort: "createdAt", order: "asc",
         hasStock: config?.features?.hideOosFromArchive === true || undefined,
       });
       return res.data;

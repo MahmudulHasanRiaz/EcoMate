@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import type { CartCustomization } from "@/lib/customization";
 
 export interface OrderLineItem {
   productId: string;
@@ -11,6 +12,7 @@ export interface OrderLineItem {
   quantity: number;
   price: number;
   maxStock: number;
+  customization?: CartCustomization | null;
 }
 
 export interface DeliveryZone {
@@ -82,7 +84,11 @@ export function LandingOrderProvider({ children, initialItems = [] }: { children
     setDeliveryZone(DEFAULT_DELIVERY);
   }, []);
 
-  const subtotal = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  // Customization add-ons ride the subtotal exactly as website
+  // checkout (cartLineTotal): per-unit x qty + per-line once.
+  const subtotal = items.reduce((sum, i) => sum + (i.quantity > 0
+    ? (i.price + (i.customization?.addonPerUnit || 0)) * i.quantity + (i.customization?.addonPerLine || 0)
+    : 0), 0);
   const deliveryCharge = deliveryZone.charge;
   const total = subtotal + deliveryCharge;
 

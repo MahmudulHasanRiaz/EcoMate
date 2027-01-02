@@ -11,6 +11,9 @@ const PageSectionRenderer = nextDynamic(() =>
   import("@/components/design-templates/builder/SectionRenderer")
     .then((m) => m.PageSectionRenderer),
 );
+const FoodListing = nextDynamic(() =>
+  import("@/components/design-templates/food/FoodListing"),
+);
 
 // Force dynamic rendering so storefront config (hideOosFromArchive) is always fresh
 export const dynamic = 'force-dynamic';
@@ -149,6 +152,44 @@ export default async function ProductsPage({
 
   const hideOos = config?.features?.hideOosFromArchive === true && !sp.search;
 
+  // Food template listing = Space listingHTML, not the Classic
+  // archive with filters. Facet filters (tag/brand/price) keep
+  // the engine archive; all/category/search use Space DOM.
+  const themeDoc = await resolveThemeDocument(config, sp.theme_preview);
+  if (themeDoc?.templateId === "food" && !sp.tag && !sp.brand
+      && !sp.minPrice && !sp.maxPrice && !sp.sort) {
+    const cat = sp.category
+      ? (categories as any[]).find((c) => c.slug === sp.category)
+      : sp.categoryId
+        ? (categories as any[]).find((c) => c.id === sp.categoryId)
+        : null;
+    const { data: foodData } = await fetchProductCardsServer({
+      perPage: 100,
+      isActive: true,
+      hasStock: hideOos || undefined,
+      search: sp.search || undefined,
+      categoryId: sp.categoryId || undefined,
+      category: sp.category || undefined,
+      sort: "createdAt",
+      order: "asc",
+    });
+    if (cat || sp.category || sp.categoryId) {
+      const label = cat?.name || prettySlug(sp.category || "");
+      const parts = String(label).split("-");
+      return (
+        <FoodListing kicker="Collection" titleEn={parts[0]}
+          titleBn={parts.slice(1).join("-") || undefined}
+          products={foodData} emptyText="No product found" />
+      );
+    }
+    return (
+      <FoodListing kicker="Shop" titleEn="All Products-" titleBn="সকল পণ্য"
+        products={foodData}
+        emptyText={sp.search ? `No products found for "${sp.search}".` : "No products published yet."}
+        showRecent />
+    );
+  }
+
   const { data, meta } = await fetchProductCardsServer({
     perPage: 24,
     isActive: true,
@@ -170,7 +211,7 @@ export default async function ProductsPage({
   // would throw away the visible grid (and scroll/focus) on every change.
   return (
     <PageSectionRenderer
-      doc={await resolveThemeDocument(config, sp.theme_preview)}
+      doc={themeDoc}
       config={config}
       page="category"
     >

@@ -28,7 +28,9 @@ const PaymentPopup = nextDynamic(
   () => import('@/app/(main)/checkout/PaymentPopup').then((m) => m.PaymentPopup),
   { ssr: false },
 );
-import GurSpace from "./GurSpace";
+import GurSpace, { parsePackKg } from "./GurSpace";
+import { getDistricts, getThanas } from "@/lib/api/delivery-areas";
+import { sanitizeDefinition } from "@/lib/customization";
 
 /**
  * Landing template-mode AddToCart (AddToCart catalog fix). The landing AI SDK
@@ -167,10 +169,25 @@ function landingFreeDelivery(sections: any[] = []): boolean {
 }
 /** Original bill line: সম্ভাব্য ডেলিভারি <+1 day> – <+3 days>, Bangla dates. */
 function gurDeliveryEstimate(now = new Date()): string {
-  const fmt = new Intl.DateTimeFormat("bn-BD", { day: "numeric", month: "long" });
-  const at = (days: number) => fmt.format(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
-  return `সম্ভাব্য ডেলিভারি ${at(1)} – ${at(3)}`;
+  // Space etaText() verbatim format: same-month range collapses
+  // to "৫–৭ জানুয়ারি" — the Intl long form wrapped/clipped the
+  // bill ETA on mobile.
+  const months = ["জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"];
+  const a = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3);
+  const range = a.getMonth() === b.getMonth()
+    ? `${bn(a.getDate())}–${bn(b.getDate())} ${months[b.getMonth()]}`
+    : `${bn(a.getDate())} ${months[a.getMonth()]} – ${bn(b.getDate())} ${months[b.getMonth()]}`;
+  return `সম্ভাব্য ডেলিভারি ${range}`;
 }
+/** Bangla display name + pack kg for Gur bill/thank-you lines:
+ * bilingual catalogue names and 500g siblings previously wrapped
+ * the mobile bill and counted 0.5kg as 1kg in the gift rule. */
+const gurDisplayName = (n: any) => String(n || "").split("|")[0].trim() || String(n || "");
+const gurLineKg = (item: any) =>
+  parsePackKg(item?.variantLabel) ?? parsePackKg(item?.productName) ?? [2.5, 4, 1, 1, 1, 1][gurCardRank(item?.productName)] ?? 1;
+const gurLineTotal = (item: any) =>
+  (item.price + (item.customization?.addonPerUnit || 0)) * item.quantity + (item.customization?.addonPerLine || 0);
 function GurStep({ n }: { n: string }) {
   return (
     <span aria-hidden="true" className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#ab3819] text-lg font-extrabold text-[#fffdf6]">
@@ -795,7 +812,7 @@ function DynamicProductSection({ section, products: assignedProducts = [], freeD
   );
 }
 
-export function CheckoutFormSection({ section, freeDelivery, landingSlug }: SectionProps) {
+export function CheckoutFormSection({ section, freeDelivery, landingSlug, products }: SectionProps) {
   const landingFree = freeDelivery ?? landingFreeDelivery([section]);
   const [step, setStep] = useState<"form" | "submitting" | "success" | "error">("form");
   const [placed, setPlaced] = useState<any>(null);
@@ -805,6 +822,28 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [copyLabel, setCopyLabel] = useState("কপি করুন");
   const [district, setDistrict] = useState("");
+  const [thana, setThana] = useState("");
+  const [districtOptions, setDistrictOptions] = useState<any[]>([]);
+  const [thanaOptions, setThanaOptions] = useState<any[]>([]);
+  // Canonical district/thana (same delivery-areas API as website
+  // checkout): free-text district silently broke district-charge
+  // matching and courier area mapping.
+  useEffect(() => {
+    if (!section.spaceForm) return;
+    let cancelled = false;
+    getDistricts().then((d) => { if (!cancelled) setDistrictOptions(Array.isArray(d) ? d : []); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [section.spaceForm]);
+  useEffect(() => {
+    if (!section.spaceForm || !district) { setThanaOptions([]); return; }
+    let cancelled = false;
+    getThanas(district).then((t) => { if (!cancelled) setThanaOptions(Array.isArray(t) ? t : []); }).catch(() => { if (!cancelled) setThanaOptions([]); });
+    return () => { cancelled = true; };
+  }, [section.spaceForm, district]);
+  const pickDistrict = (val: string) => {
+    setDistrict(val); setThana("");
+    window.dispatchEvent(new CustomEvent("gur-district", { detail: val }));
+  };
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [gateways, setGateways] = useState<PublicGateway[]>([
     { code: "cash", name: "Cash on Delivery", paymentOptionType: "CASH_ON_DELIVERY" },
@@ -961,7 +1000,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
     const phone = phoneRaw;
     const address = val("address");
     const email = val("email");
-    const thana = val("thana");
+    const thanaVal = thana || val("thana");
     const couponCode = appliedCoupon?.valid ? appliedCoupon.coupon.code : undefined;
     const notes = val("notes") || undefined;
     const partialAmount = Number(val("partialAmount")) || undefined;
@@ -991,15 +1030,17 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       return;
     }
     if (checkoutCfg?.districtRequired && !district) {
-      setErrorMsg("District is required");
+      setErrorMsg(gurErr ? "জেলা সিলেক্ট করুন।" : "District is required");
+      document.getElementById("km-district")?.focus();
       return;
     }
-    if (checkoutCfg?.thanaRequired && !thana) {
-      setErrorMsg("Thana is required");
+    if (checkoutCfg?.thanaRequired && !thanaVal) {
+      setErrorMsg(gurErr ? "থানা/উপজেলা সিলেক্ট করুন।" : "Thana is required");
+      document.getElementById("km-thana")?.focus();
       return;
     }
     if (checkoutCfg?.emailRequired && !email) {
-      setErrorMsg("Email is required");
+      setErrorMsg(gurErr ? "ইমেইল দিন।" : "Email is required");
       return;
     }
     if (resolved.noDeliveryError && !landingFree) {
@@ -1007,17 +1048,32 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       return;
     }
     if (!selectedGateway) {
-      setErrorMsg("No payment method is available for this store");
+      setErrorMsg(gurErr ? "এই স্টোরে পেমেন্ট মাধ্যম চালু নেই।" : "No payment method is available for this store");
       return;
     }
     if (
       selectedGateway.paymentOptionType === "PARTIAL_PAYMENT" &&
       (!partialAmount || partialAmount <= 0 || partialAmount >= total)
     ) {
-      setErrorMsg("Enter an advance amount greater than 0 and less than the total");
+      setErrorMsg(gurErr ? "অগ্রিম পরিমাণ ০-এর বেশি ও মোটের কম হতে হবে।" : "Enter an advance amount greater than 0 and less than the total");
       return;
     }
     if (!validatePhone(phone)) return;
+    // Required customization groups must be answered (website
+    // checkout parity); backend re-resolves prices from keys.
+    for (const line of items.filter(i => i.quantity > 0)) {
+      const prod = (products || []).find((p: any) => p.id === line.productId);
+      for (const g of sanitizeDefinition(prod?.customization)) {
+        if (!g.required) continue;
+        const ans = line.customization?.selection?.groups?.find((x: any) => x.key === g.key);
+        const answered = g.type === "text" ? Boolean(ans?.text?.trim()) : Boolean(ans?.optionKeys?.length);
+        if (!answered) {
+          setErrorMsg(gurErr ? `“${g.label}” বেছে নিন।` : `Please choose: ${g.label}`);
+          document.getElementById("rows")?.focus();
+          return;
+        }
+      }
+    }
 
     // Lead only for a validated checkout attempt, with the phone the
     // bridge forwards as user data (previously fired pre-validation
@@ -1031,6 +1087,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
         variantId: i.variantId || undefined,
         quantity: i.quantity,
         price: i.price,
+        ...(i.customization?.selection ? { customization: i.customization.selection } : {}),
       }));
 
     if (orderItems.length === 0) {
@@ -1070,11 +1127,11 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       guestPhone: phone,
       ...(email ? { guestEmail: email } : {}),
       ...(district ? { district } : {}),
-      ...(thana ? { thana } : {}),
+      ...(thanaVal ? { thana: thanaVal } : {}),
       shippingAddress: {
         fullAddress: address,
         ...(district ? { district } : {}),
-        ...(thana ? { thana } : {}),
+        ...(thanaVal ? { thana: thanaVal } : {}),
         ...(!hasShippingConfig ? { deliveryZone: legacyZone.label } : {}),
       },
       // No client shippingCharge: the server derives it from tenant
@@ -1091,7 +1148,17 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
         ? { partialAmount }
         : {}),
       ...(couponCode ? { couponCode } : {}),
-      ...(notes ? { customerNotes: notes } : {}),
+      ...(() => {
+        const lines = items.filter(i => i.quantity > 0);
+        const hasCombo = lines.some(i => gurCardRank(i.productName) <= 1);
+        const totalKg = lines.reduce((sum, i) => sum + gurLineKg(i) * i.quantity, 0);
+        const giftNote = section.variant === "gur" && ((!hasCombo && totalKg >= 4)
+          || lines.some(i => gurCardRank(i.productName) === 1))
+          ? "উপহার: ৫০০ গ্রাম ঝোলা গুড় ফ্রি (গুড় ল্যান্ডিং অফার)"
+          : "";
+        const merged = [notes, giftNote].filter(Boolean).join(" | ");
+        return merged ? { customerNotes: merged } : {};
+      })(),
       // One key per landing checkout attempt; retry/refresh
       // reuses it, the backend returns the first order.
       idempotencyKey: checkoutIdempotencyKey(
@@ -1162,7 +1229,9 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
       resetOrder();
       setStep("success");
     } catch (err: any) {
-      setErrorMsg(err.message || "Failed to place order. Please try again.");
+      setErrorMsg(section.variant === "gur"
+        ? "অর্ডারটি সম্পন্ন হয়নি। তথ্য যাচাই করে আবার চেষ্টা করুন।"
+        : err.message || "Failed to place order. Please try again.");
       setStep("form");
     }
   };
@@ -1181,10 +1250,14 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
 
   if (step === "success" && section.spaceForm) {
     const orderNo = String(placed?.order?.displayId || placed?.order?.orderNumber || placed?.order?.number || placed?.order?.id || "");
-    const kgOf = (n: string) => [2.5, 4, 1, 1, 1, 1][gurCardRank(n)] ?? 1;
     const lines = placed?.lines || [];
     const hasCombo = lines.some((i: any) => gurCardRank(i.productName) <= 1);
-    const totalKg = lines.reduce((sum: number, i: any) => sum + kgOf(i.productName) * i.quantity, 0);
+    const totalKg = lines.reduce((sum: number, i: any) => sum + gurLineKg(i) * i.quantity, 0);
+    const callNumber = String(config?.order?.callNumber || config?.store?.phone || "").trim();
+    const waNumber = String(config?.order?.whatsapp || config?.social?.whatsapp || "").trim();
+    const callHref = callNumber ? `tel:${callNumber.replace(/[^+\d]/g, "")}` : "tel:+8801301636461";
+    const callLabel = callNumber ? callNumber.replace(/^\+?880/, "0").replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]) : "০১৩০১-৬৩৬৪৬১";
+    const waHref = waNumber ? `https://wa.me/${waNumber.replace(/\D/g, "").replace(/^0/, "880")}` : "https://wa.me/8801301636461";
     const giftEarned = !hasCombo && totalKg >= 4;
     const eta = gurDeliveryEstimate().replace("সম্ভাব্য ডেলিভারি ", "");
     const copyOrderNo = async () => {
@@ -1211,7 +1284,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           ) : null}
           <div className="sum">
             {lines.map((item: any) => (
-              <div key={item.productId}><span>{item.productName} · {bn(Math.round(kgOf(item.productName) * item.quantity * 10) / 10)} কেজি</span><span>৳{bn(item.price * item.quantity)}</span></div>
+              <div key={item.productId}><span>{gurDisplayName(item.productName)} · {bn(Math.round(gurLineKg(item) * item.quantity * 10) / 10)} কেজি</span><span>৳{bn(gurLineTotal(item))}</span></div>
             ))}
             {giftEarned ? <div><span>৫০০ গ্রাম ঝোলা গুড়</span><span>ফ্রি</span></div> : null}
             <div><span>ডেলিভারি চার্জ</span><span>{placed?.deliveryCharge ? `৳${bn(placed.deliveryCharge)}` : "ফ্রি"}</span></div>
@@ -1223,7 +1296,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
               <div><span>মোবাইল</span><b className="num">{bn(placed.customer.phone)}</b></div>
               <div><span>ঠিকানা</span><b>{placed.customer.address}</b></div></div>
           ) : null}
-          <p>কোনো প্রশ্ন থাকলে <a href="tel:+8801301636461"><b>কল করুন: ০১৩০১-৬৩৬৪৬১</b></a> অথবা <a href="https://wa.me/8801301636461" target="_blank" rel="noopener noreferrer"><b>হোয়াটসঅ্যাপ</b></a> করুন।</p>
+          <p>কোনো প্রশ্ন থাকলে <a href={callHref}><b>কল করুন: {callLabel}</b></a> অথবা <a href={waHref} target="_blank" rel="noopener noreferrer"><b>হোয়াটসঅ্যাপ</b></a> করুন।</p>
         </div>
       </div>
       </>
@@ -1293,7 +1366,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
               <label htmlFor="km-phone">মোবাইল নম্বর<small>Phone number</small></label>
               <input id="km-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" required aria-invalid={fieldErrors.phone ? "true" : "false"}
                 value={phoneRaw}
-                onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))} />
+                onChange={(e) => { let d = foldBanglaDigits(e.target.value).replace(/[^0-9]/g, ''); if (d.startsWith('880')) d = '0' + d.slice(3); setPhoneRaw(d.slice(0, 11)); }} />
               <p className="hint">এই নম্বরেই অর্ডার কনফার্ম করব।</p>
               {fieldErrors.phone ? <p className="field-error" id="phoneError">{fieldErrors.phone}</p> : phoneError ? <p className="field-error">{phoneError}</p> : null}
             </div>
@@ -1309,11 +1382,25 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
           ) : null}
           {checkoutCfg?.districtRequired ? (
             <div className="field full"><label htmlFor="km-district">জেলা<small>District</small></label>
-              <input id="km-district" name="district" type="text" required value={district} onChange={(e) => setDistrict(e.target.value)} /></div>
+              {districtOptions.length ? (
+                <select id="km-district" name="district" required value={district} onChange={(e) => pickDistrict(e.target.value)}>
+                  <option value="">জেলা সিলেক্ট করুন</option>
+                  {districtOptions.map((d: any) => <option key={d.name} value={d.name}>{d.nameBn || d.name}</option>)}
+                </select>
+              ) : (
+                <input id="km-district" name="district" type="text" required value={district} onChange={(e) => pickDistrict(e.target.value)} />
+              )}</div>
           ) : null}
           {checkoutCfg?.thanaRequired ? (
-            <div className="field full"><label htmlFor="km-thana">থানা<small>Thana</small></label>
-              <input id="km-thana" name="thana" type="text" required /></div>
+            <div className="field full"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana</small></label>
+              {thanaOptions.length ? (
+                <select id="km-thana" name="thana" required value={thana} onChange={(e) => setThana(e.target.value)}>
+                  <option value="">থানা/উপজেলা সিলেক্ট করুন</option>
+                  {thanaOptions.map((t: any) => <option key={t.name} value={t.name}>{t.nameBn || t.name}</option>)}
+                </select>
+              ) : (
+                <input id="km-thana" name="thana" type="text" required value={thana} onChange={(e) => setThana(e.target.value)} />
+              )}</div>
           ) : null}
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
         </div>
@@ -1366,18 +1453,16 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug }: Sect
         </div>
         <h3 className="step"><i>৩</i>আপনার বিল</h3>
         <div className="amounts" id="amounts">
-          {items.filter(i => i.quantity > 0).map(item => {
-            const kgEach = [2.5, 4, 1, 1, 1, 1][gurCardRank(item.productName)] ?? 1;
-            return (
-            <div key={item.productId}><span>{item.productName}<small>{bn(Math.round(kgEach * item.quantity * 10) / 10)} কেজি</small></span><strong>৳{bn(item.price * item.quantity)}</strong></div>
-            );
-          })}
+          {items.filter(i => i.quantity > 0).map(item => (
+            <div key={item.productId}><span>{gurDisplayName(item.productName)}<small>{bn(Math.round(gurLineKg(item) * item.quantity * 10) / 10)} কেজি</small>
+              {item.customization?.lines?.map((l: any) => <small key={l.label}>{l.label}: {l.value}</small>)}</span><strong>৳{bn(gurLineTotal(item))}</strong></div>
+          ))}
           {(() => {
             const lines = items.filter(i => i.quantity > 0);
             const hasCombo = lines.some(i => gurCardRank(i.productName) <= 1);
-            const totalKg = lines.reduce((sum, i) => sum + ([2.5, 4, 1, 1, 1, 1][gurCardRank(i.productName)] ?? 1) * i.quantity, 0);
+            const totalKg = lines.reduce((sum, i) => sum + gurLineKg(i) * i.quantity, 0);
             return !hasCombo && totalKg >= 4
-              ? <div><span>৫০০ গ্রাম ঝোলা গুড় — ফ্রি</span><strong>ফ্রি</strong></div> : null;
+              ? <div><span>৫০০ গ্রাম ঝোলা গুড়</span><strong>ফ্রি</strong></div> : null;
           })()}
           {effAutoDiscount > 0 && byDiscount.map((d: any) => (
             <div key={d.discountId}><span>{d.discountTitle}</span><strong>-৳{bn(d.amount)}</strong></div>

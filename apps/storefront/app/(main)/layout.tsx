@@ -37,20 +37,27 @@ export default async function MainLayout({
   const themeDoc = parseThemeDocument(config.themeDocument);
 
   const radius = themeDoc?.tokens?.radiusCardPx;
+  const isFood = themeDoc?.header?.variant === "food-bar";
   return (
     <>
       {typeof radius === "number" && (
         <style>{`:root{--tpl-radius-card:${radius}px;--tpl-radius-button:${radius}px}`}</style>
       )}
       <Header variant={themeDoc?.header?.variant} settings={themeDoc?.header?.settings as any} />
-      <LazyCartDrawer />
-      <LazyMobileMenu />
-      <main className="flex-1 pb-24 md:pb-0">{children}</main>
+      {/* FoodHeader owns the Space cart drawer + menu overlays;
+          mounting the Classic ones too stacked two drawers. */}
+      {!isFood && <LazyCartDrawer />}
+      {!isFood && <LazyMobileMenu />}
+      {/* Space main has 80px mobile bottom padding, not the
+          Classic 96px dock clearance. */}
+      <main className={`flex-1 ${isFood ? "pb-20 md:pb-0" : "pb-24 md:pb-0"}`}>
+        {isFood ? <div className="food-space"><div className="page">{children}</div></div> : children}
+      </main>
       <HideOnCheckout>
         <Footer config={config} variant={themeDoc?.footer?.variant} settings={themeDoc?.footer?.settings as any} />
       </HideOnCheckout>
       <BottomNav variant={themeDoc?.header?.variant} />
-      <LazyFloatingWidgets />
+      <LazyFloatingWidgets variant={themeDoc?.header?.variant} showContactWidget={(themeDoc?.header?.settings as any)?.showContactWidget} />
       <FlyCartLayer />
     </>
   );

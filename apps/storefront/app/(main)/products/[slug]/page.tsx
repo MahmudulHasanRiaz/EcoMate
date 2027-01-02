@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { Product } from "@/lib/types";
-import { getBackendStatusServer, getProductBySlugServer, getRelatedProductsServer, getReviewsServer, getSizeChartPresenceServer } from "@/lib/api/products-server";
+import { fetchProductCardsServer, getBackendStatusServer, getProductBySlugServer, getRelatedProductsServer, getReviewsServer, getSizeChartPresenceServer } from "@/lib/api/products-server";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
 import { hasPlanFeature } from "@/lib/api/storefront-config";
 import { toMetaDescription } from "@/lib/strip-html";
@@ -16,6 +16,9 @@ import { resolveThemeDocument } from "@/lib/design-templates/theme-doc-server";
 const PageSectionRenderer = nextDynamic(() =>
   import("@/components/design-templates/builder/SectionRenderer")
     .then((m) => m.PageSectionRenderer),
+);
+const FoodPdp = nextDynamic(() =>
+  import("@/components/design-templates/food/FoodPdp"),
 );
 
 // Tenant-scoped render: the root layout forces dynamic so one host's PDP can
@@ -243,13 +246,28 @@ export default async function ProductPage(props: {
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: stringifyForScript(breadcrumbJsonLd) }}
         />
-        <PageSectionRenderer
-          doc={await resolveThemeDocument(themeConfig, previewToken)}
-          config={themeConfig}
-          page="product"
-        >
-          <ProductDetailClient product={product} initialRelatedItems={relatedItems} initialReviews={initialReviews} sanitizedDescription={sanitizedDescription} sanitizedSpecifications={sanitizedSpecifications} sizeGuideAvailable={hasSizeChart} customizationEnabled={customizationEnabled} />
-        </PageSectionRenderer>
+        {await (async () => {
+          const doc = await resolveThemeDocument(themeConfig, previewToken);
+          if (doc?.templateId === "food") {
+            // Space related = first 8 other products in
+            // catalogue order, not category-related.
+            const all = await fetchProductCardsServer({
+              perPage: 100, isActive: true, sort: "createdAt", order: "asc",
+            }).catch(() => ({ data: [] as any[] }));
+            const related = (all.data || [])
+              .filter((p: any) => p.slug !== slug).slice(0, 8);
+            return (
+              <PageSectionRenderer doc={doc} config={themeConfig} page="product">
+                <FoodPdp product={product} related={related.length ? related : relatedItems} />
+              </PageSectionRenderer>
+            );
+          }
+          return (
+            <PageSectionRenderer doc={doc} config={themeConfig} page="product">
+              <ProductDetailClient product={product} initialRelatedItems={relatedItems} initialReviews={initialReviews} sanitizedDescription={sanitizedDescription} sanitizedSpecifications={sanitizedSpecifications} sizeGuideAvailable={hasSizeChart} customizationEnabled={customizationEnabled} />
+            </PageSectionRenderer>
+          );
+        })()}
       </>
     );
   } catch (err) {

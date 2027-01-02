@@ -18,6 +18,7 @@
 // FloatingWidgets: purely ambient (chat links + floating cart shortcut),
 // nothing above the fold depends on it, so deferring it costs nothing.
 
+import React from "react";
 import dynamic from "next/dynamic";
 
 export const LazyCartDrawer = dynamic(() => import("./CartDrawer"), {
@@ -30,4 +31,4 @@ export const LazyMobileMenu = dynamic(() => import("./MobileMenu"), {
 
 export const LazyFloatingWidgets = dynamic(() => import("./FloatingWidgets"), {
   ssr: false,
-});
+}) as React.ComponentType<{ variant?: string; showContactWidget?: boolean }>;

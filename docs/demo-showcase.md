@@ -53,15 +53,40 @@ template-hardcoded fallback).
   jaggery, semai, nuts-and-seeds) — the seed creates them plus
   all 28 Space products.
 - Demo config for exact Space footer/header (merchant config,
-  never hardcoded): store name ফুড লাভার, logo
-  /templates/food/logo.webp, footer description
+  never hardcoded): store name ফুড লাভার, logo display mode
+  "logo" with logo /templates/food/logo.webp, footer
+  description
   "সাধ্যের মধ্যে সেরা মানের পন্য আপনার ও আপনার পরিবারের জন্য, যা আমরা পাঠাই একদম মাঠ পর্যায় থেকে, তাই পাচ্ছেন সাশ্রয়ী দামে সেরা মানের পন্যের নিশ্চয়তা।",
-  socials facebook.com/WeAreFoodLover,
-  instagram.com/wearefoodlover, youtube.com/@food.lover.11,
-  free-delivery minimum ৳2600 for the announce bar, footer
-  groups Information / Shop (categories) / Support with the
-  Space link lists. Newsletter has no engine backend and stays
-  hidden (no fake form).
+  footer copyright "© 2026 ফুড লাভার - Food Lover", store
+  address "Dhaka, Bangladesh" (footer location line), phone
+  +8801301636461, WhatsApp 8801301636461, socials
+  facebook.com/WeAreFoodLover, instagram.com/wearefoodlover,
+  youtube.com/@food.lover.11, free-delivery minimum ৳2600
+  for the announce bar, COD payment option ON (footer
+  feature row), website live-chat OFF, header menu empty
+  (category nav falls back to the 8 Space categories).
+  Newsletter has no engine backend and stays hidden (no
+  fake form).
+- Footer groups (exact Space lists, engine routes):
+  Information: About Us /about, Contact /support, Company
+  Information /company, The Food Lover Story /about, Terms
+  & Conditions /terms-conditions, Privacy Policy
+  /privacy-policy, Careers /support, Refund & Exchange
+  /refund-policy. Shop: the 8 categories in Space order,
+  /category/<slug> each. Support: Help Center /faq, How to
+  Order /support, Order Tracking /orders, Payment &
+  Shipping /shipping-policy, Payment Policy
+  /shipping-policy, Cancellation Policy /exchange-policy,
+  Frequently Asked Questions /faq, Consumer Policy
+  /terms-conditions.
+- BEST SELLERS rail: set source "manual" with productSlugs
+  "date-palm-bij-gur,date-palm-jhola-gur,date-palm-patali-gur,katimon-mango,honey-nut,sundarbans-natural-honey"
+  (Space TOP order; popularity sort cannot reproduce a
+  curated list). Hero slides: leave empty (template Space
+  fallback) or set the 4 Space slides; heading/subheading/
+  CTA from the preset.
 - After deploy: re-apply Food preset in demo admin + Publish
-  (published doc keeps the old partial composition until then),
-  run the seed, then Pixel + desktop side-by-side proof.
+  (published doc keeps the old partial composition until
+  then), re-run the seed (heal updates fix category
+  membership, gallery images and descriptions on existing
+  demo rows), then Pixel + desktop side-by-side proof.

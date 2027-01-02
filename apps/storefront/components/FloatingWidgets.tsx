@@ -7,7 +7,7 @@ import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { motion, AnimatePresence } from "motion/react";
 import { usePathname } from "next/navigation";
 
-export default function FloatingWidgets() {
+export default function FloatingWidgets({ variant, showContactWidget }: { variant?: string; showContactWidget?: boolean } = {}) {
   const pathname = usePathname();
   const { cartCount, cartTotal, setIsCartOpen } = useCart();
   const { config } = useStorefrontConfig();
@@ -109,7 +109,9 @@ export default function FloatingWidgets() {
 
   return (
     <>
-      {/* Right side floating cart */}
+      {/* Right side floating cart — Food template has the Space
+          dock cart + drawer; the blue side tab breaks the design. */}
+      {variant !== "food-bar" && (
       <div 
         id="floating-cart"
         onClick={() => setIsCartOpen(true)}
@@ -127,10 +129,11 @@ export default function FloatingWidgets() {
         </div>
       </div>
 
+      )}
       {/* Floating Chat Button — hidden on PDP mobile, and hidden entirely
           when no contact channel is configured (never a dead-end X). */}
-      {!landingWidgetOff && chatOptions.length > 0 && (
-      <div className={`fixed bottom-[calc(var(--ecomate-chat-bottom-mobile)+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
+      {!landingWidgetOff && showContactWidget !== false && chatOptions.length > 0 && (
+      <div className={`fixed bottom-[calc(var(--ecomate-chat-bottom-mobile)+env(safe-area-inset-bottom))] min-[860px]:bottom-[max(1.5rem,env(safe-area-inset-bottom))] right-[max(1.5rem,env(safe-area-inset-right))] z-[60] flex flex-col items-end gap-3 ${isPdp ? 'max-[900px]:hidden' : ''}`}>
         <AnimatePresence>
           {isChatOpen && (
             <motion.div 
