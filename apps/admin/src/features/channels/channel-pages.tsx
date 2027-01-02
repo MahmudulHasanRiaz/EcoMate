@@ -174,12 +174,18 @@ function LogoField({ label, value, onChange }: { label: string; value?: string |
 
 export function ChannelsOverviewPage() {
   const { data, isLoading, isError, error, refetch } = useQuery({ queryKey: CHANNELS_OVERVIEW_KEY, queryFn: channelEntitiesApi.overview })
-  const { data: stores } = useStores()
   // Native EcoMate Websites belong to this channel's counts:
   // the overview payload counts external stores only, so a
   // native-only tenant read "0 stores / No stores yet" and a
   // second website never moved the number.
   const hasInternal = useEntitlementsStore(st => st.hasFeature('storefront'))
+  // GET /stores is gated on the admin_stores feature (route meta),
+  // while this overview is deliberately ungated. Firing it for a
+  // tenant without external stores (e.g. the demo owner) 403s and
+  // the global query handler toasts a permission error on an
+  // otherwise fine page — same gate the Website tab already uses.
+  const hasExternal = useEntitlementsStore(st => st.hasFeature('admin_stores'))
+  const { data: stores } = useStores(hasExternal)
   const { data: websites } = useQuery({
     queryKey: ['websites'], queryFn: websitesApi.list, enabled: hasInternal,
   })
@@ -195,7 +201,7 @@ export function ChannelsOverviewPage() {
   const websitePending = stores
     ? stores.filter(store => store.kind !== 'NATIVE' && store.status === 'PENDING').length
       + native.pending
-    : null
+    : hasExternal ? null : native.pending
   // Mutually exclusive buckets (sum = total): a connected store with open
   // issues is "needs attention", not both connected AND attention.
   const websiteBuckets = stores ? (() => {

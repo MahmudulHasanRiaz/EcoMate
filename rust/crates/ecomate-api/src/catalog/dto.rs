@@ -71,8 +71,13 @@ pub struct ProductListQuery {
     pub search: Option<String>,
     /// Product type filter.
     pub r#type: Option<String>,
-    /// Category id filter.
+    /// Category id filter (includes descendant categories).
     pub category_id: Option<String>,
+    /// Category slug filter — the storefront archive sends
+    /// `?category=<slug>`; without this field serde dropped it and
+    /// every category page listed the whole catalogue. Includes
+    /// descendant categories, like `category_id`.
+    pub category: Option<String>,
     /// Brand slug filter.
     pub brand_slug: Option<String>,
     /// Minimum effective price.
