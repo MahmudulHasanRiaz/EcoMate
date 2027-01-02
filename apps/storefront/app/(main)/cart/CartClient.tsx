@@ -8,6 +8,7 @@ import { useCart, getItemKey, type VariantAttribute } from "@/context/CartContex
 import { useAutoDiscounts } from "@/hooks/useAutoDiscounts";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import { PLACEHOLDER_IMAGE } from "@/lib/constants";
+import { openCheckoutPopup } from "@/lib/design-templates/checkout-style";
 
 function fmtAttr(attrs: VariantAttribute[] | undefined, fallback?: string): string | null {
   if (attrs && attrs.length > 0) {
@@ -229,7 +230,7 @@ export default function CartClient() {
                 href="/checkout"
                 // Explicit cart-checkout intent: drop any pending Buy Now item
                 // so the checkout bills the cart the shopper just reviewed.
-                onClick={clearBuyNow}
+                onClick={(ev) => { clearBuyNow(); if (openCheckoutPopup(config.themeDocument)) ev.preventDefault(); }}
                 className="w-full h-[48px] rounded-[4px] bg-brand-blue hover:bg-brand-blue-dark text-white font-bold flex items-center justify-center gap-2 transition-colors text-[14px]"
               >
                 Proceed to Checkout <ArrowRight size={16} />

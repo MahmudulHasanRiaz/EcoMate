@@ -578,6 +578,13 @@
             "bottom-sheet",
             "full-screen"
           ]
+        },
+        "mode": {
+          "kind": "enum",
+          "values": [
+            "page",
+            "popup"
+          ]
         }
       },
       "landing": false,
@@ -739,7 +746,8 @@
       "checkout": {
         "variant": "classic-split",
         "settings": {
-          "popup": "center"
+          "popup": "center",
+          "mode": "page"
         }
       },
       "sections": [
@@ -878,7 +886,8 @@
       "checkout": {
         "variant": "classic-split",
         "settings": {
-          "popup": "center"
+          "popup": "center",
+          "mode": "page"
         }
       },
       "sections": [
@@ -989,7 +998,8 @@
       "checkout": {
         "variant": "single-column",
         "settings": {
-          "popup": "bottom-sheet"
+          "popup": "bottom-sheet",
+          "mode": "popup"
         }
       },
       "sections": [
@@ -1227,7 +1237,8 @@
       "checkout": {
         "variant": "single-column",
         "settings": {
-          "popup": "bottom-sheet"
+          "popup": "bottom-sheet",
+          "mode": "page"
         }
       },
       "sections": [

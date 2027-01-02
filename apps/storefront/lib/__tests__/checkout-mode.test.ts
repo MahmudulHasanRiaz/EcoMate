@@ -1,0 +1,34 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { checkoutModeFromDocument } from "../design-templates/checkout-style";
+
+describe("checkout mode (theme setting)", () => {
+  it("Food defaults to theme popup, others to Classic page", () => {
+    expect(checkoutModeFromDocument({ templateId: "food" })).toBe("popup");
+    expect(checkoutModeFromDocument({ templateId: "classic" })).toBe("page");
+    expect(checkoutModeFromDocument(null)).toBe("page");
+  });
+  it("merchant choice wins; popup only for templates with a popup design", () => {
+    expect(checkoutModeFromDocument({
+      templateId: "food", checkout: { settings: { mode: "page" } },
+    })).toBe("page");
+    expect(checkoutModeFromDocument({
+      templateId: "food", checkout: { settings: { mode: "popup" } },
+    })).toBe("popup");
+    expect(checkoutModeFromDocument({
+      templateId: "classic", checkout: { settings: { mode: "popup" } },
+    })).toBe("page");
+  });
+  it("page and popup share the one checkout engine hook", () => {
+    const page = readFileSync(
+      join(__dirname, "../../app/(main)/checkout/page.tsx"), "utf8");
+    const popup = readFileSync(
+      join(__dirname, "../../components/checkout/FoodCheckoutPopup.tsx"), "utf8");
+    expect(page).toContain("useCheckoutEngine()");
+    expect(popup).toContain("useCheckoutEngine()");
+    expect(popup).toContain("Place Order");
+    // No forked order creation in the popup presentation.
+    expect(popup).not.toContain("createOrder");
+  });
+});

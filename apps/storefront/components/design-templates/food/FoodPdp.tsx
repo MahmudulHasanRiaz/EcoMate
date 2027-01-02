@@ -18,6 +18,7 @@ import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import ProductCard from "@/components/ProductCard";
 import FoodRecent from "../builder/FoodRecent";
 import "../builder/food-space.css";
+import { openCheckoutPopup } from "@/lib/design-templates/checkout-style";
 
 const Circled = ({ word }: { word: string }) => (
   <span className="circled">{word}
@@ -119,7 +120,7 @@ export default function FoodPdp({ product, related }: { product: any; related: a
       availabilityMode: product.availabilityMode,
     }, true);
     if (cod) {
-      router.push("/checkout");
+      if (!openCheckoutPopup(config.themeDocument)) router.push("/checkout");
     } else {
       window.dispatchEvent(new CustomEvent("food-added-to-cart", {
         detail: { name: product.name, size: variants.length ? variant.size : "", image: images[0] || "" },

@@ -29,6 +29,11 @@ export const LazyMobileMenu = dynamic(() => import("./MobileMenu"), {
   ssr: false,
 });
 
+export const LazyFoodCheckoutPopupHost = dynamic(
+  () => import("./checkout/FoodCheckoutPopup"),
+  { ssr: false },
+);
+
 export const LazyFloatingWidgets = dynamic(() => import("./FloatingWidgets"), {
   ssr: false,
 }) as React.ComponentType<{ variant?: string; showContactWidget?: boolean }>;
