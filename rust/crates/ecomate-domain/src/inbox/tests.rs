@@ -452,3 +452,32 @@ fn messaging_window_meta_24h_human_agent_7d_whatsapp_template() {
         MessagingWindow::None
     );
 }
+
+#[test]
+fn echo_app_id_never_human() {
+    use super::model::ActorKind;
+    // Meta echo with app_id = sent via an app (bot/third-party/
+    // own automation): never human_agent, never clears waiting.
+    assert_eq!(ActorKind::derive_echo(Some("12345")), ActorKind::Bot);
+    assert_eq!(ActorKind::derive_echo(Some("  ")), ActorKind::HumanAgent);
+    assert_eq!(ActorKind::derive_echo(None), ActorKind::HumanAgent);
+}
+
+#[test]
+fn waiting_priority_canonical_since() {
+    let now = 100 * 60_000;
+    // waitingSince = first unreplied customer inbound (canonical),
+    // unread/lastMessageAt no longer inputs.
+    assert_eq!(
+        waiting_priority(ConversationStatus::Open, Some(0), true, now),
+        (Some(100), "urgent")
+    );
+    assert_eq!(
+        waiting_priority(ConversationStatus::Open, None, false, now),
+        (None, "normal")
+    );
+    assert_eq!(
+        waiting_priority(ConversationStatus::Resolved, Some(0), false, now),
+        (None, "normal")
+    );
+}

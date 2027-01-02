@@ -816,6 +816,18 @@ mod tests {
     }
 
     #[test]
+    fn unknown_deployment_env_fails_closed() {
+        // Missing/unknown DEPLOYMENT_ENV must be production-strict:
+        // owner DATABASE_URL fallback is refused, never assumed staging.
+        for envv in [None, Some("prod"), Some("banana")] {
+            let mut pairs = vec![("DATABASE_URL", "postgres://owner:p@h/ecomate")];
+            if let Some(v) = envv { pairs.push(("DEPLOYMENT_ENV", v)); }
+            let r = PoolConfig::from_env_map(DbKind::Tenant, &env(&pairs));
+            assert!(matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))), "{envv:?}");
+        }
+    }
+
+    #[test]
     fn missing_url_is_not_configured() {
         let r = PoolConfig::from_env_map(DbKind::Tenant, &env(&[]));
         assert!(matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))));
