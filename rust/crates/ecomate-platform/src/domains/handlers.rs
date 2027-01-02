@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use super::config::{
     self, dns_instructions, hmac_sha256_hex, hostname_re_ok, is_internal_host, normalise_host,
-    resolve_kind,
+    platform_label_claimable, platform_subdomain_host, resolve_kind, single_label_under_base,
+    under_base_domain,
 };
 use super::dns;
 use super::dto::{
@@ -542,10 +543,78 @@ pub async fn internal_add(
     if !hostname_re_ok(&host) || is_internal_host(&host) {
         return Err(bad("host must be a valid public hostname"));
     }
-    if resolve_kind(&cfg, &host) != "custom" {
-        return Err(bad(
-            "Custom domains must be outside the platform base domains",
-        ));
+    // Platform subdomain claim: a host under a configured base
+    // is never a custom domain. A secondary EcoMate Website's
+    // platform host is one tenant-prefixed label under the
+    // primary base ({tenant}-{website}.<primary>, e.g.
+    // demo-food.faah.net); the nested form
+    // (food.demo.faah.net) does not route and is rejected with
+    // the exact expected host. Claiming needs no DNS records
+    // and no custom-domain plan feature: it is platform-owned
+    // and serves immediately as SUBDOMAIN_FALLBACK.
+    if resolve_kind(&cfg, &host) != "custom" || under_base_domain(&cfg, &host) {
+        let website_id = body
+            .get("websiteId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(website_id) = website_id else {
+            return Err(bad(
+                "This is a platform subdomain, not a custom domain. Add it from the EcoMate Website's Domains section: a secondary website uses {tenant}-{website} under the platform domain",
+            ));
+        };
+        parse_uuid(&website_id)?;
+        if dto.purpose.as_deref() == Some("REDIRECT") {
+            return Err(bad("A platform subdomain cannot be a redirect domain"));
+        }
+        let (tid, wid, host_q) = (tenant_id.clone(), website_id.clone(), host.clone());
+        let ctx = actor
+            .read(&state, "domains.internal.add.platform-subdomain", |conn| {
+                Box::pin(async move {
+                    crate::websites::repo::assert_domain_attachable(conn, &tid, &wid, &host_q)
+                        .await?;
+                    crate::websites::repo::website_domain_context(conn, &tid, &wid).await
+                })
+            })
+            .await?;
+        let expected =
+            platform_subdomain_host(&cfg, &ctx.tenant_slug, &ctx.website_slug, ctx.is_default);
+        let primary = cfg
+            .get("primaryDomain")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let claimable = single_label_under_base(&cfg, &host).is_some_and(|(base, label)| {
+            base == primary
+                && platform_label_claimable(
+                    &ctx.tenant_slug,
+                    &ctx.website_slug,
+                    ctx.is_default,
+                    &ctx.sibling_slugs,
+                    &label,
+                )
+        });
+        if !claimable {
+            return Err(bad(match expected {
+                Some(expected) => format!(
+                    "Custom domains must be outside the platform base domains. This EcoMate Website's platform subdomain is {expected}"
+                ),
+                None => "Custom domains must be outside the platform base domains".to_string(),
+            }));
+        }
+        let (tid, wid, host2) = (tenant_id.clone(), website_id.clone(), host.clone());
+        let domain = actor
+            .write(&state, "domains.internal.add.platform-subdomain", |conn| {
+                Box::pin(async move {
+                    repo::claim_platform_subdomain(conn, &tid, &wid, &host2, &primary).await
+                })
+            })
+            .await?;
+        clear_redirect_cache();
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({"domain": to_view(&cfg, &domain), "dns": Value::Null})),
+        )
+            .into_response());
     }
     if host
         == cfg

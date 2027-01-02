@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   COLOR_DEFAULTS, COLOR_KEYS, OVERRIDE_KEYS, WEBSITE_SECTIONS,
-  canManageWebsites, countWebsites, effectiveColor, isBooleanKey,
-  isOverridden, isValidJsonSetting, jsonSettingSummary,
+  builderPanelState, canManageWebsites, countWebsites, effectiveColor,
+  isBooleanKey, isOverridden, isValidJsonSetting, jsonSettingSummary,
   pendingCustomDomain, resolveWebsiteSetting, settingLabel, shouldArmOverride,
-  slugifyWebsiteName, subdomainHost, visitHost,
+  slugifyWebsiteName, subdomainHost, visitHost, websiteSubdomainHost,
   type EcoMateWebsite, type WebsiteSettings,
 } from './api'
 
@@ -163,5 +163,41 @@ describe('native website counts', () => {
     ])).toEqual({ total: 3, active: 1, pending: 1, other: 1 })
     expect(countWebsites(undefined))
       .toEqual({ total: 0, active: 0, pending: 0, other: 0 })
+  })
+})
+
+describe('secondary website platform subdomain', () => {
+  it('secondary is tenant-prefixed in one label, never nested', () => {
+    expect(websiteSubdomainHost('demo', 'food', 'faah.net'))
+      .toBe('demo-food.faah.net')
+    expect(websiteSubdomainHost('demo', 'demo', 'faah.net', true))
+      .toBe('demo.faah.net')
+    // Already-prefixed slug is never double-prefixed.
+    expect(websiteSubdomainHost('demo', 'demo-food', 'faah.net'))
+      .toBe('demo-food.faah.net')
+    expect(websiteSubdomainHost('demo', 'food', 'faah.net'))
+      .not.toContain('food.demo')
+  })
+  it('over-long combined label is refused, not truncated', () => {
+    expect(websiteSubdomainHost('a'.repeat(40), 'b'.repeat(40), 'faah.net'))
+      .toBeNull()
+    expect(websiteSubdomainHost('demo', 'food', null)).toBeNull()
+  })
+})
+
+describe('builder panel state (never a blank white panel)', () => {
+  it('confirmed disabled gate hides the entry', () => {
+    expect(builderPanelState({
+      isLoading: false, isError: false, data: { enabled: false },
+    })).toBe('disabled')
+  })
+  it('loading and error stay visible, ready only when enabled', () => {
+    expect(builderPanelState({ isLoading: true, isError: false }))
+      .toBe('loading')
+    expect(builderPanelState({ isLoading: false, isError: true }))
+      .toBe('error')
+    expect(builderPanelState({
+      isLoading: false, isError: false, data: { enabled: true },
+    })).toBe('ready')
   })
 })

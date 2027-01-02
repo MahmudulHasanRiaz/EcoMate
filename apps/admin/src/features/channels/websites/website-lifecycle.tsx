@@ -17,7 +17,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
-  slugifyWebsiteName, websitesApi,
+  slugifyWebsiteName, websiteSubdomainHost, websitesApi,
   type EcoMateWebsite, type WebsiteEntitlement,
 } from './api'
 
@@ -126,7 +126,15 @@ export function AddWebsiteButton({
               />
               {slug.trim() && entitlement.primaryDomain && (
                 <p className='truncate text-xs font-semibold text-muted-foreground'>
-                  {slug.trim()}.{entitlement.primaryDomain}
+                  {websiteSubdomainHost(
+                    entitlement.tenantSlug,
+                    slug,
+                    entitlement.primaryDomain,
+                    // First live website is the default (own
+                    // slug label); every extra website is a
+                    // tenant-prefixed secondary subdomain.
+                    (entitlement.liveCount ?? entitlement.activeCount ?? 0) === 0,
+                  ) ?? 'Subdomain is too long'}
                 </p>
               )}
             </div>

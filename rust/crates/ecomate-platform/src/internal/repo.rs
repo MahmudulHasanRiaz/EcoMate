@@ -332,9 +332,12 @@ pub async fn registry_payload(
                 // can still carry role PRIMARY (created before the
                 // SUBDOMAIN_FALLBACK fix) — it must never outrank
                 // the custom main merely by being created first.
+                // The claimed tenant-prefixed fallback outranks a
+                // legacy bare-slug subdomain row of the same
+                // website, so routing canonicalises to it.
                 let rank = match website_role.as_deref() {
-                    Some("PRIMARY") if kind != "SUBDOMAIN" => 2,
-                    Some("SUBDOMAIN_FALLBACK") => 1,
+                    Some("PRIMARY") if kind != "SUBDOMAIN" => 3,
+                    Some("SUBDOMAIN_FALLBACK") => 2,
                     _ if kind == "SUBDOMAIN" => 1,
                     _ if primary => 1,
                     _ => 0,
@@ -350,7 +353,8 @@ pub async fn registry_payload(
     for w in &website_rows {
         let wid = w["id"].as_str().unwrap_or_default().to_string();
         let main = website_main
-            .get(&format!("{wid}#2"))
+            .get(&format!("{wid}#3"))
+            .or_else(|| website_main.get(&format!("{wid}#2")))
             .or_else(|| website_main.get(&format!("{wid}#1")))
             .cloned();
         let mut payload = w.clone();
