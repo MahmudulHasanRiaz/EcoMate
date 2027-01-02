@@ -398,6 +398,7 @@ pub fn embedded_migrations(app: &str) -> Result<Vec<Migration>> {
             "20261228160000_website_lifecycle",
             "20261229140000_auditlog_actor_fk_heal",
             "20261230010000_website_default_backfill_heal",
+            "20270103030000_comp_period_end_nullable",
         )),
         other => err(format!(
             "no embedded migrations for app \"{other}\" (embedded: backend, platform-api; use --dir for filesystem discovery)"

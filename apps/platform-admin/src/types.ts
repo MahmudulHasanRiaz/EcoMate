@@ -611,7 +611,7 @@ export interface Subscription {
   planVersionId: string;
   status: string;
   currentPeriodStart: string;
-  currentPeriodEnd: string;
+  currentPeriodEnd: string | null;
   /** Free billing periods still owed (from the plan's freeMonths). */
   freePeriodsRemaining?: number;
   trialEndsAt?: string | null;
