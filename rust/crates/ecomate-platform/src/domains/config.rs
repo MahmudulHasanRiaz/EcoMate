@@ -953,12 +953,10 @@ pub fn platform_subdomain_label(
     if !valid_slug_part(&website) || (!is_default && !valid_slug_part(&tenant)) {
         return None;
     }
-    let label = if is_default {
-        website
-    } else if website
+    let already_prefixed = website
         .strip_prefix(&format!("{tenant}-"))
-        .is_some_and(valid_slug_part)
-    {
+        .is_some_and(valid_slug_part);
+    let label = if is_default || already_prefixed {
         website
     } else {
         format!("{tenant}-{website}")
