@@ -18,6 +18,12 @@ import { classifyApiError } from './api-error'
  * the next page's content or pagination (audit 2026-12-26).
  */
 const activeToastIds = new Set<string>()
+// A 403 is a standing state (role/permission/plan), not an event:
+// background polls (e.g. header inbox overview every 60s) and page
+// navigations must not re-toast the same denial forever. Show each
+// endpoint+kind once per session; the page's own empty/error state
+// stays as the persistent signal.
+const shown403 = new Set<string>()
 
 export function dismissQueryErrorToasts() {
   for (const id of activeToastIds) toast.dismiss(id)
@@ -45,7 +51,11 @@ export function handleQueryError(error: unknown) {
       // FEATURE_NOT_INCLUDED -> plan message, PERMISSION_DENIED /
       // generic 403 -> permission message). Deduped so parallel gated
       // queries refresh one toast; dismissed on navigation.
-      showQueryErrorToast(classifyApiError(error).message, 'query-cache-403')
+      const classified = classifyApiError(error)
+      const key = `${classified.kind}:${error.config?.url ?? ''}`
+      if (shown403.has(key)) return
+      shown403.add(key)
+      showQueryErrorToast(classified.message, 'query-cache-403')
       return
     }
     // Every other failure also surfaces in human copy: a page rendering

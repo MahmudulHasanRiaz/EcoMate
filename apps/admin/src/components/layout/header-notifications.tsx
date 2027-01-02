@@ -32,7 +32,9 @@ export function HeaderNotifications() {
   const user = useAuthStore((s) => s.auth.user)
   // Role-targeted strategy: inbox/order notifications only to
   // operational inbox holders; never broadcast to every user.
-  const canSeeInbox = user?.role === 'superadmin' || user?.role === 'admin' || (user?.permissions ?? []).includes('view_inbox')
+  // Effective permissions are the truth (a preset can restrict an
+  // admin); role alone must not start a poll the backend will 403.
+  const canSeeInbox = user?.role === 'superadmin' || (user?.permissions ?? []).includes('view_inbox')
   const canView =
     features.includes('*') || features.includes('admin_notifications')
   const inboxEnabled =
