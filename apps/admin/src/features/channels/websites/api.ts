@@ -102,8 +102,10 @@ export interface WebsiteSettings {
 /** Phase 5 lifecycle entitlement (platform-reconciled). */
 export interface WebsiteEntitlement {
   enabled: boolean
-  /** Configured-primary base for slug.<primaryDomain> preview. */
+  /** Configured-primary base for the subdomain preview. */
   primaryDomain?: string | null
+  /** Tenant slug: secondary websites are {tenantSlug}-{slug}. */
+  tenantSlug?: string | null
   hasWebsite?: boolean
   trial?: boolean
   paymentPending?: boolean
@@ -131,6 +133,54 @@ export function canManageWebsites(role: string | null | undefined): boolean {
   // both must see lifecycle controls; API re-checks anyway.
   const r = role?.trim().toLowerCase()
   return r === 'superadmin' || r === 'owner' || r === 'admin'
+}
+
+/**
+ * Platform subdomain host for a website (mirrors the Rust
+ * platform_subdomain_label scheme): the default website keeps
+ * its slug label; a secondary website is tenant-prefixed in
+ * ONE label under the configured primary base
+ * (demo + food -> demo-food.<primary>). A nested host
+ * (food.demo.<primary>) is never generated. Null when the
+ * combined label cannot be a DNS label.
+ */
+export function websiteSubdomainHost(
+  tenantSlug: string | null | undefined,
+  websiteSlug: string,
+  primaryDomain: string | null | undefined,
+  isDefault = false,
+): string | null {
+  const tenant = tenantSlug?.trim().toLowerCase() ?? ''
+  const slug = websiteSlug.trim().toLowerCase()
+  const primary = primaryDomain?.trim().toLowerCase() ?? ''
+  if (!slug || !primary) return null
+  const label = isDefault || !tenant
+    ? slug
+    : slug.startsWith(`${tenant}-`) && slug.length > tenant.length + 1
+      ? slug
+      : `${tenant}-${slug}`
+  if (label.length > 63 || !/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(label)) {
+    return null
+  }
+  return `${label}.${primary}`
+}
+
+export type BuilderPanelState = 'loading' | 'error' | 'disabled' | 'ready'
+
+/**
+ * Builder visibility from the theme API gate. The Edit with
+ * Builder entry must never open a blank panel: a confirmed
+ * disabled gate hides the entry entirely (config truth, never
+ * locked), while loading/error stay visible with a retry.
+ */
+export function builderPanelState(state: {
+  isLoading: boolean
+  isError: boolean
+  data?: { enabled: boolean } | undefined
+}): BuilderPanelState {
+  if (state.isLoading) return 'loading'
+  if (state.isError) return 'error'
+  return state.data?.enabled ? 'ready' : 'disabled'
 }
 
 /** DNS-label slug suggestion from a website name. */

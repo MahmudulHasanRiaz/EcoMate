@@ -900,6 +900,147 @@ pub fn resolve_kind(config: &Value, raw_host: &str) -> String {
     "custom".to_string()
 }
 
+/// One DNS label usable as a platform subdomain label.
+pub fn valid_subdomain_label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    (2..=63).contains(&bytes.len())
+        && bytes
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .last()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && !RESERVED_SLUGS.contains(&label)
+}
+
+fn valid_slug_part(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && bytes
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .last()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Platform subdomain label for one EcoMate Website.
+///
+/// Scheme (Boss, 2027-01-03): the default website keeps its own
+/// slug label (`demo` -> `demo.<primary>`); every secondary
+/// website is tenant-prefixed in ONE label under the configured
+/// primary base (`demo` + `food` -> `demo-food.<primary>`).
+/// A nested host (`food.demo.<primary>`) is never a platform
+/// subdomain: it is outside the single-label wildcard/TLS and
+/// slug routing, so it must not be accepted as a custom domain
+/// either. A website slug already tenant-prefixed
+/// (`demo-food`) is used as-is, never double-prefixed.
+/// None = the combined label is not a valid DNS label
+/// (over 63 chars, reserved, or a slug is not a label).
+pub fn platform_subdomain_label(
+    tenant_slug: &str,
+    website_slug: &str,
+    is_default: bool,
+) -> Option<String> {
+    let tenant = tenant_slug.trim().to_ascii_lowercase();
+    let website = website_slug.trim().to_ascii_lowercase();
+    if !valid_slug_part(&website) || (!is_default && !valid_slug_part(&tenant)) {
+        return None;
+    }
+    let label = if is_default {
+        website
+    } else if website
+        .strip_prefix(&format!("{tenant}-"))
+        .is_some_and(valid_slug_part)
+    {
+        website
+    } else {
+        format!("{tenant}-{website}")
+    };
+    valid_subdomain_label(&label).then_some(label)
+}
+
+/// Expected platform subdomain host for a website, on the
+/// configured primary base (never a literal domain).
+pub fn platform_subdomain_host(
+    config: &Value,
+    tenant_slug: &str,
+    website_slug: &str,
+    is_default: bool,
+) -> Option<String> {
+    let primary = normalise_domain(
+        config
+            .get("primaryDomain")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    if primary.is_empty() {
+        return None;
+    }
+    platform_subdomain_label(tenant_slug, website_slug, is_default)
+        .map(|label| format!("{label}.{primary}"))
+}
+
+/// `(base, label)` when `host` is exactly one label under a
+/// configured base domain; nested hosts return None.
+pub fn single_label_under_base(config: &Value, raw_host: &str) -> Option<(String, String)> {
+    let host = normalise_host(raw_host);
+    for base in string_list(config.get("baseDomains")) {
+        let base = normalise_domain(&base);
+        if let Some(label) = host.strip_suffix(&format!(".{base}"))
+            && !label.is_empty()
+            && !label.contains('.')
+        {
+            return Some((base, label.to_string()));
+        }
+    }
+    None
+}
+
+/// True when `host` sits under a configured base domain at any
+/// depth (nested platform-looking hosts included).
+pub fn under_base_domain(config: &Value, raw_host: &str) -> bool {
+    let host = normalise_host(raw_host);
+    string_list(config.get("baseDomains"))
+        .iter()
+        .any(|base| is_subdomain_of(&host, &normalise_domain(base)))
+}
+
+/// May this single label be claimed as the platform subdomain
+/// of this website? Default: its own slug or the tenant slug.
+/// Secondary: tenant-prefixed (`{tenant}-<label>`), where the
+/// chosen part must not be a sibling website's slug (that
+/// label belongs to that website's own subdomain).
+pub fn platform_label_claimable(
+    tenant_slug: &str,
+    website_slug: &str,
+    is_default: bool,
+    sibling_slugs: &[String],
+    label: &str,
+) -> bool {
+    let tenant = tenant_slug.trim().to_ascii_lowercase();
+    let website = website_slug.trim().to_ascii_lowercase();
+    if !valid_slug_part(&tenant) || !valid_slug_part(&website) || !valid_subdomain_label(label) {
+        return false;
+    }
+    if is_default {
+        return label == website || label == tenant;
+    }
+    let Some(rest) = label.strip_prefix(&format!("{tenant}-")) else {
+        return false;
+    };
+    valid_slug_part(rest)
+        && !sibling_slugs.iter().any(|s| {
+            s.trim().eq_ignore_ascii_case(rest) && !s.trim().eq_ignore_ascii_case(&website)
+        })
+}
+
 /// DNS instructions (DomainsService.dnsInstructions). The TXT
 /// value is the verification token: Node-exact wire shape, never
 /// logged by callers.
@@ -1086,6 +1227,109 @@ mod tests {
             sha256_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn secondary_website_subdomain_is_tenant_prefixed_single_label() {
+        // Boss scheme: demo (default) + food (secondary).
+        assert_eq!(
+            platform_subdomain_label("demo", "demo", true).as_deref(),
+            Some("demo")
+        );
+        assert_eq!(
+            platform_subdomain_label("demo", "food", false).as_deref(),
+            Some("demo-food")
+        );
+        // Already prefixed slug is never double-prefixed.
+        assert_eq!(
+            platform_subdomain_label("demo", "demo-food", false).as_deref(),
+            Some("demo-food")
+        );
+        // Two tenants may both have a `food` website: labels differ.
+        assert_ne!(
+            platform_subdomain_label("demo", "food", false),
+            platform_subdomain_label("acme", "food", false)
+        );
+        // Combined label over the 63-char DNS limit is refused,
+        // never truncated into a colliding host.
+        assert_eq!(
+            platform_subdomain_label(&"a".repeat(40), &"b".repeat(40), false),
+            None
+        );
+        assert_eq!(
+            platform_subdomain_label("demo", "www", false).as_deref(),
+            Some("demo-www")
+        );
+        assert_eq!(platform_subdomain_label("demo", "www", true), None);
+        assert_eq!(platform_subdomain_label("", "food", false), None);
+
+        let cfg = json!({
+            "primaryDomain": "faah.net",
+            "baseDomains": ["faah.net", "ecomate.bd"],
+        });
+        assert_eq!(
+            platform_subdomain_host(&cfg, "demo", "food", false).as_deref(),
+            Some("demo-food.faah.net")
+        );
+        assert_eq!(
+            single_label_under_base(&cfg, "demo-food.faah.net"),
+            Some(("faah.net".into(), "demo-food".into()))
+        );
+        // Nested host is under the base but never single-label:
+        // food.demo.faah.net must not route/validate as platform.
+        assert_eq!(single_label_under_base(&cfg, "food.demo.faah.net"), None);
+        assert!(under_base_domain(&cfg, "food.demo.faah.net"));
+        assert!(!under_base_domain(&cfg, "shop.example.com"));
+        // resolve_kind: the secondary label is one tenant slug
+        // label; the nested host is unknown, never custom.
+        assert_eq!(resolve_kind(&cfg, "demo-food.faah.net"), "tenant:demo-food");
+        assert_eq!(resolve_kind(&cfg, "food.demo.faah.net"), "unknown");
+    }
+
+    #[test]
+    fn platform_label_claim_rules() {
+        let siblings = vec!["demo".to_string(), "food".to_string(), "gur".to_string()];
+        // Secondary food website: tenant-prefixed label claims.
+        assert!(platform_label_claimable(
+            "demo",
+            "food",
+            false,
+            &siblings,
+            "demo-food"
+        ));
+        assert!(platform_label_claimable(
+            "demo",
+            "food-lover",
+            false,
+            &siblings,
+            "demo-food"
+        ));
+        // Bare website slug and another tenant's prefix do not.
+        assert!(!platform_label_claimable(
+            "demo", "food", false, &siblings, "food"
+        ));
+        assert!(!platform_label_claimable(
+            "demo",
+            "food",
+            false,
+            &siblings,
+            "acme-food"
+        ));
+        // A sibling website's slug part belongs to that website.
+        assert!(!platform_label_claimable(
+            "demo", "food", false, &siblings, "demo-gur"
+        ));
+        // Default website: tenant slug or its own slug only.
+        assert!(platform_label_claimable(
+            "demo", "demo", true, &siblings, "demo"
+        ));
+        assert!(!platform_label_claimable(
+            "demo",
+            "demo",
+            true,
+            &siblings,
+            "demo-food"
+        ));
     }
 
     #[test]

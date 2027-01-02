@@ -553,11 +553,19 @@ pub async fn reconcile(
         .await?;
     }
 
+    let tenant_slug: Option<(String,)> =
+        sqlx::query_as(r#"SELECT slug::text FROM "Tenant" WHERE id::text = $1::text LIMIT 1"#)
+            .bind(tenant_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
     Ok(json!({
         "enabled": true,
-        // Configured-primary base for the create dialog's subdomain
-        // preview (slug.<primaryDomain>); never a literal domain.
+        // Configured-primary base + tenant slug for the create
+        // dialog's subdomain preview: a secondary website is
+        // {tenantSlug}-{slug}.<primaryDomain>, never a literal.
         "primaryDomain": primary_domain(conn).await,
+        "tenantSlug": tenant_slug.map(|r| r.0),
         "hasWebsite": tenant.facts.has_website,
         "trial": tenant.facts.trial,
         "paymentPending": tenant.facts.payment_pending,
@@ -690,10 +698,35 @@ pub async fn create_website(
     if rows.iter().any(|w| w.slug == slug) {
         return Err(conflict("An EcoMate Website with this slug already exists"));
     }
-    let host = primary_domain
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .map(|d| format!("{slug}.{d}"));
+    // Default = no live default exists (deleted sole default,
+    // pre-backfill tenant), not merely "first row ever": a
+    // tenant must never be left with websites but no default.
+    let is_default = !rows.iter().any(|w| w.is_default);
+    // Platform subdomain scheme: default website = its slug
+    // label; secondary = tenant-prefixed single label
+    // ({tenant}-{website}.<primary>, e.g. demo-food.faah.net).
+    // A bare secondary slug label (food.<primary>) collides
+    // across tenants and impersonates a tenant slug; a nested
+    // label (food.demo.<primary>) never routes.
+    let tenant_slug: Option<(String,)> =
+        sqlx::query_as(r#"SELECT slug::text FROM "Tenant" WHERE id::text = $1::text LIMIT 1"#)
+            .bind(tenant_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    let tenant_slug = tenant_slug.map(|r| r.0).unwrap_or_default();
+    let label = crate::domains::config::platform_subdomain_label(&tenant_slug, slug, is_default);
+    if primary_domain.is_some_and(|d| !d.trim().is_empty()) && label.is_none() {
+        return Err(bad(
+            "EcoMate Website subdomain is too long: the tenant and website slugs together must fit one 63-character label",
+        ));
+    }
+    let host = match (primary_domain, label) {
+        (Some(domain), Some(label)) if !domain.trim().is_empty() => {
+            Some(format!("{label}.{}", domain.trim()))
+        }
+        _ => None,
+    };
     if let Some(host) = &host {
         quarantine_check(conn, tenant_id, host).await?;
         let taken: Option<(String,)> =
@@ -712,10 +745,6 @@ pub async fn create_website(
     } else {
         "ACTIVE"
     };
-    // Default = no live default exists (deleted sole default,
-    // pre-backfill tenant), not merely "first row ever": a
-    // tenant must never be left with websites but no default.
-    let is_default = !rows.iter().any(|w| w.is_default);
     let sort_order = rows.len() as i32;
     sqlx::query(
         r#"INSERT INTO "Website" (id, "tenantId", slug, name, status,
@@ -1114,6 +1143,41 @@ pub async fn attach_domain(
     .await
     .map_err(db_err)?;
     Ok(())
+}
+
+/// Identity for platform-subdomain validation: tenant slug,
+/// this website's slug/default flag, and sibling website slugs
+/// (a secondary label's chosen part must not claim a sibling).
+pub struct WebsiteDomainContext {
+    pub tenant_slug: String,
+    pub website_slug: String,
+    pub is_default: bool,
+    pub sibling_slugs: Vec<String>,
+}
+
+pub async fn website_domain_context(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    website_id: &str,
+) -> Result<WebsiteDomainContext, ApiError> {
+    let website = owned_website(conn, tenant_id, website_id).await?;
+    let tenant_slug: Option<(String,)> =
+        sqlx::query_as(r#"SELECT slug::text FROM "Tenant" WHERE id::text = $1::text LIMIT 1"#)
+            .bind(tenant_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    let sibling_slugs = websites(conn, tenant_id)
+        .await?
+        .into_iter()
+        .map(|w| w.slug)
+        .collect();
+    Ok(WebsiteDomainContext {
+        tenant_slug: tenant_slug.map(|r| r.0).unwrap_or_default(),
+        website_slug: website.slug,
+        is_default: website.is_default,
+        sibling_slugs,
+    })
 }
 
 /// Pre-check before domain insert (quarantine + website owner),

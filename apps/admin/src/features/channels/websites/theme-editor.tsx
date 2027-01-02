@@ -38,6 +38,7 @@ const L = {
     rolledBack: 'Rolled back', colours: 'Colours', history: 'History',
     rollback: 'Rollback', show: 'Show', hide: 'Hide',
     moveUp: 'Move up', moveDown: 'Move down', loading: 'Loading…',
+    retry: 'Retry', loadFailed: 'Builder could not load',
   },
   bn: {
     customize: 'কাস্টমাইজ', editBuilder: 'বিল্ডার দিয়ে এডিট', close: 'বন্ধ', openTab: 'নতুন ট্যাবে খুলুন', saving: 'সেভ হচ্ছে…', unsaved: 'সেভ হয়নি',
@@ -47,6 +48,7 @@ const L = {
     rolledBack: 'ফেরত নেওয়া হয়েছে', colours: 'রঙ', history: 'ইতিহাস',
     rollback: 'ফেরত নিন', show: 'দেখান', hide: 'লুকান',
     moveUp: 'উপরে', moveDown: 'নিচে', loading: 'লোড হচ্ছে…',
+    retry: 'আবার চেষ্টা করুন', loadFailed: 'বিল্ডার লোড করা যায়নি',
   },
 } as const
 
@@ -163,6 +165,33 @@ export function ThemeEditor({ websiteId, domain }: {
     },
   })
 
+  // Never a blank white panel: only a confirmed disabled gate
+  // hides the editor; loading, load error and a missing draft
+  // all render a visible card (with retry where it can help).
+  if (state.isLoading || (state.data?.enabled && state.data.draft && !doc)) {
+    return (
+      <Card id='website-section-customize' className='rounded-[4px] shadow-none'>
+        <CardContent className='flex items-center gap-2 p-3'>
+          <PencilRuler className='h-4 w-4 text-primary-ink' />
+          <span className='text-[13px] font-extrabold'>{t.customize}</span>
+          <span className='text-[13px] text-muted-foreground'>{t.loading}</span>
+        </CardContent>
+      </Card>
+    )
+  }
+  if (state.isError || (state.data?.enabled && !state.data.draft)) {
+    return (
+      <Card id='website-section-customize' className='rounded-[4px] shadow-none'>
+        <CardContent className='flex items-center gap-2 p-3'>
+          <PencilRuler className='h-4 w-4 text-primary-ink' />
+          <span className='text-[13px] font-extrabold'>{t.customize}</span>
+          <span className='text-[13px] text-muted-foreground'>{t.loadFailed}</span>
+          <Button size='sm' variant='outline' className='ml-auto h-8 rounded-[4px]'
+            onClick={() => state.refetch()}>{t.retry}</Button>
+        </CardContent>
+      </Card>
+    )
+  }
   if (!state.data?.enabled || !doc) return null
 
   const update = (next: ThemeDocument) => {

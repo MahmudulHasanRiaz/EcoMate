@@ -200,7 +200,12 @@ export function DomainsSettings({
   // Locked when the plan lacks the feature — or when the server says so
   // (plan changed after the page loaded). The section stays visible,
   // just unusable: the tenant sees what they are missing.
+  // Website-scoped editor never locks: a secondary website's
+  // platform subdomain ({tenant}-{website}.<primary>) is not a
+  // custom domain and claims without the custom-domain feature
+  // or DNS records; the API still gates true custom domains.
   const locked =
+    !websiteId &&
     !featuresLoading &&
     (!hasFeature(CUSTOM_DOMAIN_FEATURE) || featureDenied)
 
@@ -262,7 +267,10 @@ export function DomainsSettings({
       setHostInput('')
       setPurpose(null)
       await invalidate()
-      toast.success('Domain added — add the DNS records below to verify it')
+      await queryClient.invalidateQueries({ queryKey: ['websites'] })
+      toast.success(data.dns
+        ? 'Domain added — add the DNS records below to verify it'
+        : 'Domain added — it is live now')
     } catch (err) {
       if (isForbiddenError(err)) setFeatureDenied(true)
       toast.error(errorMessage(err, 'Failed to add domain'))

@@ -24,10 +24,10 @@ import { ThemeEditor } from './theme-editor'
 import { ThemeLibrary } from './theme-library'
 import {
   COLOR_DEFAULTS, COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS,
-  OVERRIDE_SECTION, WEBSITE_SECTIONS, canManageWebsites,
+  OVERRIDE_SECTION, WEBSITE_SECTIONS, builderPanelState, canManageWebsites,
   effectiveColor, isBooleanKey, isOverridden, isValidJsonSetting,
   jsonSettingSummary, resolveWebsiteSetting, settingLabel, shouldArmOverride,
-  subdomainHost, websitesApi, type WebsiteSection,
+  subdomainHost, themeApi, websitesApi, type WebsiteSection,
   type WebsiteSettings,
 } from './api'
 import { WebsiteRowMenu } from './website-lifecycle'
@@ -261,6 +261,19 @@ export function WebsiteSettingsPage({ websiteId, section }: {
   const [active, setActive] = useState(section ?? 'branding')
   const [query, setQuery] = useState('')
   const [builder, setBuilder] = useState(false)
+  // Builder gate (same query key ThemeEditor uses, no extra
+  // request): the entry is hidden when the gate is confirmed
+  // off — opening it rendered ThemeLibrary + ThemeEditor,
+  // both gate-hidden, as a blank white panel. Loading/error
+  // keep the entry so the panel can show its retry state.
+  const themeState = useQuery({
+    queryKey: ['website-theme', websiteId],
+    queryFn: () => themeApi.get(websiteId),
+  })
+  const builderState = builderPanelState(themeState)
+  useEffect(() => {
+    if (builderState === 'disabled') setBuilder(false)
+  }, [builderState])
   const shown = query
     ? groups.filter((g) => g.title.toLowerCase().includes(query.toLowerCase()))
     : groups.filter((g) => g.id === active)
@@ -334,10 +347,12 @@ export function WebsiteSettingsPage({ websiteId, section }: {
                       {g.title}
                     </button>
                   ))}
+                  {builderState !== 'disabled' && (
                   <button onClick={() => setBuilder(true)}
                     className='flex w-full items-center gap-2 rounded-[4px] px-3 py-2 text-left text-[13px] font-semibold hover:bg-muted'>
                     <Paintbrush className='h-4 w-4' />Edit with Builder
                   </button>
+                  )}
                 </nav>
                 <div className='min-w-0 space-y-3'>
               {visibleSections.filter((s) => shown.some((g) => g.id === s.id)).map((s) => (
@@ -361,15 +376,16 @@ export function WebsiteSettingsPage({ websiteId, section }: {
                   </CardContent>
                   {/* Per-EcoMate-Website domain editor (Phase 5):
                       list scoped to this website, adds attach
-                      to it (Owner/Admin enforced API-side). */}
-                  {hasFeature('custom_domain') && (
-                    <div className='border-t p-3'>
-                      <DomainsSettings
-                        websiteId={websiteId}
-                        isDefaultWebsite={website.isDefault}
-                      />
-                    </div>
-                  )}
+                      to it (Owner/Admin enforced API-side).
+                      Always shown: claiming the secondary
+                      platform subdomain is not a custom-domain
+                      feature; the API gates custom domains. */}
+                  <div className='border-t p-3'>
+                    <DomainsSettings
+                      websiteId={websiteId}
+                      isDefaultWebsite={website.isDefault}
+                    />
+                  </div>
                 </Card>
               )}
                 </div>

@@ -91,8 +91,10 @@ pub async fn main_host_for_website(
                       WHEN to_jsonb("TenantDomain")->>'websiteRole' = 'PRIMARY'
                            AND type = 'CUSTOM' THEN 0
                       WHEN "isPrimary" = true AND type = 'CUSTOM' THEN 1
-                      WHEN type = 'SUBDOMAIN' THEN 2
-                      ELSE 3 END,
+                      WHEN to_jsonb("TenantDomain")->>'websiteRole'
+                           = 'SUBDOMAIN_FALLBACK' THEN 2
+                      WHEN type = 'SUBDOMAIN' THEN 3
+                      ELSE 4 END,
                     "createdAt" ASC, id ASC
            LIMIT 1"#,
     )
@@ -557,6 +559,102 @@ pub async fn insert_domain(
     enrich(conn, tenant_id, row.0).await
 }
 
+/// Claim a platform subdomain for one EcoMate Website
+/// (`{tenant}-{website}.<primary>` for a secondary website).
+/// Platform-owned: ACTIVE SUBDOMAIN_FALLBACK immediately, no
+/// DNS verification and no custom-domain feature gate. The
+/// previous fallback of the same website (e.g. a legacy bare
+/// website-slug host) demotes to ALIAS so it canonicalises to
+/// the tenant-prefixed host instead of competing as main.
+/// Idempotent for the same tenant+website; a host owned by
+/// another tenant/website conflicts, never transfers.
+pub async fn claim_platform_subdomain(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    website_id: &str,
+    host: &str,
+    base_domain: &str,
+) -> Result<Value, ApiError> {
+    let existing: Option<(String, Option<String>, String)> = sqlx::query_as(
+        r#"SELECT "tenantId"::text, to_jsonb("TenantDomain")->>'websiteId',
+                  type::text
+           FROM "TenantDomain" WHERE host = $1 LIMIT 1"#,
+    )
+    .bind(host)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some((owner_tenant, owner_website, kind)) = existing {
+        let adoptable = owner_tenant == tenant_id
+            && kind == "SUBDOMAIN"
+            && (owner_website.as_deref() == Some(website_id) || owner_website.is_none());
+        if !adoptable {
+            return Err(ApiError(HttpError::conflict("Domain is already assigned")));
+        }
+        sqlx::query(
+            r#"UPDATE "TenantDomain"
+               SET "websiteId" = $2, "websiteRole" = 'SUBDOMAIN_FALLBACK',
+                   status = 'ACTIVE'::"TenantDomainStatus",
+                   "baseDomain" = $3, "updatedAt" = now()
+               WHERE host = $1"#,
+        )
+        .bind(host)
+        .bind(website_id)
+        .bind(base_domain)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    } else {
+        sqlx::query(
+            r#"INSERT INTO "TenantDomain" (id, "tenantId", host, type,
+                 "baseDomain", "isPrimary", role, "isApex",
+                 "makePrimaryOnVerify", "verificationToken", status,
+                 "tlsStatus", "verifiedAt", "lastCheckedAt",
+                 "createdAt", "updatedAt", "websiteId", "websiteRole")
+               VALUES ($1::uuid, $2::uuid, $3, 'SUBDOMAIN'::"TenantDomainType",
+                 $4, false, 'STANDARD'::"TenantDomainRole", false, false,
+                 NULL, 'ACTIVE'::"TenantDomainStatus", NULL, now(), NULL,
+                 now(), now(), $5, 'SUBDOMAIN_FALLBACK')"#,
+        )
+        .bind(crate::rowjson::new_id())
+        .bind(tenant_id)
+        .bind(host)
+        .bind(base_domain)
+        .bind(website_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| {
+            if e.as_database_error()
+                .and_then(|d| d.code())
+                .is_some_and(|c| c == "23505")
+            {
+                ApiError(HttpError::conflict("Domain is already assigned"))
+            } else {
+                db_err(e)
+            }
+        })?;
+    }
+    // One fallback per website: the claimed host is it now.
+    sqlx::query(
+        r#"UPDATE "TenantDomain" SET "websiteRole" = 'ALIAS', "updatedAt" = now()
+           WHERE "websiteId" = $1 AND host <> $2
+             AND "websiteRole" = 'SUBDOMAIN_FALLBACK'"#,
+    )
+    .bind(website_id)
+    .bind(host)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let sql =
+        format!(r#"SELECT {DOMAIN_JSON} AS j FROM "TenantDomain" AS d WHERE d.host = $1 LIMIT 1"#);
+    let row: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(host)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    enrich(conn, tenant_id, row.0).await
+}
+
 /// Siblings census for verify promotion (Node domainSiblings).
 pub async fn siblings(
     conn: &mut PgConnection,
@@ -859,7 +957,8 @@ pub async fn list_websites(
                  LIMIT 1),
                (SELECT d.host FROM "TenantDomain" d
                  WHERE d."websiteId" = w.id AND d.type = 'SUBDOMAIN'
-                 ORDER BY d."createdAt" ASC LIMIT 1),
+                 ORDER BY (d."websiteRole" = 'SUBDOMAIN_FALLBACK') DESC,
+                          d."createdAt" ASC LIMIT 1),
                (SELECT d.host FROM "TenantDomain" d
                  WHERE d."websiteId" = w.id AND d."websiteRole" = 'PRIMARY'
                  LIMIT 1)),
