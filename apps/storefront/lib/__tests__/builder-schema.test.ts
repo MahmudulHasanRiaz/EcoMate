@@ -4,7 +4,7 @@ import {
   normalizeThemeDocument, pageSections, parseThemeDocument,
   validateThemeDocument, withPageSections,
 } from "../design-templates/builder-schema";
-import { checkoutStyleFromDocument } from "../design-templates/checkout-style";
+import { checkoutModeFromDocument, checkoutStyleFromDocument } from "../design-templates/checkout-style";
 
 describe("builder schema (S1/S2 mirror of Rust validator)", () => {
   it("Classic and Essential defaults validate", () => {
@@ -73,9 +73,9 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
 
   it("A4 checkout group: variants + popup, field-smuggling rejected", () => {
     expect(defaultThemeDocument("classic").checkout)
-      .toEqual({ variant: "classic-split", settings: { popup: "center" } });
+      .toEqual({ variant: "classic-split", settings: { popup: "center", mode: "page" } });
     expect(defaultThemeDocument("food").checkout)
-      .toEqual({ variant: "single-column", settings: { popup: "bottom-sheet" } });
+      .toEqual({ variant: "single-column", settings: { popup: "bottom-sheet", mode: "popup" } });
     const doc: any = defaultThemeDocument("classic");
     doc.checkout = { variant: "summary-first", settings: { popup: "full-screen" } };
     expect(validateThemeDocument(doc)).toEqual([]);
@@ -91,6 +91,18 @@ describe("builder schema (S1/S2 mirror of Rust validator)", () => {
       .toEqual({ variant: "classic-split", popup: "center" });
     expect(checkoutStyleFromDocument(doc.checkout ? { checkout: { variant: "summary-first", settings: { popup: "bottom-sheet" } } } : null))
       .toEqual({ variant: "summary-first", popup: "bottom-sheet" });
+    // Mode (Boss 2027-01-02): Food popup default, merchant can
+    // choose Classic page; popup honoured only for Food.
+    expect(checkoutModeFromDocument(defaultThemeDocument("food"))).toBe("popup");
+    expect(checkoutModeFromDocument(defaultThemeDocument("classic"))).toBe("page");
+    const foodPage: any = defaultThemeDocument("food");
+    foodPage.checkout.settings.mode = "page";
+    expect(validateThemeDocument(foodPage)).toEqual([]);
+    expect(checkoutModeFromDocument(foodPage)).toBe("page");
+    foodPage.checkout.settings.mode = "evil";
+    expect(validateThemeDocument(foodPage)).toHaveLength(1);
+    expect(checkoutModeFromDocument({ templateId: "classic",
+      checkout: { variant: "classic-split", settings: { mode: "popup" } } })).toBe("page");
   });
 
   it("A6 reusable blocks: typed, legacy migrate, wrong-section rejected", () => {
