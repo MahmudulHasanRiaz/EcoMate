@@ -7,6 +7,7 @@
 import React from "react";
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
+import EcoMateCredit from "@/components/EcoMateCredit";
 import { resolveBrandMark } from "@/lib/brand-mark";
 import { resolveDerivativeUrl } from "@/lib/image-derivative";
 import type { StorefrontConfig } from "@/lib/api/storefront-config";
@@ -108,7 +109,7 @@ export default function FoodFooter({ config, settings }: {
         </div>
         <div className="foot-bot"><div className="foot-bot-in">
           <div style={{ textAlign: "center" }}>
-            <a className="arc" href="https://www.arc-bangladesh.com/" target="_blank" rel="noopener noreferrer"><span className="by">Designed &amp; Engineered by</span><span className="sep"></span><img src="/templates/food/arc.webp" alt="Arc Labs Corporation" loading="lazy" /></a>
+            <EcoMateCredit />
             <span className="copy">{copy}</span>
           </div>
           <div className="foot-loc">

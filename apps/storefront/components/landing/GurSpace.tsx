@@ -16,6 +16,7 @@ import { useAuth } from "@/context/AuthContext";
 import EmblaCarousel from "embla-carousel";
 import { resolveDeliveryCharge } from "@/lib/shipping-charge";
 import { sanitizeDefinition, buildCartCustomization, type CustomizationSelection } from "@/lib/customization";
+import EcoMateCredit from "@/components/EcoMateCredit";
 import "./gur-space.css";
 
 const A = "/templates/gur";
@@ -669,7 +670,7 @@ export default function GurSpace({ products, checkoutNode, freeDelivery }: {
             <a href="https://www.gurlover.com.bd/refund-and-return-policy" target="_blank" rel="noopener noreferrer">Refund &amp; Return</a>
             <a href="https://www.gurlover.com.bd/terms-and-conditions" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a>
           </nav>
-          <a className="ft-credit" href="https://www.arc-bangladesh.com/" target="_blank" rel="noopener noreferrer"><small>Designed &amp; Engineered by</small><i></i><img src={`${A}/arc.webp`} alt="Arc Labs Corporation" width={188} height={72} loading="lazy" /></a>
+          <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}><EcoMateCredit /></div>
           <p className="ft-copy">© <span className="num">{bn(new Date().getFullYear())}</span> গুড় লাভার · {storeAddress || <>নওহাটা, পবা, রাজশাহী, বাংলাদেশ, <span className="num">৬২১৩</span></>}</p>
         </div>
       </footer>
