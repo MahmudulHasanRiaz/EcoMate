@@ -249,7 +249,7 @@ export function ProductRailVariant({
           {foodRailHeading(s.heading) ? <h2 className={kind === "category" ? "catprod-title" : "sec-title"}><FoodTitle heading={foodRailHeading(s.heading)!} plainDash={kind === "category"} /></h2> : <span />}
           <span className={food.ghostBadge}>{demo.badge}</span>
         </div>
-        <div className={`grid${kind === "best" ? " mt-best" : ""}`} aria-hidden="true">
+        <div className={`food-grid${kind === "best" ? " mt-best" : ""}`} aria-hidden="true">
           {demo.products.map((d, i) => (
             <article key={d.name} className="card inview" style={{ transitionDelay: `${i * 0.08}s` }}>
               <div style={{ display: "block", flex: 1 }}>
@@ -291,7 +291,7 @@ export function ProductRailVariant({
             {foodRailHeading(s.heading) ? <h2 className={kind === "category" ? "catprod-title" : "sec-title"}><FoodTitle heading={foodRailHeading(s.heading)!} plainDash={kind === "category"} /></h2> : <span />}
             <Link href={viewHref} className="view-all">{kind === "newly" ? "See More" : "View All"}</Link>
           </div>
-          <div className={`grid${kind === "best" ? " mt-best" : ""}`} data-card-variant={cardVariant || "food"}>
+          <div className={`food-grid${kind === "best" ? " mt-best" : ""}`} data-card-variant={cardVariant || "food"}>
             {products.map((product, index) => (
               <ProductCard key={product.id} product={product} index={index}
                 priority={false} variant={cardVariant || "food"} />

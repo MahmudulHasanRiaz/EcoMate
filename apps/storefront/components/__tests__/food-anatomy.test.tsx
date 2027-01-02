@@ -147,3 +147,24 @@ describe("Food hero/categories old-document heal", () => {
     expect(screen.queryByText("সব দেখুন →")).toBeNull();
   });
 });
+
+describe("Food CSS must not hijack Tailwind checkout grids", () => {
+  it("no .food-space .grid selector; product grid is .food-grid", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = readFileSync(
+      join(__dirname, "../design-templates/builder/food-space.css"), "utf8",
+    );
+    // Regression: `.food-space .grid{grid-template-columns:repeat(2,1fr)}`
+    // out-specified Tailwind's `.grid`, forcing every checkout grid
+    // (main/contact/delivery) into 2 columns on mobile — district and
+    // address squeezed side by side, summary beside the form.
+    expect(css).not.toMatch(/\.food-space \.grid(?=[\s{.,:])/);
+    expect(css).toContain(".food-space .food-grid{");
+    const checkout = readFileSync(
+      join(__dirname, "../../app/(main)/checkout/page.tsx"), "utf8",
+    );
+    expect(checkout).toContain("grid grid-cols-1 lg:grid-cols-12");
+    expect(checkout).toContain("grid grid-cols-1 md:grid-cols-2");
+  });
+});

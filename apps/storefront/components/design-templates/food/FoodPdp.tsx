@@ -289,7 +289,7 @@ export default function FoodPdp({ product, related }: { product: any; related: a
             <h2>আমাদের <Circled word="আরও কিছু পণ্য" /></h2>
             <Link className="discover" href="/products">Discover More</Link>
           </div>
-          <div className="grid">
+          <div className="food-grid">
             {related.slice(0, 8).map((p, i) => (
               <ProductCard key={p.id} product={p} index={i} priority={false} variant="food" />
             ))}
