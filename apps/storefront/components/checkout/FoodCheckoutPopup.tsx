@@ -273,6 +273,11 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                   </div>
                 ) : (
                   <div className="co-grid">
+                    <button type="button" className="co-lab" aria-expanded={true}
+                      style={{ textAlign: "left", textDecoration: "underline" }}
+                      onClick={() => setIsCouponExpanded(false)}>
+                      কুপন কোড আছে? Have a coupon code?
+                    </button>
                     <label className="field">
                       <span>Coupon - কুপন</span>
                       <input value={couponInput} autoFocus placeholder="Coupon code"
@@ -296,7 +301,13 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                   </button>
                 ) : (
                   <label className="field">
-                    <span>Order notes - অর্ডার নোট</span>
+                    <span>Order notes - অর্ডার নোট{" "}
+                      <button type="button" aria-expanded={true}
+                        style={{ textDecoration: "underline" }}
+                        onClick={(ev) => { ev.preventDefault(); setIsNotesExpanded(false); }}>
+                        Collapse
+                      </button>
+                    </span>
                     <AutoGrowTextarea rows={2} maxLength={90} value={customerNotes}
                       placeholder="অর্ডার সম্পর্কে কোনো বিশেষ ডেলিভারি নির্দেশনা বা নোট থাকলে লিখুন (ঐচ্ছিক)..."
                       onChange={(ev: any) => setCustomerNotes(ev.target.value)} />

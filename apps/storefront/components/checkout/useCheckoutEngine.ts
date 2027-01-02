@@ -100,6 +100,9 @@ export function useCheckoutEngine() {
   const [customerNotes, setCustomerNotes] = useState('');
   const [isNotesExpanded, setIsNotesExpanded] = useState(false);
   const [isCouponExpanded, setIsCouponExpanded] = useState(false);
+  // Merchant default (website setting): seed once when config first
+  // carries it; shopper collapse/expand clicks win afterwards.
+  const expandSeededRef = useRef(false);
   const [isItemsExpanded, setIsItemsExpanded] = useState(false);
   const [isMobileSummaryOpen, setIsMobileSummaryOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -152,6 +155,12 @@ export function useCheckoutEngine() {
   }, []);
 
   const checkoutCfg = config.checkout;
+  useEffect(() => {
+    if (expandSeededRef.current || !checkoutCfg) return;
+    expandSeededRef.current = true;
+    if (checkoutCfg.couponDefaultExpanded) setIsCouponExpanded(true);
+    if (checkoutCfg.notesDefaultExpanded) setIsNotesExpanded(true);
+  }, [checkoutCfg]);
 
   const [gateways, setGateways] = useState<any[]>([]);
   const [loadErrors, setLoadErrors] = useState<Record<string, boolean>>({});

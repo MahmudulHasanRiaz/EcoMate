@@ -65,6 +65,8 @@ export const FIELD_SCHEMAS: Record<string, FieldSchema> = {
   checkout_thana_required:       { label: 'Thana/Upazila Required', type: 'switch', hint: 'Customer must select a thana' },
   checkout_email_enabled:          { label: 'Email Field', type: 'switch', hint: 'Show the email field in guest checkout' },
   checkout_email_required:         { label: 'Email Required', type: 'switch', hint: 'Customer must provide an email in guest checkout' },
+  checkout_coupon_default_expanded: { label: 'Coupon Expanded by Default', type: 'switch', hint: 'Coupon field starts open in checkout; customer can collapse it' },
+  checkout_notes_default_expanded:  { label: 'Order Notes Expanded by Default', type: 'switch', hint: 'Order notes start open in checkout; customer can collapse it' },
 
   catalogImageRatio:             { label: 'Catalog Image Ratio', type: 'text', hint: 'JSON — managed via Catalog Display section' },
   thanks_page_title:             { label: 'Thank You Page Title', type: 'text', placeholder: 'Order Placed Successfully!' },

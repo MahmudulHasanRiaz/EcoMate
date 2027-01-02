@@ -157,13 +157,15 @@ pub const WEBSITE_ONLY_KEYS: &[&str] = &[
     "tracking_tiktok_validated_status",
     "tracking_updated_at",
 ];
-/// Class C keys (26): General default + website override. Sorted.
+/// Class C keys (28): General default + website override. Sorted.
 pub const OVERRIDE_KEYS: &[&str] = &[
     "blocked_phone_message",
+    "checkout_coupon_default_expanded",
     "checkout_district_enabled",
     "checkout_district_required",
     "checkout_email_enabled",
     "checkout_email_required",
+    "checkout_notes_default_expanded",
     "checkout_thana_enabled",
     "checkout_thana_required",
     "default_locale",

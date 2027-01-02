@@ -324,6 +324,12 @@ export default function CheckoutPage() {
     }
     return (
       <div className="space-y-2.5">
+        {!appliedCoupon?.valid && (
+          <button type="button" aria-expanded={true} onClick={() => setIsCouponExpanded(false)}
+            className="text-xs font-semibold text-brand-blue hover:text-brand-blue/80 transition-colors cursor-pointer outline-none">
+            কুপন কোড আছে? Have a coupon code?
+          </button>
+        )}
         {appliedCoupon?.valid ? (
           <div className="flex items-center justify-between bg-green-50 border border-green-200 rounded-md px-3.5 py-2">
             <div>
@@ -877,10 +883,10 @@ export default function CheckoutPage() {
                     <h2 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Order notes</h2>
                     <button
                       type="button"
-                      onClick={() => { setIsNotesExpanded(false); setCustomerNotes(''); }}
+                      onClick={() => setIsNotesExpanded(false)}
                       className="text-xs font-medium text-red-500 hover:text-red-600 flex items-center gap-0.5 cursor-pointer outline-none"
                     >
-                      Cancel
+                      Collapse
                     </button>
                   </div>
                   <textarea

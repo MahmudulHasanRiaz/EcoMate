@@ -20,7 +20,11 @@ export function getLandingPageStatus(
 /** Merge the new primary colour into the stored trackingJson, preserving
  *  every other key (ogImage, …) instead of overwriting the whole object. */
 export type CheckoutFieldMode = 'inherit' | 'off' | 'optional' | 'required'
-export interface LandingCheckoutFields { district: CheckoutFieldMode; thana: CheckoutFieldMode }
+export type CheckoutExpandMode = 'inherit' | 'expanded' | 'collapsed'
+export interface LandingCheckoutFields {
+  district: CheckoutFieldMode; thana: CheckoutFieldMode
+  coupon: CheckoutExpandMode; notes: CheckoutExpandMode
+}
 const CHECKOUT_FIELD_MODES = new Set(['inherit', 'off', 'optional', 'required'])
 /** Per-landing district/thana mode; absent/junk = inherit the
  *  website override / General checkout default. */
@@ -29,7 +33,10 @@ export function landingCheckoutFields(
 ): LandingCheckoutFields {
   const cf = trackingJson?.checkoutFields || {}
   const mode = (v: any): CheckoutFieldMode => CHECKOUT_FIELD_MODES.has(v) ? v : 'inherit'
-  return { district: mode(cf.district), thana: mode(cf.thana) }
+  const expand = (v: any): CheckoutExpandMode =>
+    v === 'expanded' || v === 'collapsed' ? v : 'inherit'
+  return { district: mode(cf.district), thana: mode(cf.thana),
+    coupon: expand(cf.coupon), notes: expand(cf.notes) }
 }
 
 export function mergeTrackingJson(

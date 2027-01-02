@@ -438,8 +438,10 @@ pub const DELIVERY_KEYS: &[&str] = &[
 /// Delivery regardless of WEBSITE_COMMERCE_ENABLED, so the read
 /// side must honour it flag-free or the override is a dead knob.
 pub const CHECKOUT_FIELD_KEYS: &[&str] = &[
+    "checkout_coupon_default_expanded",
     "checkout_district_enabled",
     "checkout_district_required",
+    "checkout_notes_default_expanded",
     "checkout_thana_enabled",
     "checkout_thana_required",
 ];

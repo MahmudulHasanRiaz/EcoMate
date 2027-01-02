@@ -192,11 +192,11 @@ fn landing_slug_rules() {
 
 #[test]
 fn registry_classification_counts_and_sorted_unique() {
-    // 137 classified (A29/B82/C26) + 15 Phase 0 orphans
+    // 139 classified (A29/B82/C28) + 15 Phase 0 orphans
     // (A+8, B+7) = 152; module keys code-evidenced on top.
     assert_eq!(GENERAL_ONLY_KEYS.len(), 38);
     assert_eq!(WEBSITE_ONLY_KEYS.len(), 92);
-    assert_eq!(OVERRIDE_KEYS.len(), 26);
+    assert_eq!(OVERRIDE_KEYS.len(), 28);
     assert_eq!(MODULE_KEYS.len(), 26); // + inbox_analytics_config (P1)
     for keys in [GENERAL_ONLY_KEYS, WEBSITE_ONLY_KEYS, OVERRIDE_KEYS] {
         let mut sorted = keys.to_vec();
