@@ -53,7 +53,7 @@ describe('ImpersonationBanner (Phase 3)', () => {
     const { getByText, getByRole } = await render(<ImpersonationBanner />)
 
     await expect
-      .element(getByText('You are viewing this store as a platform operator (impersonated session). Password changes and data exports are blocked while impersonating.'))
+      .element(getByText('Impersonating: you are signed in as this store's owner from the EcoMate console for support. Password changes and data exports are blocked. Stop to return to the console.'))
       .toBeInTheDocument()
     await expect.element(getByRole('button', { name: 'Stop impersonating' })).toBeInTheDocument()
   })

@@ -63,6 +63,14 @@ describe('handleQueryError', () => {
     })
   })
 
+  it('does not re-toast the same 403 on background refetch/navigation', () => {
+    handleQueryError(axiosError(403, '/inbox/overview'))
+    handleQueryError(axiosError(403, '/inbox/overview'))
+    dismissQueryErrorToasts()
+    handleQueryError(axiosError(403, '/inbox/overview'))
+    expect(toastError).toHaveBeenCalledTimes(1)
+  })
+
   it('toasts the plan message when the 403 carries FEATURE_NOT_INCLUDED', () => {
     handleQueryError(axiosError(403, '/v1/feeds/config', { code: 'FEATURE_NOT_INCLUDED' }))
 

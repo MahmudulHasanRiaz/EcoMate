@@ -50,9 +50,9 @@ export function ImpersonationBanner() {
       className='flex flex-wrap items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200'
     >
       <span className='min-w-0 flex-1'>
-        You are viewing this store as a platform operator (impersonated
-        session). Password changes and data exports are blocked while
-        impersonating.
+        Impersonating: you are signed in as this store's owner from the
+        EcoMate console for support. Password changes and data exports
+        are blocked. Stop to return to the console.
       </span>
       <Button size='sm' disabled={stopping} onClick={handleStop}>
         {stopping ? 'Stopping…' : 'Stop impersonating'}
