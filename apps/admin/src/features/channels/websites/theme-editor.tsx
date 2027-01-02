@@ -361,7 +361,26 @@ export function ThemeEditor({ websiteId, domain }: {
             {groupSelect('productCard', 'product-card')}
             {groupSelect('checkout', 'checkout')}
             <div className='py-1'>
-              <Label className='text-[13px]'>{lang === 'bn' ? 'পপআপ চেকআউট' : 'Popup checkout'}</Label>
+              <Label className='text-[13px]'>{lang === 'bn' ? 'চেকআউট ধরন' : 'Checkout type'}</Label>
+              <div className='mt-1 flex flex-wrap gap-1'>
+                {([
+                  ['page', lang === 'bn' ? 'Classic checkout পেজ' : 'Classic checkout page'],
+                  ['popup', lang === 'bn' ? 'থিম পপআপ' : 'Theme popup'],
+                ] as const).map(([v, label]) => (
+                  <Button key={v} size='sm' type='button'
+                    variant={(doc.checkout?.settings?.mode ?? (doc.templateId === 'food' ? 'popup' : 'page')) === v ? 'default' : 'outline'}
+                    className='h-8 rounded-[4px]'
+                    onClick={() => update({ ...doc, checkout: {
+                      variant: doc.checkout?.variant ?? 'classic-split',
+                      settings: { ...doc.checkout?.settings, mode: v },
+                    } })}>
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className='py-1'>
+              <Label className='text-[13px]'>{lang === 'bn' ? 'পেমেন্ট পপআপ' : 'Payment popup'}</Label>
               <div className='mt-1 flex flex-wrap gap-1'>
                 {['center', 'bottom-sheet', 'full-screen'].map((v) => (
                   <Button key={v} size='sm' type='button'

@@ -583,6 +583,13 @@ export const SECTION_DEFS = [
           "bottom-sheet",
           "full-screen"
         ]
+      },
+      "mode": {
+        "kind": "enum",
+        "values": [
+          "page",
+          "popup"
+        ]
       }
     },
     "landing": false,
@@ -747,7 +754,8 @@ export const DEFAULT_DOCUMENTS = {
     "checkout": {
       "variant": "classic-split",
       "settings": {
-        "popup": "center"
+        "popup": "center",
+        "mode": "page"
       }
     },
     "sections": [
@@ -886,7 +894,8 @@ export const DEFAULT_DOCUMENTS = {
     "checkout": {
       "variant": "classic-split",
       "settings": {
-        "popup": "center"
+        "popup": "center",
+        "mode": "page"
       }
     },
     "sections": [
@@ -997,7 +1006,8 @@ export const DEFAULT_DOCUMENTS = {
     "checkout": {
       "variant": "single-column",
       "settings": {
-        "popup": "bottom-sheet"
+        "popup": "bottom-sheet",
+        "mode": "popup"
       }
     },
     "sections": [
@@ -1235,7 +1245,8 @@ export const DEFAULT_DOCUMENTS = {
     "checkout": {
       "variant": "single-column",
       "settings": {
-        "popup": "bottom-sheet"
+        "popup": "bottom-sheet",
+        "mode": "page"
       }
     },
     "sections": [

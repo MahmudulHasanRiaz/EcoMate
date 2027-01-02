@@ -37,3 +37,36 @@ export function checkoutStyleFromDocument(doc: unknown): CheckoutStyle {
     : "center";
   return { variant, popup };
 }
+
+/**
+ * Checkout presentation mode (Boss 2027-01-02): merchant chooses
+ * in theme settings — "page" = Classic checkout page, "popup" =
+ * the theme's own Place Order popup (Food Space co-box). Same
+ * engine either way (useCheckoutEngine); only presentation
+ * differs. Absent mode: Food documents default to popup (the
+ * template's Space behaviour), everything else page. Popup is
+ * only honoured for templates that ship a popup design (food);
+ * other templates fall back to the page, never a broken modal.
+ */
+export type CheckoutMode = "page" | "popup";
+export const CHECKOUT_POPUP_EVENT = "ecomate:open-checkout-popup";
+
+export function checkoutModeFromDocument(doc: unknown): CheckoutMode {
+  const d = doc as {
+    templateId?: unknown;
+    checkout?: { settings?: { mode?: unknown } };
+  } | null;
+  const mode = d?.checkout?.settings?.mode;
+  if (mode === "page") return "page";
+  if (mode === "popup") return d?.templateId === "food" ? "popup" : "page";
+  return d?.templateId === "food" ? "popup" : "page";
+}
+
+/** Route a checkout entry point by theme mode. Returns true when
+ *  the popup host took it; false = caller navigates to /checkout. */
+export function openCheckoutPopup(doc: unknown): boolean {
+  if (typeof window === "undefined") return false;
+  if (checkoutModeFromDocument(doc) !== "popup") return false;
+  window.dispatchEvent(new CustomEvent(CHECKOUT_POPUP_EVENT));
+  return true;
+}

@@ -6,6 +6,7 @@ import {
   LazyCartDrawer,
   LazyMobileMenu,
   LazyFloatingWidgets,
+  LazyFoodCheckoutPopupHost,
 } from "@/components/ClientChrome";
 import HideOnCheckout from "@/components/HideOnCheckout";
 import FlyCartLayer from "@/components/FlyCartLayer";
@@ -58,6 +59,7 @@ export default async function MainLayout({
       </HideOnCheckout>
       <BottomNav variant={themeDoc?.header?.variant} />
       <LazyFloatingWidgets variant={themeDoc?.header?.variant} showContactWidget={(themeDoc?.header?.settings as any)?.showContactWidget} />
+      {isFood && <LazyFoodCheckoutPopupHost />}
       <FlyCartLayer />
     </>
   );

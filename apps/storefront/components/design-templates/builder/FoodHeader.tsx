@@ -10,6 +10,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { getItemKey, useCart } from "@/context/CartContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { openCheckoutPopup } from "@/lib/design-templates/checkout-style";
 import { StoreBrand } from "@/components/StoreBrand";
 import { getMenuCategories, getProductCards } from "@/lib/api/products";
 import { sortFoodCats } from "@/lib/design-templates/food-cats";
@@ -351,7 +352,7 @@ export default function FoodHeader({ settings }: {
                   <div className="subtotal-row"><span className="lab">Subtotal</span><span className="val">{sym}{cartTotal.toLocaleString("en-US")}</span></div>
                   <p className="cart-note">Shipping and taxes calculated at checkout</p>
                   <button type="button" className="btn-checkout"
-                    onClick={() => { setIsCartOpen(false); router.push("/checkout"); }}>
+                    onClick={() => { setIsCartOpen(false); if (!openCheckoutPopup(config.themeDocument)) router.push("/checkout"); }}>
                     Proceed to Checkout {Ico.arrowUR}
                   </button>
                   <button type="button" className="btn-continue" onClick={() => setIsCartOpen(false)}>Continue Shopping</button>
