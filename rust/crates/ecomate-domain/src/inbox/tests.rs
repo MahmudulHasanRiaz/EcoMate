@@ -317,22 +317,12 @@ fn waiting_priority_thresholds() {
         (Some(100), "urgent")
     );
     assert_eq!(
-        waiting_priority(
-            ConversationStatus::Open,
-            Some(now - 20 * 60_000),
-            true,
-            now
-        )
+        waiting_priority(ConversationStatus::Open, Some(now - 20 * 60_000), true, now)
         .1,
         "high"
     );
     assert_eq!(
-        waiting_priority(
-            ConversationStatus::Open,
-            Some(now - 5 * 60_000),
-            false,
-            now
-        )
+        waiting_priority(ConversationStatus::Open, Some(now - 5 * 60_000), false, now)
         .1,
         "high"
     );

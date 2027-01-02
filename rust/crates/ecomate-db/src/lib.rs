@@ -173,7 +173,8 @@ pub fn deployment_is_production_strict(value: Option<&str>) -> bool {
 impl PoolConfig {
     /// Parse from an env map (testable; `from_env` wraps process env).
     pub fn from_env_map(kind: DbKind, env: &HashMap<String, String>) -> DbResult<Self> {
-        let production = deployment_is_production_strict(env.get("DEPLOYMENT_ENV").map(String::as_str));
+        let production =
+            deployment_is_production_strict(env.get("DEPLOYMENT_ENV").map(String::as_str));
         // P0 audit: production tenant pool must never fall back
         // to the owner DATABASE_URL (superuser/owner bypasses or
         // can disable RLS). Staging keeps the fallback so local
@@ -313,9 +314,8 @@ impl DbPool {
         )
         .fetch_optional(&self.pool)
         .await;
-        let production = deployment_is_production_strict(
-            std::env::var("DEPLOYMENT_ENV").ok().as_deref(),
-        );
+        let production =
+            deployment_is_production_strict(std::env::var("DEPLOYMENT_ENV").ok().as_deref());
         match row {
             Ok(Some((false, false))) => {
                 tracing::info!("tenant db role assertion ok (NOSUPERUSER NOBYPASSRLS)");
@@ -833,9 +833,14 @@ mod tests {
         // owner DATABASE_URL fallback is refused, never assumed staging.
         for envv in [None, Some("prod"), Some("banana")] {
             let mut pairs = vec![("DATABASE_URL", "postgres://owner:p@h/ecomate")];
-            if let Some(v) = envv { pairs.push(("DEPLOYMENT_ENV", v)); }
+            if let Some(v) = envv {
+                pairs.push(("DEPLOYMENT_ENV", v));
+            }
             let r = PoolConfig::from_env_map(DbKind::Tenant, &env(&pairs));
-            assert!(matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))), "{envv:?}");
+            assert!(
+                matches!(r, Err(DbError::NotConfigured(DbKind::Tenant))),
+                "{envv:?}"
+            );
         }
     }
 

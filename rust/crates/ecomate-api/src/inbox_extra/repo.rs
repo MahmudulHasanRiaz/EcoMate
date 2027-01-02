@@ -322,10 +322,8 @@ pub async fn create_visitor_conversation(
         q = q.bind(website_id).bind(website_name);
     }
     q.execute(&mut *conn).await.map_err(db_err)?;
-    crate::inbox::bridge::record_conversation_event(
-        conn, tenant_id, &id, "session_started", None,
-    )
-    .await?;
+    crate::inbox::bridge::record_conversation_event(conn, tenant_id, &id, "session_started", None)
+        .await?;
     // Live Chat photo when the visitor surface supplied one;
     // schema-guarded inside (generated avatar until DDL lands).
     crate::inbox::store_customer_profile(
@@ -790,7 +788,11 @@ pub async fn ingest_conversation(
         .map_err(db_err)?;
     if let Some(id) = inserted {
         crate::inbox::bridge::record_conversation_event(
-            conn, tenant_id, &id, "session_started", None,
+            conn,
+            tenant_id,
+            &id,
+            "session_started",
+            None,
         )
         .await?;
         crate::inbox::store_customer_profile(
@@ -1331,11 +1333,19 @@ pub async fn start_operator_conversation(
             .map_err(db_err)?;
         if was_resolved {
             crate::inbox::bridge::record_conversation_event(
-                conn, tenant_id, &id, "reopened", Some(operator_profile_id),
+                conn,
+                tenant_id,
+                &id,
+                "reopened",
+                Some(operator_profile_id),
             )
             .await?;
             crate::inbox::bridge::record_conversation_event(
-                conn, tenant_id, &id, "session_started", Some(operator_profile_id),
+                conn,
+                tenant_id,
+                &id,
+                "session_started",
+                Some(operator_profile_id),
             )
             .await?;
         }
