@@ -430,24 +430,29 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
     expect('roles' in (journal ?? {})).toBe(false)
   })
 
-  /* ── Workspace mapping (2026-12-31): Sales Channels is the Admin
-   * section itself; each channel keeps its own feature gate. ── */
+  /* ── Sales Channels submenu (Boss, 2027-01-03): Website/Messaging/
+   * Phone Call/Point of Sale under one collapsible parent, not direct
+   * top-level items; each channel keeps its own feature gate. ── */
 
   const opGroup = sidebarData.navGroups.find(g => g.panel === 'operational')!
   const adminGroup = sidebarData.navGroups.find(g => g.panel === 'monitoring')!
-  const channelItems = adminGroup.items.filter(i => i.section === 'Sales Channels')
+  const salesChannels = adminGroup.items.find(i => i.title === 'Sales Channels')!
+  const channelItems = 'items' in salesChannels && salesChannels.items ? salesChannels.items : []
   const productsGroup = opGroup.items.find(
     (i): i is NavItem & { items: NavItem[] } =>
       'items' in i && i.items !== undefined && i.title === 'Products',
   )!
 
-  it('Sales Channels section: Overview/Website/Messaging/Phone/Point of Sale/Media, no Chat', () => {
+  it('Sales Channels submenu: channels nested under parent, none direct, no Chat', () => {
+    expect('items' in salesChannels).toBe(true)
     expect(channelItems.map(i => i.title)).toEqual([
-      'Overview', 'Website', 'Messaging', 'Phone Call', 'Point of Sale', 'Media Library',
+      'Overview', 'Website', 'Pages', 'Messaging', 'Phone Call', 'Point of Sale', 'Media Library',
     ])
     expect(channelItems.map(i => i.title)).not.toContain('Chat')
-    const website = channelItems.find(i => i.title === 'Website')!
-    expect('items' in website && website.items?.map(i => i.title)).toEqual(['Website', 'Pages'])
+    // Not direct top-level items in the Admin panel.
+    for (const t of ['Website', 'Messaging', 'Phone Call', 'Point of Sale']) {
+      expect(adminGroup.items.map(i => i.title), t).not.toContain(t)
+    }
   })
 
   it('Landing Pages is in Admin Growth, outside Sales Channels, media under it', () => {
@@ -500,9 +505,9 @@ describe('workspace mapping (sections, flag scope, nothing lost)', () => {
     expect(sectionsOf('operational')).toEqual(['Sell', 'Money', 'Catalog', 'Stock & Purchasing', 'Tools'])
   })
 
-  it('admin sections Sales Channels/Growth/Finance/Content/Business/Access & Security', () => {
+  it('admin sections Growth/Finance/Content/Business/Access & Security (Sales Channels is a submenu)', () => {
     expect(sectionsOf('monitoring')).toEqual([
-      'Sales Channels', 'Growth', 'Finance', 'Content', 'Business', 'Access & Security',
+      'Growth', 'Finance', 'Content', 'Business', 'Access & Security',
     ])
   })
 
