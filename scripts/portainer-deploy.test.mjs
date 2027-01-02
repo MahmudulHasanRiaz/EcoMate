@@ -17,6 +17,7 @@ import {
   resolveEnvTemplate,
   imageHasTag,
   imageMatchesWant,
+  resolveFetchAttempts,
 } from './portainer-deploy.mjs';
 
 
@@ -1029,4 +1030,11 @@ test('Deploy #433: unchanged db-migrate digest is force re-run, not left taskles
   assert.equal(updates[0].TaskTemplate.ForceUpdate, 4);
   assert.equal(updates[0].TaskTemplate.ContainerSpec.Image,
     `ghcr.io/owner/ecomate-db-migrate:${tag}`);
+});
+
+test('fetch attempts fail fast by default, env override bounded', () => {
+  assert.equal(resolveFetchAttempts({}), 8);
+  assert.equal(resolveFetchAttempts({ PORTAINER_FETCH_ATTEMPTS: '20' }), 20);
+  assert.equal(resolveFetchAttempts({ PORTAINER_FETCH_ATTEMPTS: '99' }), 8);
+  assert.equal(resolveFetchAttempts({ PORTAINER_FETCH_ATTEMPTS: 'x' }), 8);
 });

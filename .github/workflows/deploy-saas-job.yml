@@ -1,0 +1,156 @@
+name: Deploy SaaS
+
+# Manual SaaS deployment only. Target selects the Portainer stack:
+#   staging    -> STACK_ID / ENDPOINT_ID / STACK_NAME vars
+#   production -> PROD_STACK_ID / PROD_ENDPOINT_ID / PROD_STACK_NAME vars.
+#                 Same Portainer, same VPS, separate stack (ecomate-prod).
+# Build-once promote: the image is identified by image_tag (the 7-char
+# short SHA CI built once; full SHA broke staging, Deploy #92), NOT by
+# the branch this workflow is dispatched from — so production can deploy
+# the exact SHA that already passed staging. The dispatch ref must still
+# be main or staging (never a feature branch), confirm stays required,
+# and production additionally requires production_approval: the explicit
+# attestation that this exact image_tag was verified on staging.
+# Digest pinning (optional, additive): manifest_run_id pins every
+# requested service to the digest recorded in that Build Images run's
+# release-manifest-<image_tag> artifact; digest_pins does the same with
+# hand-supplied service=sha256:<digest> pairs. Neither set = today's
+# tag-only deploy, unchanged.
+
+on:
+  workflow_call:
+    inputs:
+      target: { required: true, type: string }
+      image_tag: { required: true, type: string }
+      services: { required: true, type: string }
+      confirm: { required: true, type: boolean }
+      production_approval: { required: false, type: boolean, default: false }
+      manifest_run_id: { required: false, type: string, default: '' }
+      digest_pins: { required: false, type: string, default: '' }
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  deploy:
+    name: Deploy SaaS stack (${{ inputs.target }})
+    if: >-
+      github.repository == 'MahmudulHasanRiaz/EcoMate' &&
+      vars.SAAS_DEPLOY_ENABLED == 'true' &&
+      inputs.confirm == true &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out dispatched branch
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Validate tag and target vars
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          PRODUCTION_APPROVAL: ${{ inputs.production_approval }}
+          MANIFEST_RUN_ID: ${{ inputs.manifest_run_id }}
+          DIGEST_PINS: ${{ inputs.digest_pins }}
+          PROD_STACK_ID: ${{ vars.PROD_STACK_ID }}
+        run: |
+          if ! echo "$IMAGE_TAG" | grep -Eq '^[0-9a-f]{7}$'; then
+            echo "::error::image_tag must be a 7-char short SHA, got: $IMAGE_TAG"
+            exit 1
+          fi
+          if [ "$TARGET" = "production" ] && [ "$PRODUCTION_APPROVAL" != "true" ]; then
+            echo "::error::production deploy requires production_approval=true — attest that image_tag $IMAGE_TAG was verified on staging, then re-dispatch."
+            exit 1
+          fi
+          if [ "$TARGET" = "production" ] && [ -z "$PROD_STACK_ID" ]; then
+            echo "::error::PROD_STACK_ID repo variable is not set — create the ecomate-prod stack in Portainer first, then set PROD_STACK_ID/PROD_ENDPOINT_ID/PROD_STACK_NAME."
+            exit 1
+          fi
+          if [ -n "$MANIFEST_RUN_ID" ] && ! echo "$MANIFEST_RUN_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::manifest_run_id must be a numeric Build Images run ID, got: $MANIFEST_RUN_ID"
+            exit 1
+          fi
+          if [ -n "$MANIFEST_RUN_ID" ] && [ -n "$DIGEST_PINS" ]; then
+            echo "::error::set manifest_run_id OR digest_pins, not both — ambiguous which digest wins."
+            exit 1
+          fi
+
+      - name: Download release manifest
+        if: inputs.manifest_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: release-manifest-${{ inputs.image_tag }}
+          path: release-manifest
+          run-id: ${{ inputs.manifest_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy SaaS stack via Portainer API
+        env:
+          PORTAINER_URL: ${{ vars.PORTAINER_URL }}
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          PORTAINER_STACK_ID: ${{ inputs.target == 'production' && vars.PROD_STACK_ID || vars.STACK_ID }}
+          PORTAINER_ENDPOINT_ID: ${{ inputs.target == 'production' && vars.PROD_ENDPOINT_ID || vars.ENDPOINT_ID }}
+          PORTAINER_STACK_NAME: ${{ inputs.target == 'production' && vars.PROD_STACK_NAME || vars.STACK_NAME }}
+          # Stack compose must come from main (Deploy #341: stale feat-branch
+          # ref redeployed cached old compose). Script heals the stack ref.
+          PORTAINER_GIT_REF: ${{ vars.PORTAINER_GIT_REF || 'refs/heads/main' }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SERVICES: ${{ inputs.services }}
+          MANIFEST_RUN_ID: ${{ inputs.manifest_run_id }}
+          DIGEST_PINS: ${{ inputs.digest_pins }}
+        run: |
+          set -euo pipefail
+          # Deploy #353: backend without db-migrate crash-looped prod on
+          # a pending migration. Force-include BEFORE manifest pins so
+          # db-migrate is digest-pinned too; script re-checks (fail-closed).
+          # Auth internal routes are called by saas-api/tenant-api;
+          # deploying either without auth version-skews the pair and
+          # new routes 404 live (PR #67 impersonation, 2027-01-01).
+          # Force-include BEFORE manifest pins so auth is pinned too.
+          if echo ",$SERVICES," | grep -Eq ',(tenant-api|saas-api),' \
+             && ! echo ",$SERVICES," | grep -q ',auth,'; then
+            SERVICES="auth,$SERVICES"
+            echo "auth force-included with backend deploy: $SERVICES"
+          fi
+          if echo ",$SERVICES," | grep -Eq ',(tenant-api|tenant-worker|saas-api|auth|downloads-sync),' \
+             && ! echo ",$SERVICES," | grep -q ',db-migrate,'; then
+            SERVICES="db-migrate,$SERVICES"
+            echo "db-migrate force-included with backend deploy: $SERVICES"
+          fi
+          args=(--tag "$IMAGE_TAG" --services "$SERVICES")
+          if [ -n "$MANIFEST_RUN_ID" ]; then
+            # Fail closed: pinsForServices refuses a manifest for another
+            # SHA or a service the manifest does not contain. Capture
+            # first — a failure inside < <(...) would NOT stop the
+            # deploy and it would silently fall back to tag-only.
+            pins_out="$(node scripts/release-manifest.mjs pins \
+              --manifest "release-manifest/release-manifest-${IMAGE_TAG}.json" \
+              --tag "$IMAGE_TAG" --services "$SERVICES")"
+            while IFS= read -r pin; do
+              [ -n "$pin" ] && args+=(--pin "$pin")
+            done <<< "$pins_out"
+          elif [ -n "$DIGEST_PINS" ]; then
+            IFS=',' read -ra pins <<< "$DIGEST_PINS"
+            for pin in "${pins[@]}"; do
+              pin="$(echo "$pin" | tr -d '[:space:]')"
+              [ -n "$pin" ] && args+=(--pin "$pin")
+            done
+          fi
+          # Deploy #342/#343: git/redeploy can accept yet not apply the
+          # new compose. ALWAYS hand the script this checkout's exact
+          # compose + commit, even when image_tag is an older promote:
+          # #343 dispatched an older tag, expected stayed unknown, the
+          # stale configHash (598227b) was treated as proven and the
+          # direct stack-file apply never triggered. The image env vars
+          # still pin the requested image_tag; only the compose proof /
+          # direct-apply contract follows the checkout.
+          args+=(--compose-file docker-compose.yml --expected-sha "$(git rev-parse HEAD)")
+          echo "portainer-deploy args: ${args[*]}"
+          node scripts/portainer-deploy.mjs "${args[@]}"

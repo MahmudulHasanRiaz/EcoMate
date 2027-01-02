@@ -492,7 +492,16 @@ export async function preflight(baseUrl, log = console.log) {
   }
 }
 
-const FETCH_ATTEMPTS = 20; // run108: Portainer ETIMEDOUT burst outlived 8 attempts (~52s); ride out ~5min
+// Deploy #491 (2027-01-02): 20/20 UND_ERR_CONNECT_TIMEOUT to :9443 from
+// one GitHub runner, next dispatch (fresh runner/IP) succeeded in 50s.
+// TCP SYN drop is per-runner-IP (firewall/rate-limit), so retrying the
+// SAME runner for ~8min cannot heal it. Fail fast (~2min); the workflow
+// retry job re-runs on a FRESH runner. Env override for emergencies.
+export function resolveFetchAttempts(env = process.env) {
+  const n = Number(env.PORTAINER_FETCH_ATTEMPTS);
+  return Number.isInteger(n) && n >= 1 && n <= 30 ? n : 8;
+}
+const FETCH_ATTEMPTS = resolveFetchAttempts();
 const FETCH_TIMEOUT_MS = 30000; // per-attempt: a stalled response must fail+retry, never hang the job (run38)
 
 async function portainerFetch(
