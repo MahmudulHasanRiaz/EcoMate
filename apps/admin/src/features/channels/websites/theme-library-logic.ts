@@ -1,15 +1,22 @@
 /**
- * Template gallery pure logic (T3/S6): search/filter for a
- * 200–300 template future, current-first ordering, and the
+ * Website theme library pure logic (T3/S6): search/filter
+ * for a 200–300 theme future, current-first ordering, and the
  * preview-before-apply gate. The server enforces the same gate
  * with a signed candidate-preview token; this mirror only keeps
  * the UI honest (Apply absent/disabled until previewed).
  */
 
+/** Naming contract: website = theme, landing = template.
+ *  The website library button/dialog never says "template"
+ *  (templateId stays the backend contract field name). */
+export const CHOOSE_WEBSITE_THEME_LABEL = {
+  en: 'Choose theme', bn: 'থিম বেছে নিন',
+} as const
+
 export type UpdatePolicy = 'none' | 'auto-patch' | 'notice-minor' | 'manual-major'
 
-export interface GalleryTemplate {
-  /** Library separation: website gallery shows website only. */
+export interface LibraryTheme {
+  /** Library separation: website theme library shows themes only. */
   kind?: 'website' | 'landing'
   templateId: string
   version: string
@@ -26,9 +33,9 @@ export interface GalleryTemplate {
   needsConfirm: boolean
 }
 
-export interface GalleryState {
+export interface ThemeLibraryState {
   enabled: boolean
-  templates?: GalleryTemplate[]
+  templates?: LibraryTheme[]
   published?: { templateId: string; templateVersion: string; revision: number } | null
   draft?: { templateId: string; templateVersion: string; revision: number } | null
 }
@@ -47,10 +54,10 @@ export function updatePolicy(pinned: string, available: string): UpdatePolicy {
   return b[2] > a[2] ? 'auto-patch' : 'none'
 }
 
-/** Current template first, then updates, then the rest by name. */
-export function sortGallery(templates: GalleryTemplate[]): GalleryTemplate[] {
+/** Current theme first, then updates, then the rest by name. */
+export function sortThemeLibrary(themes: LibraryTheme[]): LibraryTheme[] {
   const rank = { current: 0, update: 1, switch: 2 } as const
-  return [...templates].sort(
+  return [...themes].sort(
     (x, y) =>
       rank[x.relation] - rank[y.relation] ||
       x.name.en.localeCompare(y.name.en) ||
@@ -58,24 +65,24 @@ export function sortGallery(templates: GalleryTemplate[]): GalleryTemplate[] {
   )
 }
 
-/** Website library only: a landing template (kind "landing",
+/** Website theme library only: a landing template (kind "landing",
  *  or the known landing-only Gur preset from a stale payload)
- *  never shows in the website gallery. */
-export function websiteTemplatesOnly(
-  templates: GalleryTemplate[],
-): GalleryTemplate[] {
-  return templates.filter(
+ *  never shows in the website theme library. */
+export function websiteThemesOnly(
+  themes: LibraryTheme[],
+): LibraryTheme[] {
+  return themes.filter(
     (t) => t.kind !== 'landing' && t.templateId !== 'gur',
   )
 }
 
-export function filterGallery(
-  templates: GalleryTemplate[],
+export function filterThemeLibrary(
+  themes: LibraryTheme[],
   query: string,
   niche: string,
-): GalleryTemplate[] {
+): LibraryTheme[] {
   const q = query.trim().toLowerCase()
-  return sortGallery(websiteTemplatesOnly(templates)).filter((t) => {
+  return sortThemeLibrary(websiteThemesOnly(themes)).filter((t) => {
     if (niche && t.niche !== niche) return false
     if (!q) return true
     return [t.templateId, t.name.en, t.name.bn, t.niche]
@@ -83,25 +90,25 @@ export function filterGallery(
   })
 }
 
-export function galleryNiches(templates: GalleryTemplate[]): string[] {
-  return [...new Set(websiteTemplatesOnly(templates).map((t) => t.niche))].sort()
+export function themeLibraryNiches(themes: LibraryTheme[]): string[] {
+  return [...new Set(websiteThemesOnly(themes).map((t) => t.niche))].sort()
 }
 
 /**
- * Apply is allowed only for the exact template + version whose
+ * Apply is allowed only for the exact theme + version whose
  * preview finished loading, and minor/major/switch additionally
  * need the explicit confirm step. Patch applies straight from
  * preview. Applying always lands in the draft, never live.
  */
-export function canApplyTemplate(args: {
-  template: GalleryTemplate
+export function canApplyTheme(args: {
+  theme: LibraryTheme
   previewedKey: string | null
   confirmed: boolean
   busy: boolean
 }): boolean {
-  const { template, previewedKey, confirmed, busy } = args
-  if (busy || template.relation === 'current') return false
-  if (previewedKey !== `${template.templateId}@${template.version}`) return false
-  if (template.needsConfirm && !confirmed) return false
+  const { theme, previewedKey, confirmed, busy } = args
+  if (busy || theme.relation === 'current') return false
+  if (previewedKey !== `${theme.templateId}@${theme.version}`) return false
+  if (theme.needsConfirm && !confirmed) return false
   return true
 }

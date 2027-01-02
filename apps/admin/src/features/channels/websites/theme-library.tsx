@@ -12,53 +12,53 @@ import { useAdminLanguage } from '@/lib/language'
 import { Pill } from '../channel-pages'
 import { themeApi, type EcoMateWebsite } from './api'
 import {
-  canApplyTemplate, filterGallery, galleryNiches,
-  type GalleryTemplate,
-} from './template-gallery-logic'
+  CHOOSE_WEBSITE_THEME_LABEL, canApplyTheme, filterThemeLibrary,
+  themeLibraryNiches, type LibraryTheme,
+} from './theme-library-logic'
 
 /**
- * Template gallery (T3/S6): published TemplateRelease versions
+ * Website theme library (T3/S6): published theme releases
  * only (draft/deprecated hidden, never locked). Preview on the
  * real EcoMate Website domain is mandatory before apply — the
  * server enforces it with a signed candidate-preview token —
  * and apply lands in the DRAFT only, never direct publish.
  * Patch updates apply straight from preview; minor/major and
- * template switches need the confirm step. Text-less: labels,
+ * theme switches need the confirm step. Text-less: labels,
  * pills and buttons only, one language per surface, radius 4px.
  * Dark: renders nothing unless the builder gate is enabled.
  */
 
 const LABELS = {
   en: {
-    template: 'Template', current: 'Current', draft: 'Draft',
+    theme: 'Theme', current: 'Current', draft: 'Draft',
     preview: 'Preview', apply: 'Apply to draft', confirm: 'Confirm',
     search: 'Search', all: 'All', update: 'Update',
     patch: 'Patch', minor: 'Minor', major: 'Major',
     applied: 'Applied to draft', previewFailed: 'Preview failed',
     applyFailed: 'Apply failed', loading: 'Loading…',
-    empty: 'No template published yet', retry: 'Retry',
-    chooseTheme: 'Choose theme', active: 'Active',
-    noMatch: 'No template matches',
+    empty: 'No theme published yet', retry: 'Retry',
+    chooseTheme: CHOOSE_WEBSITE_THEME_LABEL.en, active: 'Active',
+    noMatch: 'No theme matches',
   },
   bn: {
-    template: 'টেমপ্লেট', current: 'বর্তমান', draft: 'ড্রাফট',
+    theme: 'থিম', current: 'বর্তমান', draft: 'ড্রাফট',
     preview: 'প্রিভিউ', apply: 'ড্রাফটে প্রয়োগ করুন', confirm: 'কনফার্ম করুন',
     search: 'খুঁজুন', all: 'সব', update: 'আপডেট',
     patch: 'প্যাচ', minor: 'মাইনর', major: 'মেজর',
     applied: 'ড্রাফটে প্রয়োগ হয়েছে', previewFailed: 'প্রিভিউ করা যায়নি',
     applyFailed: 'প্রয়োগ করা যায়নি', loading: 'লোড হচ্ছে…',
-    empty: 'এখনো কোনো টেমপ্লেট পাবলিশ হয়নি', retry: 'আবার চেষ্টা করুন',
-    chooseTheme: 'থিম বেছে নিন', active: 'সক্রিয়',
-    noMatch: 'কোনো টেমপ্লেট মিলল না',
+    empty: 'এখনো কোনো থিম পাবলিশ হয়নি', retry: 'আবার চেষ্টা করুন',
+    chooseTheme: CHOOSE_WEBSITE_THEME_LABEL.bn, active: 'সক্রিয়',
+    noMatch: 'কোনো থিম মিলল না',
   },
 } as const
 
 const gradient = 'bg-gradient-to-br from-primary/10 via-background to-background'
 
-/** Structural schematic in the template palette (not a fake
- *  screenshot): compact templates lead with the category grid. */
-function TemplateSchematic({ template }: { template: GalleryTemplate }) {
-  const { primary, accent, bg } = template.palette
+/** Structural schematic in the theme palette (not a fake
+ *  screenshot): compact themes lead with the category grid. */
+function ThemeSchematic({ theme }: { theme: LibraryTheme }) {
+  const { primary, accent, bg } = theme.palette
   const grid = (
     <span className='grid grid-cols-4 gap-1' aria-hidden='true'>
       {[0, 1, 2, 3].map((i) => (
@@ -72,28 +72,28 @@ function TemplateSchematic({ template }: { template: GalleryTemplate }) {
       style={{ backgroundColor: primary }} />
   )
   return (
-    <span className='mt-3 block space-y-1.5 rounded-[4px] border bg-background/60 p-2' role='img' aria-label={template.name.en}>
+    <span className='mt-3 block space-y-1.5 rounded-[4px] border bg-background/60 p-2' role='img' aria-label={theme.name.en}>
       <span className='flex items-center gap-1.5' aria-hidden='true'>
         <span className='h-2 w-8 rounded-[4px]' style={{ backgroundColor: primary }} />
         <span className='h-2 flex-1 rounded-[4px] bg-muted' />
         <span className='h-2 w-4 rounded-[4px]' style={{ backgroundColor: accent }} />
       </span>
-      {template.density === 'compact' ? <>{grid}{hero}</> : <>{hero}{grid}</>}
+      {theme.density === 'compact' ? <>{grid}{hero}</> : <>{hero}{grid}</>}
     </span>
   )
 }
 
-export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
+export function ThemeLibrary({ website }: { website: EcoMateWebsite }) {
   const qc = useQueryClient()
   const { language } = useAdminLanguage()
   const t = LABELS[language]
-  const gallery = useQuery({
-    queryKey: ['website-templates', website.id],
-    queryFn: () => themeApi.templates(website.id),
+  const library = useQuery({
+    queryKey: ['website-themes', website.id],
+    queryFn: () => themeApi.themes(website.id),
   })
   const [query, setQuery] = useState('')
   const [niche, setNiche] = useState('')
-  const [previewing, setPreviewing] = useState<GalleryTemplate | null>(null)
+  const [previewing, setPreviewing] = useState<LibraryTheme | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewToken, setPreviewToken] = useState('')
   const [previewedKey, setPreviewedKey] = useState<string | null>(null)
@@ -101,17 +101,17 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
   const [mobile, setMobile] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
 
-  const templates = useMemo(
-    () => filterGallery(gallery.data?.templates ?? [], query, niche),
-    [gallery.data, query, niche],
+  const themes = useMemo(
+    () => filterThemeLibrary(library.data?.templates ?? [], query, niche),
+    [library.data, query, niche],
   )
-  const niches = galleryNiches(gallery.data?.templates ?? [])
-  const draft = gallery.data?.draft
+  const niches = themeLibraryNiches(library.data?.templates ?? [])
+  const draft = library.data?.draft
 
   const apply = useMutation({
-    mutationFn: (template: GalleryTemplate) => themeApi.applyTemplate(website.id, {
-      templateId: template.templateId,
-      version: template.version,
+    mutationFn: (theme: LibraryTheme) => themeApi.applyTheme(website.id, {
+      templateId: theme.templateId,
+      version: theme.version,
       previewToken,
       confirm: confirmed,
     }),
@@ -122,7 +122,7 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
       setPreviewUrl(null)
       setPreviewedKey(null)
       setConfirmed(false)
-      qc.invalidateQueries({ queryKey: ['website-templates', website.id] })
+      qc.invalidateQueries({ queryKey: ['website-themes', website.id] })
       qc.invalidateQueries({ queryKey: ['website-theme', website.id] })
       document.getElementById('website-section-customize')
         ?.scrollIntoView({ block: 'start' })
@@ -131,32 +131,32 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
   })
 
   // Never silently missing (defect 4): loading and error show the
-  // gallery card; only a confirmed disabled gate hides it.
-  if (gallery.isLoading || gallery.isError) {
+  // library card; only a confirmed disabled gate hides it.
+  if (library.isLoading || library.isError) {
     return (
-      <Card id='website-section-template'
+      <Card id='website-section-theme'
         className={`rounded-[4px] shadow-none ${gradient}`} data-no-translate>
         <CardContent className='flex items-center gap-2 p-3'>
-          <h2 className='text-[13px] font-extrabold'>{t.template}</h2>
+          <h2 className='text-[13px] font-extrabold'>{t.theme}</h2>
           <span className='text-[13px] text-muted-foreground'>
-            {gallery.isLoading ? t.loading : t.previewFailed}
+            {library.isLoading ? t.loading : t.previewFailed}
           </span>
-          {gallery.isError && (
+          {library.isError && (
             <Button size='sm' variant='outline' className='ml-auto h-8 rounded-[4px]'
-              onClick={() => gallery.refetch()}>{t.retry}</Button>
+              onClick={() => library.refetch()}>{t.retry}</Button>
           )}
         </CardContent>
       </Card>
     )
   }
-  if (!gallery.data?.enabled) return null
+  if (!library.data?.enabled) return null
 
-  const openPreview = async (template: GalleryTemplate) => {
+  const openPreview = async (theme: LibraryTheme) => {
     try {
-      const { token } = await themeApi.templatePreview(
-        website.id, template.templateId, template.version)
+      const { token } = await themeApi.themePreview(
+        website.id, theme.templateId, theme.version)
       const host = website.domain ? `https://${website.domain}` : ''
-      setPreviewing(template)
+      setPreviewing(theme)
       setPreviewToken(token)
       setPreviewedKey(null)
       setConfirmed(false)
@@ -166,27 +166,27 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
     }
   }
 
-  const active = (gallery.data.templates ?? [])
-    .find((template) => template.relation === 'current')
+  const active = (library.data.templates ?? [])
+    .find((theme) => theme.relation === 'current')
 
-  const policyPill = (template: GalleryTemplate) => {
-    if (template.relation === 'current') return <Pill tone='g'>{t.active}</Pill>
-    if (template.relation === 'update') {
-      const label = template.updatePolicy === 'auto-patch' ? t.patch
-        : template.updatePolicy === 'notice-minor' ? t.minor : t.major
+  const policyPill = (theme: LibraryTheme) => {
+    if (theme.relation === 'current') return <Pill tone='g'>{t.active}</Pill>
+    if (theme.relation === 'update') {
+      const label = theme.updatePolicy === 'auto-patch' ? t.patch
+        : theme.updatePolicy === 'notice-minor' ? t.minor : t.major
       return <Pill tone='a'>{t.update} · {label}</Pill>
     }
     return null
   }
 
   return (
-    <Card id='website-section-template'
+    <Card id='website-section-theme'
       className={`rounded-[4px] shadow-none ${gradient}`} data-no-translate>
       <CardContent className='p-3'>
-        {/* Active theme only here; the full website-template
+        {/* Active theme only here; the full website theme
             library opens in its own place (Choose theme). */}
         <div className='flex flex-wrap items-center gap-2'>
-          <h2 className='text-[13px] font-extrabold'>{t.template}</h2>
+          <h2 className='text-[13px] font-extrabold'>{t.theme}</h2>
           {active ? (
             <>
               <span className='font-bold'>{active.name[language]}</span>
@@ -242,40 +242,40 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
           </div>
         </div>
 
-        {(gallery.data.templates?.length ?? 0) === 0 && (
+        {(library.data.templates?.length ?? 0) === 0 && (
           <div className='p-3 text-[13px] text-muted-foreground'>{t.empty}</div>
         )}
-        {(gallery.data.templates?.length ?? 0) > 0 && templates.length === 0 && (
+        {(library.data.templates?.length ?? 0) > 0 && themes.length === 0 && (
           <div className='p-3 text-[13px] text-muted-foreground'>{t.noMatch}</div>
         )}
         <div className='grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3'>
-          {templates.map((template) => {
-            const isDraft = draft?.templateId === template.templateId
-              && draft?.templateVersion === template.version
+          {themes.map((theme) => {
+            const isDraft = draft?.templateId === theme.templateId
+              && draft?.templateVersion === theme.version
             return (
-              <div key={`${template.templateId}@${template.version}`}
+              <div key={`${theme.templateId}@${theme.version}`}
                 className={`rounded-[4px] border p-3 ${gradient} ${
-                  previewing?.templateId === template.templateId
-                  && previewing?.version === template.version
+                  previewing?.templateId === theme.templateId
+                  && previewing?.version === theme.version
                     ? 'border-primary-ink' : ''}`}>
                 <span className='flex flex-wrap items-center gap-2'>
-                  <span className='font-bold'>{template.name[language]}</span>
+                  <span className='font-bold'>{theme.name[language]}</span>
                   <span className='text-xs text-muted-foreground'>
-                    {template.version}
+                    {theme.version}
                   </span>
-                  {policyPill(template)}
-                  {isDraft && template.relation !== 'current' && (
+                  {policyPill(theme)}
+                  {isDraft && theme.relation !== 'current' && (
                     <Pill tone='n'>{t.draft}</Pill>
                   )}
                 </span>
-                <TemplateSchematic template={template} />
+                <ThemeSchematic theme={theme} />
                 <span className='mt-3 flex items-center gap-1'>
                   <span className='text-xs capitalize text-muted-foreground'>
-                    {template.niche}
+                    {theme.niche}
                   </span>
                   <Button size='sm' variant='outline'
                     className='ml-auto h-8 rounded-[4px]'
-                    onClick={() => openPreview(template)}>
+                    onClick={() => openPreview(theme)}>
                     <Eye className='mr-1 h-4 w-4' />{t.preview}
                   </Button>
                 </span>
@@ -325,8 +325,8 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
                   </Button>
                 ) : (
                   <Button size='sm' className='h-8 rounded-[4px]'
-                    disabled={!canApplyTemplate({
-                      template: previewing, previewedKey, confirmed,
+                    disabled={!canApplyTheme({
+                      theme: previewing, previewedKey, confirmed,
                       busy: apply.isPending,
                     })}
                     onClick={() => apply.mutate(previewing)}>

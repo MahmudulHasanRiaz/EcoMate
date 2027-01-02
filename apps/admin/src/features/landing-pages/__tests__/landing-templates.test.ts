@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import {
-  LANDING_TEMPLATES, filterLandingTemplates, landingCategories,
+  CHOOSE_LANDING_TEMPLATE_LABEL, LANDING_TEMPLATES,
+  filterLandingTemplates, landingCategories,
   landingTemplatesOnly, presetSections,
 } from '../landing-templates'
 import { buildSavePayload } from '../helpers'
 
-describe('landing template gallery presets', () => {
+describe('landing template library presets', () => {
   it('every preset has a thumbnail and starter sections', () => {
     for (const t of LANDING_TEMPLATES) {
       expect(t.thumbnail.length).toBeGreaterThan(0)
@@ -69,7 +70,7 @@ describe('landing template gallery presets', () => {
     expect(sections[11].freeDelivery).toBe(true)
   })
 
-  it('landing library holds landing templates only, never website templates', () => {
+  it('landing library holds landing templates only, never website themes', () => {
     const ids = LANDING_TEMPLATES.map((t) => t.id)
     expect(ids).toContain('gur')
     expect(ids).not.toContain('food')
@@ -81,7 +82,7 @@ describe('landing template gallery presets', () => {
       .toEqual(LANDING_TEMPLATES)
   })
 
-  it('choose-theme filter: search, category, active first', () => {
+  it('choose-template filter: search, category, active first', () => {
     expect(landingCategories(LANDING_TEMPLATES))
       .toEqual(['fashion', 'food', 'product', 'sale'])
     expect(filterLandingTemplates(LANDING_TEMPLATES, 'gur', '', 'clothing')
@@ -99,5 +100,12 @@ describe('landing template gallery presets', () => {
     const sections = presetSections(eid)
     sections[0].title = 'Changed'
     expect(eid.sections[0].title).toBe('Eid Sale')
+  })
+})
+
+describe('naming contract (landing = template, website = theme)', () => {
+  it('landing library says Choose template, never theme', () => {
+    expect(CHOOSE_LANDING_TEMPLATE_LABEL).toBe('Choose template')
+    expect(CHOOSE_LANDING_TEMPLATE_LABEL.toLowerCase()).not.toContain('theme')
   })
 })
