@@ -126,20 +126,23 @@ export const sidebarData: SidebarData = {
             { title: 'Help', url: '/mon/analytics/help' },
           ],
         },
-        // Sales Channels IS the group (no separate Channels group).
-        // No parent feature: each channel keeps its own gate.
-        inSection({ title: 'Overview', url: '/op/channels', icon: LayoutDashboard }, 'Sales Channels'),
-        inSection({
-          title: 'Website', icon: Globe, anyFeatures: ['storefront', 'admin_stores'],
+        // Sales Channels is a collapsible submenu (Boss, 2027-01-03):
+        // Website/Messaging/Phone Call/Point of Sale live under it,
+        // not as direct top-level items. Closed by default; NavGroup
+        // auto-opens only when a child route is active. No parent
+        // feature: each channel keeps its own gate.
+        {
+          title: 'Sales Channels', icon: Store,
           items: [
+            { title: 'Overview', url: '/op/channels', icon: LayoutDashboard },
             { title: 'Website', url: '/op/channels/website', icon: Globe, anyFeatures: ['storefront', 'admin_stores'] },
             { title: 'Pages', url: '/mon/pages', icon: FileText, feature: 'admin_cms' },
+            { title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle, feature: 'admin_unified_inbox' },
+            { title: 'Phone Call', url: '/op/channels/phone', icon: Phone },
+            { title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone, feature: 'pos_system' },
+            { title: 'Media Library', url: '/op/media?folder=websites', icon: Monitor, feature: 'admin_media' },
           ],
-        }, 'Sales Channels'),
-        inSection({ title: 'Messaging', url: '/op/channels/messaging', icon: MessageCircle, feature: 'admin_unified_inbox' }, 'Sales Channels'),
-        inSection({ title: 'Phone Call', url: '/op/channels/phone', icon: Phone }, 'Sales Channels'),
-        inSection({ title: 'Point of Sale', url: '/op/channels/pos', icon: MonitorSmartphone, feature: 'pos_system' }, 'Sales Channels'),
-        inSection({ title: 'Media Library', url: '/op/media?folder=websites', icon: Monitor, feature: 'admin_media' }, 'Sales Channels'),
+        },
         // Growth
         inSection({ title: 'Reviews', url: '/op/reviews', icon: MessagesSquare, feature: 'storefront_reviews' }, 'Growth'),
         inSection({ title: 'Coupons & Discounts', url: '/op/coupons', icon: Percent, feature: 'admin_coupons' }, 'Growth'),
