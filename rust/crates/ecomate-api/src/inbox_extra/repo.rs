@@ -1328,7 +1328,7 @@ pub async fn start_operator_conversation(
             .bind(tenant_id)
             .bind(&id)
             .bind(operator_profile_id)
-            .fetch_one(conn)
+            .fetch_one(&mut *conn)
             .await
             .map_err(db_err)?;
         if was_resolved {
