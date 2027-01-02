@@ -8,6 +8,7 @@ use axum::extract::{Extension, Path, State};
 use axum::response::Response;
 use ecomate_core::error::HttpError;
 use ecomate_db::{TxOptions, with_tenant};
+use ecomate_domain::orders::normalize_phone;
 use serde_json::{Value, json};
 
 use super::create::OrderActor;
@@ -276,12 +277,35 @@ pub async fn get_lead(
     .await
 }
 
+/// One phone behavior everywhere (Classic checkout backend):
+/// accept +880/880/01/1… with spaces/dashes/hyphens, store +880…;
+/// a present-but-invalid phone is rejected, never stored raw.
+fn normalize_lead_phone(body: &mut Value) -> Result<(), HttpError> {
+    if let Some(raw) = body.get("phone").and_then(Value::as_str) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            body["phone"] = Value::Null;
+        } else {
+            let normalized = normalize_phone(raw).ok_or_else(|| {
+                HttpError::bad_request(
+                    "Invalid Bangladeshi phone number format. Use 01XXXXXXXXX or +8801XXXXXXXXX.",
+                )
+            })?;
+            body["phone"] = Value::String(normalized);
+        }
+    }
+    Ok(())
+}
+
 /// POST /api/checkout-leads (upsert-by-phone leg remaining; insert)
 pub async fn create_lead(
     State(state): State<Arc<OrdersState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Response {
+    if let Err(e) = normalize_lead_phone(&mut body) {
+        return err_response_pub(&e, "/api/checkout-leads");
+    }
     run(
         state.clone(),
         &ctx,
@@ -304,8 +328,11 @@ pub async fn update_lead_status(
     State(state): State<Arc<OrdersState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
     Path(id): Path<String>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Response {
+    if let Err(e) = normalize_lead_phone(&mut body) {
+        return err_response_pub(&e, "/api/checkout-leads");
+    }
     run(
         state.clone(),
         &ctx,
@@ -339,8 +366,11 @@ pub async fn assign_lead(
 pub async fn bulk_assign_leads(
     State(state): State<Arc<OrdersState>>,
     Extension(ctx): Extension<Arc<TenantContext>>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Response {
+    if let Err(e) = normalize_lead_phone(&mut body) {
+        return err_response_pub(&e, "/api/checkout-leads");
+    }
     run(
         state.clone(),
         &ctx,
@@ -589,4 +619,23 @@ pub async fn convert_lead(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod lead_phone_tests {
+    use super::normalize_lead_phone;
+    use serde_json::json;
+
+    #[test]
+    fn lead_phone_country_code_dash_normalizes() {
+        for raw in ["+880-1712-345678", "880 1712 345678", "01712-345678"] {
+            let mut body = json!({ "phone": raw });
+            assert!(normalize_lead_phone(&mut body).is_ok());
+            assert_eq!(body["phone"], "+8801712345678");
+        }
+        let mut bad = json!({ "phone": "123" });
+        assert!(normalize_lead_phone(&mut bad).is_err());
+        let mut none = json!({ "name": "Rahim" });
+        assert!(normalize_lead_phone(&mut none).is_ok());
+    }
 }

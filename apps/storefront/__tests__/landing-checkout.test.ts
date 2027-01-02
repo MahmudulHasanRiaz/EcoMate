@@ -13,7 +13,7 @@ describe('buildLeadPayload — incomplete-order capture', () => {
     const payload = buildLeadPayload(
       {
         name: 'Rahim',
-        phone: '01712345678',
+        phone: '01712-345678',
         address: 'House 1',
         district: 'Dhaka',
         items: [{ id: 'p1', name: 'Widget', price: 500, quantity: 2 }],
@@ -22,7 +22,7 @@ describe('buildLeadPayload — incomplete-order capture', () => {
       'fp-1',
     );
     expect(payload).toMatchObject({
-      phone: '01712345678',
+      phone: '+8801712345678',
       name: 'Rahim',
       fingerprint: 'fp-1',
       ctxId: 'ctx-1',

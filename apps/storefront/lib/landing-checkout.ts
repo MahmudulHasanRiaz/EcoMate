@@ -1,7 +1,7 @@
 import { getLandingAttribution } from "./attribution";
 import { resolveCatalogId } from "./catalog-id";
 import { trackAddToCart, trackEvent } from "./tracking";
-import { foldBanglaDigits } from "./phone-utils";
+import { normalizePhone } from "./phone-utils";
 import { getCookie, getOrCreateCtxId } from "./tracking-client";
 
 /**
@@ -66,8 +66,6 @@ export function leadFingerprint(): string {
   }
 }
 
-const BD_PHONE = /^(?:\+?880|0)?1[3-9]\d{8}$/;
-
 export interface LeadCaptureInput {
   name?: string;
   phone?: string;
@@ -91,8 +89,9 @@ export function buildLeadPayload(
   signals: CheckoutSignals,
   fingerprint: string,
 ): Record<string, unknown> | null {
-  const phone = foldBanglaDigits(input.phone || "").replace(/[\s-]/g, "");
-  const validPhone = BD_PHONE.test(phone) ? phone : undefined;
+  // One phone behavior everywhere (Classic checkout): accept
+  // +880/880/01/1… with spaces/dashes/hyphens, store +880…
+  const validPhone = normalizePhone(input.phone || "") || undefined;
   const name = input.name?.trim() || undefined;
   if (!validPhone && !name) return null;
   return {
