@@ -784,7 +784,10 @@ mod tests {
     fn url_fallback_chains() -> DbResult<()> {
         let t = PoolConfig::from_env_map(
             DbKind::Tenant,
-            &env(&[("DATABASE_URL", "postgres://u:p@h/ecomate")]),
+            &env(&[
+                ("DEPLOYMENT_ENV", "staging"),
+                ("DATABASE_URL", "postgres://u:p@h/ecomate"),
+            ]),
         )?;
         assert!(t.url.ends_with("/ecomate"));
         // Empty PLATFORM_APP_DATABASE_URL falls through (Node D6 rule).
