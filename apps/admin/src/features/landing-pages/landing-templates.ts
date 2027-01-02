@@ -9,6 +9,12 @@
  */
 export interface LandingTemplatePreset {
   id: string
+  /** Library separation: landing library holds landing only.
+   *  Website templates (Classic/Essential/Food) live in the
+   *  website gallery and never appear here. */
+  kind: 'landing'
+  /** Filter chip in the Choose theme library. */
+  category: string
   label: string
   /** Schematic thumbnail blocks (not a fake screenshot). */
   thumbnail: { kind: 'hero' | 'grid' | 'list' | 'form'; tone: string }[]
@@ -18,6 +24,8 @@ export interface LandingTemplatePreset {
 export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
   {
     id: 'clothing',
+    kind: 'landing',
+    category: 'fashion',
     label: 'Clothing Sales Page',
     thumbnail: [
       { kind: 'hero', tone: '#3730a3' },
@@ -34,6 +42,8 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
   },
   {
     id: 'eid-sale',
+    kind: 'landing',
+    category: 'sale',
     label: 'Eid Sale',
     thumbnail: [
       { kind: 'hero', tone: '#047857' },
@@ -48,6 +58,8 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
   },
   {
     id: 'product-launch',
+    kind: 'landing',
+    category: 'product',
     label: 'Product Launch',
     thumbnail: [
       { kind: 'hero', tone: '#b45309' },
@@ -72,6 +84,8 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
     // so the merchant edits it all in the landing editor. Products
     // and prices are tenant config (featured-grid productIds).
     id: 'gur',
+    kind: 'landing',
+    category: 'food',
     label: 'Gur Lover',
     thumbnail: [
       { kind: 'hero', tone: '#ab3819' },
@@ -98,25 +112,42 @@ export const LANDING_TEMPLATES: LandingTemplatePreset[] = [
       { type: 'trust-badges', variant: 'gur', layout: 'signoff', image: 'https://www.mangolover.com.bd/khejurer-gur/mango-mark.webp', title: 'বিশ্বাসের সঙ্গে, ম্যাংগো লাভার', subtitle: 'নওহাটা, পবা, রাজশাহী', items: [{ icon: '', text: 'প্রেরক · ম্যাংগো লাভার' }, { icon: '', text: 'গুড় হাতে পেয়ে কেমন লাগল, জানাবেন আমাদের।' }, { icon: '', text: 'কল করুন: ০১৩০১-৬৩৬৪৬১' }] },
     ],
   },
-  {
-    // Food Lover landing: reference identity/content/images
-    // (mangolover.com.bd), Bangla — never an English empty starter.
-    id: 'food',
-    label: 'Food Lover',
-    thumbnail: [
-      { kind: 'hero', tone: '#fbbb14' },
-      { kind: 'grid', tone: '#f28c1b' },
-      { kind: 'form', tone: '#2a1205' },
-    ],
-    sections: [
-      { type: 'hero', variant: 'food', title: 'খেজুরের খাঁটি গুড়', subtitle: 'শীতের ভোরের রস, মাটির চুলায় জ্বাল।', image: 'https://www.mangolover.com.bd/hero-stories/village.webp', images: ['https://www.mangolover.com.bd/curated-edit-bg-mobile.webp', 'https://www.mangolover.com.bd/essentials-bg-mobile.webp'], ctaText: 'অর্ডার করুন', badgeText: 'ম্যাংগো লাভার', offerEndsAt: '', stockCount: 0 },
-      { type: 'featured-grid', variant: 'food', title: 'BEST SELLERS-সবচেয়ে জনপ্রিয়', productIds: [], images: ['https://www.mangolover.com.bd/new-khejurer-gur/card-bij.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/card-jhola.webp', 'https://www.mangolover.com.bd/new-khejurer-gur/card-brick.webp'] },
-      { type: 'features', variant: 'food', title: 'আমাদের ক্যাটাগরিসমূহ', items: [{ text: 'Fresh Mango-ফ্রেশ আম', icon: '' }, { text: 'Homemade-হোমমেড', icon: '' }, { text: 'Functional Food-ফাংশনাল ফুড', icon: '' }, { text: 'Honey-মধু', icon: '' }, { text: 'Oil & Ghee-তেল ও ঘি', icon: '' }, { text: 'Jaggery-গুড়', icon: '' }, { text: 'Semai-সেমাই', icon: '' }, { text: 'Nuts & Seeds-বাদাম ও বীজ', icon: '' }] },
-      { type: 'faq', variant: 'food', title: 'ডেলিভারি ও ফেরত নীতি', items: [{ question: 'পেমেন্ট শুধু ক্যাশ অন ডেলিভারি।', answer: '' }, { question: 'ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিনে ডেলিভারি।', answer: '' }] },
-      { type: 'checkout-form', variant: 'food', title: 'অর্ডার করুন', submitText: 'অর্ডার নিশ্চিত করুন', productId: '' },
-    ],
-  },
 ]
+
+/** Landing library only — defence in depth if a website
+ *  template ever lands in this list by mistake. */
+export function landingTemplatesOnly(
+  presets: LandingTemplatePreset[],
+): LandingTemplatePreset[] {
+  return presets.filter((t) => t.kind === 'landing')
+}
+
+export function landingCategories(
+  presets: LandingTemplatePreset[],
+): string[] {
+  return [...new Set(landingTemplatesOnly(presets).map((t) => t.category))].sort()
+}
+
+/** Search + category filter for the Choose theme library;
+ *  the active template always sorts first. */
+export function filterLandingTemplates(
+  presets: LandingTemplatePreset[],
+  query: string,
+  category: string,
+  activeId: string,
+): LandingTemplatePreset[] {
+  const q = query.trim().toLowerCase()
+  return landingTemplatesOnly(presets)
+    .filter((t) => {
+      if (category && t.category !== category) return false
+      if (!q) return true
+      return [t.id, t.label, t.category]
+        .some((field) => field.toLowerCase().includes(q))
+    })
+    .sort((a, b) =>
+      Number(b.id === activeId) - Number(a.id === activeId)
+      || a.label.localeCompare(b.label))
+}
 
 /** Deep copy: editing seeded sections must never mutate the preset. */
 export function presetSections(preset: LandingTemplatePreset): Record<string, any>[] {

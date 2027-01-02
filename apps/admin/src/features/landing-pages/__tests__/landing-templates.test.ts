@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { LANDING_TEMPLATES, presetSections } from '../landing-templates'
+import {
+  LANDING_TEMPLATES, filterLandingTemplates, landingCategories,
+  landingTemplatesOnly, presetSections,
+} from '../landing-templates'
 import { buildSavePayload } from '../helpers'
 
 describe('landing template gallery presets', () => {
@@ -66,17 +69,29 @@ describe('landing template gallery presets', () => {
     expect(sections[11].freeDelivery).toBe(true)
   })
 
-  it('Food Lover seeds 5 food-variant sections with reference identity/content/images', () => {
-    const food = LANDING_TEMPLATES.find((t) => t.id === 'food')!
-    const sections = presetSections(food)
-    expect(sections).toHaveLength(5)
-    expect(food.sections.every((s) => s.variant === 'food')).toBe(true)
-    expect(sections[0].title).toBe('খেজুরের খাঁটি গুড়')
-    expect(sections[0].badgeText).toBe('ম্যাংগো লাভার')
-    expect(sections[0].image).toContain('hero-stories/village.webp')
-    expect(sections[1].title).toContain('BEST SELLERS')
-    expect(sections[2].items).toHaveLength(8)
-    expect(JSON.stringify(sections)).not.toContain('Why Choose Us')
+  it('landing library holds landing templates only, never website templates', () => {
+    const ids = LANDING_TEMPLATES.map((t) => t.id)
+    expect(ids).toContain('gur')
+    expect(ids).not.toContain('food')
+    expect(ids).not.toContain('classic')
+    expect(ids).not.toContain('essential')
+    expect(LANDING_TEMPLATES.every((t) => t.kind === 'landing')).toBe(true)
+    const website = { ...LANDING_TEMPLATES[0], id: 'food', kind: 'website' } as any
+    expect(landingTemplatesOnly([...LANDING_TEMPLATES, website]))
+      .toEqual(LANDING_TEMPLATES)
+  })
+
+  it('choose-theme filter: search, category, active first', () => {
+    expect(landingCategories(LANDING_TEMPLATES))
+      .toEqual(['fashion', 'food', 'product', 'sale'])
+    expect(filterLandingTemplates(LANDING_TEMPLATES, 'gur', '', 'clothing')
+      .map((t) => t.id)).toEqual(['gur'])
+    expect(filterLandingTemplates(LANDING_TEMPLATES, '', 'sale', 'clothing')
+      .map((t) => t.id)).toEqual(['eid-sale'])
+    expect(filterLandingTemplates(LANDING_TEMPLATES, '', '', 'gur')[0].id)
+      .toBe('gur')
+    expect(filterLandingTemplates(LANDING_TEMPLATES, 'nope', '', 'gur'))
+      .toEqual([])
   })
 
   it('seeded sections are a deep copy, preset stays pristine', () => {

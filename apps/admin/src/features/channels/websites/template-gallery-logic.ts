@@ -9,6 +9,8 @@
 export type UpdatePolicy = 'none' | 'auto-patch' | 'notice-minor' | 'manual-major'
 
 export interface GalleryTemplate {
+  /** Library separation: website gallery shows website only. */
+  kind?: 'website' | 'landing'
   templateId: string
   version: string
   name: { en: string; bn: string }
@@ -56,13 +58,24 @@ export function sortGallery(templates: GalleryTemplate[]): GalleryTemplate[] {
   )
 }
 
+/** Website library only: a landing template (kind "landing",
+ *  or the known landing-only Gur preset from a stale payload)
+ *  never shows in the website gallery. */
+export function websiteTemplatesOnly(
+  templates: GalleryTemplate[],
+): GalleryTemplate[] {
+  return templates.filter(
+    (t) => t.kind !== 'landing' && t.templateId !== 'gur',
+  )
+}
+
 export function filterGallery(
   templates: GalleryTemplate[],
   query: string,
   niche: string,
 ): GalleryTemplate[] {
   const q = query.trim().toLowerCase()
-  return sortGallery(templates).filter((t) => {
+  return sortGallery(websiteTemplatesOnly(templates)).filter((t) => {
     if (niche && t.niche !== niche) return false
     if (!q) return true
     return [t.templateId, t.name.en, t.name.bn, t.niche]
@@ -71,7 +84,7 @@ export function filterGallery(
 }
 
 export function galleryNiches(templates: GalleryTemplate[]): string[] {
-  return [...new Set(templates.map((t) => t.niche))].sort()
+  return [...new Set(websiteTemplatesOnly(templates).map((t) => t.niche))].sort()
 }
 
 /**

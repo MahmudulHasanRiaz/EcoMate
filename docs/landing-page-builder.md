@@ -22,6 +22,21 @@ auto-discount, delivery derivation, payment options, lead capture or
 tracking. Builder schema rejects checkout field-smuggling
 (`lib/design-templates/builder-schema.ts`).
 
+## Template libraries — separated
+
+Two libraries, never mixed: the **website** library holds website
+templates only (Classic, Essential, Food, future — Rust
+`TEMPLATE_CATALOG`, payload `kind: "website"`; Gur can never be
+published/applied there), and the **landing** library holds landing
+templates only (generic, Gur, future — admin `LANDING_TEMPLATES`,
+`kind: "landing"`; Food/Classic/Essential never appear there).
+Each surface shows its active template with a **Choose theme**
+button; the library opens in its own dialog with search, category/
+niche filter, choose (preview-before-apply on website), and the
+active template marked and sorted first. A page already using a
+template outside its library keeps rendering from its stored
+sections/document and shows that id as Active until changed.
+
 ## Engine features (all surfaces)
 
 - Fields per tenant config: name, BD phone, email (enabled/required),

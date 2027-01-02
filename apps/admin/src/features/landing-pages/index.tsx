@@ -23,7 +23,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
-import { LANDING_TEMPLATES, presetSections, type LandingTemplatePreset } from './landing-templates'
+import {
+  LANDING_TEMPLATES, filterLandingTemplates, landingCategories,
+  presetSections, type LandingTemplatePreset,
+} from './landing-templates'
 import {
   DndContext, KeyboardSensor, PointerSensor, closestCenter,
   useSensor, useSensors, type DragEndEvent,
@@ -303,6 +306,9 @@ export function LandingPages() {
   const [primaryColor, setPrimaryColor] = useState('#3730a3')
   const [contactWidgetEnabled, setContactWidgetEnabled] = useState(true)
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
+  const [templateLibraryOpen, setTemplateLibraryOpen] = useState(false)
+  const [templateQuery, setTemplateQuery] = useState('')
+  const [templateCategory, setTemplateCategory] = useState('')
   const searchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const productSearchRef = useRef<HTMLDivElement>(null)
   // Add Section uses the Radix DropdownMenu below: it portals out of the
@@ -669,6 +675,7 @@ export function LandingPages() {
   // new page never creates with 0 sections. Replacing existing
   // sections is explicit via the card button label.
   const applyPreset = (preset: LandingTemplatePreset) => {
+    setTemplateLibraryOpen(false)
     setTemplateId(preset.id)
     setSections(presetSections(preset))
     markDirty()
@@ -1192,26 +1199,116 @@ export function LandingPages() {
                     onCheckedChange={v => { setContactWidgetEnabled(v); markDirty() }} />
                 </div>
 
-                {pageType === 'template' && (
+                {pageType === 'template' && (() => {
+                  // Active landing template only here; the full
+                  // landing library opens in its own place.
+                  // Website templates never appear in it.
+                  const activePreset = LANDING_TEMPLATES
+                    .find((preset) => preset.id === templateId)
+                  const visible = filterLandingTemplates(
+                    LANDING_TEMPLATES, templateQuery,
+                    templateCategory, templateId)
+                  return (
                   <div className='space-y-1.5'>
                     <Label>Template</Label>
-                    <div className='grid gap-2 sm:grid-cols-3'>
-                      {LANDING_TEMPLATES.map((preset) => (
-                        <div key={preset.id}
-                          className={`rounded-[4px] border p-2 ${templateId === preset.id ? 'border-primary ring-1 ring-primary' : ''}`}>
-                          <TemplateThumbnail preset={preset} />
-                          <p className='mt-2 text-[13px] font-bold'>{preset.label}</p>
-                          <p className='text-xs text-muted-foreground'>{preset.sections.length} sections</p>
-                          <Button type='button' size='sm' variant={templateId === preset.id ? 'default' : 'outline'}
-                            className='mt-2 h-8 w-full rounded-[4px]'
-                            onClick={() => applyPreset(preset)}>
-                            {sections.length > 0 ? 'Replace sections' : 'Use template'}
-                          </Button>
-                        </div>
-                      ))}
+                    <div className='flex flex-wrap items-center gap-2 rounded-[4px] border p-2.5'>
+                      {activePreset ? (
+                        <>
+                          <span className='w-20 shrink-0'>
+                            <TemplateThumbnail preset={activePreset} />
+                          </span>
+                          <span>
+                            <span className='block text-[13px] font-bold'>
+                              {activePreset.label}
+                            </span>
+                            <span className='block text-xs capitalize text-muted-foreground'>
+                              {activePreset.category} · {activePreset.sections.length} sections
+                            </span>
+                          </span>
+                          <Badge className='rounded-[4px]'>Active</Badge>
+                        </>
+                      ) : (
+                        <span className='text-[13px] font-bold'>
+                          {templateId}
+                          <Badge className='ml-2 rounded-[4px]'>Active</Badge>
+                        </span>
+                      )}
+                      <Button type='button' size='sm'
+                        className='ml-auto h-8 rounded-[4px]'
+                        onClick={() => setTemplateLibraryOpen(true)}>
+                        <LayoutGrid className='mr-1 h-4 w-4' />Choose theme
+                      </Button>
                     </div>
+
+                    <Dialog open={templateLibraryOpen}
+                      onOpenChange={setTemplateLibraryOpen}>
+                      <DialogContent
+                        className='max-h-[92dvh] w-[min(96vw,72rem)] max-w-none overflow-y-auto rounded-[6px] p-0'>
+                        <DialogHeader className='border-b px-3 py-2'>
+                          <DialogTitle className='text-[15px]'>
+                            Choose theme
+                          </DialogTitle>
+                        </DialogHeader>
+                        <div className='flex flex-wrap items-center gap-1 border-b px-3 py-2'>
+                          <span className='relative'>
+                            <Search className='pointer-events-none absolute left-2 top-2 h-4 w-4 text-muted-foreground' />
+                            <Input value={templateQuery}
+                              onChange={(e) => setTemplateQuery(e.target.value)}
+                              placeholder='Search' aria-label='Search'
+                              className='h-8 w-44 rounded-[4px] pl-8 text-[13px]' />
+                          </span>
+                          <Button type='button' size='sm'
+                            variant={templateCategory === '' ? 'default' : 'outline'}
+                            className='h-8 rounded-[4px]'
+                            onClick={() => setTemplateCategory('')}>All</Button>
+                          {landingCategories(LANDING_TEMPLATES).map((category) => (
+                            <Button key={category} type='button' size='sm'
+                              variant={templateCategory === category ? 'default' : 'outline'}
+                              className='h-8 rounded-[4px] capitalize'
+                              onClick={() => setTemplateCategory(category)}>
+                              {category}
+                            </Button>
+                          ))}
+                        </div>
+                        {visible.length === 0 && (
+                          <p className='p-3 text-[13px] text-muted-foreground'>
+                            No template matches
+                          </p>
+                        )}
+                        <div className='grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3'>
+                          {visible.map((preset) => {
+                            const isActive = templateId === preset.id
+                            return (
+                            <div key={preset.id}
+                              className={`rounded-[4px] border p-3 ${isActive ? 'border-primary ring-1 ring-primary' : ''}`}>
+                              <TemplateThumbnail preset={preset} />
+                              <p className='mt-2 flex flex-wrap items-center gap-2 text-[13px] font-bold'>
+                                {preset.label}
+                                {isActive && (
+                                  <Badge className='rounded-[4px]'>Active</Badge>
+                                )}
+                              </p>
+                              <p className='text-xs capitalize text-muted-foreground'>
+                                {preset.category} · {preset.sections.length} sections
+                              </p>
+                              <Button type='button' size='sm'
+                                variant={isActive ? 'default' : 'outline'}
+                                className='mt-2 h-8 w-full rounded-[4px]'
+                                onClick={() => applyPreset(preset)}>
+                                {isActive
+                                  ? 'Active'
+                                  : sections.length > 0
+                                    ? 'Replace sections' : 'Use template'}
+                              </Button>
+                            </div>
+                            )
+                          })}
+                        </div>
+                      </DialogContent>
+                    </Dialog>
                   </div>
-                )}
+                  )
+                })()}
                 {pageType === 'template' && (
                 <div className='space-y-1.5'>
                   <Label>Brand Primary Color</Label>
