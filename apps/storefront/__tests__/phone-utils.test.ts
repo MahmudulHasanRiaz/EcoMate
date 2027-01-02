@@ -13,6 +13,11 @@ describe('normalizePhone — Bangla digits', () => {
     '১৭১২৩৪৫৬৭৮',
     '০17১২3৪৫6৭৮', // mixed Bangla/ASCII
     '+880 ১৭১২-৩৪৫৬৭৮', // space + dash
+    '+880-1712-345678', // country code + dashes (>11 chars)
+    '880-1712-345678',
+    '+8801712 345 678',
+    '01712-345-678',
+    '(+880) 1712-345678',
     '০১৭১২ ৩৪৫-৬৭৮',
   ])('normalizes %s to +8801712345678', (raw) => {
     expect(normalizePhone(raw)).toBe('+8801712345678');
@@ -35,7 +40,7 @@ describe('landing checkout — Bangla digits', () => {
       signals,
       'fp-1',
     );
-    expect(payload).toMatchObject({ phone: '01712345678' });
+    expect(payload).toMatchObject({ phone: '+8801712345678' });
   });
 
   it('sandbox checkout accepts a Bangla-digit phone and folds it', () => {
@@ -50,7 +55,7 @@ describe('landing checkout — Bangla digits', () => {
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.payload).toMatchObject({ guestPhone: '01712345678' });
+    expect(r.payload).toMatchObject({ guestPhone: '+8801712345678' });
   });
 
   it('sandbox lead accepts a Bangla-digit phone and folds it', () => {
@@ -88,4 +93,22 @@ describe('landing checkout — Bangla digits', () => {
     );
     expect(r.ok).toBe(false);
   });
+});
+
+describe('landing/custom — one Classic phone behavior', () => {
+  const signals = { device: { deviceType: 'mobile' }, ctxId: 'ctx-1' };
+  it.each(['+880-1712-345678', '880 1712 345678', '01712-345678'])(
+    'lead + sandbox checkout + sandbox lead normalize %s',
+    (raw) => {
+      expect(buildLeadPayload({ name: 'Rahim', phone: raw }, signals, 'fp-1'))
+        .toMatchObject({ phone: '+8801712345678' });
+      const co = validateCheckoutPayload(
+        { name: 'Buyer', phone: raw, address: 'Dhaka', items: [{ productId: 'p1', quantity: 1 }] },
+        new Set(['p1']),
+      );
+      expect(co.ok && co.payload).toMatchObject({ guestPhone: '+8801712345678' });
+      const lead = validateLeadPayload({ name: 'Buyer', phone: raw }, new Set(['p1']));
+      expect(lead.ok && lead.payload).toMatchObject({ phone: '+8801712345678' });
+    },
+  );
 });

@@ -19,7 +19,7 @@ import {
   collectCheckoutSignals,
   type PublicGateway,
 } from '@/lib/landing-checkout';
-import { foldBanglaDigits } from '@/lib/phone-utils';
+import { foldBanglaDigits, normalizePhone } from '@/lib/phone-utils';
 import EcoMateCredit from '@/components/EcoMateCredit';
 import { useAutoDiscounts } from '@/hooks/useAutoDiscounts';
 import nextDynamic from "next/dynamic";
@@ -856,7 +856,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
   const [couponError, setCouponError] = useState("");
   const [couponLoading, setCouponLoading] = useState(false);
   const leadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isValidPhone = phoneRaw.length === 11 && phoneRaw.startsWith("01");
+  const isValidPhone = normalizePhone(phoneRaw) !== null;
   const { items, subtotal, reset: resetOrder } = useOrder();
   const { config } = useStorefrontConfig();
   const { user } = useAuth();
@@ -951,9 +951,10 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
   const removeCoupon = () => { setAppliedCoupon(null); setCouponInput(""); setCouponError(""); };
 
   const validatePhone = (phone: string): boolean => {
-    const cleaned = foldBanglaDigits(phone).replace(/[\s-]/g, '');
-    if (!/^01[3-9]\d{8}$/.test(cleaned) && !/^\+8801[3-9]\d{8}$/.test(cleaned)) {
-      setPhoneError("Valid BD phone number required: 01XXXXXXXXX");
+    // One Classic checkout behavior: +880/880/01/1… with
+    // spaces/dashes/hyphens all normalize to +880…
+    if (!normalizePhone(phone)) {
+      setPhoneError("Valid BD phone number required: 01XXXXXXXXX or +8801XXXXXXXXX");
       return false;
     }
     setPhoneError("");
@@ -998,7 +999,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
     const val = (n: string) =>
       (form.elements.namedItem(n) as HTMLInputElement | null)?.value?.trim() || "";
     const name = val("name");
-    const phone = phoneRaw;
+    const phone = normalizePhone(phoneRaw) || phoneRaw.trim();
     const address = val("address");
     const email = val("email");
     const thanaVal = thana || val("thana");
@@ -1011,7 +1012,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
       const errs: Record<string, string> = {};
       if (!items.some(i => i.quantity > 0)) errs.items = "অন্তত একটি গুড় বেছে নিন।";
       if (name.length < 2 || name.length > 120) errs.name = "আপনার পুরো নাম কমপক্ষে ২ অক্ষরে লিখুন।";
-      if (!/^(?:0|\+880)(1[3-9]\d{8})$/.test(phone.replace(/[\s-]/g, ""))) errs.phone = "ইংরেজি সংখ্যায় ১১ সংখ্যার মোবাইল নম্বর লিখুন, যেমন 01712345678।";
+      if (!normalizePhone(phoneRaw)) errs.phone = "সঠিক মোবাইল নম্বর লিখুন, যেমন 01712345678 বা +8801712345678।";
       const words = address.split(/[\s,،]+/).filter(Boolean).length;
       if (address.length < 5 || words < 2) errs.address = "পুরো ঠিকানা লিখুন — অন্তত এলাকা ও জেলা (যেমন: মিরপুর, ঢাকা)।";
       setFieldErrors(errs);
@@ -1367,7 +1368,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               <label htmlFor="km-phone">মোবাইল নম্বর<small>Phone number</small></label>
               <input id="km-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" required aria-invalid={fieldErrors.phone ? "true" : "false"}
                 value={phoneRaw}
-                onChange={(e) => { let d = foldBanglaDigits(e.target.value).replace(/[^0-9]/g, ''); if (d.startsWith('880')) d = '0' + d.slice(3); setPhoneRaw(d.slice(0, 11)); }} />
+                onChange={(e) => setPhoneRaw(e.target.value)} />
               <p className="hint">এই নম্বরেই অর্ডার কনফার্ম করব।</p>
               {fieldErrors.phone ? <p className="field-error" id="phoneError">{fieldErrors.phone}</p> : phoneError ? <p className="field-error">{phoneError}</p> : null}
             </div>
@@ -1583,8 +1584,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             <input type="text" name="name" placeholder={gur ? "আপনার নাম" : "Your Full Name"} required className={inputCls} />
             <div className="relative">
               {gur ? <label className="block mb-1.5 text-sm font-extrabold">মোবাইল নম্বর <span className="font-semibold opacity-60">Phone number</span></label> : null}
-            <input type="tel" name="phone" placeholder={gur ? "মোবাইল নম্বর" : "Phone Number (11 digits)"} required
-                onChange={(e) => setPhoneRaw(foldBanglaDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 11))}
+            <input type="tel" name="phone" placeholder={gur ? "মোবাইল নম্বর" : "Phone Number"} required
+                onChange={(e) => setPhoneRaw(e.target.value)}
                 value={phoneRaw}
                 className={inputCls} />
               {gur && !isValidPhone ? (
