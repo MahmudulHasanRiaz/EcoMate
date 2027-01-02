@@ -62,6 +62,25 @@ pub(super) fn conversation_json(website_fields: bool) -> String {
                AND m."conversationId" = c.id
                AND m.direction = 'INBOUND'
           ) AT TIME ZONE 'UTC', {TS}),
+          'waitingSinceAt', to_char((
+            SELECT min(m."createdAt") FROM "InboxMessage" m
+             WHERE m.tenant_id = c.tenant_id
+               AND m."conversationId" = c.id
+               AND m.direction = 'INBOUND'
+               AND COALESCE(to_jsonb(m)->>'actor_kind','customer') = 'customer'
+               AND m.status::text <> 'FAILED'
+               AND m."deletedAt" IS NULL
+               AND NOT EXISTS (SELECT 1 FROM "InboxMessage" o
+                                WHERE o.tenant_id = c.tenant_id
+                                  AND o."conversationId" = m."conversationId"
+                                  AND o.direction = 'OUTBOUND'
+                                  AND (to_jsonb(o)->>'actor_kind' = 'human_agent'
+                                       OR (to_jsonb(o)->>'actor_kind' IS NULL
+                                           AND o."senderUserId" IS NOT NULL))
+                                  AND o.status::text <> 'FAILED'
+                                  AND o."deletedAt" IS NULL
+                                  AND (o."createdAt", o.id) > (m."createdAt", m.id))
+          ) AT TIME ZONE 'UTC', {TS}),
           'unreadCount', c."unreadCount",
           'lastMessageAt', to_char(c."lastMessageAt" AT TIME ZONE 'UTC', {TS}),
           'lastMessagePreview', c."lastMessagePreview",

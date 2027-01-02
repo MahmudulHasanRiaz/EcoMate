@@ -769,6 +769,14 @@ pub async fn handover(
                     user_id.as_deref(),
                 )
                 .await?;
+                repo_write::record_conversation_event(
+                    conn,
+                    &tenant_id,
+                    id,
+                    "handover",
+                    user_id.as_deref(),
+                )
+                .await?;
                 let _ = repo_write::audit(
                     conn,
                     &tenant_id,

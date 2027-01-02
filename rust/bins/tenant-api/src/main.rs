@@ -384,6 +384,10 @@ async fn main() -> anyhow::Result<()> {
     let pool_config = PoolConfig::from_env(DbKind::Tenant)?;
     PoolConfig::check_budget(std::slice::from_ref(&pool_config))?;
     let db = Arc::new(DbPool::connect_lazy(pool_config)?);
+    // Fatal boot gate (pre-AI): BYPASSRLS/superuser tenant role
+    // refuses boot here in main, not in a spawned prewarm task
+    // whose panic would only kill that task.
+    db.assert_tenant_role_safe().await;
     {
         let db = Arc::clone(&db);
         tokio::spawn(async move { db.prewarm().await });

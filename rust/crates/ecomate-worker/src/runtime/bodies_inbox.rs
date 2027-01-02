@@ -1269,7 +1269,7 @@ mod tests {
                     ecomate_db::PoolConfig::from_env_map(
                         ecomate_db::DbKind::Tenant,
                         &std::collections::HashMap::from([(
-                            "DATABASE_URL".to_string(),
+                            "TENANT_DATABASE_URL".to_string(),
                             "postgres://u:p@127.0.0.1:1/db".to_string(),
                         )]),
                     )
