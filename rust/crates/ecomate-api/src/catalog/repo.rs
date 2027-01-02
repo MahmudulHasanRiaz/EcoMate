@@ -204,7 +204,35 @@ fn list_products_sql(order_col: &str, dir: &str) -> String {
 /// override base/sale/effective prices (semantics in
 /// crate::website_commerce). Exceptions-only LEFT JOIN on the
 /// override PK: no row = visible at tenant price.
+// Category predicate shared by both list SQL variants. $4 is the
+// category id, `slug_param` the category slug (the storefront
+// sends `?category=<slug>`); either selects that category AND
+// its descendants (parent `food` must include child
+// `food-grocery` products, and the child alone only its own).
+// UNION (not UNION ALL) keeps a parentId cycle from recursing
+// forever; every leg stays tenant-scoped. An unknown id/slug
+// matches no category, so the list is empty — never unfiltered.
+fn category_filter_sql(slug_param: &str) -> String {
+    format!(
+        r#"AND (($4::text IS NULL AND {slug_param}::text IS NULL)
+             OR p."categoryId" IN (
+               WITH RECURSIVE category_tree AS (
+                 SELECT c.id FROM "Category" c
+                 WHERE c.tenant_id = $1::uuid
+                   AND (($4::text IS NOT NULL AND c.id = $4)
+                        OR ({slug_param}::text IS NOT NULL AND c.slug = {slug_param}))
+                 UNION
+                 SELECT child.id FROM "Category" child
+                 JOIN category_tree parent ON child."parentId" = parent.id
+                 WHERE child.tenant_id = $1::uuid
+               ) SELECT id FROM category_tree))"#
+    )
+}
+
 fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> String {
+    // Slug binds after the legacy $1..$14; the website variant
+    // already spends $15 on the website id, so slug is $16 there.
+    let category_filter = category_filter_sql(if website { "$16" } else { "$15" });
     if !website {
         return format!(
             r#"SELECT {PRODUCT_JSON} AS j, count(*) OVER () AS total
@@ -217,7 +245,7 @@ fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> Strin
                                AND v.tenant_id = p.tenant_id
                                AND v.sku ILIKE '%' || $2 || '%'))
              AND ($3::text IS NULL OR p.type = $3)
-             AND ($4::text IS NULL OR p."categoryId" = $4)
+             {category_filter}
              AND ($5::numeric IS NULL OR p."effectivePrice" >= $5)
              AND ($6::numeric IS NULL OR p."effectivePrice" <= $6)
              AND ($7::bool IS NULL OR p."isActive" = $7)
@@ -266,7 +294,7 @@ fn list_products_sql_website(order_col: &str, dir: &str, website: bool) -> Strin
                                AND v.tenant_id = p.tenant_id
                                AND v.sku ILIKE '%' || $2 || '%'))
              AND ($3::text IS NULL OR p.type = $3)
-             AND ($4::text IS NULL OR p."categoryId" = $4)
+             {category_filter}
              AND ($5::numeric IS NULL OR {WEBSITE_EFFECTIVE_PRICE} >= $5)
              AND ($6::numeric IS NULL OR {WEBSITE_EFFECTIVE_PRICE} <= $6)
              AND ($7::bool IS NULL OR p."isActive" = $7)
@@ -386,8 +414,44 @@ mod tests {
     #[test]
     fn category_filter_binds_text_not_uuid() {
         let sql = list_products_sql("p.\"createdAt\"", "DESC");
-        assert!(sql.contains(r#"($4::text IS NULL OR p."categoryId" = $4)"#));
+        assert!(sql.contains("$4::text IS NULL"), "{sql}");
+        assert!(sql.contains("c.id = $4"), "{sql}");
         assert!(!sql.contains("$4::uuid"));
+    }
+
+    /// Storefront sends `?category=<slug>` (food / food-grocery):
+    /// the slug must reach SQL (it was dropped by the DTO, so all
+    /// products listed), and a parent category must include its
+    /// descendants while a child stays scoped to its subtree.
+    #[test]
+    fn category_slug_filter_includes_descendants() {
+        for (website, slug_param) in [(false, "$15"), (true, "$16")] {
+            let sql = list_products_sql_website("p.\"createdAt\"", "DESC", website);
+            assert!(
+                sql.contains(&format!("c.slug = {slug_param}")),
+                "slug predicate missing (website={website}): {sql}"
+            );
+            assert!(
+                sql.contains("WITH RECURSIVE category_tree"),
+                "descendant recursion missing (website={website}): {sql}"
+            );
+            assert!(
+                sql.contains(r#"child."parentId" = parent.id"#),
+                "parent/child join missing (website={website}): {sql}"
+            );
+            // Tenant scope on both recursion legs + cycle safety.
+            assert_eq!(sql.matches("tenant_id = $1::uuid").count(), 3, "{sql}");
+            assert!(sql.contains("UNION\n"), "{sql}");
+            assert!(!sql.contains("UNION ALL"), "{sql}");
+            // No filter = both params null; unknown slug/id matches
+            // no category (empty list), never the whole catalogue.
+            assert!(
+                sql.contains(&format!(
+                    "($4::text IS NULL AND {slug_param}::text IS NULL)"
+                )),
+                "{sql}"
+            );
+        }
     }
 
     #[test]
@@ -526,6 +590,12 @@ pub async fn list_products(
     if let Some(website_id) = website_id {
         query = query.bind(website_id);
     }
+    // Category slug ($15 legacy / $16 website): slugified like the
+    // product-slug lookup so `Food Grocery` and `food-grocery`
+    // resolve the same; a slug that slugifies to empty stays a
+    // filter (matches nothing) instead of widening to all.
+    let category_slug = q.category.as_deref().map(slugify);
+    query = query.bind(category_slug.as_deref());
     let rows: Vec<(Value, i64)> = query.fetch_all(conn).await.map_err(db_err_pub)?;
     let total = rows.first().map(|r| r.1).unwrap_or(0);
     Ok((

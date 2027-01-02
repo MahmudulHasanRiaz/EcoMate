@@ -1,4 +1,6 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest'
+import channelPagesSource from './channel-pages.tsx?raw'
 import { cleanChannelText, fmtDate, fmtDateTime } from './channel-pages'
 
 describe('Sales Channels date formats', () => {
@@ -22,5 +24,17 @@ describe('Sales Channels date formats', () => {
       'Failed at 04 Dec 2026, 6:29 am GMT+6, retry 05 Dec 2026',
     )
     expect(cleanChannelText('No dates here')).toBe('No dates here')
+  })
+})
+
+describe('Sales Channels overview store-list gate', () => {
+  it('only fetches GET /stores when admin_stores is held (no 403 toast otherwise)', () => {
+    const overview = channelPagesSource.slice(
+      channelPagesSource.indexOf('export function ChannelsOverviewPage'),
+      channelPagesSource.indexOf('function EntityPage'),
+    )
+    expect(overview).toContain("hasFeature('admin_stores')")
+    expect(overview).toContain('useStores(hasExternal)')
+    expect(overview).not.toContain('useStores()')
   })
 })
