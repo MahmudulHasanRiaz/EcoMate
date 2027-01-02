@@ -8,6 +8,7 @@
  * (checkout.settings.mode); absent = Food popup, others page.
  */
 import React, { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCheckoutEngine } from "./useCheckoutEngine";
@@ -48,6 +49,7 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
     submitting, handlePlaceOrder, paymentPopup, setPaymentPopup,
     paymentSuccessCallback, coClear, isBuyNow, router, checkoutStyle,
     blockedPhoneOpen, setBlockedPhoneOpen, loadErrors, setLoadRetryNonce,
+    isRedirectingToThankYou,
   } = e;
 
   useEffect(() => {
@@ -89,7 +91,12 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                 <button type="button" onClick={() => setLoadRetryNonce((n: number) => n + 1)}><b>Try again</b></button>
               </div>
             )}
-            {coItems.length === 0 ? (
+            {isRedirectingToThankYou ? (
+              <div className="co-form" role="status">
+                <p><b>Order placed successfully - অর্ডার সফল হয়েছে</b></p>
+                <p>Taking you to your order confirmation…</p>
+              </div>
+            ) : coItems.length === 0 ? (
               <div className="co-form">
                 <p>Your cart is empty.</p>
                 <button type="button" className="btn-place" onClick={onClose}>Continue Shopping</button>
@@ -387,6 +394,13 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
  *  dispatch CHECKOUT_POPUP_EVENT only when theme mode = popup. */
 export default function FoodCheckoutPopupHost() {
   const [open, setOpen] = useState(false);
+  const pathname = usePathname();
+  // Host lives in the (main) layout, so it survives the thank-you
+  // navigation: without this the popup stayed open over the
+  // confirmation page showing the just-cleared cart as empty.
+  useEffect(() => {
+    if (pathname?.startsWith("/checkout")) setOpen(false);
+  }, [pathname]);
   useEffect(() => {
     const onOpen = () => setOpen(true);
     window.addEventListener(CHECKOUT_POPUP_EVENT, onOpen);

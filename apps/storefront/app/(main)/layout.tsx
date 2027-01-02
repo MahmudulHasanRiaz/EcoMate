@@ -8,7 +8,7 @@ import {
   LazyFloatingWidgets,
   LazyFoodCheckoutPopupHost,
 } from "@/components/ClientChrome";
-import HideOnCheckout from "@/components/HideOnCheckout";
+import HideOnCheckout, { FoodSpaceWrap } from "@/components/HideOnCheckout";
 import FlyCartLayer from "@/components/FlyCartLayer";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
 import { parseThemeDocument } from "@/lib/design-templates/builder-schema";
@@ -52,7 +52,7 @@ export default async function MainLayout({
       {/* Space main has 80px mobile bottom padding, not the
           Classic 96px dock clearance. */}
       <main className={`flex-1 ${isFood ? "pb-20 md:pb-0" : "pb-24 md:pb-0"}`}>
-        {isFood ? <div className="food-space"><div className="page">{children}</div></div> : children}
+        {isFood ? <FoodSpaceWrap>{children}</FoodSpaceWrap> : children}
       </main>
       <HideOnCheckout>
         <Footer config={config} variant={themeDoc?.footer?.variant} settings={themeDoc?.footer?.settings as any} />

@@ -32,3 +32,22 @@ describe("checkout mode (theme setting)", () => {
     expect(popup).not.toContain("createOrder");
   });
 });
+
+describe("popup confirmation + Classic checkout wrap", () => {
+  it("popup shows placed confirmation, host closes on checkout navigation", () => {
+    const popup = readFileSync(
+      join(__dirname, "../../components/checkout/FoodCheckoutPopup.tsx"), "utf8");
+    expect(popup).toContain("isRedirectingToThankYou");
+    expect(popup).toContain("Order placed successfully");
+    expect(popup).toContain('pathname?.startsWith("/checkout")');
+  });
+  it("Classic checkout renders outside the food-space reset", () => {
+    const layout = readFileSync(
+      join(__dirname, "../../app/(main)/layout.tsx"), "utf8");
+    const wrap = readFileSync(
+      join(__dirname, "../../components/HideOnCheckout.tsx"), "utf8");
+    expect(layout).toContain("FoodSpaceWrap");
+    expect(wrap).toContain('pathname.startsWith("/checkout")');
+    expect(wrap).toContain('className="food-space"');
+  });
+});

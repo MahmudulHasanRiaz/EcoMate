@@ -189,7 +189,8 @@ pub(super) fn list_row_json(website_fields: bool) -> String {
           'status', CASE WHEN st.id IS NULL THEN NULL ELSE
             jsonb_build_object('id', st.id, 'name', st.name,
               'color', st.color, 'isInitial', st."isInitial",
-              'isFinal', st."isFinal", 'sortOrder', st."sortOrder") END,
+              'isFinal', st."isFinal", 'sortOrder', st."sortOrder",
+              'nextStatuses', COALESCE(st."nextStatuses", '[]'::jsonb)) END,
           'subtotal', o.subtotal::text,
           'shippingCharge', o."shippingCharge"::text,
           'discount', o.discount::text, 'discountType', o."discountType",
