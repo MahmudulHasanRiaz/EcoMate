@@ -17,7 +17,7 @@ import { useCart } from "@/context/CartContext";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
 import ProductCard from "@/components/ProductCard";
 import FoodRecent from "../builder/FoodRecent";
-import "./food-space.css";
+import "../builder/food-space.css";
 
 const Circled = ({ word }: { word: string }) => (
   <span className="circled">{word}

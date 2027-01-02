@@ -4,7 +4,7 @@
  * exactly like Space (collections don't show it). */
 import ProductCard from "@/components/ProductCard";
 import FoodRecent from "../builder/FoodRecent";
-import "./food-space.css";
+import "../builder/food-space.css";
 
 export default function FoodListing({
   kicker, titleEn, titleBn, products, emptyText, showRecent,
