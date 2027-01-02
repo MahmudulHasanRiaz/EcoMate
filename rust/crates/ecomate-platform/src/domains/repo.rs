@@ -596,13 +596,42 @@ pub async fn mark_checked(
     enrich(conn, tenant_id, row).await
 }
 
+/// Persist a real TLS probe result: tlsStatus + lastCheckedAt
+/// move together, so console display is probed truth, never a
+/// stale NULL rendered as "not issued / never checked".
+pub async fn stamp_tls(
+    conn: &mut PgConnection,
+    tenant_id: &str,
+    domain_id: &str,
+    tls_status: &str,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        r#"UPDATE "TenantDomain" AS d SET "tlsStatus" = $2,
+             "lastCheckedAt" = $3::timestamp, "updatedAt" = $3::timestamp
+           WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
+    );
+    let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(domain_id)
+        .bind(tls_status)
+        .bind(wall_now())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let row = row.ok_or_else(domain_not_found)?.0;
+    enrich(conn, tenant_id, row).await
+}
+
 /// Verify success (Node verifyDomainRow): optional demote + promote.
+/// `tls_status` is the probed truth from the caller (ACTIVE when
+/// the handshake already serves, PENDING while issuing) — never
+/// a hardcoded guess.
 pub async fn verify_domain(
     conn: &mut PgConnection,
     tenant_id: &str,
     domain_id: &str,
     is_apex: bool,
     promote: bool,
+    tls_status: &str,
 ) -> Result<Value, ApiError> {
     if promote {
         sqlx::query(
@@ -621,7 +650,7 @@ pub async fn verify_domain(
         r#"UPDATE "TenantDomain" AS d SET
              status = 'VERIFIED'::"TenantDomainStatus",
              "verifiedAt" = $2::timestamp, "lastCheckedAt" = $2::timestamp,
-             "tlsStatus" = 'PENDING', "isPrimary" = $3, "isApex" = $4,
+             "tlsStatus" = $5, "isPrimary" = $3, "isApex" = $4,
              "makePrimaryOnVerify" = false, "updatedAt" = $2::timestamp
            WHERE d.id::text = $1::text RETURNING {DOMAIN_JSON} AS j"#
     );
@@ -630,6 +659,7 @@ pub async fn verify_domain(
         .bind(wall_now())
         .bind(promote)
         .bind(is_apex)
+        .bind(tls_status)
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -880,4 +910,61 @@ pub async fn list_websites(
     .await
     .map_err(db_err)?;
     Ok(rows.into_iter().map(|(j,)| j).collect())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tls_stamp_tests {
+    use super::*;
+
+    /// Recheck stamp: a subdomain row born tlsStatus/lastCheckedAt
+    /// NULL persists probed ACTIVE + a real lastCheckedAt.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_domain_tls_stamp_persists_truth() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        let tenant = crate::rowjson::new_id();
+        let domain = crate::rowjson::new_id();
+        for stmt in [
+            "CREATE TYPE pg_temp.\"TenantDomainType\" AS ENUM ('SUBDOMAIN','CUSTOM')".to_string(),
+            "CREATE TYPE pg_temp.\"TenantDomainRole\" AS ENUM ('STANDARD','REDIRECT')".to_string(),
+            "CREATE TYPE pg_temp.\"TenantDomainStatus\" AS ENUM \
+             ('PENDING','VERIFIED','ACTIVE','FAILED','DISABLED')"
+                .to_string(),
+            "CREATE TEMP TABLE \"TenantDomain\" (id uuid, \"tenantId\" uuid, \
+             host text, type \"TenantDomainType\", \"baseDomain\" text, \
+             \"isPrimary\" bool, role \"TenantDomainRole\", \"isApex\" bool, \
+             \"makePrimaryOnVerify\" bool, \"verificationToken\" text, \
+             status \"TenantDomainStatus\", \"tlsStatus\" text, \
+             \"verifiedAt\" timestamp, \"lastCheckedAt\" timestamp, \
+             \"createdAt\" timestamp, \"updatedAt\" timestamp, \
+             \"websiteId\" text, \"websiteRole\" text)"
+                .to_string(),
+            format!(
+                "INSERT INTO \"TenantDomain\" VALUES ('{domain}','{tenant}',\
+                 'demo.faah.net','SUBDOMAIN','faah.net',true,'STANDARD',false,\
+                 false,NULL,'ACTIVE',NULL,NULL,NULL,now(),now(),NULL,NULL)"
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let out = stamp_tls(&mut conn, &tenant, &domain, "ACTIVE")
+            .await
+            .expect("stamp");
+        assert_eq!(out["tlsStatus"], "ACTIVE");
+        assert!(out["lastCheckedAt"].is_string(), "lastCheckedAt stamped");
+        let row: (String, bool) = sqlx::query_as(
+            "SELECT \"tlsStatus\", \"lastCheckedAt\" IS NOT NULL FROM \"TenantDomain\"",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .expect("row");
+        assert_eq!(row, ("ACTIVE".to_string(), true));
+    }
 }

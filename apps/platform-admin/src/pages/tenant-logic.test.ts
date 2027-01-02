@@ -3,6 +3,7 @@ import {
   activityLabel,
   actorLabel,
   derivedTenantState,
+  isCompTenant,
   planNameByVersionId,
   slugProblem,
   sortTenants,
@@ -170,12 +171,16 @@ describe('sortTenants', () => {
 });
 
 describe('tlsSummary — one consistent state', () => {
-  it('not-issued is one label, not Healthy 0/1 vs Issues 1', () => {
-    const summary = tlsSummary([{ host: 'shop.example.com', tlsStatus: null }]);
-    expect(summary.label).toBe('TLS not issued 0/1');
-    expect(summary.tone).toBe('danger');
-    expect(summary.issues).toBe(1);
+  it('never-probed NULL is not-checked warning, never not-issued danger', () => {
+    const summary = tlsSummary([{ host: 'demo.faah.net', tlsStatus: null }]);
+    expect(summary.label).toBe('TLS not checked 0/1');
+    expect(summary.tone).toBe('warning');
+    expect(summary.issues).toBe(0);
     expect(summary.healthy).toBe(0);
+    const failed = tlsSummary([{ host: 'a', tlsStatus: 'FAILED' }]);
+    expect(failed.label).toBe('TLS failed 0/1');
+    expect(failed.tone).toBe('danger');
+    expect(failed.issues).toBe(1);
   });
 
   it('all healthy, issuing-only, and empty', () => {
@@ -187,6 +192,33 @@ describe('tlsSummary — one consistent state', () => {
     expect(issuing.label).toBe('TLS issuing 1/2');
     expect(issuing.tone).toBe('warning');
     expect(tlsSummary([]).label).toBe('No domains');
+  });
+});
+
+describe('isCompTenant — non-expiring comp state', () => {
+  it('ACTIVE with no trial/period end anywhere is comp', () => {
+    expect(isCompTenant({
+      status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: null,
+      subscription: { status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: null },
+    })).toBe(true);
+  });
+  it('paid, trial, and cancelled tenants are never comp', () => {
+    expect(isCompTenant({
+      status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: '2027-02-01',
+      subscription: { status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: '2027-02-01' },
+    })).toBe(false);
+    expect(isCompTenant({
+      status: 'TRIAL', trialEndsAt: '2027-02-01', currentPeriodEnd: '2027-02-01',
+      subscription: { status: 'TRIAL', trialEndsAt: '2027-02-01', currentPeriodEnd: '2027-02-01' },
+    })).toBe(false);
+    expect(isCompTenant({ status: 'ACTIVE' })).toBe(false);
+  });
+  it('comp tenant derives no expired state', () => {
+    const state = derivedTenantState({
+      status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: null,
+      subscription: { status: 'ACTIVE', trialEndsAt: null, currentPeriodEnd: null },
+    }, NOW);
+    expect(state.kind).toBeNull();
   });
 });
 

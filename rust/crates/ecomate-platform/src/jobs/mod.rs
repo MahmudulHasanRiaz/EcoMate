@@ -3,7 +3,7 @@
 
 pub(crate) mod dto;
 mod handlers;
-mod repo;
+pub(crate) mod repo;
 
 use axum::Router;
 use axum::routing::{get, post};

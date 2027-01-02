@@ -57,6 +57,7 @@ import {
   activityLabel,
   actorLabel,
   derivedTenantState,
+  isCompTenant,
   tlsSummary,
   tlsTone,
 } from './tenant-logic';
@@ -111,6 +112,7 @@ type ConfirmKind =
   | 'plan'
   | 'unbind'
   | 'extend'
+  | 'comp'
   | 'reset'
   | 'repair'
   | 'owner-email'
@@ -641,6 +643,19 @@ export function TenantDetailPage() {
     );
   }
 
+  async function compActivate() {
+    await runAction(
+      'comp',
+      async () => {
+        const response = await api(`/tenants/${tenantId}/comp-activate`, {
+          method: 'POST',
+        });
+        await readJson<unknown>(response);
+      },
+      'Comp activated — this tenant no longer expires and is not billed.',
+    );
+  }
+
   async function toggleSuspension() {
     if (!tenant) return;
     const next = tenant.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
@@ -981,9 +996,11 @@ export function TenantDetailPage() {
   for (const domain of badTlsDomains) {
     const tone = tlsTone(domain.tlsStatus);
     attention.push({
-      text: tone === 'warning'
-        ? `${domain.host} TLS ${formatStatus(domain.tlsStatus ?? 'pending')} — HTTPS not ready yet.`
-        : `${domain.host} TLS ${domain.tlsStatus ? formatStatus(domain.tlsStatus) : 'not issued'} — HTTPS may fail for customers.`,
+      text: !domain.tlsStatus
+        ? `${domain.host} TLS not checked yet — Re-check probes HTTPS and records the result.`
+        : tone === 'warning'
+          ? `${domain.host} TLS ${formatStatus(domain.tlsStatus)} — HTTPS not ready yet.`
+          : `${domain.host} TLS ${formatStatus(domain.tlsStatus)} — HTTPS may fail for customers.`,
       tone: tone === 'warning' ? 'warning' : 'danger',
       tab: 'domains',
     });
@@ -1171,6 +1188,7 @@ export function TenantDetailPage() {
     else if (kind === 'unbind' && storeId) {
       await forceUnbindExternalStore(storeId);
     } else if (kind === 'extend') await extendTrial();
+    else if (kind === 'comp') await compActivate();
     else if (kind === 'reset') await resetOwnerPassword();
     else if (kind === 'repair') await repairOwner();
     else if (kind === 'owner-email') await correctOwnerEmail();
@@ -1252,6 +1270,12 @@ export function TenantDetailPage() {
       confirmLabel: 'Extend trial',
       danger: false,
     },
+    comp: {
+      title: 'Activate comp (non-expiring)',
+      body: `Make "${tenant.name}" a comp tenant? It becomes Active with no trial end and no billing period end — it never expires and no invoice is created. Plan and features stay as they are. Change plan later to return it to billing.`,
+      confirmLabel: 'Activate comp',
+      danger: false,
+    },
     reset: {
       title: 'Send password reset',
       body: `Send a 6-digit reset code to ${tenant.ownerEmail}? The owner can set a new password with it; the current password keeps working until they do.`,
@@ -1306,6 +1330,9 @@ export function TenantDetailPage() {
               </p>
             </div>
             <StatusBadge status={tenant.status} />
+            {isCompTenant(tenant) ? (
+              <span className="badge badge--success">Non-expiring (comp)</span>
+            ) : null}
             {derived.kind === 'trial-expired' || derived.kind === 'period-ended' ? (
               <span className="badge badge--danger">{derived.label}</span>
             ) : null}
@@ -1680,7 +1707,7 @@ export function TenantDetailPage() {
                       ) : (
                         <ShieldAlert size={13} aria-hidden="true" />
                       )}
-                      TLS {primaryDomain.tlsStatus ? formatStatus(primaryDomain.tlsStatus) : 'not issued'}
+                      TLS {primaryDomain.tlsStatus ? formatStatus(primaryDomain.tlsStatus) : 'not checked'}
                     </span>
                   </>
                 ) : (
@@ -1837,6 +1864,26 @@ export function TenantDetailPage() {
             >
               {busy === 'trial' ? 'Extending…' : 'Extend trial'}
             </button>
+          </div>
+          ) : null}
+
+          {canWriteFeatures && tenant.subscription?.status !== 'CANCELLED' ? (
+          <div className="action-block">
+            <h3>Comp (non-expiring)</h3>
+            {isCompTenant(tenant) ? (
+              <p className="muted-note">
+                Non-expiring (comp) — no trial end, no billing period end, no invoice.
+              </p>
+            ) : (
+              <button
+                type="button"
+                className="button"
+                onClick={() => setConfirm('comp')}
+                disabled={!!busy}
+              >
+                {busy === 'comp' ? 'Activating…' : 'Activate comp'}
+              </button>
+            )}
           </div>
           ) : null}
 

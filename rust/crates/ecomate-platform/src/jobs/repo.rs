@@ -265,6 +265,43 @@ fn tls_connector() -> Option<TlsConnector> {
     Some(TlsConnector::from(Arc::new(config)))
 }
 
+/// TLS status to persist after a real handshake probe.
+/// Probe success is ACTIVE truth. A custom domain whose cert is
+/// still issuing (never ACTIVE) stays PENDING on probe failure —
+/// the first handshake is what triggers issuance, so one failure
+/// is not proof of a broken cert. A previously ACTIVE cert that
+/// now fails, and any platform subdomain (wildcard cert must
+/// already serve), is FAILED truth.
+pub fn tls_status_after_probe(
+    previous: Option<&str>,
+    is_custom: bool,
+    probe_ok: bool,
+) -> &'static str {
+    if probe_ok {
+        "ACTIVE"
+    } else if is_custom && previous != Some("ACTIVE") {
+        "PENDING"
+    } else {
+        "FAILED"
+    }
+}
+
+/// Probe with the operator-configured timeout/port (same env
+/// contract as the tls-health job: TLS_PROBE_TIMEOUT_MS /
+/// TLS_PROBE_PORT, defaults 5000ms / 443).
+pub async fn probe_host_default(host: &str) -> Value {
+    let timeout_ms = std::env::var("TLS_PROBE_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(5_000)
+        .clamp(500, 30_000);
+    let port = std::env::var("TLS_PROBE_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(443);
+    probe_host(host, port, Duration::from_millis(timeout_ms)).await
+}
+
 /// Probe one host: TCP + verified TLS handshake, cert validity
 /// window extracted from the leaf. Error text is the transport /
 /// handshake failure (no secrets involved).
@@ -342,4 +379,38 @@ pub async fn job_history(conn: &mut PgConnection, limit: i64) -> Result<Vec<Valu
         &[],
     )
     .await
+}
+
+#[cfg(test)]
+mod tls_probe_tests {
+    use super::tls_status_after_probe;
+
+    #[test]
+    fn probe_success_is_active_truth_for_every_domain_kind() {
+        // demo.faah.net case: subdomain, never checked (NULL),
+        // HTTPS loads -> ACTIVE, never "not issued".
+        assert_eq!(tls_status_after_probe(None, false, true), "ACTIVE");
+        assert_eq!(tls_status_after_probe(None, true, true), "ACTIVE");
+        assert_eq!(
+            tls_status_after_probe(Some("FAILED"), false, true),
+            "ACTIVE"
+        );
+    }
+
+    #[test]
+    fn probe_failure_distinguishes_issuing_from_broken() {
+        // Custom cert still issuing: stays PENDING.
+        assert_eq!(tls_status_after_probe(None, true, false), "PENDING");
+        assert_eq!(
+            tls_status_after_probe(Some("PENDING"), true, false),
+            "PENDING"
+        );
+        // Was serving, now fails: FAILED. Subdomain wildcard
+        // must already serve: FAILED.
+        assert_eq!(
+            tls_status_after_probe(Some("ACTIVE"), true, false),
+            "FAILED"
+        );
+        assert_eq!(tls_status_after_probe(None, false, false), "FAILED");
+    }
 }

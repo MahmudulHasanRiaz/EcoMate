@@ -153,16 +153,17 @@ export function translateString(s: string, dict: Record<string, string>): string
   // TLS attention lines + summary label/detail (tenant-logic tlsSummary)
   const TLS_WORD: Record<string, string> = {
     healthy: 'ঠিক আছে', issuing: 'ইস্যু হচ্ছে', pending: 'পেন্ডিং',
-    'not issued': 'ইস্যু করা হয়নি', failed: 'ব্যর্থ', issued: 'ইস্যু হয়েছে',
+    'not issued': 'ইস্যু করা হয়নি', 'not checked': 'চেক করা হয়নি',
+    failed: 'ব্যর্থ', issued: 'ইস্যু হয়েছে',
     active: 'অ্যাক্টিভ', valid: 'ভ্যালিড',
   };
   if ((m = trimmed.match(/^(.+?) TLS (.+?) — HTTPS (not ready yet|may fail for customers)\.$/)))
     return done(
       `${m[1]} TLS ${TLS_WORD[m[2].toLowerCase()] ?? label(m[2])} — HTTPS ${m[3] === 'not ready yet' ? 'এখনো প্রস্তুত নয়' : 'কাস্টমারদের জন্য ব্যর্থ হতে পারে'}।`,
     );
-  if ((m = trimmed.match(/^(TLS )?(healthy|issuing|not issued|failed) (\d+\/\d+)$/i)))
+  if ((m = trimmed.match(/^(TLS )?(healthy|issuing|not issued|not checked|failed) (\d+\/\d+)$/i)))
     return done(`${m[1] ?? ''}${TLS_WORD[m[2].toLowerCase()]} ${m[3]}`);
-  if ((m = trimmed.match(/^TLS (healthy|issuing|not issued|failed)$/i)))
+  if ((m = trimmed.match(/^TLS (healthy|issuing|not issued|not checked|failed)$/i)))
     return done(`TLS ${TLS_WORD[m[1].toLowerCase()]}`);
   if ((m = trimmed.match(/^(\d[\d,]*) domains? still issuing — HTTPS is not ready there yet\.$/)))
     return done(`${m[1]}টি ডোমেইনে এখনো ইস্যু হচ্ছে — সেখানে HTTPS এখনো প্রস্তুত নয়।`);
