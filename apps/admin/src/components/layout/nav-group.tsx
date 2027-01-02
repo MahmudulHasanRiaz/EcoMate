@@ -109,7 +109,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
         blocks.push(
           <SidebarMenu
             key={`m-${n++}`}
-            className="space-y-0.5 px-1.5"
+            className="gap-0.5 px-1"
             aria-label={currentSection ?? undefined}
           >
             {currentItems.map((item) => renderItem(item, `${item.title}`))}
@@ -134,7 +134,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
               key={`d-${n++}`}
               data-sidebar-group-divider
               aria-hidden
-              className="mx-2.5 my-2 border-t border-border/70"
+              className="mx-2 my-1 border-t border-border/70"
             />
           )
         }
@@ -187,7 +187,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
 
   return (
     // No visual group-name label — the title is accessibility-only.
-    <SidebarGroup className="py-1" ref={navRef} aria-label={title || undefined}>
+    <SidebarGroup className="px-1 py-0.5" ref={navRef} aria-label={title || undefined}>
       {renderBlocks()}
     </SidebarGroup>
   )
@@ -234,7 +234,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
         asChild
         isActive={isActive}
         tooltip={item.title}
-        className="nav-item min-h-[30px] h-auto py-1 px-2 text-[12.5px] font-medium rounded-md gap-2"
+        className="nav-item min-h-[30px] h-auto py-0.5 px-2 text-[12.5px] font-medium rounded-md gap-2"
       >
         {isExternal ? (
           <a
@@ -309,7 +309,7 @@ function SidebarMenuCollapsible({
             isActive={isActive}
             aria-expanded={open}
             aria-controls={contentId}
-            className="nav-item min-h-[30px] h-auto py-1 px-2 text-[12.5px] font-medium rounded-md gap-2"
+            className="nav-item min-h-[30px] h-auto py-0.5 px-2 text-[12.5px] font-medium rounded-md gap-2"
           >
             {item.icon && (
               <span className="nav-chip" aria-hidden>
@@ -324,7 +324,7 @@ function SidebarMenuCollapsible({
           </SidebarMenuButton>
         </CollapsibleTrigger>
         <CollapsibleContent id={contentId} className="CollapsibleContent">
-          <SidebarMenuSub className="border-l border-border/60 ml-3.5 pl-2 space-y-0.5 my-0.5">
+          <SidebarMenuSub className="border-l border-border/60 ml-3 mr-0 pl-1.5 pr-0 py-0 gap-0.5 my-0.5">
             {item.items.map((subItem) => {
               const isSubActive =
                 subItem.url === activeSubUrl(href, item.items)
@@ -333,7 +333,7 @@ function SidebarMenuCollapsible({
                   <SidebarMenuSubButton
                     asChild
                     isActive={isSubActive}
-                    className="nav-sub-item min-h-[26px] h-auto py-1 px-2 text-[12px] font-medium rounded-md gap-2"
+                    className="nav-sub-item min-h-[26px] h-auto py-0.5 px-1.5 text-[12px] font-medium rounded-md gap-2"
                   >
                     <Link {...linkProps(subItem.url)} aria-current={isSubActive ? 'page' : undefined} onClick={() => setOpenMobile(false)} className="flex w-full items-center gap-2">
                       {subItem.icon && (
@@ -393,12 +393,12 @@ function SidebarMenuCollapsedDropdown({
           side="right"
           align="start"
           sideOffset={6}
-          className="rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-1 animate-in fade-in zoom-in-95 duration-100"
+          className="rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-0.5 animate-in fade-in zoom-in-95 duration-100"
         >
-          <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+          <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
             {item.title} {item.badge ? `(${item.badge})` : ''}
           </DropdownMenuLabel>
-          <DropdownMenuSeparator className="bg-border/60 my-1" />
+          <DropdownMenuSeparator className="bg-border/60 my-0.5" />
           <div className="space-y-0.5">
             {item.items.map((sub) => {
               const isSubActive = checkIsActive(href, sub)
@@ -407,7 +407,7 @@ function SidebarMenuCollapsedDropdown({
                   <Link
                     {...linkProps(sub.url)}
                     className={cn(
-                      'flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors',
+                      'flex items-center gap-2 px-2 py-1 text-xs font-medium rounded-md transition-colors',
                       isSubActive ? 'bg-primary-soft text-primary-ink font-semibold' : 'text-muted-foreground hover:text-foreground hover:bg-surface-raised'
                     )}
                   >

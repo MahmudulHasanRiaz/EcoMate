@@ -80,9 +80,9 @@ function InboxSettingsGear() {
             side='right'
             align='end'
             sideOffset={6}
-            className='rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[220px] p-1'
+            className='rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[220px] p-0.5'
           >
-            <DropdownMenuLabel className='px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
+            <DropdownMenuLabel className='px-2 py-1 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
               Inbox settings
             </DropdownMenuLabel>
             <DropdownMenuSeparator className='bg-border/60 my-1' />
@@ -96,7 +96,7 @@ function InboxSettingsGear() {
                   <Link
                     to={link.url}
                     onClick={() => setOpenMobile(false)}
-                    className='flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors text-muted-foreground hover:text-foreground hover:bg-surface-raised'
+                    className='flex items-center gap-2 px-2 py-1 text-xs font-medium rounded-md transition-colors text-muted-foreground hover:text-foreground hover:bg-surface-raised'
                   >
                     <span className='nav-chip' aria-hidden>
                       <link.icon className='size-3' />
@@ -195,7 +195,7 @@ export function AppSidebar() {
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
-      <SidebarHeader>
+      <SidebarHeader className='gap-1 px-1.5 pb-1.5'>
         {/* No panel switcher while payment-pending: every panel is
             closed except billing/setup, so switching is a dead end. */}
         {paymentPending ? (
@@ -206,13 +206,13 @@ export function AppSidebar() {
           <TeamSwitcher />
         )}
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarContent className='gap-0'>
         {/* No scroll-fade mask here: the old `sidebar-fade` sticky
             gradient pseudo-elements permanently overlaid the top and
             bottom 1.25rem of the nav, making the first/last items look
             clipped. The content scrolls (overflow-y-auto) between the
             pinned header/footer instead. */}
-        <nav aria-label='Primary' className='min-h-0 pb-3'>
+        <nav aria-label='Primary' className='min-h-0 pb-1.5'>
           {mainGroups.map((props, idx) => (
             <NavGroup key={props.title || props.panel || idx} {...props} />
           ))}
@@ -221,17 +221,17 @@ export function AppSidebar() {
             (All default, brand logo + colour) lives here. */}
         {showInboxGear && <InboxPlatformFilter />}
       </SidebarContent>
-      <SidebarFooter>
+      <SidebarFooter className='gap-1 px-1.5 pt-1.5'>
         {filteredFooter.length > 0 && (
           <NavGroup title='' items={filteredFooter} />
         )}
         {showInboxGear && <InboxSettingsGear />}
-        <p className='px-2 pt-1 text-[10px] text-muted-foreground tabular-nums group-data-[collapsible=icon]:hidden' title='Build'>{formatBuildStamp()}</p>
+        <p className='px-1.5 pt-0.5 text-[10px] text-muted-foreground tabular-nums group-data-[collapsible=icon]:hidden' title='Build'>{formatBuildStamp()}</p>
         {/* Mobile + clock-applicable only (HR + Employee profile): account
             pinned at the sidebar bottom while the compact clock pill stays
             in the header. Otherwise the account stays in the header, so
             this renders nothing. */}
-        <div className='flex flex-col gap-1 border-t border-border/60 pt-2 empty:hidden md:hidden'>
+        <div className='flex flex-col gap-0.5 border-t border-border/60 pt-1.5 empty:hidden md:hidden'>
           <HeaderUserMenu placement='sidebar' />
         </div>
       </SidebarFooter>
