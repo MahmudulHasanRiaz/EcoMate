@@ -8,7 +8,7 @@ import type { SettingsSectionProps } from './sections';
 import { SxChip, SxPanel } from './settings-ui';
 
 /**
- * TemplateRelease publish (T3/S6): deployed catalog versions
+ * Website theme release publish (T3/S6): deployed catalog versions
  * only — an undeployed version never appears here, so it can
  * never be published. Publish needs a passing budget report
  * reference within the manifest caps (no report, no button;
@@ -70,8 +70,8 @@ export function TemplateReleasesSection({
       setTemplates(v.templates);
       onSaved(
         action === 'publish'
-          ? 'Template release published.'
-          : 'Template release deprecated.',
+          ? 'Theme release published.'
+          : 'Theme release deprecated.',
       );
     } catch (err) {
       onError(errorMessage(err));
@@ -96,7 +96,7 @@ export function TemplateReleasesSection({
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>Template releases</h2>
+          <h2>Theme releases</h2>
         </div>
         <span className="sx-chips">
           <SxChip tone="info">

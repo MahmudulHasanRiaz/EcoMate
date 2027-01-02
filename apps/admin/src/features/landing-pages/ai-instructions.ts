@@ -77,7 +77,7 @@ export const AI_INSTRUCTION_SECTIONS: AiInstructionSection[] = [
   {
     title: 'Checkout — ONE engine everywhere (mount recommended)',
     content:
-      'Every EcoMate surface runs the SAME checkout engine: website templates, landing ' +
+      'Every EcoMate surface runs the SAME checkout engine: website themes, landing ' +
       'templates and custom code. Never build a static/home-made order form that posts ' +
       'anywhere else. Recommended: include the platform mount ONCE where the order form ' +
       'should appear:\n\n<div id="ecomate-checkout-mount"></div>\n\n' +

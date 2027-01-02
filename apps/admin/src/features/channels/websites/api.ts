@@ -191,18 +191,19 @@ export const themeApi = {
   previewToken: (websiteId: string) =>
     apiClient.get<{ token: string; expiresAt: number }>(
       `/websites/${websiteId}/theme/preview-token`).then((r) => r.data),
-  /** Template gallery (T3/S6): published releases only;
-   *  enabled=false hides the gallery entirely. */
-  templates: (websiteId: string) =>
-    apiClient.get<import('./template-gallery-logic').GalleryState>(
+  /** Website theme library (T3/S6): published theme releases
+   *  only; enabled=false hides the library entirely. Route
+   *  and templateId stay the backend contract names. */
+  themes: (websiteId: string) =>
+    apiClient.get<import('./theme-library-logic').ThemeLibraryState>(
       `/websites/${websiteId}/templates`).then((r) => r.data),
   /** Signed candidate preview; mandatory before apply. */
-  templatePreview: (websiteId: string, templateId: string, version: string) =>
+  themePreview: (websiteId: string, templateId: string, version: string) =>
     apiClient.post(`/websites/${websiteId}/theme/template-preview`,
       { templateId, version })
       .then((r) => r.data as { token: string; expiresAt: number; baseRevision: number }),
   /** Apply to the DRAFT only — never direct publish. */
-  applyTemplate: (websiteId: string, body: {
+  applyTheme: (websiteId: string, body: {
     templateId: string; version: string; previewToken: string; confirm: boolean
   }) =>
     apiClient.post(`/websites/${websiteId}/theme/apply-template`, body)
@@ -277,14 +278,13 @@ export const OVERRIDE_SECTION: WebsiteSection = {
   id: 'override', title: 'Contact, Checkout & Delivery', keys: [...OVERRIDE_KEYS],
 }
 
-/** Legacy name list; the gallery reads published TemplateRelease
- *  versions from the API (template-gallery.tsx). Kept for any
- *  surface that only needs the current template name. */
-export const TEMPLATES = [
+/** Legacy website theme name list; the theme library reads
+ *  published theme releases from the API (theme-library.tsx).
+ *  Website themes only — landing templates (Gur) never here. */
+export const THEMES = [
   { id: 'classic', name: 'Classic' },
   { id: 'essential', name: 'Essential' },
   { id: 'food', name: 'Food Lover' },
-  { id: 'gur', name: 'Gur Lover' },
 ] as const
 
 /** Effective value + where it came from. B: website, else General

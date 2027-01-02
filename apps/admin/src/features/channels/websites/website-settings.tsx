@@ -21,7 +21,7 @@ import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { ThemeEditor } from './theme-editor'
-import { TemplateGallery } from './template-gallery'
+import { ThemeLibrary } from './theme-library'
 import {
   COLOR_DEFAULTS, COLOR_KEYS, JSON_KEYS, LONG_KEYS, MEDIA_KEYS,
   OVERRIDE_SECTION, WEBSITE_SECTIONS, canManageWebsites,
@@ -316,7 +316,7 @@ export function WebsiteSettingsPage({ websiteId, section }: {
                     onClick={() => setBuilder(false)}>
                     <ArrowLeft className='mr-1 h-4 w-4' />Settings
                   </Button>
-                  <TemplateGallery website={website} />
+                  <ThemeLibrary website={website} />
                   <ThemeEditor websiteId={websiteId} domain={website.domain} />
                 </div>
               ) : (

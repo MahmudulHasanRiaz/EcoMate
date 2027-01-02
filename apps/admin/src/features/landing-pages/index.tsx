@@ -24,7 +24,8 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { landingPagesApi, type LandingPage } from './api'
 import {
-  LANDING_TEMPLATES, filterLandingTemplates, landingCategories,
+  CHOOSE_LANDING_TEMPLATE_LABEL, LANDING_TEMPLATES,
+  filterLandingTemplates, landingCategories,
   presetSections, type LandingTemplatePreset,
 } from './landing-templates'
 import {
@@ -1238,7 +1239,7 @@ export function LandingPages() {
                 {pageType === 'template' && (() => {
                   // Active landing template only here; the full
                   // landing library opens in its own place.
-                  // Website templates never appear in it.
+                  // Website themes never appear in it.
                   const activePreset = LANDING_TEMPLATES
                     .find((preset) => preset.id === templateId)
                   const visible = filterLandingTemplates(
@@ -1272,7 +1273,7 @@ export function LandingPages() {
                       <Button type='button' size='sm'
                         className='ml-auto h-8 rounded-[4px]'
                         onClick={() => setTemplateLibraryOpen(true)}>
-                        <LayoutGrid className='mr-1 h-4 w-4' />Choose theme
+                        <LayoutGrid className='mr-1 h-4 w-4' />{CHOOSE_LANDING_TEMPLATE_LABEL}
                       </Button>
                     </div>
 
@@ -1282,7 +1283,7 @@ export function LandingPages() {
                         className='max-h-[92dvh] w-[min(96vw,72rem)] max-w-none overflow-y-auto rounded-[6px] p-0'>
                         <DialogHeader className='border-b px-3 py-2'>
                           <DialogTitle className='text-[15px]'>
-                            Choose theme
+                            {CHOOSE_LANDING_TEMPLATE_LABEL}
                           </DialogTitle>
                         </DialogHeader>
                         <div className='flex flex-wrap items-center gap-1 border-b px-3 py-2'>

@@ -92,7 +92,7 @@ export function ThemeEditor({ websiteId, domain }: {
     typeof document !== 'undefined' && document.documentElement.lang.startsWith('bn')
       ? 'bn' : 'en')
   // Remount key for the Puck shell: its data prop is initial-only,
-  // so server syncs and template switches must remount it.
+  // so server syncs and theme switches must remount it.
   const [editorKey, setEditorKey] = useState(0)
   const dirty = useRef(false)
   // Mirror for render: a ref alone never re-renders, so Publish
@@ -344,7 +344,7 @@ export function ThemeEditor({ websiteId, domain }: {
 
         <div className={`grid min-h-0 flex-1 ${panelOpen ? 'lg:grid-cols-[300px_1fr]' : 'lg:grid-cols-1'}`}>
           {panelOpen && (<div className='space-y-2 overflow-y-auto border-r p-3'>
-            {/* Template switching lives in the gallery above:
+            {/* Theme switching lives in the theme library above:
                 preview mandatory, apply to draft only. No instant
                 switch here (it bypassed preview + confirm). */}
             <div className='flex flex-wrap items-center gap-1'>
@@ -352,8 +352,8 @@ export function ThemeEditor({ websiteId, domain }: {
               <span className='text-xs text-muted-foreground'>{doc.templateVersion}</span>
               <Button size='sm' type='button' variant='outline'
                 className='ml-auto h-8 rounded-[4px]'
-                onClick={() => { setOpen(false); requestAnimationFrame(() => document.getElementById('website-section-template')?.scrollIntoView({ block: 'start' })) }}>
-                Template
+                onClick={() => { setOpen(false); requestAnimationFrame(() => document.getElementById('website-section-theme')?.scrollIntoView({ block: 'start' })) }}>
+                Theme
               </Button>
             </div>
             {groupSelect('header', 'header')}

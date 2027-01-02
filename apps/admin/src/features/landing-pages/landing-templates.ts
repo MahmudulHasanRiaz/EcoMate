@@ -1,5 +1,5 @@
 /**
- * Landing template gallery presets (defect 4): the gallery was a
+ * Landing template library presets (defect 4): the gallery was a
  * single-option dropdown with no thumbnails, and choosing a
  * template seeded no sections — a new "Eid Sale" page created
  * with 0 sections. Each preset carries its starter sections;
@@ -7,13 +7,17 @@
  * Section shapes match SECTION_TYPES defaults in index.tsx and
  * the storefront TemplateRenderer types.
  */
+/** Naming contract: landing = template, website = theme.
+ *  The landing library button/dialog never says "theme". */
+export const CHOOSE_LANDING_TEMPLATE_LABEL = 'Choose template'
+
 export interface LandingTemplatePreset {
   id: string
   /** Library separation: landing library holds landing only.
-   *  Website templates (Classic/Essential/Food) live in the
+   *  Website themes (Classic/Essential/Food) live in the
    *  website gallery and never appear here. */
   kind: 'landing'
-  /** Filter chip in the Choose theme library. */
+  /** Filter chip in the Choose template library. */
   category: string
   label: string
   /** Schematic thumbnail blocks (not a fake screenshot). */
@@ -128,7 +132,7 @@ export function landingCategories(
   return [...new Set(landingTemplatesOnly(presets).map((t) => t.category))].sort()
 }
 
-/** Search + category filter for the Choose theme library;
+/** Search + category filter for the Choose template library;
  *  the active template always sorts first. */
 export function filterLandingTemplates(
   presets: LandingTemplatePreset[],

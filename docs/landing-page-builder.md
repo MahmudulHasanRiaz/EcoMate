@@ -2,40 +2,49 @@
 
 > Current architecture (2026-12-31). Supersedes the old NestJS/Prisma spec.
 > Backend is Rust; storefront is Next.js. This file is the contract every
-> website template, landing template and custom-code landing must follow.
+> website theme, landing template and custom-code landing must follow.
 
 ## One checkout engine — invariant
 
-Every surface runs the **same checkout engine**. A template owns design
+Every surface runs the **same checkout engine**. A theme/template owns design
 only; it never owns fields, validation, totals, discounts, delivery,
 payment, lead capture, tracking or order creation.
 
 | Surface | Checkout |
 |---|---|
-| Website templates (Classic, Essential, Food, future) | One route `app/(main)/checkout/page.tsx`; template selects layout variant + payment-popup style (`lib/design-templates/checkout-style.ts`) only |
+| Website themes (Classic, Essential, Food, future) | One route `app/(main)/checkout/page.tsx`; theme selects layout variant + payment-popup style (`lib/design-templates/checkout-style.ts`) only |
 | Landing templates (generic, Gur, future) | `CheckoutFormSection` in `components/landing/TemplateRenderer.tsx`, same fields/totals/payment/lead/tracking, skin differs |
 | Custom-code landings | Platform mount (`#ecomate-checkout-mount`, same `CheckoutFormSection`) and/or `EcoMate.checkout.submit()` bridge — both parent-validated, same `/api/orders` engine |
 
-Forbidden: a static/home-made order form, a template-local order POST,
+Forbidden: a static/home-made order form, a theme/template-local order POST,
 hardcoded prices/charges/gift rules, or a checkout that skips coupon,
 auto-discount, delivery derivation, payment options, lead capture or
 tracking. Builder schema rejects checkout field-smuggling
 (`lib/design-templates/builder-schema.ts`).
 
-## Template libraries — separated
+## Theme and template libraries — separated, never mixed
 
-Two libraries, never mixed: the **website** library holds website
-templates only (Classic, Essential, Food, future — Rust
+Naming contract: a **website** design is a **theme**; a **landing**
+design is a **template**. The words never cross surfaces — no
+"website template", no "landing theme", in UI, labels or docs
+(backend contract fields such as `templateId` and the
+`/templates` route keep their legacy names until a dedicated
+contract migration; they are never shown to merchants).
+
+Two libraries, never mixed: the **website theme library** holds
+website themes only (Classic, Essential, Food, future — Rust
 `TEMPLATE_CATALOG`, payload `kind: "website"`; Gur can never be
-published/applied there), and the **landing** library holds landing
-templates only (generic, Gur, future — admin `LANDING_TEMPLATES`,
-`kind: "landing"`; Food/Classic/Essential never appear there).
-Each surface shows its active template with a **Choose theme**
-button; the library opens in its own dialog with search, category/
-niche filter, choose (preview-before-apply on website), and the
-active template marked and sorted first. A page already using a
-template outside its library keeps rendering from its stored
-sections/document and shows that id as Active until changed.
+published/applied there), and the **landing template library**
+holds landing templates only (generic, Gur, future — admin
+`LANDING_TEMPLATES`, `kind: "landing"`; Food/Classic/Essential
+never appear there). Website settings shows the active theme with
+a **Choose theme** button; the landing editor shows the active
+template with a **Choose template** button. Each library opens in
+its own dialog with search, category/niche filter, choose
+(preview-before-apply on website), and the active theme/template
+marked and sorted first. A page already using a design outside
+its library keeps rendering from its stored sections/document
+and shows that id as Active until changed.
 
 ## Engine features (all surfaces)
 
@@ -114,14 +123,14 @@ Admin copy for authors/AI tools is single-sourced in
 `apps/admin/src/features/landing-pages/ai-instructions.ts` (Prompt
 Reference modal + Copy AI instructions read the same sections).
 
-## Adding a template (future-proofing)
+## Adding a theme or template (future-proofing)
 
-1. Website template: register in `lib/design-templates/registry.ts`
+1. Website theme: register in `lib/design-templates/registry.ts`
    with a checkout variant + popup style. No checkout code.
 2. Landing template: new skin around `CheckoutFormSection`; reuse its
    state/submit. No new order path.
 3. Any new checkout feature lands in the shared engine first, then
-   every surface inherits it. A feature that only works on one template
+   every surface inherits it. A feature that only works on one theme/template
    is a bug.
 
 ## Contact widget per landing page
