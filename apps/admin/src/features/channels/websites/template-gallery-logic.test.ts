@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canApplyTemplate, filterGallery, galleryNiches, sortGallery, updatePolicy,
-  type GalleryTemplate,
+  websiteTemplatesOnly, type GalleryTemplate,
 } from './template-gallery-logic'
 
 const tpl = (patch: Partial<GalleryTemplate>): GalleryTemplate => ({
@@ -36,6 +36,21 @@ describe('gallery ordering + filter', () => {
     expect(filterGallery([current, essential], 'এসেন', '')).toEqual([essential])
     expect(filterGallery([current, essential], '', 'fashion')).toEqual([current])
     expect(galleryNiches([current, essential])).toEqual(['fashion', 'general'])
+  })
+})
+
+describe('library separation (website only)', () => {
+  it('landing templates never show in the website gallery', () => {
+    const gur = tpl({
+      templateId: 'gur', kind: 'landing', niche: 'food',
+      name: { en: 'Gur Lover', bn: 'গুড় লাভার' },
+    })
+    const staleGur = tpl({ templateId: 'gur', niche: 'food' })
+    const food = tpl({ templateId: 'food', kind: 'website', niche: 'food' })
+    expect(websiteTemplatesOnly([gur, staleGur, food])).toEqual([food])
+    expect(filterGallery([gur, food], 'gur', '')).toEqual([])
+    expect(filterGallery([gur, food], '', 'food')).toEqual([food])
+    expect(galleryNiches([gur])).toEqual([])
   })
 })
 

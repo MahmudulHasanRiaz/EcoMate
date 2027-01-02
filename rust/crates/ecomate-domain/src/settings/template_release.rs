@@ -272,6 +272,10 @@ pub fn validate_publish(
 #[must_use]
 pub fn catalog_json(t: &CatalogTemplate) -> Value {
     json!({
+        // Library separation: this catalog is WEBSITE templates
+        // only. Landing templates live in the admin landing
+        // library (kind "landing") and never enter this payload.
+        "kind": "website",
         "templateId": t.id,
         "version": t.version,
         "name": { "en": t.name_en, "bn": t.name_bn },
@@ -567,6 +571,7 @@ mod tests {
             assert!(validate_theme_document(&default_theme_document(t.id)).is_ok());
             assert!(contrast_ratio(t.text, t.bg) >= 4.5, "{}", t.id);
             assert_eq!(t.radius_px, if t.id == "food" { 8 } else { 4 });
+            assert_eq!(catalog_json(t)["kind"], "website");
         }
     }
 

@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Eye, Monitor, Search, Smartphone, X } from 'lucide-react'
+import { Check, Eye, LayoutGrid, Monitor, Search, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog'
 import { useAdminLanguage } from '@/lib/language'
 import { Pill } from '../channel-pages'
 import { themeApi, type EcoMateWebsite } from './api'
@@ -34,6 +37,8 @@ const LABELS = {
     applied: 'Applied to draft', previewFailed: 'Preview failed',
     applyFailed: 'Apply failed', loading: 'Loading…',
     empty: 'No template published yet', retry: 'Retry',
+    chooseTheme: 'Choose theme', active: 'Active',
+    noMatch: 'No template matches',
   },
   bn: {
     template: 'টেমপ্লেট', current: 'বর্তমান', draft: 'ড্রাফট',
@@ -43,6 +48,8 @@ const LABELS = {
     applied: 'ড্রাফটে প্রয়োগ হয়েছে', previewFailed: 'প্রিভিউ করা যায়নি',
     applyFailed: 'প্রয়োগ করা যায়নি', loading: 'লোড হচ্ছে…',
     empty: 'এখনো কোনো টেমপ্লেট পাবলিশ হয়নি', retry: 'আবার চেষ্টা করুন',
+    chooseTheme: 'থিম বেছে নিন', active: 'সক্রিয়',
+    noMatch: 'কোনো টেমপ্লেট মিলল না',
   },
 } as const
 
@@ -92,6 +99,7 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
   const [previewedKey, setPreviewedKey] = useState<string | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const [mobile, setMobile] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
 
   const templates = useMemo(
     () => filterGallery(gallery.data?.templates ?? [], query, niche),
@@ -109,6 +117,7 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
     }),
     onSuccess: () => {
       toast.success(t.applied)
+      setLibraryOpen(false)
       setPreviewing(null)
       setPreviewUrl(null)
       setPreviewedKey(null)
@@ -157,8 +166,11 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
     }
   }
 
+  const active = (gallery.data.templates ?? [])
+    .find((template) => template.relation === 'current')
+
   const policyPill = (template: GalleryTemplate) => {
-    if (template.relation === 'current') return <Pill tone='g'>{t.current}</Pill>
+    if (template.relation === 'current') return <Pill tone='g'>{t.active}</Pill>
     if (template.relation === 'update') {
       const label = template.updatePolicy === 'auto-patch' ? t.patch
         : template.updatePolicy === 'notice-minor' ? t.minor : t.major
@@ -170,15 +182,43 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
   return (
     <Card id='website-section-template'
       className={`rounded-[4px] shadow-none ${gradient}`} data-no-translate>
-      <CardContent className='p-0'>
-        <div className='flex flex-wrap items-center gap-2 border-b px-3 py-2'>
+      <CardContent className='p-3'>
+        {/* Active theme only here; the full website-template
+            library opens in its own place (Choose theme). */}
+        <div className='flex flex-wrap items-center gap-2'>
           <h2 className='text-[13px] font-extrabold'>{t.template}</h2>
+          {active ? (
+            <>
+              <span className='font-bold'>{active.name[language]}</span>
+              <span className='text-xs text-muted-foreground'>
+                {active.version}
+              </span>
+              <Pill tone='g'>{t.active}</Pill>
+            </>
+          ) : (
+            <span className='text-[13px] text-muted-foreground'>{t.empty}</span>
+          )}
           {draft && (
             <Pill tone='n'>
               {t.draft}: {draft.templateId} {draft.templateVersion}
             </Pill>
           )}
-          <div className='ml-auto flex flex-wrap items-center gap-1'>
+          <Button size='sm' type='button'
+            className='ml-auto h-8 rounded-[4px]'
+            onClick={() => setLibraryOpen(true)}>
+            <LayoutGrid className='mr-1 h-4 w-4' />{t.chooseTheme}
+          </Button>
+        </div>
+
+        <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
+          <DialogContent
+            className='max-h-[92dvh] w-[min(96vw,72rem)] max-w-none overflow-y-auto rounded-[6px] p-0'
+            data-no-translate>
+            <DialogHeader className='border-b px-3 py-2'>
+              <DialogTitle className='text-[15px]'>{t.chooseTheme}</DialogTitle>
+            </DialogHeader>
+        <div className='flex flex-wrap items-center gap-2 border-b px-3 py-2'>
+          <div className='flex flex-wrap items-center gap-1'>
             <span className='relative'>
               <Search className='pointer-events-none absolute left-2 top-2 h-4 w-4 text-muted-foreground' />
               <Input value={query} onChange={(e) => setQuery(e.target.value)}
@@ -204,6 +244,9 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
 
         {(gallery.data.templates?.length ?? 0) === 0 && (
           <div className='p-3 text-[13px] text-muted-foreground'>{t.empty}</div>
+        )}
+        {(gallery.data.templates?.length ?? 0) > 0 && templates.length === 0 && (
+          <div className='p-3 text-[13px] text-muted-foreground'>{t.noMatch}</div>
         )}
         <div className='grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3'>
           {templates.map((template) => {
@@ -294,6 +337,8 @@ export function TemplateGallery({ website }: { website: EcoMateWebsite }) {
             )}
           </div>
         )}
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   )
