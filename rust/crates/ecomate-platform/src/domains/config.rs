@@ -1295,11 +1295,13 @@ mod tests {
             &siblings,
             "demo-food"
         ));
+        // Chosen label part may differ from the website slug
+        // when no sibling website owns that slug.
         assert!(platform_label_claimable(
             "demo",
             "food-lover",
             false,
-            &siblings,
+            &["demo".to_string(), "food-lover".to_string()],
             "demo-food"
         ));
         // Bare website slug and another tenant's prefix do not.
