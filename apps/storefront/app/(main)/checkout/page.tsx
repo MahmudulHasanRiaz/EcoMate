@@ -1334,8 +1334,8 @@ export default function CheckoutPage() {
           
           {/* Left Column - Forms (Contact, Shipping, Payment) */}
           <div className={singleColumn
-            ? "px-4 pt-6 pb-28 md:py-10 space-y-8 bg-white"
-            : `lg:col-span-7 px-4 pt-6 pb-28 md:py-10 lg:pr-12 xl:pr-16 space-y-8 bg-white${summaryFirst ? ' lg:order-2 lg:pr-4 lg:pl-12 xl:pl-16' : ''}`}>
+            ? "min-w-0 px-4 pt-6 pb-28 md:py-10 space-y-8 bg-white"
+            : `min-w-0 lg:col-span-7 px-4 pt-6 pb-28 md:py-10 lg:pr-12 xl:pr-16 space-y-8 bg-white${summaryFirst ? ' lg:order-2 lg:pr-4 lg:pl-12 xl:pl-16' : ''}`}>
             
             {/* Header / Shop Title */}
             <div className="hidden lg:flex justify-between items-baseline border-b border-gray-100 pb-4 mb-2">
@@ -1436,7 +1436,7 @@ export default function CheckoutPage() {
               
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {checkoutCfg?.districtEnabled !== false && (
-                  <div className="space-y-1">
+                  <div className="min-w-0 space-y-1">
                     <SearchableSelect
                       id="checkout-district"
                       placeholder={checkoutCfg?.districtRequired ? 'জেলা সিলেক্ট করুন *' : 'জেলা সিলেক্ট করুন (ঐচ্ছিক)'}
@@ -1450,7 +1450,7 @@ export default function CheckoutPage() {
                 )}
 
                 {checkoutCfg?.thanaEnabled !== false && district && (
-                  <div className="space-y-1">
+                  <div className="min-w-0 space-y-1">
                     <SearchableSelect
                       id="checkout-thana"
                       placeholder={checkoutCfg?.thanaRequired ? 'থানা/উপজেলা সিলেক্ট করুন *' : 'থানা/উপজেলা সিলেক্ট করুন (ঐচ্ছিক)'}
@@ -1463,7 +1463,7 @@ export default function CheckoutPage() {
                   </div>
                 )}
 
-                <div className="md:col-span-2">
+                <div className="min-w-0 md:col-span-2">
                   <AutoGrowTextarea
                     id="checkout-addressLine"
                     value={addressLine}
@@ -1609,8 +1609,8 @@ export default function CheckoutPage() {
 
           {/* Right Column - Desktop Order Summary (Items list, Coupon, Totals) */}
           <div role="region" aria-label="Order summary" className={singleColumn
-            ? "block bg-[#fafafa] border-t border-gray-200 px-4 py-8 lg:px-8"
-            : `hidden lg:col-span-5 lg:block bg-[#fafafa] px-8 py-10${summaryFirst ? ' lg:order-1 border-r border-gray-200' : ' border-l border-gray-200'}`}>
+            ? "min-w-0 block bg-[#fafafa] border-t border-gray-200 px-4 py-8 lg:px-8"
+            : `min-w-0 hidden lg:col-span-5 lg:block bg-[#fafafa] px-8 py-10${summaryFirst ? ' lg:order-1 border-r border-gray-200' : ' border-l border-gray-200'}`}>
             <div className={singleColumn ? "space-y-6" : "sticky top-6 space-y-6 max-w-[450px]"}>
               
               {/* Product List */}

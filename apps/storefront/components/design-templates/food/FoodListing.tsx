@@ -26,7 +26,7 @@ export default function FoodListing({
             {titleBn ? <> <span className="bn">{titleBn}</span></> : null}
           </h1>
         </div>
-        <div className="grid">
+        <div className="food-grid">
           {products.length ? products.map((product, index) => (
             <ProductCard key={product.id} product={product} index={index}
               priority={false} variant="food" />
