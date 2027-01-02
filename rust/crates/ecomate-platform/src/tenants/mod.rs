@@ -105,6 +105,10 @@ pub fn router(state: PlatformState) -> Router {
             post(handlers_write::extend_trial),
         )
         .route(
+            "/api/tenants/{id}/comp-activate",
+            post(handlers_write::comp_activate),
+        )
+        .route(
             "/api/tenants/{id}/change-plan",
             post(handlers_write::change_plan),
         )

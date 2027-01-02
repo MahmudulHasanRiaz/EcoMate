@@ -216,10 +216,40 @@ export function sortTenants(
 export type TlsTone = 'success' | 'warning' | 'danger';
 
 export function tlsTone(status: string | null | undefined): TlsTone {
-  const value = (status ?? '').toUpperCase();
+  // NULL = never probed. That is unknown (warning), not proof a
+  // certificate was never issued — demo.faah.net served HTTPS
+  // while the console claimed "Not issued" from a NULL row.
+  if (!status) return 'warning';
+  const value = status.toUpperCase();
   if (/ACTIVE|ISSUED|VALID|READY|ENABLED|OK/.test(value)) return 'success';
   if (/PENDING|PROVISION|ISSUING|REQUESTED|CHECKING/.test(value)) return 'warning';
   return 'danger';
+}
+
+/**
+ * Comp / non-expiring tenant: ACTIVE with no trial end and no
+ * billing period end on tenant or subscription. That NULL period
+ * end is exactly what comp-activate persists; a paid tenant always
+ * carries a period end, so this never mislabels one.
+ */
+export function isCompTenant(tenant: {
+  status?: string | null;
+  trialEndsAt?: string | null;
+  currentPeriodEnd?: string | null;
+  subscription?: {
+    status?: string | null;
+    trialEndsAt?: string | null;
+    currentPeriodEnd?: string | null;
+  } | null;
+}): boolean {
+  return (
+    tenant.status === 'ACTIVE' &&
+    !tenant.trialEndsAt &&
+    !tenant.currentPeriodEnd &&
+    tenant.subscription?.status === 'ACTIVE' &&
+    !tenant.subscription?.trialEndsAt &&
+    !tenant.subscription?.currentPeriodEnd
+  );
 }
 
 export interface TlsSummary {
@@ -244,8 +274,11 @@ export function tlsSummary(
 ): TlsSummary {
   const rows = domains ?? [];
   const healthy = rows.filter((d) => tlsTone(d.tlsStatus) === 'success').length;
-  const pending = rows.filter((d) => tlsTone(d.tlsStatus) === 'warning').length;
-  const issues = rows.length - healthy - pending;
+  const unchecked = rows.filter((d) => !d.tlsStatus).length;
+  const pending = rows.filter(
+    (d) => d.tlsStatus && tlsTone(d.tlsStatus) === 'warning',
+  ).length;
+  const issues = rows.length - healthy - pending - unchecked;
   if (rows.length === 0) {
     return {
       total: 0, healthy: 0, pending: 0, issues: 0, tone: 'warning',
@@ -253,11 +286,18 @@ export function tlsSummary(
       detail: 'No domain is recorded for this tenant yet.',
     };
   }
-  if (issues === 0 && pending === 0) {
+  if (issues === 0 && pending === 0 && unchecked === 0) {
     return {
       total: rows.length, healthy, pending, issues, tone: 'success',
       label: `TLS healthy ${healthy}/${rows.length}`,
       detail: 'HTTPS is serving on every domain.',
+    };
+  }
+  if (issues === 0 && unchecked > 0 && pending === 0) {
+    return {
+      total: rows.length, healthy, pending, issues, tone: 'warning',
+      label: `TLS not checked ${healthy}/${rows.length}`,
+      detail: `${unchecked} domain${unchecked === 1 ? '' : 's'} not checked yet — Re-check probes HTTPS and records the result.`,
     };
   }
   if (issues === 0) {
@@ -268,10 +308,9 @@ export function tlsSummary(
     };
   }
   const firstBad = rows.find((d) => tlsTone(d.tlsStatus) === 'danger');
-  const notIssued = !firstBad?.tlsStatus;
   return {
     total: rows.length, healthy, pending, issues, tone: 'danger',
-    label: `TLS ${notIssued ? 'not issued' : 'failed'} ${healthy}/${rows.length}`,
+    label: `TLS failed ${healthy}/${rows.length}`,
     detail: `${issues} domain${issues === 1 ? '' : 's'} without working HTTPS${firstBad ? ` — first: ${firstBad.host}` : ''}.`,
   };
 }

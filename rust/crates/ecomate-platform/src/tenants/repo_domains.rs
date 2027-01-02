@@ -362,7 +362,33 @@ pub async fn mark_checked(
     enrich(conn, tenant_id, row).await
 }
 
+/// Persist a real TLS probe result: tlsStatus + lastCheckedAt
+/// move together (console truth, never stale NULL).
+pub async fn stamp_tls(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    domain_id: Uuid,
+    tls_status: &str,
+    now_ms: i64,
+) -> Result<Value, ApiError> {
+    let sql = format!(
+        r#"UPDATE "TenantDomain" AS d SET "tlsStatus" = $2,
+             "lastCheckedAt" = $3::timestamp, "updatedAt" = $3::timestamp
+           WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
+    );
+    let row: Option<(Value,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(domain_id.to_string())
+        .bind(tls_status)
+        .bind(wall_ms(now_ms))
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let row = row.ok_or_else(domain_not_found)?.0;
+    enrich(conn, tenant_id, row).await
+}
+
 /// Verify success (Node verifyDomainRow): optional demote + promote.
+/// `tls_status` is probed truth from the caller, not a guess.
 pub async fn verify_domain(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -370,6 +396,7 @@ pub async fn verify_domain(
     is_apex: bool,
     promote: bool,
     now_ms: i64,
+    tls_status: &str,
 ) -> Result<Value, ApiError> {
     if promote {
         sqlx::query(
@@ -388,7 +415,7 @@ pub async fn verify_domain(
         r#"UPDATE "TenantDomain" AS d SET
              status = 'VERIFIED'::"TenantDomainStatus",
              "verifiedAt" = $2::timestamp, "lastCheckedAt" = $2::timestamp,
-             "tlsStatus" = 'PENDING', "isPrimary" = $3, "isApex" = $4,
+             "tlsStatus" = $5, "isPrimary" = $3, "isApex" = $4,
              "makePrimaryOnVerify" = false, "updatedAt" = $2::timestamp
            WHERE d.id = $1 RETURNING {DOMAIN_JSON} AS j"#
     );
@@ -397,6 +424,7 @@ pub async fn verify_domain(
         .bind(wall_ms(now_ms))
         .bind(promote)
         .bind(is_apex)
+        .bind(tls_status)
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?;

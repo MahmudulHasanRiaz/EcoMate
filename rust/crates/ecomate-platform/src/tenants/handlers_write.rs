@@ -633,6 +633,27 @@ pub async fn extend_trial(
     Ok(Json(tenant))
 }
 
+/// POST /api/tenants/{id}/comp-activate (SUPERADMIN/BILLING):
+/// non-expiring comp activation for demo/operator tenants — no
+/// invoice, no trial end, no period end. Audited.
+pub async fn comp_activate(
+    State(state): State<PlatformState>,
+    ctx: Option<Extension<OperatorContext>>,
+    Path(id): Path<String>,
+) -> HandlerResult {
+    let op = require_roles(&ctx, &WRITE_ROLES)?;
+    let id = parse_id(&id)?;
+    let tenant = state
+        .write_audited(
+            &op,
+            "tenants.comp.activate",
+            AuditEvent::tenant(id.to_string(), "Tenant", id.to_string()),
+            |conn| Box::pin(async move { repo_lifecycle::comp_activate(conn, id, now_ms()).await }),
+        )
+        .await?;
+    Ok(Json(tenant))
+}
+
 /// POST /api/tenants/{id}/change-plan (SUPERADMIN/BILLING)
 pub async fn change_plan(
     State(state): State<PlatformState>,

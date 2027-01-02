@@ -502,6 +502,85 @@ pub async fn extend_trial(
     Ok(tenant.0)
 }
 
+/// Comp / non-expiring activation (operator control, no billing):
+/// the demo-tenant state extend-trial (max 365d) could never
+/// reach. Tenant + subscription go ACTIVE with trial and period
+/// end NULL — NULL period end is the non-expiring truth every
+/// expiry reader already honours (derived state, billing scans
+/// compare `currentPeriodEnd < now`, which NULL never matches).
+/// Plan, entitlements snapshot and add-ons are untouched; no
+/// invoice is created. Idempotent. Deleted tenants and cancelled
+/// subscriptions are refused by name instead of silently revived.
+pub async fn comp_activate(
+    conn: &mut PgConnection,
+    id: Uuid,
+    now_ms: i64,
+) -> Result<Value, ApiError> {
+    let locked: Option<(String, bool)> = sqlx::query_as(
+        r#"SELECT status::text, "deletedAt" IS NOT NULL
+           FROM "Tenant" WHERE id = $1 FOR UPDATE"#,
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (_status, deleted) = locked.ok_or_else(tenant_not_found)?;
+    if deleted {
+        return Err(conflict(
+            "This tenant is deleted; restore it before comp activation",
+        ));
+    }
+    let sub: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT id, status::text FROM "Subscription"
+           WHERE "tenantId"::text = $1::text FOR UPDATE"#,
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let (sub_id, sub_status) = sub.ok_or_else(|| {
+        bad("This tenant has no subscription; assign a plan before comp activation")
+    })?;
+    if sub_status == "CANCELLED" {
+        return Err(conflict(
+            "This subscription is cancelled; change plan to revive it before comp activation",
+        ));
+    }
+    sqlx::query(
+        r#"UPDATE "Subscription" SET status = 'ACTIVE'::"SubscriptionStatus",
+             "trialEndsAt" = NULL, "currentPeriodStart" = $2::timestamp,
+             "currentPeriodEnd" = NULL, "cancelAtPeriodEnd" = false,
+             "canceledAt" = NULL, "endedAt" = NULL,
+             "updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1"#,
+    )
+    .bind(sub_id)
+    .bind(wall_ms(now_ms))
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let sql = format!(
+        r#"UPDATE "Tenant" AS t SET status = 'ACTIVE'::"TenantStatus",
+             "trialEndsAt" = NULL, "currentPeriodStart" = $2::timestamp,
+             "currentPeriodEnd" = NULL, "graceEndsAt" = NULL,
+             "suspendedAt" = NULL,
+             "updatedAt" = (now() AT TIME ZONE 'UTC')
+           WHERE t.id = $1 RETURNING {} AS j"#,
+        tenant_json()
+    );
+    let tenant: (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id.to_string())
+        .bind(wall_ms(now_ms))
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let mut out = tenant.0;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("comp".into(), json!(true));
+        obj.insert("nonExpiring".into(), json!(true));
+    }
+    Ok(out)
+}
+
 /// Cancel (Node cancelTenantRow). Returns {tenantId, atPeriodEnd}.
 pub async fn cancel(
     conn: &mut PgConnection,
@@ -562,4 +641,94 @@ pub async fn cancel(
         .map_err(db_err)?;
     }
     Ok(json!({"tenantId": id, "atPeriodEnd": at_period_end}))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod comp_tests {
+    use super::*;
+
+    /// Comp activation: expired-trial demo tenant becomes ACTIVE
+    /// non-expiring (trial + period end NULL on tenant AND
+    /// subscription), plan untouched, idempotent; cancelled
+    /// subscription refused.
+    #[tokio::test]
+    #[ignore = "needs throwaway Postgres (rust-ci service)"]
+    async fn pg_comp_non_expiring_activation() {
+        use sqlx::Connection;
+        let url = std::env::var("ECOMATE_MIGRATE_TEST_DATABASE_URL")
+            .expect("ECOMATE_MIGRATE_TEST_DATABASE_URL must point at a throwaway Postgres");
+        let mut conn = sqlx::PgConnection::connect(&url).await.expect("connect");
+        let tenant = Uuid::new_v4();
+        let pv = Uuid::new_v4();
+        let sub = Uuid::new_v4();
+        for stmt in [
+            "CREATE TYPE pg_temp.\"TenantStatus\" AS ENUM ('TRIAL','ACTIVE','CANCELLED')"
+                .to_string(),
+            "CREATE TYPE pg_temp.\"SubscriptionStatus\" AS ENUM ('TRIAL','ACTIVE','CANCELLED')"
+                .to_string(),
+            "CREATE TEMP TABLE \"Tenant\" (id text, slug text, name text, \
+             status \"TenantStatus\", \"isSystem\" bool, \"ownerEmail\" text, \
+             \"ownerPhone\" text, \"mediaRetentionDays\" int, \"planVersionId\" text, \
+             \"trialEndsAt\" timestamp, \"currentPeriodStart\" timestamp, \
+             \"currentPeriodEnd\" timestamp, \"graceEndsAt\" timestamp, \
+             \"suspendedAt\" timestamp, \"deletedAt\" timestamp, \
+             \"createdAt\" timestamp, \"updatedAt\" timestamp)"
+                .to_string(),
+            "CREATE TEMP TABLE \"Subscription\" (id text, \"tenantId\" text, \
+             \"planVersionId\" text, status \"SubscriptionStatus\", \
+             \"currentPeriodStart\" timestamp, \"currentPeriodEnd\" timestamp, \
+             \"trialEndsAt\" timestamp, \"cancelAtPeriodEnd\" bool, \
+             \"canceledAt\" timestamp, \"endedAt\" timestamp, \
+             \"updatedAt\" timestamp)"
+                .to_string(),
+            format!(
+                "INSERT INTO \"Tenant\" VALUES ('{tenant}','demo','Demo','TRIAL',false,\
+                 'o@example.com',NULL,NULL,'{pv}','2026-01-01','2025-12-01',\
+                 '2026-01-01','2026-01-08',NULL,NULL,'2025-12-01','2025-12-01')"
+            ),
+            format!(
+                "INSERT INTO \"Subscription\" VALUES ('{sub}','{tenant}','{pv}',\
+                 'TRIAL','2025-12-01','2026-01-01','2026-01-01',true,NULL,NULL,\
+                 '2025-12-01')"
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
+                .execute(&mut conn)
+                .await
+                .expect("setup");
+        }
+        let out = comp_activate(&mut conn, tenant, 1_767_225_600_000)
+            .await
+            .expect("comp activate");
+        assert_eq!(out["status"], "ACTIVE");
+        assert_eq!(out["nonExpiring"], true);
+        assert!(out["trialEndsAt"].is_null());
+        assert!(out["currentPeriodEnd"].is_null());
+        assert_eq!(out["planVersionId"], pv.to_string());
+        let row: (String, bool, bool, bool) = sqlx::query_as(
+            "SELECT status::text, \"trialEndsAt\" IS NULL, \
+             \"currentPeriodEnd\" IS NULL, \"cancelAtPeriodEnd\" \
+             FROM \"Subscription\"",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .expect("sub row");
+        assert_eq!(row, ("ACTIVE".to_string(), true, true, false));
+        // Idempotent second activation.
+        let again = comp_activate(&mut conn, tenant, 1_767_225_600_000)
+            .await
+            .expect("comp again");
+        assert_eq!(again["status"], "ACTIVE");
+        // Cancelled subscription is refused, not revived.
+        sqlx::query("UPDATE \"Subscription\" SET status = 'CANCELLED'")
+            .execute(&mut conn)
+            .await
+            .expect("cancel sub");
+        assert!(
+            comp_activate(&mut conn, tenant, 1_767_225_600_000)
+                .await
+                .is_err()
+        );
+    }
 }

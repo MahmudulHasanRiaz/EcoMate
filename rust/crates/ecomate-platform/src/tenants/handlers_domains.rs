@@ -184,11 +184,34 @@ pub async fn verify_domain(
         .unwrap_or_default()
         .to_string();
     if domain.get("type").and_then(Value::as_str) != Some("CUSTOM") {
+        // Platform subdomain: probe + persist TLS truth instead
+        // of the old no-op success that left tlsStatus /
+        // lastCheckedAt NULL ("Not issued / Never") on hosts
+        // whose HTTPS already loads.
         let na = json!({
             "ok": true, "expected": "", "found": [],
             "result": "found", "source": "not-applicable",
         });
-        let mut enriched = domain.clone();
+        let probe = crate::jobs::repo::probe_host_default(&host).await;
+        let probe_ok = probe["ok"].as_bool().unwrap_or(false);
+        let tls_status = crate::jobs::repo::tls_status_after_probe(
+            domain.get("tlsStatus").and_then(Value::as_str),
+            false,
+            probe_ok,
+        );
+        let now = now_ms();
+        let mut enriched = state
+            .write_audited(
+                &op,
+                "tenants.domain.verify.tls",
+                AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
+                |conn| {
+                    Box::pin(async move {
+                        repo_domains::stamp_tls(conn, id, domain_id, tls_status, now).await
+                    })
+                },
+            )
+            .await?;
         if let Some(obj) = enriched.as_object_mut() {
             let target = if domain.get("role").and_then(Value::as_str) == Some("REDIRECT") {
                 state
@@ -204,7 +227,7 @@ pub async fn verify_domain(
             obj.insert("redirectToHost".into(), target);
         }
         return Ok(Json(json!({
-            "verified": true,
+            "verified": probe_ok,
             "domain": enriched,
             "checks": {
                 "txt": na,
@@ -213,6 +236,11 @@ pub async fn verify_domain(
                     "result": "found", "source": "not-applicable",
                 },
                 "cname": na,
+                "tls": {
+                    "ok": probe_ok, "status": tls_status,
+                    "error": probe["error"], "notAfter": probe["notAfter"],
+                    "daysRemaining": probe["daysRemaining"],
+                },
             },
             "dns": null,
         })));
@@ -364,6 +392,13 @@ pub async fn verify_domain(
         && (domain.get("isPrimary").and_then(Value::as_bool) == Some(true)
             || domain.get("makePrimaryOnVerify").and_then(Value::as_bool) == Some(true)
             || !has_verified_custom_main);
+    let probe = crate::jobs::repo::probe_host_default(&host).await;
+    let probe_ok = probe["ok"].as_bool().unwrap_or(false);
+    let tls_status = crate::jobs::repo::tls_status_after_probe(
+        domain.get("tlsStatus").and_then(Value::as_str),
+        true,
+        probe_ok,
+    );
     let updated = state
         .write_audited(
             &op,
@@ -371,11 +406,25 @@ pub async fn verify_domain(
             AuditEvent::tenant(id.to_string(), "TenantDomain", domain_id.to_string()),
             |conn| {
                 Box::pin(async move {
-                    repo_domains::verify_domain(conn, id, domain_id, is_apex, promote, now).await
+                    repo_domains::verify_domain(
+                        conn, id, domain_id, is_apex, promote, now, tls_status,
+                    )
+                    .await
                 })
             },
         )
         .await?;
+    let mut checks = checks;
+    if let Some(obj) = checks.as_object_mut() {
+        obj.insert(
+            "tls".into(),
+            json!({
+                "ok": probe_ok, "status": tls_status,
+                "error": probe["error"], "notAfter": probe["notAfter"],
+                "daysRemaining": probe["daysRemaining"],
+            }),
+        );
+    }
     Ok(Json(json!({
         "verified": true, "domain": updated,
         "checks": checks, "dns": instructions,

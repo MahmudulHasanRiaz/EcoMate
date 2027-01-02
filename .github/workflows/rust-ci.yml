@@ -92,6 +92,10 @@ jobs:
         run: cargo test -p ecomate-platform --locked pg_plan_change_converts_trial -- --ignored
       - name: auditlog tenant-actor FK heal real-Postgres proof
         run: cargo test -p ecomate-platform --locked pg_auditlog_tenant_actor -- --ignored
+      - name: comp non-expiring activation real-Postgres proof
+        run: cargo test -p ecomate-platform --locked pg_comp_non_expiring_activation -- --ignored
+      - name: domain TLS stamp real-Postgres proof
+        run: cargo test -p ecomate-platform --locked pg_domain_tls_stamp_persists_truth -- --ignored
       - name: sqlx offline cache present
         run: test -d .sqlx
       - name: cargo audit

@@ -762,7 +762,7 @@ export function DomainsPage() {
               <option value="ready">Ready</option>
               <option value="pending">Pending</option>
               <option value="failed">Failed</option>
-              <option value="not-issued">Not issued</option>
+              <option value="not-issued">Not checked</option>
             </select>
           </label>
           {tlsFilter && domains ? (
@@ -832,6 +832,7 @@ export function DomainsPage() {
                       <StatusBadge status={domain.status} />
                       {(domain.status === 'VERIFIED' ||
                         domain.status === 'ACTIVE') &&
+                      domain.tlsStatus &&
                       tlsTone(domain.tlsStatus) !== 'success' ? (
                         <span className="sub">
                           ⚠ TLS not ready — HTTPS may fail
@@ -845,8 +846,8 @@ export function DomainsPage() {
                       {domain.tlsStatus ? (
                         <StatusBadge status={domain.tlsStatus} />
                       ) : (
-                        <span className="badge badge--danger">
-                          Not issued yet
+                        <span className="badge badge--warning">
+                          Not checked yet
                         </span>
                       )}
                     </td>
