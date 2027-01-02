@@ -40,6 +40,7 @@ const LITERAL_ALLOWLIST = new Map([
   ['apps/platform-admin/src/pages/domains.tsx', 'operator copy naming current landing host'],
   ['apps/platform-admin/src/pages/settings/smtp.tsx', 'input placeholder example'],
   ['apps/storefront/components/EcoMateAttribution.tsx', 'brand attribution link'],
+  ['apps/storefront/components/EcoMateCredit.tsx', 'brand attribution link (template footer credit)'],
   ['scripts/saas/export-tenant.ts', 'usage-comment example email'],
   ['scripts/saas/purge-tenant.ts', 'usage-comment example email'],
   ['scripts/saas/phase8-e2e/e9-fallback-outage.mjs', 'comment example host'],
