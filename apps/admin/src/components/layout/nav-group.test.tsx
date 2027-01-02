@@ -238,6 +238,25 @@ describe('NavGroup expand indicator (+/- only)', () => {
   })
 })
 
+describe('NavGroup compact spacing', () => {
+  it('uses one 2px gap only — menu/submenu never stack gap + space-y', async () => {
+    hrefState.href = '/op/orders'
+    const screen = await render(<NavGroup title="" items={ITEMS} />)
+    const lists = Array.from(screen.container.querySelectorAll('ul'))
+    expect(lists.length).toBeGreaterThan(1)
+    for (const list of lists) {
+      expect(list.className).toContain('gap-0.5')
+      expect(list.className).not.toContain('space-y')
+    }
+    // Expanded submenu: no wasted right margin/padding from the
+    // primitive defaults (mx-3.5 / px-2.5 / py-0.5).
+    const sub = lists.find((list) => list.textContent?.includes('All Orders'))
+    expect(sub?.className).toContain('mr-0')
+    expect(sub?.className).toContain('pr-0')
+    expect(sub?.className).toContain('py-0')
+  })
+})
+
 describe('NavGroup link routing (basepath)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
