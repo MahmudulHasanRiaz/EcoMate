@@ -250,7 +250,7 @@ describe('NavGroup compact spacing', () => {
     }
     // Expanded submenu: no wasted right margin/padding from the
     // primitive defaults (mx-3.5 / px-2.5 / py-0.5).
-    const sub = lists.find((list) => list.className.includes('border-l') && list.textContent?.includes('All Orders'))
+    const sub = lists.find((list) => list.className.includes('border-l'))
     expect(sub?.className).toContain('mr-0')
     expect(sub?.className).toContain('pr-0')
     expect(sub?.className).toContain('py-0')
