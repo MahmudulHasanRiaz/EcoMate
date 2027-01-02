@@ -303,6 +303,23 @@ pub async fn create(
         })
         .await?;
     repo::throw_conflict(&conflicts)?;
+    // Central identity preflight: an email that already has an
+    // EcoMate account (staff/customer/another store) must not
+    // silently ignore the password chosen here — provisioning
+    // links the existing account and keeps its current
+    // password, so the visitor would be locked out of the
+    // password they just set. Fail before any signup write
+    // with the sign-in path instead. Lookup failure fails
+    // closed (502) rather than recreating the silent-ignore.
+    let existing_identity =
+        crate::tenants::provisioning_legs::lookup_owner_identity(&owner_email)
+            .await
+            .map_err(|e| ApiError(HttpError::new(502, e)))?;
+    if existing_identity.is_some() {
+        return Err(ApiError(HttpError::conflict(
+            "This email already has an EcoMate account. Sign in with your current password to create another store, reset your password if you forgot it, or use a different email.".to_string(),
+        )));
+    }
     assert_limit(&format!("signup:email:{owner_email}"), 3, 60 * 60_000)?;
 
     let rows = load_rows(&state, "signup.settings").await?;

@@ -5,7 +5,7 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::HeaderMap;
 use ecomate_core::error::HttpError;
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use super::config::DomainConfig;
 use super::external;
 use super::handlers::parse_id;
 use super::provisioning::{self, TenantRef};
+use super::provisioning_legs;
 use super::pure::{
     DAY_MS, RESERVED_SLUGS, iso_ms, now_ms, parse_body, validate_cancel, validate_change_plan,
     validate_correct_owner_email, validate_create, validate_extend_trial, validate_media_retention,
@@ -44,6 +45,35 @@ fn retention_days() -> i64 {
         .unwrap_or(30)
 }
 
+/// GET /api/tenants/owner-identity?email= (operator roles):
+/// does this owner email already have a central EcoMate
+/// account? Lets the console show the existing-account path
+/// (link, current password) instead of a new-password field
+/// that would silently not apply. Existence only — no user
+/// record details leave this endpoint.
+pub async fn owner_identity(
+    ctx: Option<Extension<OperatorContext>>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> HandlerResult {
+    require_roles(&ctx, &READ_ROLES)?;
+    let email = q
+        .get("email")
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| super::pure::email_shape_ok(e))
+        .ok_or_else(|| bad("email must be an email".to_string()))?;
+    let existing = provisioning_legs::lookup_owner_identity(&email)
+        .await
+        .map_err(|e| ApiError(HttpError::new(502, e)))?;
+    Ok(Json(json!({
+        "email": email,
+        "exists": existing.is_some(),
+        "emailVerified": existing
+            .as_ref()
+            .and_then(|u| u.get("emailVerified"))
+            .and_then(Value::as_bool),
+    })))
+}
+
 /// POST /api/tenants (SUPERADMIN/BILLING/SUPPORT). With an
 /// ownerPassword the tenant is provisioned synchronously through
 /// the same path as a verified signup (synthetic VERIFIED signup
@@ -60,8 +90,28 @@ pub async fn create_tenant(
     if RESERVED_SLUGS.contains(&dto.slug.as_str()) {
         return Err(bad("This slug is reserved".to_string()));
     }
-    let provision = dto.owner_password.is_some();
-    // Hash before any write (bounded blocking pool in ecomate-auth
+    // Identity preflight BEFORE any write: an existing central
+    // account must never silently ignore a supplied password
+    // (owner then cannot sign in with it), and an operator must
+    // never take over an existing account by setting its
+    // password through tenant-create. Existing-account mode
+    // links the account and provisions without a password.
+    if dto.owner_password.is_some() || dto.owner_existing_account {
+        let existing = provisioning_legs::lookup_owner_identity(&dto.owner_email)
+            .await
+            .map_err(|e| ApiError(HttpError::new(502, e)))?;
+        provisioning_legs::identity_create_decision(
+            existing.is_some(),
+            dto.owner_password.is_some(),
+            dto.owner_existing_account,
+        )
+        .map_err(|m| ApiError(HttpError::conflict(m.to_string())))?;
+    }
+    let provision = dto.owner_password.is_some() || dto.owner_existing_account;
+    // Hash before any write. Existing-account mode hashes a
+    // random throwaway secret for the bootstrap shape check
+    // only; the central credential is untouched and the
+    // throwaway is never stored or disclosed. (bounded blocking pool in ecomate-auth
     // is for the auth service; here one operator action, spawn_blocking).
     let password_hash = match &dto.owner_password {
         Some(pw) => {
@@ -69,6 +119,17 @@ pub async fn create_tenant(
             Some(
                 tokio::task::spawn_blocking(move || {
                     ecomate_auth::formats::hash_scrypt_password(&pw)
+                })
+                .await
+                .map_err(|_| ApiError(HttpError::internal()))?
+                .map_err(|_| ApiError(HttpError::internal()))?,
+            )
+        }
+        None if dto.owner_existing_account => {
+            let throwaway = ecomate_auth::formats::random_hex(32);
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    ecomate_auth::formats::hash_scrypt_password(&throwaway)
                 })
                 .await
                 .map_err(|_| ApiError(HttpError::internal()))?

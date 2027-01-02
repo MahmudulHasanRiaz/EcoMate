@@ -233,6 +233,21 @@ describe('new-tenant validation', () => {
     ]);
   });
 
+  it('existing account needs no new password', () => {
+    expect(
+      validateTenantCreate({
+        name: 'Acme',
+        slug: 'acme',
+        ownerEmail: 'owner@acme.com',
+        ownerPhone: '',
+        ownerPassword: '',
+        ownerExistingAccount: true,
+        planVersionId: 'v1',
+        trialDays: '',
+      }),
+    ).toEqual({});
+  });
+
   it('valid values pass', () => {
     expect(
       validateTenantCreate({

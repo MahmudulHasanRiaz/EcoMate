@@ -24,7 +24,7 @@ mod handlers_export;
 mod handlers_provisioning;
 mod handlers_write;
 mod provisioning;
-mod provisioning_legs;
+pub(crate) mod provisioning_legs;
 pub(crate) mod pure;
 mod repo;
 mod repo_delete;
@@ -46,6 +46,10 @@ pub fn router(state: PlatformState) -> Router {
             get(handlers::list_tenants).post(handlers_write::create_tenant),
         )
         .route("/api/tenants/summary", get(handlers::summary))
+        .route(
+            "/api/tenants/owner-identity",
+            get(handlers_write::owner_identity),
+        )
         .route(
             "/api/tenants/{id}",
             get(handlers::detail_tenant).delete(handlers_write::soft_delete),

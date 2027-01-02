@@ -404,6 +404,9 @@ export interface TenantCreateValues {
   ownerEmail: string;
   ownerPhone: string;
   ownerPassword: string;
+  /** Owner email already has a central account: link it,
+   * password field does not apply and is never sent. */
+  ownerExistingAccount?: boolean;
   planVersionId: string;
   trialDays: string;
 }
@@ -431,7 +434,9 @@ export function validateTenantCreate(
   if (phone && !/^\+?[0-9][0-9\s-]{6,}$/.test(phone)) {
     errors.ownerPhone = 'Enter a valid phone number, or leave it empty.';
   }
-  if (values.ownerPassword.length < 8) {
+  if (values.ownerExistingAccount) {
+    // Existing account: current password stays; nothing to set.
+  } else if (values.ownerPassword.length < 8) {
     errors.ownerPassword = 'Owner password must be at least 8 characters.';
   } else if (values.ownerPassword.length > 72) {
     errors.ownerPassword = 'Owner password must be at most 72 characters.';

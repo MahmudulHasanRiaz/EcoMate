@@ -67,6 +67,9 @@ pub struct CreateTenant {
     pub plan_version_id: Option<Uuid>,
     pub trial_days: Option<i64>,
     pub owner_password: Option<String>,
+    /// Operator confirmed the owner email already has a central
+    /// account: link it, never set/change its password here.
+    pub owner_existing_account: bool,
 }
 
 /// Slug regex ^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$ (3-30 chars).
@@ -141,6 +144,18 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
             Some(pw.to_string())
         }
     };
+    let owner_existing_account = match body.get("ownerExistingAccount") {
+        None | Some(Value::Null) => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or("ownerExistingAccount must be a boolean")?,
+    };
+    if owner_existing_account && owner_password.is_some() {
+        return Err(
+            "ownerPassword must not be sent for an existing account; its password is never changed here"
+                .to_string(),
+        );
+    }
     Ok(CreateTenant {
         slug: slug_raw.trim().to_lowercase(),
         name: name.to_string(),
@@ -149,6 +164,7 @@ pub fn validate_create(body: &Value) -> Result<CreateTenant, String> {
         plan_version_id,
         trial_days,
         owner_password,
+        owner_existing_account,
     })
 }
 
@@ -578,6 +594,10 @@ mod tests {
         .unwrap();
         assert_eq!(with_pw.owner_password.as_deref(), Some("long-enough"));
         assert!(ok.owner_password.is_none());
+        assert!(!ok.owner_existing_account);
+        assert!(validate_create(&json!({"slug":"shop","name":"Shop","ownerEmail":"a@b.com","ownerExistingAccount":true,"ownerPassword":"long-enough"})).is_err());
+        let existing = validate_create(&json!({"slug":"shop","name":"Shop","ownerEmail":"a@b.com","ownerExistingAccount":true})).unwrap();
+        assert!(existing.owner_existing_account && existing.owner_password.is_none());
     }
 
     #[test]
