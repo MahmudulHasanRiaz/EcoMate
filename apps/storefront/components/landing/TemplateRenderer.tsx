@@ -860,6 +860,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
   const [couponLoading, setCouponLoading] = useState(false);
   // Coupon hidden behind one link until clicked (both landing forms).
   const [couponExpanded, setCouponExpanded] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const expandSeededRef = useRef(false);
   const leadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isValidPhone = normalizePhone(phoneRaw) !== null;
   const { items, subtotal, reset: resetOrder } = useOrder();
@@ -870,6 +872,13 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
     guestPhone?: string; guestName?: string;
   } | null>(null);
   const checkoutCfg = { ...config?.checkout, ...resolveCheckoutFields(config?.checkout, checkoutFields) };
+  useEffect(() => {
+    if (expandSeededRef.current) return;
+    expandSeededRef.current = true;
+    if (checkoutCfg.couponDefaultExpanded) setCouponExpanded(true);
+    if (checkoutCfg.notesDefaultExpanded) setNotesExpanded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const paymentOptions = checkoutCfg?.paymentOptions;
 
   // Enabled gateways only (tenant config), same source as storefront
@@ -1387,8 +1396,9 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             <div className="field full"><label htmlFor="km-email">ইমেইল<small>Email</small></label>
               <input id="km-email" name="email" type="email" required /></div>
           ) : null}
+          <div className="frow frow-district">
           {checkoutCfg?.districtEnabled !== false ? (
-            <div className="field full"><label htmlFor="km-district">জেলা<small>District{checkoutCfg?.districtRequired ? "" : " (optional)"}</small></label>
+            <div className="field"><label htmlFor="km-district">জেলা<small>District{checkoutCfg?.districtRequired ? "" : " (optional)"}</small></label>
               {districtOptions.length ? (
                 <select id="km-district" name="district" required={!!checkoutCfg?.districtRequired} value={district} onChange={(e) => pickDistrict(e.target.value)}>
                   <option value="">জেলা সিলেক্ট করুন</option>
@@ -1399,7 +1409,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               )}</div>
           ) : null}
           {checkoutCfg?.thanaEnabled !== false ? (
-            <div className="field full"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana{checkoutCfg?.thanaRequired ? "" : " (optional)"}</small></label>
+            <div className="field"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana{checkoutCfg?.thanaRequired ? "" : " (optional)"}</small></label>
               {thanaOptions.length ? (
                 <select id="km-thana" name="thana" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)}>
                   <option value="">থানা/উপজেলা সিলেক্ট করুন</option>
@@ -1409,6 +1419,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 <input id="km-thana" name="thana" type="text" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)} />
               )}</div>
           ) : null}
+          </div>
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
         </div>
         <div className="field full">
@@ -1418,7 +1429,14 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               কুপন কোড আছে?
             </button>
           ) : (<>
-          <label htmlFor="km-coupon">কুপন কোড<small>Coupon (optional)</small></label>
+          <label htmlFor="km-coupon">কুপন কোড<small>Coupon (optional)</small>{" "}
+            {!appliedCoupon?.valid && (
+              <button type="button" aria-expanded={true} onClick={() => setCouponExpanded(false)}
+                style={{ fontWeight: 700, textDecoration: "underline", textUnderlineOffset: 3 }}>
+                Collapse
+              </button>
+            )}
+          </label>
           {appliedCoupon?.valid ? (
             <p className="hint"><b>{appliedCoupon.coupon.code}</b> · -৳{bn(couponDiscount)}{" "}
               <button type="button" onClick={removeCoupon}>বাদ দিন</button></p>
@@ -1464,8 +1482,15 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
           </div>
         ) : null}
         <div className="field full">
-          <label htmlFor="km-notes">অর্ডার নোট<small>Order notes (optional)</small></label>
-          <textarea id="km-notes" name="notes" rows={2} maxLength={500} placeholder="বিশেষ নির্দেশনা থাকলে লিখুন" />
+          <button type="button" aria-expanded={notesExpanded}
+            onClick={() => setNotesExpanded((v) => !v)}
+            style={{ alignSelf: "flex-start", fontWeight: 700, textDecoration: "underline", textUnderlineOffset: 3 }}>
+            অর্ডার নোট যোগ করুন (ঐচ্ছিক)
+          </button>
+          <div style={{ display: notesExpanded ? undefined : "none" }}>
+            <label htmlFor="km-notes">অর্ডার নোট<small>Order notes (optional)</small></label>
+            <textarea id="km-notes" name="notes" rows={2} maxLength={500} placeholder="বিশেষ নির্দেশনা থাকলে লিখুন" />
+          </div>
         </div>
         <h3 className="step"><i>৩</i>আপনার বিল</h3>
         <div className="amounts" id="amounts">
@@ -1617,6 +1642,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             {gur ? <label className="block -mb-2 text-sm font-extrabold">সম্পূর্ণ ঠিকানা <span className="font-semibold opacity-60">Delivery address</span></label> : null}
             <AutoGrowTextarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
               className={`${inputCls} resize-y`} />
+            <div className="grid grid-cols-2 gap-3">
             {checkoutCfg?.districtEnabled !== false && (!gur || checkoutCfg?.districtRequired) && (
               <input type="text" name="district"
                 placeholder={gur ? "জেলা" : checkoutCfg?.districtRequired ? "District (required)" : "District"}
@@ -1630,6 +1656,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 placeholder={gur ? "থানা" : checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
                 required={!!checkoutCfg?.thanaRequired} className={inputCls} />
             )}
+            </div>
           </div>
 
           {shippingOptions.length > 0 && !landingFree ? (
@@ -1708,7 +1735,12 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 {gur ? "কুপন কোড আছে?" : "Have a coupon code?"}
               </button>
             ) : (<>
-            <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}</p>
+            <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}{" "}
+              {!appliedCoupon?.valid && (
+                <button type="button" aria-expanded={true} onClick={() => setCouponExpanded(false)}
+                  className="font-semibold underline underline-offset-4">Collapse</button>
+              )}
+            </p>
             {appliedCoupon?.valid ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm">
                 <span className="font-semibold text-green-700">{appliedCoupon.coupon.code} · -৳{money(couponDiscount)}</span>
@@ -1728,9 +1760,18 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             {couponError ? <p className="text-sm font-semibold text-red-600">{couponError}</p> : null}
             </>)}
           </div>
-          <textarea name="notes" rows={2} maxLength={500}
-            placeholder={gur ? "অর্ডার নোট (ঐচ্ছিক)" : "Order notes (optional)"}
-            className={`${inputCls} resize-none`} />
+          <div>
+            <button type="button" aria-expanded={notesExpanded}
+              onClick={() => setNotesExpanded((v) => !v)}
+              className="text-sm font-semibold underline underline-offset-4">
+              {gur ? "অর্ডার নোট যোগ করুন (ঐচ্ছিক)" : "Add order notes (optional)"}
+            </button>
+            <div style={{ display: notesExpanded ? undefined : "none" }} className="mt-2">
+              <textarea name="notes" rows={2} maxLength={500}
+                placeholder={gur ? "অর্ডার নোট (ঐচ্ছিক)" : "Order notes (optional)"}
+                className={`${inputCls} resize-none`} />
+            </div>
+          </div>
 
           {gur && summaryBlock}
           <button

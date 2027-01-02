@@ -567,6 +567,8 @@ pub async fn storefront(
         "thanaRequired": get(&map, "checkout_thana_required") == "true",
         "emailEnabled": get(&map, "checkout_email_enabled") != "false",
         "emailRequired": get(&map, "checkout_email_required") == "true",
+        "couponDefaultExpanded": get(&map, "checkout_coupon_default_expanded") == "true",
+        "notesDefaultExpanded": get(&map, "checkout_notes_default_expanded") == "true",
         "paymentOptions": Value::Object(payment_options)}),
     );
     result.insert(

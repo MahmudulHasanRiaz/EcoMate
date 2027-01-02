@@ -37,7 +37,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AI_INSTRUCTION_SECTIONS, buildAiInstructions } from './ai-instructions'
-import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isContactWidgetEnabled, isCustomCodeEmpty, landingCheckoutFields, type CheckoutFieldMode, type CustomPreviewDevice } from './helpers'
+import { buildClonePayload, buildCustomPreviewDocument, buildPreviewUrl, buildSavePayload, buildStorefrontPageUrl, computeCustomPreviewScale, CUSTOM_PREVIEW_SANDBOX, CUSTOM_PREVIEW_VIEWPORTS, extractApiErrorMessage, getLandingPageStatus, isContactWidgetEnabled, isCustomCodeEmpty, landingCheckoutFields, type CheckoutExpandMode, type CheckoutFieldMode, type CustomPreviewDevice } from './helpers'
 import { apiClient } from '@/lib/api-client'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import {
@@ -307,6 +307,8 @@ export function LandingPages() {
   const [contactWidgetEnabled, setContactWidgetEnabled] = useState(true)
   const [districtMode, setDistrictMode] = useState<CheckoutFieldMode>('inherit')
   const [thanaMode, setThanaMode] = useState<CheckoutFieldMode>('inherit')
+  const [couponExpandMode, setCouponExpandMode] = useState<CheckoutExpandMode>('inherit')
+  const [notesExpandMode, setNotesExpandMode] = useState<CheckoutExpandMode>('inherit')
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
   const [templateLibraryOpen, setTemplateLibraryOpen] = useState(false)
   const [templateQuery, setTemplateQuery] = useState('')
@@ -381,7 +383,7 @@ export function LandingPages() {
         setCustomHtml(row.customHtml || ''); setCustomCss(row.customCss || '')
         setCustomJs(row.customJs || '')
         setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
-        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson)); { const cf = landingCheckoutFields(row.trackingJson); setDistrictMode(cf.district); setThanaMode(cf.thana) }
+        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson)); { const cf = landingCheckoutFields(row.trackingJson); setDistrictMode(cf.district); setThanaMode(cf.thana); setCouponExpandMode(cf.coupon); setNotesExpandMode(cf.notes) }
         setHasUnsaved(false)
       }
       toast.success('Rolled back')
@@ -403,7 +405,7 @@ export function LandingPages() {
 
   const reset = () => {
     setTitle(''); setSlug(''); setWebsiteId(''); setPageType('template'); setTemplateId('clothing'); setSections([])
-    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setContactWidgetEnabled(true); setDistrictMode('inherit'); setThanaMode('inherit'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
+    setCustomHtml(''); setCustomCss(''); setCustomJs(''); setCodeTab('html'); setPrimaryColor('#3730a3'); setContactWidgetEnabled(true); setDistrictMode('inherit'); setThanaMode('inherit'); setCouponExpandMode('inherit'); setNotesExpandMode('inherit'); setSelectedProducts([]); setTab('general'); setEditRow(null); setHasUnsaved(false)
   }
 
   const openEdit = (row: LandingPage) => {
@@ -417,7 +419,7 @@ export function LandingPages() {
     setCodeTab('html')
     setHasUnsaved(false)
     setPrimaryColor(row.trackingJson?.primaryColor || '#3730a3')
-        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson)); { const cf = landingCheckoutFields(row.trackingJson); setDistrictMode(cf.district); setThanaMode(cf.thana) }
+        setContactWidgetEnabled(isContactWidgetEnabled(row.trackingJson)); { const cf = landingCheckoutFields(row.trackingJson); setDistrictMode(cf.district); setThanaMode(cf.thana); setCouponExpandMode(cf.coupon); setNotesExpandMode(cf.notes) }
     // Resolve product names from IDs
     const pIds = Array.isArray(row.productIds) ? row.productIds : []
     if (pIds.length > 0) {
@@ -459,7 +461,7 @@ export function LandingPages() {
       productIds: selectedProducts.map(p => p.id),
       primaryColor,
       contactWidgetEnabled,
-      checkoutFields: { district: districtMode, thana: thanaMode },
+      checkoutFields: { district: districtMode, thana: thanaMode, coupon: couponExpandMode, notes: notesExpandMode },
       // Omit entirely for single-website tenants (assignment
       // untouched); null = works without a website.
       websiteId: multiWebsite ? (websiteId || null) : undefined,
@@ -1218,6 +1220,20 @@ export function LandingPages() {
                   ))}
                 </div>
                 <p className='text-xs text-muted-foreground'>District off also hides thana on this landing page.</p>
+                <div className='grid gap-2 sm:grid-cols-2'>
+                  {([['Coupon default', couponExpandMode, setCouponExpandMode], ['Order notes default', notesExpandMode, setNotesExpandMode]] as const).map(([label, value, set]) => (
+                    <div key={label} className='space-y-1.5 rounded-[4px] border p-2.5'>
+                      <Label>{label}</Label>
+                      <select aria-label={label} value={value}
+                        onChange={e => { set(e.target.value as CheckoutExpandMode); markDirty() }}
+                        className='h-9 w-full rounded-[4px] border bg-background px-2 text-sm'>
+                        <option value='inherit'>Website default</option>
+                        <option value='expanded'>Expanded</option>
+                        <option value='collapsed'>Collapsed</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
 
                 {pageType === 'template' && (() => {
                   // Active landing template only here; the full

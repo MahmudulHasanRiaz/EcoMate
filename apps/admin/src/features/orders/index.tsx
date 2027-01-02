@@ -47,7 +47,7 @@ import { BulkSteadfastDefaultWarning } from '@/features/orders/bulk-steadfast-wa
 import { appHref } from '@/lib/app-href'
 import { downloadServerCsv } from '@/lib/export-download'
 import { formatDate, formatDateTime } from '@/lib/format'
-import { visibleStatuses } from '@/features/order-statuses/api'
+import { allowedNextStatusIds, visibleStatuses } from '@/features/order-statuses/api'
 
 const fallbackStatusColors: Record<string, string> = { Pending: 'var(--warning)', Confirmed: 'var(--info)', Cancelled: 'var(--danger)', 'On Hold': 'var(--accent-violet)', 'Hold': 'var(--accent-violet)', 'Recall': 'var(--warning)', 'No Response': 'var(--muted-foreground)', Packed: 'var(--accent-cyan)', Shipped: 'var(--success)', 'Shipping': 'var(--accent-cyan)', 'In Courier': 'var(--accent-violet)', Delivered: 'var(--success)', 'Partial Return': 'var(--warning)', 'Return Pending': 'var(--accent-pink)', Returned: 'var(--danger)', Damaged: 'var(--danger)' }
 const nn = (v: number | string) => Number(v)
@@ -1425,8 +1425,7 @@ export function Orders() {
                               <SelectContent>
                                 {statusList.filter((s: any) => {
                                   if (/shadow|synthetic/i.test(String(s.name ?? ''))) return false
-                                  const next = Array.isArray(o.status?.nextStatuses) ? o.status.nextStatuses : []
-                                  return s.id === o.status?.id || next.includes(s.id)
+                                  return s.id === o.status?.id || allowedNextStatusIds(o.status, statusList).includes(s.id)
                                 }).map((s: any) => (
                                   <SelectItem key={s.id} value={s.id} className='text-xs'>
                                     <span className='flex items-center gap-2'>

@@ -8,6 +8,7 @@
  * (checkout.settings.mode); absent = Food popup, others page.
  */
 import React, { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCheckoutEngine } from "./useCheckoutEngine";
@@ -48,6 +49,7 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
     submitting, handlePlaceOrder, paymentPopup, setPaymentPopup,
     paymentSuccessCallback, coClear, isBuyNow, router, checkoutStyle,
     blockedPhoneOpen, setBlockedPhoneOpen, loadErrors, setLoadRetryNonce,
+    isRedirectingToThankYou,
   } = e;
 
   useEffect(() => {
@@ -89,7 +91,12 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                 <button type="button" onClick={() => setLoadRetryNonce((n: number) => n + 1)}><b>Try again</b></button>
               </div>
             )}
-            {coItems.length === 0 ? (
+            {isRedirectingToThankYou ? (
+              <div className="co-form" role="status">
+                <p><b>Order placed successfully - অর্ডার সফল হয়েছে</b></p>
+                <p>Taking you to your order confirmation…</p>
+              </div>
+            ) : coItems.length === 0 ? (
               <div className="co-form">
                 <p>Your cart is empty.</p>
                 <button type="button" className="btn-place" onClick={onClose}>Continue Shopping</button>
@@ -160,7 +167,7 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                 )}
 
                 {(checkoutCfg?.districtEnabled !== false || (checkoutCfg?.thanaEnabled !== false && district)) && (
-                  <div className="co-grid">
+                  <div className="co-grid co-grid-2">
                     {checkoutCfg?.districtEnabled !== false && (
                       <label className="field">
                         <span>District - জেলা{checkoutCfg?.districtRequired ? " *" : " (ঐচ্ছিক)"}</span>
@@ -266,6 +273,11 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                   </div>
                 ) : (
                   <div className="co-grid">
+                    <button type="button" className="co-lab" aria-expanded={true}
+                      style={{ textAlign: "left", textDecoration: "underline" }}
+                      onClick={() => setIsCouponExpanded(false)}>
+                      কুপন কোড আছে? Have a coupon code?
+                    </button>
                     <label className="field">
                       <span>Coupon - কুপন</span>
                       <input value={couponInput} autoFocus placeholder="Coupon code"
@@ -289,7 +301,13 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                   </button>
                 ) : (
                   <label className="field">
-                    <span>Order notes - অর্ডার নোট</span>
+                    <span>Order notes - অর্ডার নোট{" "}
+                      <button type="button" aria-expanded={true}
+                        style={{ textDecoration: "underline" }}
+                        onClick={(ev) => { ev.preventDefault(); setIsNotesExpanded(false); }}>
+                        Collapse
+                      </button>
+                    </span>
                     <AutoGrowTextarea rows={2} maxLength={90} value={customerNotes}
                       placeholder="অর্ডার সম্পর্কে কোনো বিশেষ ডেলিভারি নির্দেশনা বা নোট থাকলে লিখুন (ঐচ্ছিক)..."
                       onChange={(ev: any) => setCustomerNotes(ev.target.value)} />
@@ -387,6 +405,13 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
  *  dispatch CHECKOUT_POPUP_EVENT only when theme mode = popup. */
 export default function FoodCheckoutPopupHost() {
   const [open, setOpen] = useState(false);
+  const pathname = usePathname();
+  // Host lives in the (main) layout, so it survives the thank-you
+  // navigation: without this the popup stayed open over the
+  // confirmation page showing the just-cleared cart as empty.
+  useEffect(() => {
+    if (pathname?.startsWith("/checkout")) setOpen(false);
+  }, [pathname]);
   useEffect(() => {
     const onOpen = () => setOpen(true);
     window.addEventListener(CHECKOUT_POPUP_EVENT, onOpen);

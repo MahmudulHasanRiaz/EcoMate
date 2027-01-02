@@ -48,7 +48,7 @@ import {
   type ManualFormValues,
 } from '@/features/orders/manual-item'
 import { CustomerEditSheet, resolveCustomerEditInitial } from '@/features/orders/customer-edit-sheet'
-import { visibleStatuses } from '@/features/order-statuses/api'
+import { allowedNextStatusIds, visibleStatuses } from '@/features/order-statuses/api'
 import { apiClient } from '@/lib/api-client'
 import { variantLabel, variantThumbUrl } from '@/lib/product-variant'
 import { resolveOrderItemImages } from '@/lib/product-image'
@@ -808,7 +808,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
     )
   }
 
-  const allowedStatuses = ((order.status?.nextStatuses as string[]) || []).map((sid: string) => statusList.find((s: any) => s.id === sid)).filter(Boolean)
+  const allowedStatuses = allowedNextStatusIds(order.status, statusList).map((sid: string) => statusList.find((s: any) => s.id === sid)).filter(Boolean)
 
   // Cancel a DISPATCHED order (owner directive, 2026-10-21): the status
   // dialog must tell the staff what happens to the dispatch BEFORE they

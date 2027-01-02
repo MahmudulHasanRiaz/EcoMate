@@ -144,6 +144,7 @@ export const SECTIONS: Record<SectionId, SectionMeta> = {
       'checkout_district_enabled', 'checkout_thana_enabled',
       'checkout_district_required', 'checkout_thana_required',
       'checkout_email_enabled', 'checkout_email_required',
+      'checkout_coupon_default_expanded', 'checkout_notes_default_expanded',
     ],
   },
   'commerce-order': {

@@ -152,6 +152,8 @@ export interface StorefrontConfig {
     thanaRequired: boolean;
     emailEnabled: boolean;
     emailRequired: boolean;
+    couponDefaultExpanded?: boolean;
+    notesDefaultExpanded?: boolean;
     paymentOptions?: Record<string, boolean>;
   };
   districtCharges: Record<string, number>;

@@ -211,10 +211,10 @@ export const themeApi = {
 
 export type SettingClass = 'A' | 'B' | 'C'
 
-/** C-class: General default + per-website override (26 kv keys). */
+/** C-class: General default + per-website override (28 kv keys). */
 export const OVERRIDE_KEYS = [
-  'blocked_phone_message', 'checkout_district_enabled', 'checkout_district_required',
-  'checkout_email_enabled', 'checkout_email_required', 'checkout_thana_enabled',
+  'blocked_phone_message', 'checkout_coupon_default_expanded', 'checkout_district_enabled', 'checkout_district_required',
+  'checkout_email_enabled', 'checkout_email_required', 'checkout_notes_default_expanded', 'checkout_thana_enabled',
   'checkout_thana_required', 'default_locale', 'delivery_charge', 'delivery_info_enabled',
   'delivery_info_rows', 'delivery_info_title', 'district_charges', 'free_delivery_min',
   'maintenance_mode', 'order_call_number', 'order_whatsapp', 'shipping_mode',
