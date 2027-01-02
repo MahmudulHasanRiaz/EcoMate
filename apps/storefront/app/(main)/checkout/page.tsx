@@ -49,6 +49,7 @@ import { getOrCreateCtxId } from '@/lib/tracking-client';
 import { getLandingAttribution, clearLandingAttribution } from '@/lib/attribution';
 import { collectDeviceContext } from '@/lib/device-context';
 import { checkoutStyleFromDocument } from '@/lib/design-templates/checkout-style';
+import { AutoGrowTextarea } from '@/components/checkout/AutoGrowTextarea';
 
 function simpleFingerprint(phone: string, items: any[]) {
   const itemStr = items.map(i => `${i.id}:${i.quantity}`).sort().join(',');
@@ -747,6 +748,7 @@ export default function CheckoutPage() {
   };
 
   const handleRemoveCoupon = () => {
+    setIsCouponExpanded(false);
     setAppliedCoupon(null);
     setCouponInput('');
     setCouponError('');
@@ -979,6 +981,21 @@ export default function CheckoutPage() {
   };
 
   const renderCouponSection = () => {
+    // Coupon stays hidden behind one quiet link until the shopper asks
+    // for it — click expands the code field + Apply (all templates
+    // share this checkout, so this covers every website checkout).
+    if (!appliedCoupon?.valid && !isCouponExpanded) {
+      return (
+        <button
+          type="button"
+          onClick={() => setIsCouponExpanded(true)}
+          aria-expanded={false}
+          className="text-xs font-semibold text-brand-blue hover:text-brand-blue/80 transition-colors flex items-center gap-1 cursor-pointer outline-none"
+        >
+          <Plus size={14} /> কুপন কোড আছে? Have a coupon code?
+        </button>
+      );
+    }
     return (
       <div className="space-y-2.5">
         {appliedCoupon?.valid ? (
@@ -995,8 +1012,10 @@ export default function CheckoutPage() {
           <div className="flex gap-2">
             <input
               type="text"
+              autoFocus
               value={couponInput}
               onChange={e => setCouponInput(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleApplyCoupon(); } }}
               placeholder="Discount code or gift voucher"
               className="flex-1 border border-gray-250 rounded-md px-3.5 py-2.5 text-xs outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/10 bg-white transition-all"
             />
@@ -1445,13 +1464,13 @@ export default function CheckoutPage() {
                 )}
 
                 <div className="md:col-span-2">
-                  <textarea
+                  <AutoGrowTextarea
                     id="checkout-addressLine"
                     value={addressLine}
                     onChange={e => { setAddressLine(e.target.value); clearFieldError('addressLine'); }}
                     placeholder="আপনার সম্পূর্ণ ঠিকানা লিখুন (যেমন: গ্রাম, ইউনিয়ন/ওয়ার্ড, সড়ক নং, বাসা/রুম নং) *"
                     rows={2}
-                    className={`w-full border rounded-md px-3.5 py-2.5 text-xs outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/10 resize-none bg-white transition-all ${fieldErrors.addressLine ? 'border-red-400' : 'border-gray-250'}`}
+                    className={`w-full border rounded-md px-3.5 py-2.5 text-xs outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/10 resize-y bg-white transition-all ${fieldErrors.addressLine ? 'border-red-400' : 'border-gray-250'}`}
                   />
                   {fieldErrors.addressLine && <p className="text-red-500 text-[10px] mt-0.5 font-semibold">{fieldErrors.addressLine}</p>}
                 </div>

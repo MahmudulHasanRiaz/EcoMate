@@ -21,6 +21,7 @@ import {
 } from '@/lib/landing-checkout';
 import { foldBanglaDigits } from '@/lib/phone-utils';
 import EcoMateCredit from '@/components/EcoMateCredit';
+import { AutoGrowTextarea } from "@/components/checkout/AutoGrowTextarea";
 import { useAutoDiscounts } from '@/hooks/useAutoDiscounts';
 import nextDynamic from "next/dynamic";
 // Online-payment popup shared with website checkout; lazy so COD
@@ -855,6 +856,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
   const [appliedCoupon, setAppliedCoupon] = useState<any>(null);
   const [couponError, setCouponError] = useState("");
   const [couponLoading, setCouponLoading] = useState(false);
+  // Coupon hidden behind one link until clicked (both landing forms).
+  const [couponExpanded, setCouponExpanded] = useState(false);
   const leadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isValidPhone = phoneRaw.length === 11 && phoneRaw.startsWith("01");
   const { items, subtotal, reset: resetOrder } = useOrder();
@@ -948,7 +951,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
     } catch { setAppliedCoupon(null); setCouponError('Failed to validate coupon'); }
     finally { setCouponLoading(false); }
   };
-  const removeCoupon = () => { setAppliedCoupon(null); setCouponInput(""); setCouponError(""); };
+  const removeCoupon = () => { setAppliedCoupon(null); setCouponInput(""); setCouponError(""); setCouponExpanded(false); };
 
   const validatePhone = (phone: string): boolean => {
     const cleaned = foldBanglaDigits(phone).replace(/[\s-]/g, '');
@@ -1374,7 +1377,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
           </div>
           <div className="field full">
             <label htmlFor="km-address">সম্পূর্ণ ঠিকানা<small>Delivery address</small></label>
-            <textarea id="km-address" name="address" autoComplete="street-address" placeholder="বাড়ি / হোল্ডিং, রাস্তা, এলাকা" required aria-invalid={fieldErrors.address ? "true" : "false"} />
+            <AutoGrowTextarea id="km-address" name="address" rows={3} autoComplete="street-address" placeholder="বাড়ি / হোল্ডিং, রাস্তা, এলাকা" required aria-invalid={fieldErrors.address ? "true" : "false"} />
             {fieldErrors.address ? <p className="field-error" id="addressError">{fieldErrors.address}</p> : null}
           </div>
           {checkoutCfg?.emailRequired ? (
@@ -1406,20 +1409,29 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
         </div>
         <div className="field full">
+          {!appliedCoupon?.valid && !couponExpanded ? (
+            <button type="button" aria-expanded={false} onClick={() => setCouponExpanded(true)}
+              style={{ alignSelf: "flex-start", fontWeight: 700, textDecoration: "underline", textUnderlineOffset: 3 }}>
+              কুপন কোড আছে?
+            </button>
+          ) : (<>
           <label htmlFor="km-coupon">কুপন কোড<small>Coupon (optional)</small></label>
           {appliedCoupon?.valid ? (
             <p className="hint"><b>{appliedCoupon.coupon.code}</b> · -৳{bn(couponDiscount)}{" "}
               <button type="button" onClick={removeCoupon}>বাদ দিন</button></p>
           ) : (
             <div style={{ display: "flex", gap: 8 }}>
-              <input id="km-coupon" name="couponCode" type="text" value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value)} placeholder="কোড লিখুন" />
+              <input id="km-coupon" name="couponCode" type="text" autoFocus value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyCoupon(); } }}
+                placeholder="কোড লিখুন" />
               <button type="button" onClick={applyCoupon} disabled={couponLoading || !couponInput.trim()}>
                 {couponLoading ? "…" : "প্রয়োগ"}
               </button>
             </div>
           )}
           {couponError ? <p className="field-error">{couponError}</p> : null}
+          </>)}
         </div>
         {paymentChoices.length > 1 ? (
           <div className="field full">
@@ -1600,8 +1612,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 required={!!checkoutCfg?.emailRequired} className={inputCls} />
             )}
             {gur ? <label className="block -mb-2 text-sm font-extrabold">সম্পূর্ণ ঠিকানা <span className="font-semibold opacity-60">Delivery address</span></label> : null}
-            <textarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
-              className={`${inputCls} resize-none`} />
+            <AutoGrowTextarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
+              className={`${inputCls} resize-y`} />
             {checkoutCfg?.districtEnabled !== false && (!gur || checkoutCfg?.districtRequired) && (
               <input type="text" name="district"
                 placeholder={gur ? "জেলা" : checkoutCfg?.districtRequired ? "District (required)" : "District"}
@@ -1687,6 +1699,12 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
           )}
 
           <div className="space-y-1.5">
+            {!appliedCoupon?.valid && !couponExpanded ? (
+              <button type="button" aria-expanded={false} onClick={() => setCouponExpanded(true)}
+                className="text-sm font-semibold text-[var(--brand-primary,#4f46e5)] underline underline-offset-4">
+                {gur ? "কুপন কোড আছে?" : "Have a coupon code?"}
+              </button>
+            ) : (<>
             <p className="text-xs text-gray-500 font-medium">{gur ? "কুপন কোড (ঐচ্ছিক)" : "Coupon Code (Optional)"}</p>
             {appliedCoupon?.valid ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm">
@@ -1695,7 +1713,8 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               </div>
             ) : (
               <div className="flex gap-2">
-                <input type="text" name="couponCode" value={couponInput} onChange={(e) => setCouponInput(e.target.value)}
+                <input type="text" name="couponCode" autoFocus value={couponInput} onChange={(e) => setCouponInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyCoupon(); } }}
                   placeholder={gur ? "কোড লিখুন" : "Enter code"} className={inputCls} />
                 <button type="button" onClick={applyCoupon} disabled={couponLoading || !couponInput.trim()}
                   className="shrink-0 rounded-xl bg-gray-900 px-4 font-bold text-white disabled:opacity-50">
@@ -1704,6 +1723,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               </div>
             )}
             {couponError ? <p className="text-sm font-semibold text-red-600">{couponError}</p> : null}
+            </>)}
           </div>
           <textarea name="notes" rows={2} maxLength={500}
             placeholder={gur ? "অর্ডার নোট (ঐচ্ছিক)" : "Order notes (optional)"}
