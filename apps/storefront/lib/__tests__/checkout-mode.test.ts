@@ -51,3 +51,16 @@ describe("popup confirmation + Classic checkout wrap", () => {
     expect(wrap).toContain('className="food-space"');
   });
 });
+
+describe("district/thana side by side on mobile, all checkout", () => {
+  it("Classic page, Food popup and landing forms use 2-column rows", () => {
+    const page = readFileSync(join(__dirname, "../../app/(main)/checkout/page.tsx"), "utf8");
+    expect(page).toContain('grid grid-cols-2 gap-3 md:gap-4');
+    expect(page).toContain('col-span-2');
+    const popup = readFileSync(join(__dirname, "../../components/checkout/FoodCheckoutPopup.tsx"), "utf8");
+    expect(popup).toContain("co-grid co-grid-2");
+    const landing = readFileSync(join(__dirname, "../../components/landing/TemplateRenderer.tsx"), "utf8");
+    expect(landing).toContain("frow frow-district");
+    expect(landing).toContain('grid grid-cols-2 gap-3');
+  });
+});

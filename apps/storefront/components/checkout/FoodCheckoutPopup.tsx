@@ -167,7 +167,7 @@ export function FoodCheckoutPopup({ onClose }: { onClose: () => void }) {
                 )}
 
                 {(checkoutCfg?.districtEnabled !== false || (checkoutCfg?.thanaEnabled !== false && district)) && (
-                  <div className="co-grid">
+                  <div className="co-grid co-grid-2">
                     {checkoutCfg?.districtEnabled !== false && (
                       <label className="field">
                         <span>District - জেলা{checkoutCfg?.districtRequired ? " *" : " (ঐচ্ছিক)"}</span>

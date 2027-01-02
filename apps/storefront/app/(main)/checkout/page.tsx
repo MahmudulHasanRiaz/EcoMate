@@ -760,7 +760,7 @@ export default function CheckoutPage() {
             <div className="space-y-4">
               <h2 className="text-base font-bold text-gray-800">Delivery address</h2>
               
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3 md:gap-4">
                 {checkoutCfg?.districtEnabled !== false && (
                   <div className="min-w-0 space-y-1">
                     <SearchableSelect
@@ -789,7 +789,7 @@ export default function CheckoutPage() {
                   </div>
                 )}
 
-                <div className="min-w-0 md:col-span-2">
+                <div className="min-w-0 col-span-2">
                   <AutoGrowTextarea
                     id="checkout-addressLine"
                     value={addressLine}
@@ -935,7 +935,7 @@ export default function CheckoutPage() {
 
           {/* Right Column - Desktop Order Summary (Items list, Coupon, Totals) */}
           <div role="region" aria-label="Order summary" className={singleColumn
-            ? "min-w-0 block bg-[#fafafa] border-t border-gray-200 px-4 py-8 lg:px-8"
+            ? "min-w-0 block bg-[#fafafa] border-t border-gray-200 px-4 pt-8 pb-32 lg:px-8 lg:pb-8"
             : `min-w-0 hidden lg:col-span-5 lg:block bg-[#fafafa] px-8 py-10${summaryFirst ? ' lg:order-1 border-r border-gray-200' : ' border-l border-gray-200'}`}>
             <div className={singleColumn ? "space-y-6" : "sticky top-6 space-y-6 max-w-[450px]"}>
               

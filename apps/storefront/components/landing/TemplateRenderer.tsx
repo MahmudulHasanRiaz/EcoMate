@@ -1387,8 +1387,9 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             <div className="field full"><label htmlFor="km-email">ইমেইল<small>Email</small></label>
               <input id="km-email" name="email" type="email" required /></div>
           ) : null}
+          <div className="frow frow-district">
           {checkoutCfg?.districtEnabled !== false ? (
-            <div className="field full"><label htmlFor="km-district">জেলা<small>District{checkoutCfg?.districtRequired ? "" : " (optional)"}</small></label>
+            <div className="field"><label htmlFor="km-district">জেলা<small>District{checkoutCfg?.districtRequired ? "" : " (optional)"}</small></label>
               {districtOptions.length ? (
                 <select id="km-district" name="district" required={!!checkoutCfg?.districtRequired} value={district} onChange={(e) => pickDistrict(e.target.value)}>
                   <option value="">জেলা সিলেক্ট করুন</option>
@@ -1399,7 +1400,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
               )}</div>
           ) : null}
           {checkoutCfg?.thanaEnabled !== false ? (
-            <div className="field full"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana{checkoutCfg?.thanaRequired ? "" : " (optional)"}</small></label>
+            <div className="field"><label htmlFor="km-thana">থানা/উপজেলা<small>Thana{checkoutCfg?.thanaRequired ? "" : " (optional)"}</small></label>
               {thanaOptions.length ? (
                 <select id="km-thana" name="thana" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)}>
                   <option value="">থানা/উপজেলা সিলেক্ট করুন</option>
@@ -1409,6 +1410,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 <input id="km-thana" name="thana" type="text" required={!!checkoutCfg?.thanaRequired} value={thana} onChange={(e) => setThana(e.target.value)} />
               )}</div>
           ) : null}
+          </div>
           <div className="stamp" aria-hidden="true"><span>আগে অর্ডার</span><b>পরে পেমেন্ট</b><small>ক্যাশ অন ডেলিভারি</small></div>
         </div>
         <div className="field full">
@@ -1617,6 +1619,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
             {gur ? <label className="block -mb-2 text-sm font-extrabold">সম্পূর্ণ ঠিকানা <span className="font-semibold opacity-60">Delivery address</span></label> : null}
             <AutoGrowTextarea name="address" placeholder={gur ? "সম্পূর্ণ ঠিকানা" : "Full Delivery Address"} required rows={3}
               className={`${inputCls} resize-y`} />
+            <div className="grid grid-cols-2 gap-3">
             {checkoutCfg?.districtEnabled !== false && (!gur || checkoutCfg?.districtRequired) && (
               <input type="text" name="district"
                 placeholder={gur ? "জেলা" : checkoutCfg?.districtRequired ? "District (required)" : "District"}
@@ -1630,6 +1633,7 @@ export function CheckoutFormSection({ section, freeDelivery, landingSlug, produc
                 placeholder={gur ? "থানা" : checkoutCfg?.thanaRequired ? "Thana (required)" : "Thana"}
                 required={!!checkoutCfg?.thanaRequired} className={inputCls} />
             )}
+            </div>
           </div>
 
           {shippingOptions.length > 0 && !landingFree ? (
