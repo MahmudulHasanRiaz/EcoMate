@@ -91,9 +91,10 @@ pub async fn storefront(
             // default website while the host resolves a registry
             // row: fall back to those rows when this website has
             // no delivery override of its own.
-            let has_delivery = website_rows
-                .iter()
-                .any(|(k, _)| website_commerce::DELIVERY_KEYS.contains(&k.as_str()));
+            let has_delivery = website_rows.iter().any(|(k, _)| {
+                website_commerce::DELIVERY_KEYS.contains(&k.as_str())
+                    || website_commerce::CHECKOUT_FIELD_KEYS.contains(&k.as_str())
+            });
             if !has_delivery {
                 let default_rows = with_tenant(&s.db, t, ro(), |conn| {
                     Box::pin(async move {
